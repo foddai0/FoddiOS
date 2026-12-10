@@ -3,12 +3,10 @@
 //! This is the kernel's emergency/debug console. The real display stack
 //! (compositor, terminal) will live in userspace servers (M7, M13).
 
-mod font_data;
-
 use crate::boot::Framebuffer;
 use crate::sync::SpinLock;
 use core::fmt;
-use font_data::{GLYPH_HEIGHT, GLYPH_WIDTH, GLYPHS, RANGES};
+use foddi_font::{GLYPH_HEIGHT, GLYPH_WIDTH, glyph};
 
 /// A 24-bit RGB colour.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,21 +21,6 @@ impl Rgb {
     pub const YELLOW: Rgb = Rgb(0xf2, 0xc9, 0x4c);
     pub const PANIC_BG: Rgb = Rgb(0x5a, 0x0e, 0x14);
 }
-
-/// Returns the glyph bitmap for `c`, or a replacement box for unknown characters.
-fn glyph(c: char) -> &'static [u8; GLYPH_HEIGHT] {
-    let cp = c as u32;
-    for &(lo, hi, index) in RANGES {
-        if (lo..=hi).contains(&cp) {
-            return &GLYPHS[index + (cp - lo) as usize];
-        }
-    }
-    &REPLACEMENT
-}
-
-const REPLACEMENT: [u8; GLYPH_HEIGHT] = [
-    0, 0, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7e, 0, 0, 0,
-];
 
 pub struct Console {
     fb: *mut u8,
@@ -205,25 +188,54 @@ pub fn init() -> Option<(usize, usize)> {
     Some(size)
 }
 
-/// Runs `f` on the console if there is one.
+static HANDED_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Runs `f` on the console if there is one and the screen still belongs to
+/// the kernel.
 pub fn with<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
+    if HANDED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     CONSOLE.lock().as_mut().map(f)
 }
 
-pub mod tests {
-    use super::*;
+/// Runs `f` on the console even after the hand-off (panic screen).
+pub fn with_forced<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
+    CONSOLE.lock().as_mut().map(f)
+}
 
-    pub fn assert_has_glyph(c: char) {
-        assert!(
-            !core::ptr::eq(glyph(c), &REPLACEMENT),
-            "missing glyph for {c:?}"
-        );
-    }
+/// Gives the screen to the userspace console server: from now on kernel
+/// messages go to the serial port only (the panic screen still shows).
+pub fn hand_off() {
+    HANDED_OFF.store(true, core::sync::atomic::Ordering::Relaxed);
+}
 
-    pub fn assert_missing_glyph(c: char) {
-        assert!(
-            core::ptr::eq(glyph(c), &REPLACEMENT),
-            "unexpected glyph for {c:?}"
-        );
+/// Physical address, size and layout of the framebuffer, for the console server.
+pub struct FramebufferInfo {
+    pub phys: u64,
+    pub size: u64,
+    pub width: u64,
+    pub height: u64,
+    pub pitch: u64,
+    /// Red, green and blue shifts packed as bytes 0, 1, 2.
+    pub shifts: u64,
+}
+
+pub fn framebuffer_info() -> Option<FramebufferInfo> {
+    let fb = crate::boot::FRAMEBUFFER.response()?.framebuffers().next()?;
+    if fb.bpp != 32 {
+        return None;
     }
+    let virt = fb.address as u64;
+    let hhdm = crate::boot::HHDM.response()?.offset;
+    Some(FramebufferInfo {
+        phys: virt - hhdm,
+        size: fb.pitch * fb.height,
+        width: fb.width,
+        height: fb.height,
+        pitch: fb.pitch,
+        shifts: fb.red_mask_shift as u64
+            | (fb.green_mask_shift as u64) << 8
+            | (fb.blue_mask_shift as u64) << 16,
+    })
 }

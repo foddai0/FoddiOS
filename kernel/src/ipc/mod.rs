@@ -70,9 +70,7 @@ struct EndpointState {
 
 impl Endpoint {
     pub fn new() -> Endpoint {
-        Endpoint {
-            state: SpinLock::new(EndpointState::default()),
-        }
+        Endpoint { state: SpinLock::new(EndpointState::default()) }
     }
 
     /// Sends `msg` and waits for the reply.
@@ -190,9 +188,7 @@ struct NotificationState {
 
 impl Notification {
     pub fn new() -> Notification {
-        Notification {
-            state: SpinLock::new(NotificationState::default()),
-        }
+        Notification { state: SpinLock::new(NotificationState::default()) }
     }
 
     /// Sets `bits` and wakes the waiter, if any.

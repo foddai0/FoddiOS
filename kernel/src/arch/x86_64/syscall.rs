@@ -116,10 +116,7 @@ pub fn init() {
     // STAR[47:32]: kernel CS (SS = CS + 8).
     // STAR[63:48]: base for sysret: CS = base + 16, SS = base + 8 (RPL 3).
     let sysret_base = (USER_DATA & !3) - 8;
-    write_msr(
-        IA32_STAR,
-        ((sysret_base as u64 | 3) << 48) | ((KERNEL_CODE as u64) << 32),
-    );
+    write_msr(IA32_STAR, ((sysret_base as u64 | 3) << 48) | ((KERNEL_CODE as u64) << 32));
     write_msr(IA32_LSTAR, syscall_entry as *const () as u64);
     // Clear IF, TF, DF and AC on entry.
     write_msr(IA32_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
@@ -133,27 +130,25 @@ pub fn set_kernel_stack(top: u64) {
     super::gdt::set_rsp0(top);
 }
 
-/// Drops to ring 3 at `rip` with the stack pointer `rsp`. Never returns.
+/// Drops to ring 3 at `rip` with the stack pointer `rsp` and the four start
+/// arguments in `rdi`, `rsi`, `rdx`, `rcx`. Never returns.
 ///
 /// # Safety
 /// The active address space must map `rip` and `rsp` as user pages, and the
 /// kernel stack of this thread must be registered with [`set_kernel_stack`].
-pub unsafe fn enter_user(rip: u64, rsp: u64) -> ! {
-    // SAFETY: builds an interrupt-return frame for ring 3; all general
-    // registers are cleared so no kernel data leaks to user space.
+pub unsafe fn enter_user(rip: u64, rsp: u64, args: [u64; 4]) -> ! {
+    // SAFETY: builds an interrupt-return frame for ring 3; every general
+    // register other than the four arguments is cleared, so no kernel data
+    // leaks to user space.
     unsafe {
         asm!(
-            "push {ss}",
-            "push {rsp}",
+            "push r8",
+            "push r9",
             "push 0x202", // RFLAGS: IF set.
-            "push {cs}",
-            "push {rip}",
+            "push r10",
+            "push r11",
             "xor eax, eax",
             "xor ebx, ebx",
-            "xor ecx, ecx",
-            "xor edx, edx",
-            "xor esi, esi",
-            "xor edi, edi",
             "xor ebp, ebp",
             "xor r8d, r8d",
             "xor r9d, r9d",
@@ -164,10 +159,16 @@ pub unsafe fn enter_user(rip: u64, rsp: u64) -> ! {
             "xor r14d, r14d",
             "xor r15d, r15d",
             "iretq",
-            ss = in(reg) USER_DATA as u64,
-            rsp = in(reg) rsp,
-            cs = in(reg) USER_CODE as u64,
-            rip = in(reg) rip,
+            // Fixed registers: the start arguments must not overlap the
+            // registers holding the frame values.
+            in("r8") USER_DATA as u64,
+            in("r9") rsp,
+            in("r10") USER_CODE as u64,
+            in("r11") rip,
+            in("rdi") args[0],
+            in("rsi") args[1],
+            in("rdx") args[2],
+            in("rcx") args[3],
             options(noreturn),
         )
     }

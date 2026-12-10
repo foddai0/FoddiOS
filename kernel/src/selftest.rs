@@ -12,78 +12,24 @@ pub struct Test {
 
 /// All self tests, grouped by subsystem.
 const TESTS: &[Test] = &[
-    Test {
-        name: "sync::spinlock_basic",
-        run: tests::spinlock_basic,
-    },
-    Test {
-        name: "console::glyph_lookup",
-        run: tests::glyph_lookup,
-    },
-    Test {
-        name: "console::write_and_scroll",
-        run: tests::console_write_and_scroll,
-    },
-    Test {
-        name: "interrupts::breakpoint_resumes",
-        run: tests::breakpoint_resumes,
-    },
-    Test {
-        name: "interrupts::timer_ticks",
-        run: tests::timer_ticks,
-    },
-    Test {
-        name: "mm::frame_alloc_free",
-        run: tests::frame_alloc_free,
-    },
-    Test {
-        name: "mm::map_translate_unmap",
-        run: tests::map_translate_unmap,
-    },
-    Test {
-        name: "mm::heap_box_vec_string",
-        run: tests::heap_box_vec_string,
-    },
-    Test {
-        name: "mm::heap_fragmentation",
-        run: tests::heap_fragmentation,
-    },
-    Test {
-        name: "mm::heap_alignment",
-        run: tests::heap_alignment,
-    },
-    Test {
-        name: "sched::preemption_interleaves",
-        run: tests::preemption_interleaves,
-    },
-    Test {
-        name: "sched::sleep_duration",
-        run: tests::sleep_duration,
-    },
-    Test {
-        name: "sched::yield_ping_pong",
-        run: tests::yield_ping_pong,
-    },
-    Test {
-        name: "sched::priority_runs_first",
-        run: tests::priority_runs_first,
-    },
-    Test {
-        name: "sched::many_threads_and_reaping",
-        run: tests::many_threads_and_reaping,
-    },
-    Test {
-        name: "initrd::parse",
-        run: tests::initrd_parse,
-    },
-    Test {
-        name: "proc::address_space_isolation",
-        run: tests::address_space_isolation,
-    },
-    Test {
-        name: "proc::spawn_and_free",
-        run: tests::process_spawn_and_free,
-    },
+    Test { name: "sync::spinlock_basic", run: tests::spinlock_basic },
+    Test { name: "console::glyph_lookup", run: tests::glyph_lookup },
+    Test { name: "console::write_and_scroll", run: tests::console_write_and_scroll },
+    Test { name: "interrupts::breakpoint_resumes", run: tests::breakpoint_resumes },
+    Test { name: "interrupts::timer_ticks", run: tests::timer_ticks },
+    Test { name: "mm::frame_alloc_free", run: tests::frame_alloc_free },
+    Test { name: "mm::map_translate_unmap", run: tests::map_translate_unmap },
+    Test { name: "mm::heap_box_vec_string", run: tests::heap_box_vec_string },
+    Test { name: "mm::heap_fragmentation", run: tests::heap_fragmentation },
+    Test { name: "mm::heap_alignment", run: tests::heap_alignment },
+    Test { name: "sched::preemption_interleaves", run: tests::preemption_interleaves },
+    Test { name: "sched::sleep_duration", run: tests::sleep_duration },
+    Test { name: "sched::yield_ping_pong", run: tests::yield_ping_pong },
+    Test { name: "sched::priority_runs_first", run: tests::priority_runs_first },
+    Test { name: "sched::many_threads_and_reaping", run: tests::many_threads_and_reaping },
+    Test { name: "initrd::parse", run: tests::initrd_parse },
+    Test { name: "proc::address_space_isolation", run: tests::address_space_isolation },
+    Test { name: "proc::spawn_and_free", run: tests::process_spawn_and_free },
 ];
 
 pub fn run_all() -> ! {
@@ -128,10 +74,7 @@ mod tests {
         for id in ids {
             sched::join(id);
         }
-        let (a, b) = (
-            counters[0].load(Ordering::Relaxed),
-            counters[1].load(Ordering::Relaxed),
-        );
+        let (a, b) = (counters[0].load(Ordering::Relaxed), counters[1].load(Ordering::Relaxed));
         assert!(a > 0 && b > 0, "a thread starved: {a} / {b}");
         let names: Vec<_> = sched::threads().iter().map(|t| t.name).collect();
         assert!(!names.contains(&"spinner"), "exited threads still listed");
@@ -142,10 +85,7 @@ mod tests {
         let start = ticks();
         sched::sleep_ms(100);
         let elapsed = ticks() - start;
-        assert!(
-            (10..=25).contains(&elapsed),
-            "slept {elapsed} ticks instead of ~10"
-        );
+        assert!((10..=25).contains(&elapsed), "slept {elapsed} ticks instead of ~10");
     }
 
     pub fn yield_ping_pong() {
@@ -188,11 +128,7 @@ mod tests {
                 order.fetch_add(1, Ordering::SeqCst);
             })
         };
-        assert_eq!(
-            order.load(Ordering::SeqCst),
-            1,
-            "high-priority thread did not run first"
-        );
+        assert_eq!(order.load(Ordering::SeqCst), 1, "high-priority thread did not run first");
         assert_eq!(sched::current(), me);
         sched::join(high);
         sched::join(low); // Low only runs while we sleep in `join`.
@@ -219,18 +155,12 @@ mod tests {
         // Stacks are reused, so memory use must not grow with every round.
         sched::spawn("reaper-trigger", Priority::Normal, || {});
         let used = free_before.saturating_sub(frame::free_count());
-        assert!(
-            used < 2 * 1024,
-            "kernel stacks leaked: {used} frames in use"
-        );
+        assert!(used < 2 * 1024, "kernel stacks leaked: {used} frames in use");
     }
 
     pub fn initrd_parse() {
         let names: Vec<_> = crate::initrd::entries().map(|e| e.name).collect();
-        assert!(
-            names.contains(&"init"),
-            "init missing from initrd: {names:?}"
-        );
+        assert!(names.contains(&"init"), "init missing from initrd: {names:?}");
         let init = crate::initrd::find("init").unwrap();
         assert_eq!(&init[..4], b"\x7fELF");
         assert!(crate::initrd::find("does-not-exist").is_none());
@@ -241,32 +171,21 @@ mod tests {
         let a = paging::new_root().unwrap();
         let b = paging::new_root().unwrap();
         let frame_a = frame::alloc_zeroed().unwrap();
-        let user = paging::Flags::PRESENT
-            .union(paging::Flags::USER)
-            .union(paging::Flags::WRITABLE);
+        let user = paging::Flags::PRESENT.union(paging::Flags::USER).union(paging::Flags::WRITABLE);
         paging::map_in(a, VIRT, frame_a, user).unwrap();
         assert_eq!(paging::translate_in(a, VIRT).map(|(p, _)| p), Some(frame_a));
-        assert!(
-            paging::translate_in(b, VIRT).is_none(),
-            "user mapping leaked to another space"
-        );
+        assert!(paging::translate_in(b, VIRT).is_none(), "user mapping leaked to another space");
         // The kernel half is shared, but never user-accessible.
         let (_, kflags) =
             paging::translate_in(b, 0xffff_ffff_8000_0000).expect("kernel not mapped");
-        assert!(
-            !kflags.contains(paging::Flags::USER),
-            "kernel memory is user-accessible"
-        );
+        assert!(!kflags.contains(paging::Flags::USER), "kernel memory is user-accessible");
         let before = frame::free_count();
         // SAFETY: neither root is loaded in CR3.
         unsafe {
             paging::free_root(a);
             paging::free_root(b);
         }
-        assert!(
-            frame::free_count() > before,
-            "address space memory not freed"
-        );
+        assert!(frame::free_count() > before, "address space memory not freed");
     }
 
     pub fn process_spawn_and_free() {
@@ -402,9 +321,9 @@ mod tests {
 
     pub fn glyph_lookup() {
         // Characters inside the font ranges must not fall back to the box.
-        crate::console::tests::assert_has_glyph('A');
-        crate::console::tests::assert_has_glyph('è');
-        crate::console::tests::assert_missing_glyph('€');
+        assert!(foddi_font::has_glyph('A'));
+        assert!(foddi_font::has_glyph('è'));
+        assert!(!foddi_font::has_glyph('€'));
     }
 
     pub fn breakpoint_resumes() {

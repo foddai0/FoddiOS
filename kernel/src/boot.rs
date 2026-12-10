@@ -28,11 +28,7 @@ unsafe impl<R> Sync for Request<R> {}
 
 impl<R> Request<R> {
     const fn new(id: [u64; 4], revision: u64) -> Self {
-        Self {
-            id,
-            revision,
-            response: UnsafeCell::new(core::ptr::null()),
-        }
+        Self { id, revision, response: UnsafeCell::new(core::ptr::null()) }
     }
 
     /// Returns the bootloader's response, if it answered this request.
@@ -45,12 +41,8 @@ impl<R> Request<R> {
 
 #[used]
 #[unsafe(link_section = ".limine_requests_start")]
-static REQUESTS_START: [u64; 4] = [
-    0xf6b8f4b39de7d1ae,
-    0xfab91a6940fcb9cf,
-    0x785c6ed015d3e316,
-    0x181e920a7852b9d9,
-];
+static REQUESTS_START: [u64; 4] =
+    [0xf6b8f4b39de7d1ae, 0xfab91a6940fcb9cf, 0x785c6ed015d3e316, 0x181e920a7852b9d9];
 
 #[used]
 #[unsafe(link_section = ".limine_requests_end")]
@@ -129,9 +121,7 @@ impl CmdlineResponse {
             return "";
         }
         // SAFETY: the bootloader provides a NUL-terminated string.
-        unsafe { CStr::from_ptr(self.cmdline) }
-            .to_str()
-            .unwrap_or("")
+        unsafe { CStr::from_ptr(self.cmdline) }.to_str().unwrap_or("")
     }
 }
 
@@ -142,10 +132,7 @@ pub static CMDLINE: Request<CmdlineResponse> =
 
 /// The kernel command line given in `limine.conf`, or "" if none.
 pub fn cmdline() -> &'static str {
-    CMDLINE
-        .response()
-        .map(CmdlineResponse::as_str)
-        .unwrap_or("")
+    CMDLINE.response().map(CmdlineResponse::as_str).unwrap_or("")
 }
 
 // ---------------------------------------------------------- Bootloader info
@@ -164,9 +151,7 @@ impl BootloaderInfoResponse {
     }
     pub fn version(&self) -> &'static str {
         // SAFETY: the bootloader provides NUL-terminated strings.
-        unsafe { CStr::from_ptr(self.version) }
-            .to_str()
-            .unwrap_or("?")
+        unsafe { CStr::from_ptr(self.version) }.to_str().unwrap_or("?")
     }
 }
 
@@ -312,3 +297,17 @@ impl ModuleResponse {
 #[unsafe(link_section = ".limine_requests")]
 pub static MODULES: Request<ModuleResponse> =
     Request::new(id(0x3e7e279702be32af, 0xca1c4f3bd1280cee), 0);
+
+// ------------------------------------------------------------------- RSDP
+
+#[repr(C)]
+pub struct RsdpResponse {
+    pub revision: u64,
+    /// Address of the ACPI RSDP (virtual in the direct map for base revision 6).
+    pub address: u64,
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static RSDP: Request<RsdpResponse> =
+    Request::new(id(0xc5e77b6b397e7b43, 0x27637845accdcf3c), 0);

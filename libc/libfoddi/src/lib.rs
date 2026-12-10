@@ -6,8 +6,23 @@
 
 #![no_std]
 
+pub mod device;
 pub mod ipc;
 pub mod syscall;
+
+static mut START_ARGS: [u64; 4] = [0; 4];
+
+/// The four start arguments the kernel (or the parent) gave this program.
+pub fn start_args() -> [u64; 4] {
+    // SAFETY: written once by `_start` before `main` runs; single-threaded.
+    unsafe { START_ARGS }
+}
+
+#[doc(hidden)]
+pub fn set_start_args(args: [u64; 4]) {
+    // SAFETY: called once by `_start` before anything reads it.
+    unsafe { START_ARGS = args };
+}
 
 use core::fmt;
 
@@ -49,7 +64,8 @@ macro_rules! entry {
     ($main:path) => {
         #[unsafe(no_mangle)]
         #[unsafe(link_section = ".text._start")]
-        pub extern "C" fn _start() -> ! {
+        pub extern "C" fn _start(a0: u64, a1: u64, a2: u64, a3: u64) -> ! {
+            $crate::set_start_args([a0, a1, a2, a3]);
             let code: i32 = $main();
             $crate::syscall::exit(code)
         }

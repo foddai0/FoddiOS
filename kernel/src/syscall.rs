@@ -33,6 +33,10 @@ pub const NOTIFY_SIGNAL: u64 = 25;
 pub const NOTIFY_WAIT: u64 = 26;
 pub const MEM_CREATE: u64 = 27;
 pub const MEM_MAP: u64 = 28;
+pub const IRQ_BIND: u64 = 30;
+pub const IRQ_ACK: u64 = 31;
+pub const PORT_IN: u64 = 32;
+pub const PORT_OUT: u64 = 33;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
@@ -70,11 +74,7 @@ fn check_user(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
     }
     let root = sched::current_root();
     let mut page = crate::mm::align_down(ptr, crate::mm::PAGE_SIZE);
-    let need = if write {
-        Flags::USER.union(Flags::WRITABLE)
-    } else {
-        Flags::USER
-    };
+    let need = if write { Flags::USER.union(Flags::WRITABLE) } else { Flags::USER };
     while page < end {
         match paging::translate_in(root, page) {
             Some((_, flags)) if flags.contains(need) => {}
@@ -99,9 +99,7 @@ const NO_CAP: u64 = u64::MAX;
 const USER_MESSAGE_SIZE: u64 = 8 * (2 + MESSAGE_WORDS as u64);
 
 fn words(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
-    bytes
-        .chunks_exact(8)
-        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+    bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()))
 }
 
 /// Reads a message from user memory, resolving a transferred capability.
@@ -120,11 +118,7 @@ fn read_message(ptr: u64) -> Result<Message, i64> {
         }
         Some(cap)
     };
-    Ok(Message {
-        label: w[0],
-        data,
-        cap,
-    })
+    Ok(Message { label: w[0], data, cap })
 }
 
 /// Writes a message to user memory, installing a transferred capability in
@@ -186,9 +180,48 @@ pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
     frame.rax = result as u64;
 }
 
+/// Checks an I/O port capability for `port`.
+fn io_port(handle: u64, port: u64, need: Rights) -> Result<u16, i64> {
+    let cap = get_cap(handle)?;
+    let Object::IoPorts { base, count } = cap.object else { return Err(EBADF) };
+    if !cap.rights.contains(need) {
+        return Err(EPERM);
+    }
+    if port < base as u64 || port >= base as u64 + count as u64 {
+        return Err(EPERM);
+    }
+    Ok(port as u16)
+}
+
+fn irq_line(handle: u64) -> Result<u32, i64> {
+    match get_cap(handle)?.object {
+        Object::Irq(gsi) => Ok(gsi),
+        _ => Err(EBADF),
+    }
+}
+
 fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
-    let _ = a2;
     match number {
+        IRQ_BIND => {
+            let gsi = irq_line(a0)?;
+            let n = notification(a1, Rights::SEND)?;
+            if crate::irq::bind(gsi, n, a2) { Ok(0) } else { Err(EINVAL) }
+        }
+        IRQ_ACK => {
+            crate::irq::ack(irq_line(a0)?);
+            Ok(0)
+        }
+        PORT_IN => {
+            let port = io_port(a0, a1, Rights::READ)?;
+            // SAFETY: the process holds a capability for this port.
+            Ok(unsafe { crate::arch::port::inb(port) } as i64)
+        }
+        PORT_OUT => {
+            let port = io_port(a0, a1, Rights::WRITE)?;
+            // SAFETY: the process holds a capability for this port.
+            unsafe { crate::arch::port::outb(port, a2 as u8) };
+            Ok(0)
+        }
         CAP_CLOSE => {
             let process = sched::current_process().ok_or(EPERM)?;
             let handle = Handle::try_from(a0).map_err(|_| EBADF)?;
@@ -201,11 +234,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             let rights = cap.rights.intersect(Rights(a1 as u32));
-            install_cap(Capability {
-                object: cap.object,
-                rights,
-            })
-            .map(|h| h as i64)
+            install_cap(Capability { object: cap.object, rights }).map(|h| h as i64)
         }
         ENDPOINT_CREATE => install_cap(Capability {
             object: Object::Endpoint(Arc::new(Endpoint::new())),
@@ -245,11 +274,8 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         NOTIFY_WAIT => Ok(notification(a0, Rights::RECV)?.wait() as i64),
         MEM_CREATE => {
             let obj = MemoryObject::new(a0).ok_or(ENOMEM)?;
-            install_cap(Capability {
-                object: Object::Memory(Arc::new(obj)),
-                rights: Rights::ALL,
-            })
-            .map(|h| h as i64)
+            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+                .map(|h| h as i64)
         }
         MEM_MAP => {
             let cap = get_cap(a0)?;
@@ -278,8 +304,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 }
                 page += crate::mm::PAGE_SIZE;
             }
-            obj.map_into(process.root, virt, flags)
-                .map_err(|_| ENOMEM)?;
+            obj.map_into(process.root, virt, flags).map_err(|_| ENOMEM)?;
             process.mappings.lock().push(obj);
             Ok(0)
         }

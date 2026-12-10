@@ -18,8 +18,20 @@ if [[ "$FIRMWARE" == "uefi" ]]; then
     QEMU_ARGS+=(-bios "${OVMF:-/usr/share/ovmf/OVMF.fd}")
 fi
 
+KEYS_PID=""
+if [[ -n "${QEMU_KEYS:-}" ]]; then
+    # Type keys once the marker shows up on the serial port.
+    MON="$(dirname "$ISO")/$NAME.monitor"
+    rm -f "$MON" "$LOG"
+    QEMU_ARGS+=(-monitor "unix:$MON,server,nowait")
+    # shellcheck disable=SC2086
+    python3 "$(dirname "$0")/qemu-keys.py" "$MON" "$LOG" "${QEMU_KEYS_AFTER:-kbd: ready}" $QEMU_KEYS &
+    KEYS_PID=$!
+fi
+
 timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}"
 STATUS=$?
+[[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
 
 case "$EXPECT" in
     pass) WANT=33 ;;     # (0x10 << 1) | 1

@@ -68,10 +68,7 @@ pub fn load(root: u64, image: &[u8]) -> Result<u64, ElfError> {
     let ph_offset = u64_at(image, 32) as usize;
     let ph_size = u16_at(image, 54) as usize;
     let ph_count = u16_at(image, 56) as usize;
-    if ph_size < 56
-        || ph_offset
-            .checked_add(ph_size * ph_count)
-            .is_none_or(|end| end > image.len())
+    if ph_size < 56 || ph_offset.checked_add(ph_size * ph_count).is_none_or(|end| end > image.len())
     {
         return Err(ElfError::BadSegment);
     }
@@ -89,9 +86,7 @@ pub fn load(root: u64, image: &[u8]) -> Result<u64, ElfError> {
         let end = vaddr.checked_add(mem_size).ok_or(ElfError::BadSegment)?;
         if end > USER_END
             || file_size as u64 > mem_size
-            || offset
-                .checked_add(file_size)
-                .is_none_or(|e| e > image.len())
+            || offset.checked_add(file_size).is_none_or(|e| e > image.len())
         {
             return Err(ElfError::BadSegment);
         }

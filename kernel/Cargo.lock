@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "foddi-font"
+version = "0.1.0"
+
+[[package]]
 name = "foddios-kernel"
 version = "0.1.0"
+dependencies = [
+ "foddi-font",
+]

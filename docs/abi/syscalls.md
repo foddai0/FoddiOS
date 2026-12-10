@@ -29,6 +29,10 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
 | 27 | `mem_create` | `size` (≤ 16 MiB) | handle (all rights) |
 | 28 | `mem_map` | `handle`, `addr` (page aligned) | 0; writable only with `WRITE` (needs `READ`) |
+| 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
+| 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
+| 32 | `port_in` | `ports`, `port` | the byte read (needs `READ`, port inside the capability's range) |
+| 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -47,6 +51,12 @@ A message in user memory is 64 bytes: `label: u64`, `data: [u64; 6]`,
 `cap: u64` (a handle to transfer, or `u64::MAX` for none). A received
 capability is installed in the receiver's table and its new handle is
 written in `cap`. See ADR-0005 for the model.
+
+## Start arguments
+
+A new process receives four 64-bit start arguments in `rdi`, `rsi`, `rdx`,
+`rcx`; `libfoddi::start_args()` returns them. The console server, for
+example, receives the framebuffer width, height, pitch and colour layout.
 
 Calls 0–5 are early conveniences; `debug_write` will move to a console
 server reached over IPC.

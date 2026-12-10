@@ -3,7 +3,26 @@
 version = 4
 
 [[package]]
+name = "console"
+version = "0.1.0"
+dependencies = [
+ "foddi-font",
+ "libfoddi",
+]
+
+[[package]]
+name = "foddi-font"
+version = "0.1.0"
+
+[[package]]
 name = "init"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "kbd"
 version = "0.1.0"
 dependencies = [
  "libfoddi",

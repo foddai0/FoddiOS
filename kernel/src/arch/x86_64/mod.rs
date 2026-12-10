@@ -5,6 +5,7 @@ pub mod context;
 pub mod gdt;
 pub mod idt;
 pub mod interrupts;
+pub mod ioapic;
 mod isr;
 pub mod pic;
 pub mod port;

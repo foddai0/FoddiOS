@@ -1,0 +1,8 @@
+[package]
+name = "foddi-font"
+version = "0.1.0"
+edition = "2024"
+description = "8x16 bitmap console font shared by the kernel and the console server"
+publish = false
+
+[dependencies]

@@ -48,6 +48,17 @@ pub fn syscall2(n: u64, a: u64, b: u64) -> i64 {
     ret
 }
 
+#[inline]
+pub fn syscall3(n: u64, a: u64, b: u64, c: u64) -> i64 {
+    let ret: i64;
+    // SAFETY: the kernel only reads the documented registers.
+    unsafe {
+        asm!("syscall", inlateout("rax") n as i64 => ret, in("rdi") a, in("rsi") b, in("rdx") c,
+            out("rcx") _, out("r11") _, options(nostack))
+    };
+    ret
+}
+
 /// Writes bytes to the kernel debug output (serial port and console).
 pub fn debug_write(bytes: &[u8]) -> i64 {
     syscall2(DEBUG_WRITE, bytes.as_ptr() as u64, bytes.len() as u64)
@@ -92,3 +103,8 @@ pub const EBADF: i64 = -9;
 pub const ENOMEM: i64 = -12;
 pub const EEXIST: i64 = -17;
 pub const EPIPE: i64 = -32;
+
+pub const IRQ_BIND: u64 = 30;
+pub const IRQ_ACK: u64 = 31;
+pub const PORT_IN: u64 = 32;
+pub const PORT_OUT: u64 = 33;

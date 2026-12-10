@@ -63,17 +63,11 @@ pub fn init() {
                 _ => 0,
             };
             // `int3` may be used from ring 3 later (debuggers), so DPL 3.
-            let dpl = if vector == super::interrupts::BREAKPOINT as usize {
-                3
-            } else {
-                0
-            };
+            let dpl = if vector == super::interrupts::BREAKPOINT as usize { 3 } else { 0 };
             (*idt)[vector] = Entry::interrupt_gate(stub, ist, dpl);
         }
-        let ptr = DescriptorPointer {
-            limit: (size_of::<[Entry; 256]>() - 1) as u16,
-            base: idt as u64,
-        };
+        let ptr =
+            DescriptorPointer { limit: (size_of::<[Entry; 256]>() - 1) as u16, base: idt as u64 };
         asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
     }
 }

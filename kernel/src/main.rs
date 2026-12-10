@@ -10,12 +10,14 @@
 
 extern crate alloc;
 
+mod acpi;
 mod arch;
 mod boot;
 mod cap;
 mod console;
 mod initrd;
 mod ipc;
+mod irq;
 mod log;
 mod mm;
 mod panic;
@@ -52,16 +54,9 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        [
-            "selftest",
-            "panictest",
-            "divtest",
-            "pftest",
-            "stacktest",
-            "usertest",
-        ]
-        .iter()
-        .any(|f| has_flag(f)),
+        ["selftest", "panictest", "divtest", "pftest", "stacktest", "usertest"]
+            .iter()
+            .any(|f| has_flag(f)),
         Ordering::Relaxed,
     );
 
@@ -80,9 +75,7 @@ extern "C" fn kmain() -> ! {
     arch::init_cpu();
     log::ok(format_args!("GDT, TSS and IDT loaded"));
     arch::interrupts::init();
-    log::ok(format_args!(
-        "Exceptions handled, legacy PIC remapped and masked"
-    ));
+    log::ok(format_args!("Exceptions handled, legacy PIC remapped and masked"));
 
     let mem = mm::init();
     log::ok(format_args!(
@@ -130,6 +123,14 @@ extern "C" fn kmain() -> ! {
 
     demo_threads();
 
+    let madt = acpi::madt().expect("ACPI MADT not found");
+    arch::ioapic::init(&madt.io_apics, &madt.overrides);
+    log::ok(format_args!(
+        "ACPI: {} I/O APIC(s), {} interrupt override(s)",
+        madt.io_apics.len(),
+        madt.overrides.len()
+    ));
+
     let files = initrd::entries().count();
     if files == 0 {
         log::warn(format_args!("No initrd: no user programs to start"));
@@ -142,6 +143,7 @@ extern "C" fn kmain() -> ! {
     if has_flag("ipctest") {
         run_ipc_test();
     }
+    start_drivers();
     match proc::spawn_from_initrd("init") {
         Ok((pid, tid)) => {
             log::ok(format_args!("Started init (pid {pid})"));
@@ -151,9 +153,56 @@ extern "C" fn kmain() -> ! {
     }
 
     kprintln!();
-    kprintln!("FoddiOS M6: boot complete. Idling.");
+    kprintln!("FoddiOS M7: boot complete. Idling.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
+}
+
+/// Starts the userspace console server and keyboard driver (until `init`
+/// takes over this job in M8) and hands the screen over to them.
+fn start_drivers() {
+    use alloc::sync::Arc;
+    use cap::{Capability, Object, Rights};
+    let Some(fb) = console::framebuffer_info() else {
+        log::warn(format_args!("No framebuffer: console server not started"));
+        return;
+    };
+    let console_ep = Arc::new(ipc::Endpoint::new());
+    let framebuffer = Arc::new(mm::memobj::MemoryObject::physical(fb.phys, fb.size));
+    let console_caps = alloc::vec![
+        Capability { object: Object::Endpoint(console_ep.clone()), rights: Rights::RECV },
+        Capability {
+            object: Object::Memory(framebuffer),
+            rights: Rights::READ.union(Rights::WRITE)
+        },
+    ];
+    let args = [fb.width, fb.height, fb.pitch, fb.shifts];
+    match proc::spawn_from_initrd_with("console", console_caps, args) {
+        Ok((pid, _)) => log::ok(format_args!("Started console server (pid {pid})")),
+        Err(e) => {
+            log::warn(format_args!("Cannot start the console server: {e}"));
+            return;
+        }
+    }
+
+    let (gsi, flags) = arch::ioapic::isa_to_gsi(1);
+    arch::ioapic::route(gsi, flags, arch::apic::id());
+    let kbd_caps = alloc::vec![
+        Capability {
+            object: Object::IoPorts { base: 0x60, count: 5 },
+            rights: Rights::READ.union(Rights::WRITE)
+        },
+        Capability { object: Object::Irq(gsi), rights: Rights::ALL },
+        Capability { object: Object::Endpoint(console_ep), rights: Rights::SEND },
+    ];
+    match proc::spawn_from_initrd_with("kbd", kbd_caps, [0; 4]) {
+        Ok((pid, _)) => {
+            log::ok(format_args!("Started keyboard driver (pid {pid}, IRQ 1 -> GSI {gsi})"))
+        }
+        Err(e) => log::warn(format_args!("Cannot start the keyboard driver: {e}")),
+    }
+    log::ok(format_args!("Handing the screen over to the console server"));
+    console::hand_off();
 }
 
 /// Runs user programs that try to break isolation; each must be stopped
@@ -175,18 +224,12 @@ fn run_ipc_test() {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
     let ep = Arc::new(ipc::Endpoint::new());
-    let server_cap = Capability {
-        object: Object::Endpoint(ep.clone()),
-        rights: Rights::RECV,
-    };
-    let client_cap = Capability {
-        object: Object::Endpoint(ep),
-        rights: Rights::SEND,
-    };
-    let server =
-        proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap]).expect("ipc-server");
-    let client =
-        proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap]).expect("ipc-client");
+    let server_cap = Capability { object: Object::Endpoint(ep.clone()), rights: Rights::RECV };
+    let client_cap = Capability { object: Object::Endpoint(ep), rights: Rights::SEND };
+    let server = proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap], [0; 4])
+        .expect("ipc-server");
+    let client = proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap], [0; 4])
+        .expect("ipc-client");
     sched::join(client.1);
     sched::join(server.1);
     kprintln!("ipc test done");

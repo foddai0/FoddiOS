@@ -33,6 +33,10 @@ impl Rights {
     pub const fn intersect(self, other: Rights) -> Rights {
         Rights(self.0 & other.0)
     }
+
+    pub const fn union(self, other: Rights) -> Rights {
+        Rights(self.0 | other.0)
+    }
 }
 
 /// A kernel object a capability can refer to.
@@ -41,6 +45,13 @@ pub enum Object {
     Endpoint(Arc<Endpoint>),
     Notification(Arc<Notification>),
     Memory(Arc<MemoryObject>),
+    /// A device interrupt line (Global System Interrupt number).
+    Irq(u32),
+    /// A range of I/O ports `[base, base + count)`.
+    IoPorts {
+        base: u16,
+        count: u16,
+    },
 }
 
 #[derive(Clone)]

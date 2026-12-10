@@ -95,10 +95,7 @@ pub fn init() {
         (*gdt)[5] = low;
         (*gdt)[6] = high;
 
-        let ptr = DescriptorPointer {
-            limit: (size_of::<[u64; 7]>() - 1) as u16,
-            base: gdt as u64,
-        };
+        let ptr = DescriptorPointer { limit: (size_of::<[u64; 7]>() - 1) as u16, base: gdt as u64 };
         asm!(
             "lgdt [{ptr}]",
             // Reload CS with a far return.

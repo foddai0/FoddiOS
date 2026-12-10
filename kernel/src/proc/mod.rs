@@ -69,6 +69,7 @@ pub fn spawn(
     name: &str,
     image: &[u8],
     caps: Vec<Capability>,
+    args: [u64; 4],
 ) -> Result<(Pid, ThreadId), SpawnError> {
     let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let mut table = CapTable::default();
@@ -84,10 +85,8 @@ pub fn spawn(
     });
 
     let entry = elf::load(root, image).map_err(SpawnError::BadExecutable)?;
-    let stack_flags = Flags::PRESENT
-        .union(Flags::USER)
-        .union(Flags::WRITABLE)
-        .union(Flags::NO_EXECUTE);
+    let stack_flags =
+        Flags::PRESENT.union(Flags::USER).union(Flags::WRITABLE).union(Flags::NO_EXECUTE);
     let mut page = USER_STACK_TOP - USER_STACK_SIZE;
     while page < USER_STACK_TOP {
         let phys = frame::alloc_zeroed().ok_or(SpawnError::OutOfMemory)?;
@@ -96,20 +95,21 @@ pub fn spawn(
     }
 
     let pid = process.pid;
-    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, Priority::Normal);
+    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal);
     Ok((pid, tid))
 }
 
 /// Starts a program from the initrd.
 pub fn spawn_from_initrd(name: &str) -> Result<(Pid, ThreadId), SpawnError> {
-    spawn_from_initrd_with(name, Vec::new())
+    spawn_from_initrd_with(name, Vec::new(), [0; 4])
 }
 
 /// Starts a program from the initrd with initial capabilities.
 pub fn spawn_from_initrd_with(
     name: &str,
     caps: Vec<Capability>,
+    args: [u64; 4],
 ) -> Result<(Pid, ThreadId), SpawnError> {
     let image = crate::initrd::find(name).ok_or(SpawnError::NotFound)?;
-    spawn(name, image, caps)
+    spawn(name, image, caps, args)
 }

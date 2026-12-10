@@ -121,9 +121,8 @@ pub fn map_in(root: u64, virt: u64, phys: u64, flags: Flags) -> Result<(), MapEr
     let idx = indices(virt);
     let mut table_phys = root;
     // Intermediate tables are permissive; the leaf entry decides access.
-    let parent_flags = Flags::PRESENT
-        .union(Flags::WRITABLE)
-        .union(Flags(flags.bits() & Flags::USER.bits()));
+    let parent_flags =
+        Flags::PRESENT.union(Flags::WRITABLE).union(Flags(flags.bits() & Flags::USER.bits()));
     for &i in &idx[..3] {
         // SAFETY: `table_phys` is a page table of the active hierarchy.
         let t = unsafe { table(table_phys) };

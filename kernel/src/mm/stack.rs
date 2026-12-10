@@ -19,10 +19,7 @@ struct Slots {
     free: Vec<u64>,
 }
 
-static SLOTS: SpinLock<Slots> = SpinLock::new(Slots {
-    next: REGION_START,
-    free: Vec::new(),
-});
+static SLOTS: SpinLock<Slots> = SpinLock::new(Slots { next: REGION_START, free: Vec::new() });
 
 /// A mapped kernel stack. Unmapped and freed on drop.
 pub struct KernelStack {
