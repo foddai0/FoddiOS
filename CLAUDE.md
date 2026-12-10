@@ -1,0 +1,21 @@
+# Working rules for FoddiOS
+
+These rules apply to every contributor, human or AI.
+
+## Languages
+- **Chat with Valerio: always in Italian.**
+- **Everything in the repository is in English**: documentation, code comments, commit messages, PR titles and descriptions, ADRs, log and panic messages. The project will be open source.
+- **The OS user interface is bilingual: English (default) and Italian.** User-visible strings are never hard-coded; they go through the localization catalogs in `locale/` (from milestone M10).
+
+## Project rules
+- Everything is written from scratch: no code from Linux, BSD, Minix, SerenityOS, Redox or other kernels. Study specs and papers, do not copy code.
+- Read `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md` before starting work. Important decisions go into `docs/decisions/ADR-xxxx-*.md`.
+- One milestone at a time, on a branch `mN-name`, merged through a PR once `make test` passes in CI. Tag `mN` after merge.
+- Every milestone extends `make test` so CI checks the new behaviour by booting the ISO in QEMU.
+- `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.
+- `cargo fmt --check` and `cargo clippy -- -D warnings` must pass.
+
+## Working in short sessions
+- Work in small steps and commit + push often, so the next session can resume from the repository alone.
+- Keep `docs/STATUS.md` up to date: current milestone, what is done, what is next, open problems.
+- Stop at natural checkpoints (end of a step or milestone) instead of starting large new work late in a session.
