@@ -1,0 +1,211 @@
+//! Interrupt and exception dispatch.
+
+use super::pic;
+use core::arch::asm;
+use core::fmt;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+pub const BREAKPOINT: u64 = 3;
+pub const DOUBLE_FAULT: u64 = 8;
+pub const PAGE_FAULT: u64 = 14;
+pub const TIMER: u64 = pic::IRQ_BASE as u64;
+
+static TICKS: AtomicU64 = AtomicU64::new(0);
+static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
+
+/// Number of timer ticks since the timer was started.
+#[allow(dead_code)] // Used by the timer from M3.
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+/// Number of `int3` breakpoints handled (used by self tests).
+pub fn breakpoints() -> u64 {
+    BREAKPOINTS.load(Ordering::Relaxed)
+}
+
+/// Register state saved by `isr_common`, in stack order.
+#[repr(C)]
+pub struct InterruptFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub vector: u64,
+    pub error_code: u64,
+    // Pushed by the CPU.
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+impl fmt::Display for InterruptFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "RIP {:#018x}  CS {:#06x}  RFLAGS {:#018x}",
+            self.rip, self.cs, self.rflags
+        )?;
+        writeln!(
+            f,
+            "RSP {:#018x}  SS {:#06x}  ERR {:#x}",
+            self.rsp, self.ss, self.error_code
+        )?;
+        writeln!(
+            f,
+            "RAX {:#018x}  RBX {:#018x}  RCX {:#018x}",
+            self.rax, self.rbx, self.rcx
+        )?;
+        writeln!(
+            f,
+            "RDX {:#018x}  RSI {:#018x}  RDI {:#018x}",
+            self.rdx, self.rsi, self.rdi
+        )?;
+        writeln!(
+            f,
+            "RBP {:#018x}  R8  {:#018x}  R9  {:#018x}",
+            self.rbp, self.r8, self.r9
+        )?;
+        writeln!(
+            f,
+            "R10 {:#018x}  R11 {:#018x}  R12 {:#018x}",
+            self.r10, self.r11, self.r12
+        )?;
+        write!(
+            f,
+            "R13 {:#018x}  R14 {:#018x}  R15 {:#018x}",
+            self.r13, self.r14, self.r15
+        )
+    }
+}
+
+const EXCEPTION_NAMES: [&str; 32] = [
+    "Divide error",
+    "Debug",
+    "Non-maskable interrupt",
+    "Breakpoint",
+    "Overflow",
+    "Bound range exceeded",
+    "Invalid opcode",
+    "Device not available",
+    "Double fault",
+    "Coprocessor segment overrun",
+    "Invalid TSS",
+    "Segment not present",
+    "Stack-segment fault",
+    "General protection fault",
+    "Page fault",
+    "Reserved",
+    "x87 floating-point exception",
+    "Alignment check",
+    "Machine check",
+    "SIMD floating-point exception",
+    "Virtualization exception",
+    "Control protection exception",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Hypervisor injection exception",
+    "VMM communication exception",
+    "Security exception",
+    "Reserved",
+];
+
+fn read_cr2() -> u64 {
+    let value: u64;
+    // SAFETY: reading CR2 has no side effects.
+    unsafe { asm!("mov {}, cr2", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Common Rust entry point for every interrupt, called from `isr_common`.
+pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    match frame.vector {
+        BREAKPOINT => {
+            BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
+        }
+        PAGE_FAULT => {
+            let address = read_cr2();
+            panic!(
+                "Page fault at {address:#018x} ({}, {}, {})\n{frame}",
+                if frame.error_code & 1 != 0 {
+                    "protection violation"
+                } else {
+                    "page not present"
+                },
+                if frame.error_code & 2 != 0 {
+                    "write"
+                } else {
+                    "read"
+                },
+                if frame.error_code & 4 != 0 {
+                    "user mode"
+                } else {
+                    "kernel mode"
+                },
+            );
+        }
+        v @ 0..=31 => panic!(
+            "CPU exception: {} (vector {v})\n{frame}",
+            EXCEPTION_NAMES[v as usize]
+        ),
+        TIMER => {
+            TICKS.fetch_add(1, Ordering::Relaxed);
+            pic::end_of_interrupt(0);
+        }
+        v @ 32..=47 => {
+            let irq = (v - TIMER) as u8;
+            // IRQ 7 and 15 can be spurious: no EOI for those (only the master
+            // needs one for a spurious IRQ 15).
+            if (irq == 7 || irq == 15) && !pic::is_in_service(irq) {
+                if irq == 15 {
+                    pic::end_of_interrupt(0);
+                }
+                return;
+            }
+            crate::serial_println!("unexpected IRQ {irq}");
+            pic::end_of_interrupt(irq);
+        }
+        v => crate::serial_println!("unexpected interrupt vector {v}"),
+    }
+}
+
+/// Enables maskable interrupts on this CPU.
+pub fn enable() {
+    // SAFETY: the IDT is loaded before this is called.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+/// Waits for the next interrupt.
+pub fn wait() {
+    // SAFETY: `hlt` just pauses the CPU until an interrupt arrives.
+    unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Silences the legacy PIC and enables interrupts.
+///
+/// Limine (base revision 6) masks the Local APIC LINT0 line, so legacy PIC
+/// interrupts never reach the CPU. The system timer therefore moves to the
+/// Local APIC timer in M3, once paging lets us map the APIC registers.
+/// The PIC is still remapped so that a stray IRQ cannot be mistaken for a
+/// CPU exception.
+pub fn init() {
+    pic::init();
+    enable();
+}

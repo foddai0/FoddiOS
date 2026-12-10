@@ -43,7 +43,9 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        has_flag("selftest") || has_flag("panictest"),
+        ["selftest", "panictest", "divtest"]
+            .iter()
+            .any(|f| has_flag(f)),
         Ordering::Relaxed,
     );
 
@@ -59,16 +61,43 @@ extern "C" fn kmain() -> ! {
     }
     log::ok(format_args!("Command line: \"{cmdline}\""));
 
+    arch::init_cpu();
+    log::ok(format_args!("GDT, TSS and IDT loaded"));
+    arch::interrupts::init();
+    log::ok(format_args!(
+        "Exceptions handled, legacy PIC remapped and masked"
+    ));
+
     if has_flag("panictest") {
         panic!("panic test requested on the command line");
+    }
+    if has_flag("divtest") {
+        // Divide by a value the compiler cannot see is zero.
+        let zero = core::hint::black_box(0u64);
+        let _ = core::hint::black_box(divide(1, zero));
     }
     if has_flag("selftest") {
         selftest::run_all();
     }
 
     kprintln!();
-    kprintln!("FoddiOS M1: boot complete. Nothing else to do yet, halting.");
-    arch::halt_forever();
+    kprintln!("FoddiOS M2: boot complete. Idling.");
+    loop {
+        arch::interrupts::wait();
+    }
+}
+
+/// Raw `div` instruction, so that a zero divisor raises the CPU exception
+/// instead of a Rust panic.
+fn divide(a: u64, b: u64) -> u64 {
+    let quotient: u64;
+    // SAFETY: `div` only touches the named registers; a zero divisor raises
+    // #DE, which the kernel handles.
+    unsafe {
+        core::arch::asm!("div {b}", b = in(reg) b, inout("rax") a => quotient, inout("rdx") 0u64 => _,
+            options(nomem, nostack));
+    }
+    quotient
 }
 
 fn print_banner() {

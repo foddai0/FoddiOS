@@ -1,0 +1,120 @@
+//! Global Descriptor Table and Task State Segment.
+//!
+//! In long mode segmentation is mostly disabled, but the CPU still needs:
+//! - code/data descriptors for ring 0 and ring 3 (the layout below is the
+//!   one required by `syscall`/`sysret`, used from M5);
+//! - a TSS, which holds the stack used when entering ring 0 from ring 3 and
+//!   the Interrupt Stack Table (IST) used for the double-fault handler.
+
+use core::arch::asm;
+use core::mem::size_of;
+
+pub const KERNEL_CODE: u16 = 0x08;
+pub const KERNEL_DATA: u16 = 0x10;
+#[allow(dead_code)] // Used from M5 (userspace).
+pub const USER_DATA: u16 = 0x18 | 3;
+#[allow(dead_code)] // Used from M5 (userspace).
+pub const USER_CODE: u16 = 0x20 | 3;
+const TSS_SELECTOR: u16 = 0x28;
+
+/// IST slot (1-based, as used in IDT entries) for the double-fault handler.
+pub const DOUBLE_FAULT_IST: u8 = 1;
+
+const STACK_SIZE: usize = 16 * 1024;
+
+#[repr(C, align(16))]
+struct Stack([u8; STACK_SIZE]);
+
+static mut DOUBLE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
+
+/// 64-bit Task State Segment (Intel SDM vol. 3, section 8.7).
+#[repr(C, packed(4))]
+pub struct Tss {
+    _reserved0: u32,
+    /// Stack pointers loaded when switching to ring 0/1/2.
+    pub rsp: [u64; 3],
+    _reserved1: u64,
+    /// Interrupt Stack Table: IST1..IST7.
+    pub ist: [u64; 7],
+    _reserved2: u64,
+    _reserved3: u16,
+    pub iomap_base: u16,
+}
+
+static mut TSS: Tss = Tss {
+    _reserved0: 0,
+    rsp: [0; 3],
+    _reserved1: 0,
+    ist: [0; 7],
+    _reserved2: 0,
+    _reserved3: 0,
+    iomap_base: size_of::<Tss>() as u16,
+};
+
+/// Null, kernel code, kernel data, user data, user code, TSS (two slots).
+static mut GDT: [u64; 7] = [
+    0,
+    0x00af_9a00_0000_ffff, // Kernel code: present, ring 0, executable, long mode.
+    0x00cf_9200_0000_ffff, // Kernel data: present, ring 0, writable.
+    0x00cf_f200_0000_ffff, // User data: present, ring 3, writable.
+    0x00af_fa00_0000_ffff, // User code: present, ring 3, executable, long mode.
+    0,                     // TSS low (filled in at runtime).
+    0,                     // TSS high.
+];
+
+#[repr(C, packed)]
+struct DescriptorPointer {
+    limit: u16,
+    base: u64,
+}
+
+/// Loads the GDT and TSS and reloads every segment register.
+/// Must be called once, early, on the bootstrap CPU.
+pub fn init() {
+    // SAFETY: called once during single-threaded early boot, before any
+    // interrupt can observe the half-initialized tables.
+    unsafe {
+        let stack_top = (&raw const DOUBLE_FAULT_STACK as u64) + STACK_SIZE as u64;
+        let tss = &raw mut TSS;
+        (*tss).ist[(DOUBLE_FAULT_IST - 1) as usize] = stack_top;
+
+        let base = tss as u64;
+        let limit = (size_of::<Tss>() - 1) as u64;
+        // 64-bit available TSS descriptor (type 0x9), present.
+        let low = (limit & 0xffff)
+            | ((base & 0xff_ffff) << 16)
+            | (0x89 << 40)
+            | (((limit >> 16) & 0xf) << 48)
+            | (((base >> 24) & 0xff) << 56);
+        let high = base >> 32;
+        let gdt = &raw mut GDT;
+        (*gdt)[5] = low;
+        (*gdt)[6] = high;
+
+        let ptr = DescriptorPointer {
+            limit: (size_of::<[u64; 7]>() - 1) as u16,
+            base: gdt as u64,
+        };
+        asm!(
+            "lgdt [{ptr}]",
+            // Reload CS with a far return.
+            "push {code}",
+            "lea {tmp}, [rip + 2f]",
+            "push {tmp}",
+            "retfq",
+            "2:",
+            "mov ds, {data:x}",
+            "mov es, {data:x}",
+            "mov ss, {data:x}",
+            "xor {tmp:e}, {tmp:e}",
+            "mov fs, {tmp:x}",
+            "mov gs, {tmp:x}",
+            "ltr {tss:x}",
+            ptr = in(reg) &ptr,
+            code = in(reg) KERNEL_CODE as u64,
+            data = in(reg) KERNEL_DATA as u64,
+            tss = in(reg) TSS_SELECTOR as u64,
+            tmp = out(reg) _,
+        );
+    }
+}

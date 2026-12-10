@@ -24,6 +24,10 @@ const TESTS: &[Test] = &[
         name: "console::write_and_scroll",
         run: tests::console_write_and_scroll,
     },
+    Test {
+        name: "interrupts::breakpoint_resumes",
+        run: tests::breakpoint_resumes,
+    },
 ];
 
 pub fn run_all() -> ! {
@@ -57,6 +61,15 @@ mod tests {
         crate::console::tests::assert_has_glyph('A');
         crate::console::tests::assert_has_glyph('è');
         crate::console::tests::assert_missing_glyph('€');
+    }
+
+    pub fn breakpoint_resumes() {
+        use crate::arch::interrupts::breakpoints;
+        let before = breakpoints();
+        // SAFETY: `int3` raises a breakpoint exception that the kernel handles
+        // and returns from.
+        unsafe { core::arch::asm!("int3") };
+        assert_eq!(breakpoints(), before + 1);
     }
 
     pub fn console_write_and_scroll() {

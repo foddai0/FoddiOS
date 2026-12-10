@@ -6,8 +6,8 @@
 |---|-----------|---------------|-----------|----------|
 | M0 | **Foundations** | Repo, documents, build environment (container), Makefile, CI | `make iso` produces a bootable ISO and CI is green | 1 day |
 | M1 | **Boot and "Hello"** | Minimal microkernel loaded by Limine, serial output and text on the framebuffer | "FoddiOS" appears on screen and on serial in QEMU; `make test` checks it | 1–2 days |
-| M2 | **CPU and interrupts** | GDT, IDT, exception handling (readable panic), APIC, timer | A division by zero shows a clear panic; the timer counts ticks | 2–3 days |
-| M3 | **Memory** | Physical page allocator, 4-level paging, kernel heap, separate address spaces | Dynamic allocation in the kernel; memory stress tests pass | 3–4 days |
+| M2 | **CPU and interrupts** | GDT, TSS, IDT, exception handling with register dump, legacy PIC remapped and masked | A division by zero shows a clear panic with registers | 2–3 days |
+| M3 | **Memory and timer** | Physical page allocator, 4-level paging, kernel heap, separate address spaces; Local APIC timer (needs its registers mapped) | Dynamic allocation in the kernel; memory stress tests pass; the timer counts ticks | 3–4 days |
 | M4 | **Threads and scheduler** | Threads, context switch, preemptive priority scheduler | Two threads print alternately, driven by the timer | 3–4 days |
 | M5 | **Userspace and syscalls** | Ring 3, `syscall`/`sysret`, ELF loader, first `init` process loaded from the initrd | An isolated user process prints "hello" through a debug syscall | 3–5 days |
 | M6 | **IPC and capabilities** | IPC endpoints, synchronous messages, notifications, shared memory, capability system | Two processes exchange 1 million messages; a process without a capability is rejected | 5–7 days |
