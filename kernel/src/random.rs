@@ -123,10 +123,10 @@ pub fn fill(out: &mut [u8]) {
     }
     h.update(&rdtsc().to_le_bytes());
     let features = FEATURES.load(Ordering::Relaxed);
-    if features != 0 {
-        if let Some(v) = hw_random(features & 2 != 0) {
-            h.update(&v.to_le_bytes());
-        }
+    if features != 0
+        && let Some(v) = hw_random(features & 2 != 0)
+    {
+        h.update(&v.to_le_bytes());
     }
     h.finish(&mut *key);
 
@@ -144,4 +144,3 @@ pub fn fill(out: &mut [u8]) {
     foddi_crypto::wipe(&mut block);
     foddi_crypto::wipe(&mut next);
 }
-

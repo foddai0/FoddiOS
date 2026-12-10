@@ -123,7 +123,7 @@ test: iso test-isos $(DISK)
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M14: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M15: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
 	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
@@ -156,8 +156,12 @@ test: iso test-isos $(DISK)
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 504,745=ec7a32 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
-	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
+	  QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
+	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
+	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: done" || exit 1; \
+	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \

@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-10 (M14)_
+_Last updated: 2026-12-10 (M15)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -35,6 +35,8 @@ _Last updated: 2026-12-10 (M14)_
 
 - **M14 — Files** (branch `m14-files`): the `fat` server writes (create, write, truncate, rename/move, remove; long names with 8.3 aliases; growing folders; timestamps), write-through to the disk (ADR-0010, `docs/abi/fs.md`). New app `apps/files` in the style of desktop explorers: back/forward/up and a breadcrumb, commands (new folder, new text file, rename, delete with confirmation and recursive removal), navigation pane (disk, its top folders, the read-only system image), details list (name, date modified, type, size), status bar; names edited in place (F2); text viewer window with wheel scrolling. PS/2 wheel mice and the `Scroll` event, F2 and Page Up/Down keys, event timestamps for double clicks. Apps that use files get the vfs capability from the shell.
 
+- **M15 — TLS and HTTPS** (branch `m15-tls`): the roadmap was reordered for the Claude integration (ADR-0011). New `libc/crypto` (SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA PKCS#1 v1.5 and PSS and ECDSA P-256/P-384 verification), written from the standards and tested on the host against their vectors and against Python's `cryptography`. New `libc/tls`: TLS 1.3 client (X25519, ChaCha20-Poly1305, no resumption), X.509 parsing and chain building to 27 bundled roots (`libc/tls/roots`, `tools/mkroots.sh`) with host name checks, and an HTTP/1.1 client. The kernel has a random number generator (ChaCha20 with fast key erasure, seeded from RDSEED/RDRAND when present, timing jitter and interrupt timings) behind the new `random` system call. `net-check` fetches pages over HTTPS from the local test servers (ECDSA and RSA certificates from a test root in `tools/tls-test`) and checks that an untrusted chain is refused.
+
 `make test` boots the images below in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" again;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
@@ -45,17 +47,19 @@ _Last updated: 2026-12-10 (M14)_
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
 - `build/foddios.iso` again, BIOS only, with a three-screen virtio GPU (`QEMU_GPU=3`; screens 2 and 3 are turned on through VNC by `tools/vnc-screen.py`): script `SCREENS_SCRIPT` opens Settings > Displays, drags screen 3 below screen 1, moves the pointer down onto screen 3 and makes screen 2 the main one; screenshots of single screens (`dump@N:`) check the pointer and the taskbar.
-- `build/test/nettest.iso` (cmdline `nettest`) — `net-check` resolves `foddios.test` through `tools/nethelper.py` (DNS on the host, port 5353) and fetches a page from its HTTP server over TCP. The normal boot also requires a DHCP lease and a ping reply from the gateway; it then tries `example.com` on the real internet (informative, it depends on the host).
+- `build/test/nettest.iso` (cmdline `nettest`) — `net-check` resolves `foddios.test` through `tools/nethelper.py` (DNS on the host, port 5353), fetches a page from its HTTP server over TCP and two pages over HTTPS (TLS 1.3 with an ECDSA and an RSA server certificate, 100,000 bytes for the second), and must refuse the test server when only the real roots are trusted. The normal boot also requires a DHCP lease and a ping reply from the gateway; it then tries `example.com` on the real internet (informative, it depends on the host).
 - `build/test/crashtest.iso` (cmdline `crashtest`) — the first PS/2 driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the setup screen.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
 
-`make lint` runs rustfmt and clippy on both workspaces.
+`make test` also runs the host tests of `libc/locale`, `libc/crypto` and `libc/tls` (the TLS one talks to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
 
 ## Next
-- **M15 — TLS and HTTPS** (branch `m15-tls`): cryptography written from the standards, a kernel random number source, a TLS 1.3 client with certificate checks, an HTTP/1.1 client; tested against a local TLS server. The roadmap was reordered after M14 (ADR-0011): Claude integration (M15–M19) comes before setup and installation (now M20).
-- Then M16 Claude connection and the "Ask Claude" app.
+- **M16 — Claude connection and "Ask Claude"**: `claude-d` server holding the API key, "Connect Claude" with a link and QR code to the Console, the key saved on the disk, a Claude app with streamed answers (server-sent events) and web search, a global shortcut.
 
 ## Open problems / notes
+- TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
+- Under QEMU without `-cpu` flags there is no RDRAND, so the random seed comes from timing jitter and interrupts only. Real CPUs have RDRAND/RDSEED.
+- The agent sandbox reaches the internet through a TLS-intercepting proxy, so the informative real-internet HTTPS check fails there with "not issued by a trusted authority"; it is expected to work on a normal network.
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.

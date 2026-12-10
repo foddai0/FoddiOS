@@ -44,12 +44,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-crypto"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-gfx"
 version = "0.1.0"
 
 [[package]]
 name = "foddi-locale"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-tls"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
 
 [[package]]
 name = "init"
@@ -105,6 +116,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-tls",
  "libfoddi",
 ]
 
