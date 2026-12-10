@@ -40,6 +40,14 @@ pub const IRQ_ACK: u64 = 31;
 pub const PORT_IN: u64 = 32;
 pub const PORT_OUT: u64 = 33;
 pub const PORTS_NARROW: u64 = 34;
+pub const MSI_ALLOC: u64 = 35;
+pub const MSI_INFO: u64 = 36;
+pub const MEM_DEVICE: u64 = 37;
+pub const NOTIFY_TIMER: u64 = 38;
+pub const NOTIFY_BIND: u64 = 39;
+
+/// Largest device memory range one object can cover (256 MiB).
+const MAX_DEVICE_MEMORY: u64 = 256 << 20;
 pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
@@ -211,11 +219,39 @@ fn io_port(handle: u64, arg: u64, need: Rights) -> Result<(u16, u8), i64> {
     Ok((port as u16, width as u8))
 }
 
-fn irq_line(handle: u64) -> Result<u32, i64> {
+/// An interrupt a driver may bind: an I/O APIC line or an MSI vector.
+enum IrqSource {
+    Line(u32),
+    Msi(u8),
+}
+
+fn irq_source(handle: u64) -> Result<IrqSource, i64> {
     match get_cap(handle)?.object {
-        Object::Irq(gsi) => Ok(gsi),
+        Object::Irq(gsi) => Ok(IrqSource::Line(gsi)),
+        Object::Msi(v) => Ok(IrqSource::Msi(v)),
         _ => Err(EBADF),
     }
+}
+
+/// True if `[phys, phys + size)` overlaps RAM or memory the kernel uses.
+fn overlaps_ram(phys: u64, size: u64) -> bool {
+    use crate::boot::MemoryKind;
+    let Some(map) = crate::boot::MEMORY_MAP.response() else { return true };
+    map.entries().any(|e| {
+        let ram = matches!(
+            e.kind,
+            MemoryKind::Usable
+                | MemoryKind::BootloaderReclaimable
+                | MemoryKind::ExecutableAndModules
+                | MemoryKind::AcpiReclaimable
+                | MemoryKind::AcpiNvs
+        );
+        ram && phys < e.base + e.length && e.base < phys + size
+    })
+}
+
+fn root_cap(handle: u64, want: fn(&Object) -> bool) -> Result<(), i64> {
+    if want(&get_cap(handle)?.object) { Ok(()) } else { Err(EPERM) }
 }
 
 fn process_status(handle: u64) -> Result<Arc<crate::proc::ProcessStatus>, i64> {
@@ -267,12 +303,56 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         PROC_STATUS => process_status(a0)?.exit_code().ok_or(EAGAIN),
         PROC_PID => Ok(process_status(a0)?.pid as i64),
         IRQ_BIND => {
-            let gsi = irq_line(a0)?;
+            let source = irq_source(a0)?;
             let n = notification(a1, Rights::SEND)?;
-            if crate::irq::bind(gsi, n, a2) { Ok(0) } else { Err(EINVAL) }
+            let ok = match source {
+                IrqSource::Line(gsi) => crate::irq::bind(gsi, n, a2),
+                IrqSource::Msi(v) => crate::irq::bind_msi(v, n, a2),
+            };
+            if ok { Ok(0) } else { Err(EINVAL) }
         }
         IRQ_ACK => {
-            crate::irq::ack(irq_line(a0)?);
+            if let IrqSource::Line(gsi) = irq_source(a0)? {
+                crate::irq::ack(gsi);
+            }
+            Ok(0)
+        }
+        MSI_ALLOC => {
+            root_cap(a0, |o| matches!(o, Object::IrqControl))?;
+            let vector = crate::irq::alloc_msi().ok_or(ENOMEM)?;
+            install_cap(Capability { object: Object::Msi(vector), rights: Rights::ALL })
+                .map(|h| h as i64)
+        }
+        MSI_INFO => {
+            // What a device must write to raise this interrupt: the vector
+            // (MSI data) and the target Local APIC id (MSI address bits 12-19).
+            let IrqSource::Msi(v) = irq_source(a0)? else { return Err(EBADF) };
+            Ok(((crate::arch::apic::id() as i64) << 32) | v as i64)
+        }
+        MEM_DEVICE => {
+            root_cap(a0, |o| matches!(o, Object::DeviceMemory))?;
+            let (phys, size) = (a1, a2);
+            if size == 0 || size > MAX_DEVICE_MEMORY || phys.checked_add(size).is_none() {
+                return Err(EINVAL);
+            }
+            if overlaps_ram(phys, size) {
+                return Err(EPERM);
+            }
+            let obj = MemoryObject::device(phys, size);
+            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+                .map(|h| h as i64)
+        }
+        NOTIFY_TIMER => {
+            let n = notification(a0, Rights::SEND)?;
+            if a2 > 3_600_000 {
+                return Err(EINVAL);
+            }
+            if crate::timer::set(n, a1, a2) { Ok(0) } else { Err(ENOMEM) }
+        }
+        NOTIFY_BIND => {
+            let (ep, _) = endpoint(a0, Rights::RECV)?;
+            let n = notification(a1, Rights::RECV)?;
+            ep.bind_notification(n);
             Ok(0)
         }
         PORT_IN => {

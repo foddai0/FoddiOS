@@ -54,6 +54,13 @@ pub enum Object {
         base: u16,
         count: u16,
     },
+    /// A message-signalled interrupt vector.
+    Msi(u8),
+    /// Root right to allocate MSI vectors (held by the device manager).
+    IrqControl,
+    /// Root right to wrap device registers (physical ranges outside RAM)
+    /// in memory objects (held by the device manager).
+    DeviceMemory,
     /// A process started by the holder (to watch it or read its exit code).
     Process(Arc<crate::proc::ProcessStatus>),
 }

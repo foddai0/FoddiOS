@@ -54,6 +54,13 @@ name = "libfoddi"
 version = "0.1.0"
 
 [[package]]
+name = "netd"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "usertests"
 version = "0.1.0"
 dependencies = [
@@ -69,6 +76,13 @@ dependencies = [
 
 [[package]]
 name = "virtio-blk"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "virtio-net"
 version = "0.1.0"
 dependencies = [
  "libfoddi",

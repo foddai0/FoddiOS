@@ -9,6 +9,7 @@
 pub mod device;
 pub mod fs;
 pub mod ipc;
+pub mod net;
 pub mod process;
 pub mod syscall;
 

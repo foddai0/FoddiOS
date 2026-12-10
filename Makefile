@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk initfs fat vfs fs-check
+                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -48,15 +48,17 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 
-QEMU_DISK_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
-                  -device virtio-blk-pci,drive=disk0,disable-legacy=off
+QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
+                  -device virtio-blk-pci,drive=disk0,disable-legacy=off \
+                  -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off
 
 run: iso $(DISK)
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio $(QEMU_DISK_ARGS)
+	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
 run-uefi: iso $(DISK)
-	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DISK_ARGS)
+	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 	tools/mkdisk.sh $(DISK)
@@ -64,12 +66,17 @@ $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 disk: $(DISK)
 
 test: iso test-isos $(DISK)
-	@for fw in bios uefi; do \
-	  QEMU_DISK=$(DISK) QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M9: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" \
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in bios uefi; do \
+	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M10: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
-	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" || exit 1; \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" \
+	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
+	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
+	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
 	  QEMU_KEYS="h i ret" QEMU_KEYS_AFTER="init: restarted kbd" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "kbd: crash test" "init: kbd (pid" "exited with code -1" "init: restarted kbd" "console: line 'hi'" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \

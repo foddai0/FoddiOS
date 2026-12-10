@@ -36,6 +36,11 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 32 | `port_in` | `ports`, `port` | the value read (needs `READ`, port inside the capability's range) |
 | 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
 | 34 | `ports_narrow` | `ports`, `base`, `count` | new I/O port capability for a sub-range (needs `GRANT`) |
+| 35 | `msi_alloc` | `irq_control` | new MSI capability for a free vector (128–191); bind it with `irq_bind` like an IRQ line |
+| 36 | `msi_info` | `msi` | `apic_id << 32 \| vector`, to build the device's MSI address and data |
+| 37 | `mem_device` | `device_memory`, `phys`, `size` (≤ 256 MiB) | uncached memory object over device registers; refused if the range overlaps RAM, ACPI tables or boot modules |
+| 38 | `notify_timer` | `notification`, `bits`, `ms` (≤ 3,600,000) | 0; `bits` are signalled once after `ms` milliseconds (needs `SEND`) |
+| 39 | `notify_bind` | `endpoint`, `notification` | 0; signals on the notification wake `ipc_recv` on the endpoint (needs `RECV` on both) |
 | 40 | `proc_spawn` | `request_ptr` | process handle (see below) |
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
@@ -74,6 +79,14 @@ A message in user memory is 64 bytes: `label: u64`, `data: [u64; 6]`,
 `cap: u64` (a handle to transfer, or `u64::MAX` for none). A received
 capability is installed in the receiver's table and its new handle is
 written in `cap`. See ADR-0005 for the model.
+
+## Bound notifications
+
+After `notify_bind`, `ipc_recv` on the endpoint also returns when the
+notification has pending bits. The message then has label `u64::MAX`
+(`libfoddi::ipc::NOTIFICATION`), `data[0]` holds the bits (now cleared) and
+the returned reply token is 0 (nothing to reply to). Servers use this to wait
+for clients, device interrupts and timers in one place.
 
 ## Start arguments
 

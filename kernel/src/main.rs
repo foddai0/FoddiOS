@@ -28,6 +28,7 @@ mod selftest;
 mod serial;
 mod sync;
 mod syscall;
+mod timer;
 
 use console::Rgb;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -143,10 +144,10 @@ extern "C" fn kmain() -> ! {
     if has_flag("ipctest") {
         run_ipc_test();
     }
-    start_init(has_flag("crashtest"));
+    start_init(has_flag("crashtest"), has_flag("nettest"));
 
     kprintln!();
-    kprintln!("FoddiOS M9: kernel boot complete.");
+    kprintln!("FoddiOS M10: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }
@@ -157,10 +158,12 @@ extern "C" fn kmain() -> ! {
 /// Capabilities given to init (see `userland/init`):
 /// 0 framebuffer memory, 1 keyboard I/O ports, 2 keyboard IRQ,
 /// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
-/// device ranges), 5 the initrd (read-only memory). Start arguments: framebuffer width, height,
+/// device ranges), 5 the initrd (read-only memory), 6 MSI allocation,
+/// 7 device memory (MMIO) creation. Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
-/// last argument asks init to run the driver crash test.
-fn start_init(crash_test: bool) {
+/// last argument asks init to run the driver crash test, bit 62 the local
+/// network test.
+fn start_init(crash_test: bool, net_test: bool) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
 
@@ -179,10 +182,15 @@ fn start_init(crash_test: bool) {
         Capability { object: Object::IoPorts { base: 0xcf8, count: 8 }, rights: Rights::ALL },
         Capability { object: Object::IoPorts { base: 0, count: 0xffff }, rights: Rights::ALL },
         Capability { object: initrd_memory(), rights: Rights::READ.union(Rights::GRANT) },
+        Capability { object: Object::IrqControl, rights: Rights::ALL },
+        Capability { object: Object::DeviceMemory, rights: Rights::ALL },
     ];
     let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
     if crash_test {
         args[3] |= 1 << 63;
+    }
+    if net_test {
+        args[3] |= 1 << 62;
     }
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) => {

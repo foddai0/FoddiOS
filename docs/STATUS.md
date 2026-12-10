@@ -23,6 +23,8 @@ _Last updated: 2026-12-10_
 
 - **M9 — Filesystem**: endpoint badges (`cap_mint`, badge delivered by `ipc_recv`), physically contiguous memory and physical addresses for DMA (`mem_create` flag, `mem_phys`), narrowed I/O port capabilities (`ports_narrow`); `mem_map` returns the object size. `devmgr` now starts `drivers/virtio-blk` (legacy virtio over I/O ports, polled) for each virtio disk. New servers: `initfs` (the initrd as `/boot`), `fat` (FAT32, read-only, 8.3 and long names, whole disk or first MBR partition) and `vfs` (mount table that hands out badged capabilities). Protocols in `docs/abi/fs.md`, design in ADR-0006. `fs-check` lists `/boot`, lists `/disk`, reads text files and checks a 200 KB file byte by byte. The test disk is built by `tools/mkdisk.sh` (mtools).
 
+- **M10 — Networking**: MSI/MSI-X support (vectors 128–191, `msi_alloc`, `msi_info`), uncached device-memory objects (`mem_device`), one-shot kernel timers (`notify_timer`) and notifications bound to endpoints (`notify_bind`). `devmgr` enables MSI-X and starts `drivers/virtio-net` (interrupt driven). New `servers/netd`: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client, DNS, TCP client. Protocols in `docs/abi/net.md`, design in ADR-0007. `net-check` waits for DHCP, pings the gateway, resolves a name and fetches a web page over TCP. Roadmap reordered at Valerio's request: internet first, then graphics, setup and desktop.
+
 ## Testing
 `make test` boots the images below in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
@@ -33,17 +35,18 @@ _Last updated: 2026-12-10_
 - `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow;
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
+- `build/test/nettest.iso` (cmdline `nettest`) — `net-check` resolves `foddios.test` through `tools/nethelper.py` (DNS on the host, port 5353) and fetches a page from its HTTP server over TCP. The normal boot also requires a DHCP lease and a ping reply from the gateway; it then tries `example.com` on the real internet (informative, it depends on the host).
 - `build/test/crashtest.iso` (cmdline `crashtest`) — the first keyboard driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the console server.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
 
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M10 — Shell, utilities and localization**: fuller libfoddi (heap, strings), a text shell on the console with `ls`, `cat`, `echo`, `ps`, `kill`; message catalogs EN/IT and an Italian keyboard layout.
-- Then **M10b — Setup and first boot** (animated boot splash, try-or-install choice, onboarding, welcome screen), requested by Valerio. Needs FAT32 writing, a partitioning step and installing Limine on the disk.
+- **M11 — Graphics foundation** (branch `m11-graphics`, fonts already on `m11-graphics-wip`): display server owning the framebuffer, PS/2 mouse with a visible pointer, Geist fonts, a small Maestrale-style toolkit (buttons, fields, panels), EN/IT strings.
+- Then M12 graphical setup (try or install, disk choice, onboarding), M13 desktop, M14 TLS and HTTP.
 
 ## Open problems / notes
-- PCI device interrupts are not routed yet (virtio-blk polls). Needs ACPI `_PRT` (AML) or MSI/MSI-X.
+- virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` is read-only; writing is needed for the installer (M10b).
 - `fs-check` runs at every boot as a demo; the shell (M10) replaces it.
