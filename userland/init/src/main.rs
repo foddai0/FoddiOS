@@ -77,14 +77,15 @@ fn main() -> i32 {
     let shifts = shifts & !(3 << 62);
     println!("init: starting system services");
 
-    // Graphics: the PS/2 driver and the setup program both talk to the
+    // Graphics: the PS/2 driver and the desktop shell both talk to the
     // display server, told apart by badge.
     let display_ep = ipc::endpoint_create().expect("init: endpoint");
     let display_input =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
             .expect("init: mint");
-    let display_app = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_APP)
-        .expect("init: mint");
+    let display_shell =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
+            .expect("init: mint");
     let events = ipc::notify_create().expect("init: notification");
     // Storage: devmgr -> block driver <- fat <- vfs <- clients.
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -103,7 +104,8 @@ fn main() -> i32 {
         Service::new(
             "display",
             &[
-                Grant::only(display_ep, rights::RECV),
+                // RECV to serve; SEND and GRANT to mint client capabilities.
+                Grant::all(display_ep),
                 Grant::only(FRAMEBUFFER, rights::READ | rights::WRITE),
             ],
             [width, height, pitch, shifts],
@@ -165,12 +167,12 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
-        Service::new("setup", &[Grant::only(display_app, rights::SEND)], [0; 4], true),
+        Service::new("shell", &[Grant::only(display_shell, rights::SEND)], [0; 4], true),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
     ];
     // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "setup";
+    let graphical = |name: &str| name == "display" || name == "shell";
     for (i, s) in services.iter_mut().enumerate() {
         if width == 0 && graphical(s.name) {
             s.keep_alive = false;

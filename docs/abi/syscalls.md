@@ -18,6 +18,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 3 | `sleep_ms` | `milliseconds` | 0 |
 | 4 | `getpid` | – | process id |
 | 5 | `uptime_ms` | – | milliseconds since boot |
+| 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot) |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |

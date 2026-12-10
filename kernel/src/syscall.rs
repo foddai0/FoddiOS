@@ -21,6 +21,7 @@ pub const YIELD: u64 = 2;
 pub const SLEEP_MS: u64 = 3;
 pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
+pub const TIME_NOW: u64 = 6;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -550,6 +551,9 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         GETPID => Ok(sched::current_pid().unwrap_or(0) as i64),
         UPTIME_MS => Ok((interrupts::ticks() * 1000 / interrupts::TICK_HZ as u64) as i64),
+        TIME_NOW => {
+            Ok(crate::rtc::now_ms(interrupts::ticks() * 1000 / interrupts::TICK_HZ as u64) as i64)
+        }
         _ => Err(ENOSYS),
     }
 }

@@ -2,8 +2,9 @@
 name = "display"
 version = "0.1.0"
 edition = "2024"
-description = "Display server: owns the framebuffer, shows a program's surface, draws the mouse pointer and routes input"
+description = "Display server: owns the framebuffer, composes windows, draws the mouse pointer and routes input"
 publish = false
 
 [dependencies]
 libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }

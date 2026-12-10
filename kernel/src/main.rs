@@ -23,6 +23,7 @@ mod mm;
 mod panic;
 mod proc;
 mod qemu;
+mod rtc;
 mod sched;
 mod selftest;
 mod serial;
@@ -92,6 +93,14 @@ extern "C" fn kmain() -> ! {
         arch::interrupts::TICK_HZ,
         apic_hz / 1_000_000
     ));
+    let uptime = arch::interrupts::ticks() * 1000 / arch::interrupts::TICK_HZ as u64;
+    let now = rtc::init(uptime);
+    let days = now / 86_400;
+    log::ok(format_args!(
+        "Real-time clock: day {days} since 1970, {:02}:{:02} UTC",
+        now % 86_400 / 3600,
+        now % 3600 / 60
+    ));
     sched::init();
     log::ok(format_args!(
         "Scheduler started ({} ms time slice)",
@@ -147,7 +156,7 @@ extern "C" fn kmain() -> ! {
     start_init(has_flag("crashtest"), has_flag("nettest"));
 
     kprintln!();
-    kprintln!("FoddiOS M11: kernel boot complete.");
+    kprintln!("FoddiOS M12: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }

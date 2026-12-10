@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 setup fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
                  virtio-blk initfs fat vfs fs-check virtio-net netd net-check
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -60,6 +60,17 @@ run: iso $(DISK)
 run-uefi: iso $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
+# The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
+# pick Italian, type a name, open About from the start menu, drag it by its
+# title bar, close it, minimize the welcome window from the taskbar.
+DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
+  move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:28,776 press release wait:1 \
+  move:-2000,-2000 move:108,628 press release until:about:_ready wait:1 dump:build/screen-desktop-$$fw.ppm \
+  move:-2000,-2000 move:415,145 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:911,245 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:150,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
+
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 	tools/mkdisk.sh $(DISK)
 
@@ -69,21 +80,24 @@ test: iso test-isos $(DISK)
 	cd libc/locale && cargo test --quiet --target-dir ../../build/host-target
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
-	  QEMU_IDLE_TIMEOUT=40 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="setup: ready" \
-	  QEMU_KEYS="wait:1 dump:build/screen-welcome-$$fw.ppm move:-2000,-2000 move:574,399 press release until:setup:_language_it shift-v a l e r i o ret until:setup:_name wait:1 dump:build/screen-hello-$$fw.ppm" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M11: kernel boot complete" "[thread B] step 3" "init: starting system services" "PCI devices found" "init: devmgr (pid" "init: all services running" \
-	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "setup: ready" "setup: click at 574,399" "setup: language it" "setup: name 'Valerio' language it" \
+	  QEMU_IDLE_TIMEOUT=70 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M12: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
+	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
+	      "shell: desktop ready" "welcome: ready" "on Start" "on MenuItem(1)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,126" \
+	      "about: closed" "shell: about exited with code 0" "on Task(0)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
-	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 5,5=f5f6fd 640,400=0f1115 has=2453c4 || exit 1; \
-	  python3 tools/check-screen.py build/screen-hello-$$fw.ppm 5,5=f5f6fd 574,399=0f1115 has=2453c4 || exit 1; \
+	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 640,400=0f1115 has=2453c4 || exit 1; \
+	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=2453c4 has=f7f8fc || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,232=f3f5fa || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm has=f7f8fc || exit 1; \
 	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
-	  QEMU_KEYS="until:setup:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
-	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "setup: name 'hi' language en" || exit 1; \
+	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \

@@ -1,0 +1,11 @@
+[package]
+name = "shell"
+version = "0.1.0"
+edition = "2024"
+description = "Desktop shell: first-boot welcome, wallpaper, taskbar, start menu, app launching"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }

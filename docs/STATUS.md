@@ -28,7 +28,7 @@ _Last updated: 2026-12-10_
 - **M11 — Graphics foundation**: new `servers/display` owns the framebuffer, shows a program's shared surface (dirty rectangles), draws the mouse pointer and routes input through an event ring (`docs/abi/display.md`). `drivers/ps2` replaces `kbd` and drives keyboard and mouse (IRQ 12, now given to init). New `libc/gfx`: anti-aliased rounded shapes, Geist text (FFNT fonts rasterized at build time), word wrap, and Maestrale widgets (pill buttons, chips, text fields, panels). New `libc/locale` with the `locale/en.txt` and `locale/it.txt` catalogs. New `apps/setup`: welcome screen with language choice, name field and Continue, then a greeting. The text console server is retired. Design in ADR-0008.
 
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) the test clicks "Italiano" with the mouse, types a name and presses Enter in the setup screen, and takes screenshots that `tools/check-screen.py` checks (background colour, pointer, primary colour); PNG copies are left in `build/screen-*.png`;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the start menu, drags it by the title bar, closes it and minimizes the welcome window from the taskbar, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -43,16 +43,18 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M12 — Setup and first boot** (branch `m12-setup`): animated splash, "Try FoddiOS" or "Install on disk" (disk choice, partitioning, FAT32 writing, copy, bootloader), keyboard layout (Italian), onboarding by name.
-- Then M13 desktop, M14 TLS and HTTP.
+- **M13 — Files** (branch `m13-files`): FAT32 writing (create, write, rename, delete), a file manager app (browse, new folder, rename, delete), text viewer. Done when a folder created in the file manager is still there after a reboot.
+- Then M14 setup and installation (full-screen steps in the style of an appliance installer), M15 TLS and HTTP.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` is read-only; writing is needed for the installer (M10b).
-- `fs-check` and `net-check` run at every boot as demos; the shell (M15) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M12).
-- No `mem_unmap`: the display server cannot release a surface.
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M16) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M14).
+- No `mem_unmap`: the display server cannot release a surface mapping.
+- Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
+- The time zone is fixed to Central Europe; a setting comes with the setup (M14).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.
