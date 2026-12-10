@@ -45,3 +45,39 @@ pub fn handle(gsi: u32) {
         n.signal(bits);
     }
 }
+
+/// First interrupt vector used for message-signalled interrupts (MSI/MSI-X).
+pub const MSI_BASE: u8 = 128;
+/// Number of MSI vectors.
+pub const MSI_COUNT: usize = 64;
+
+static MSI: SpinLock<[(bool, Option<Binding>); MSI_COUNT]> =
+    SpinLock::new([const { (false, None) }; MSI_COUNT]);
+
+/// Reserves a free MSI vector. Returns the CPU vector number.
+pub fn alloc_msi() -> Option<u8> {
+    let mut table = MSI.lock();
+    let i = table.iter().position(|e| !e.0)?;
+    table[i].0 = true;
+    Some(MSI_BASE + i as u8)
+}
+
+/// Binds an MSI vector to a notification.
+pub fn bind_msi(vector: u8, notification: Arc<Notification>, bits: u64) -> bool {
+    let Some(i) = (vector as usize).checked_sub(MSI_BASE as usize).filter(|&i| i < MSI_COUNT)
+    else {
+        return false;
+    };
+    MSI.lock()[i].1 = Some(Binding { notification, bits });
+    true
+}
+
+/// Called from the interrupt dispatcher for MSI vectors. MSIs are edge
+/// events with nothing to mask: the notification is simply signalled.
+pub fn handle_msi(vector: u8) {
+    let i = (vector - MSI_BASE) as usize;
+    let target = MSI.lock()[i].1.as_ref().map(|b| (b.notification.clone(), b.bits));
+    if let Some((n, bits)) = target {
+        n.signal(bits);
+    }
+}

@@ -119,3 +119,24 @@ pub fn mem_create_dma(size: u64) -> Result<Handle, i64> {
 pub fn mem_phys(mem: Handle, offset: u64) -> Result<u64, i64> {
     result(syscall2(MEM_PHYS, mem as u64, offset))
 }
+
+/// Label of the message `recv` returns when a notification bound to the
+/// endpoint fires; `data[0]` holds the bits. There is nothing to reply to.
+pub const NOTIFICATION: u64 = u64::MAX;
+
+/// Binds notification `n` to endpoint `ep`: a server receiving on `ep`
+/// also wakes up for `n`'s signals (message label [`NOTIFICATION`]).
+pub fn notify_bind(ep: Handle, n: Handle) -> Result<(), i64> {
+    result(syscall2(NOTIFY_BIND, ep as u64, n as u64)).map(|_| ())
+}
+
+/// Signals `bits` on `n` once, after `ms` milliseconds.
+pub fn notify_after(n: Handle, bits: u64, ms: u64) -> Result<(), i64> {
+    result(syscall3(NOTIFY_TIMER, n as u64, bits, ms)).map(|_| ())
+}
+
+/// Wraps device registers at physical `phys` in a memory object (needs the
+/// device-memory root capability `root`). Map it with [`mem_map`].
+pub fn mem_device(root: Handle, phys: u64, size: u64) -> Result<Handle, i64> {
+    result(syscall3(MEM_DEVICE, root as u64, phys, size)).map(|h| h as Handle)
+}

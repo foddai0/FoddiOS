@@ -58,3 +58,20 @@ pub fn ports_narrow(ports: Handle, base: u16, count: u16) -> Result<Handle, i64>
     let r = syscall3(PORTS_NARROW, ports as u64, base as u64, count as u64);
     if r < 0 { Err(r) } else { Ok(r as Handle) }
 }
+
+/// Allocates an MSI vector (needs the IRQ-control root capability).
+/// Returns an interrupt capability usable with [`irq_bind`].
+pub fn msi_alloc(control: Handle) -> Result<Handle, i64> {
+    let r = syscall1(MSI_ALLOC, control as u64);
+    if r < 0 { Err(r) } else { Ok(r as Handle) }
+}
+
+/// What a device must send to raise an MSI: `(message address, data)`.
+pub fn msi_message(msi: Handle) -> Result<(u64, u32), i64> {
+    let r = syscall1(MSI_INFO, msi as u64);
+    if r < 0 {
+        return Err(r);
+    }
+    let apic = (r as u64 >> 32) & 0xff;
+    Ok((0xfee0_0000 | apic << 12, (r & 0xff) as u32))
+}

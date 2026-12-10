@@ -1,6 +1,6 @@
 # FoddiOS — Roadmap
 
-> Status: **approved** by Valerio on 2026-12-10. Every milestone ends with an ISO that boots in QEMU, a git tag and a verifiable "done" criterion. Durations are rough effort estimates, not deadlines.
+> Status: **approved** by Valerio on 2026-12-10; reordered the same day at his request: internet first, then the graphical setup and the desktop. Every milestone ends with an ISO that boots in QEMU, a git tag and a verifiable "done" criterion. Durations are rough effort estimates, not deadlines.
 
 | # | Milestone | What we build | Done when | Estimate |
 |---|-----------|---------------|-----------|----------|
@@ -14,15 +14,16 @@
 | M7 | **First userspace drivers** | Interrupt forwarding, controlled access to I/O ports and device memory; keyboard and console drivers as servers | Typing on the keyboard shows text on screen, with the driver entirely outside the kernel | 3–4 days |
 | M8 | **Supervision** | `init` starts, monitors and restarts servers; `devmgr` discovers PCI devices | If the keyboard driver crashes it is restarted and the keyboard works again | 2–3 days |
 | M9 | **Filesystem** | `vfs` server, in-RAM initfs, virtio-blk/AHCI driver, FAT32 server | A program reads a file from the virtual disk through vfs and the driver | 6–8 days |
-| M10 | **Shell, utilities and localization** | Fuller libfoddi, text shell, basic commands (`ls`, `cat`, `echo`, `ps`, `kill`), message catalogs EN/IT | The filesystem can be browsed from the shell, in English or Italian | 4–5 days |
-| M10b | **Setup and first boot** | Graphical boot splash with animated progress while drivers and disks are detected; setup screen to choose "Try FoddiOS" (live, nothing written) or "Install on disk" (partition, format, copy the system, install the bootloader); short onboarding (language, keyboard layout, user name); welcome screen. EN/IT throughout | From the ISO, a user installs FoddiOS on an empty virtual disk, reboots from the disk without the ISO and is greeted by name; the live mode reaches the same welcome screen without touching the disk | 6–8 days |
-| M11 | **Networking** | virtio-net/e1000 driver, `netd` server with Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP | `ping` to the QEMU gateway and DNS resolution work | 8–10 days |
-| M12 | **TLS and HTTP** | HTTPS client (TLS 1.3) and credential storage | An HTTPS request to a real website gets a response | 7–10 days |
-| M13 | **GUI** | `display` server (compositor) with shared memory, mouse, windows, minimal toolkit, fonts | Desktop with draggable windows and a graphical terminal | 10–15 days |
-| M13b | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | 7–10 days |
-| M14 | **Claude integration** | `claude-d` server, "Claude" app and natural-language terminal | From inside FoddiOS you ask Claude a question and read the answer | TBD |
+| M10 | **Networking** | virtio-net driver (e1000 later), `netd` server with Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP; socket API for programs | `ping` to the QEMU gateway, DNS resolution of a real name and a TCP connection to a host on the internet work | 8–10 days |
+| M11 | **Graphics foundation** | `display` server owning the screen (back buffer, damage tracking), PS/2 mouse with pointer, anti-aliased text with the Geist font, UI toolkit in the Maestrale style (pill buttons, panels, text fields), EN/IT strings | A screen built with the toolkit reacts to mouse and keyboard: hover, click, typing in a field, language switch | 5–7 days |
+| M12 | **Setup and first boot** | Animated boot splash while drivers and disks are detected; setup screen to choose "Try FoddiOS" (live, nothing written) or "Install on disk" (choose the disk, partition, format, copy the system, install the bootloader); short onboarding (language, keyboard layout, user name). Needs FAT32 writing and GPT | From the ISO, a user installs FoddiOS on an empty virtual disk, reboots from the disk without the ISO and is greeted by name; the live mode reaches the desktop without touching the disk | 7–10 days |
+| M13 | **Desktop** | Desktop with wallpaper, dock/taskbar, movable windows, welcome app, settings (language, name, network status), graphical terminal | After setup or in live mode the user lands on the desktop, moves windows with the mouse and opens the welcome app | 8–12 days |
+| M14 | **TLS and HTTP** | HTTPS client (TLS 1.3) and credential storage | An HTTPS request to a real website gets a response | 7–10 days |
+| M15 | **Shell, utilities and AHCI** | Fuller libfoddi, shell in the terminal app, basic commands (`ls`, `cat`, `echo`, `ps`, `kill`, `ping`), AHCI driver (VirtualBox disks), Italian keyboard layout | The filesystem can be browsed from the terminal; FoddiOS installs in VirtualBox | 5–7 days |
+| M16 | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | 7–10 days |
+| M17 | **Claude integration** | `claude-d` server, "Claude" app and natural-language terminal | From inside FoddiOS you ask Claude a question and read the answer | TBD |
 
-## After M14 (ideas)
+## After M17 (ideas)
 
 - SMP (multiple cores), our own filesystem, audio, USB, real hardware support.
 - App SDK for third parties, package manager.

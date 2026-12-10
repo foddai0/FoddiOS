@@ -1,0 +1,9 @@
+[package]
+name = "netd"
+version = "0.1.0"
+edition = "2024"
+description = "Network stack server: Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

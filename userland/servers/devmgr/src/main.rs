@@ -4,11 +4,14 @@
 //! device's I/O ports.
 //!
 //! Capabilities: 0 = I/O ports 0xCF8-0xCFF, 1 = all I/O ports (to hand out
-//! device ranges), 2 = the block endpoint for the disk driver.
+//! device ranges), 2 = the block endpoint for the disk driver, 3 = MSI
+//! allocation, 4 = device memory, 5 = the NIC endpoint for the network
+//! driver, 6 = netd's event notification (passed to the network driver).
 
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU64, Ordering};
 use libfoddi::device::ports_narrow;
 use libfoddi::device::{port_in32, port_out32};
 use libfoddi::ipc::{Handle, rights};
@@ -20,10 +23,19 @@ libfoddi::entry!(main);
 const PCI: Handle = 0;
 const ALL_PORTS: Handle = 1;
 const BLOCK_ENDPOINT: Handle = 2;
+const IRQ_CONTROL: Handle = 3;
+const DEVICE_MEMORY: Handle = 4;
+const NIC_ENDPOINT: Handle = 5;
+const NETD_EVENTS: Handle = 6;
+/// Where devmgr maps MSI-X tables while programming them.
+const MSIX_WINDOW: u64 = 0x3000_0000;
+static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
 
 const VIRTIO_VENDOR: u32 = 0x1af4;
 /// Transitional virtio block device (legacy interface available).
 const VIRTIO_BLK_LEGACY: u32 = 0x1001;
+/// Transitional virtio network card.
+const VIRTIO_NET_LEGACY: u32 = 0x1000;
 const CONFIG_ADDRESS: u16 = 0xcf8;
 const CONFIG_DATA: u16 = 0xcfc;
 
@@ -60,6 +72,96 @@ fn io_bar0(bus: u8, dev: u8, func: u8) -> Option<(u16, u16)> {
         return None;
     }
     Some((base as u16, size as u16))
+}
+
+/// Finds the capability with `id` in the device's capability list; returns
+/// its offset in configuration space.
+fn find_capability(bus: u8, dev: u8, func: u8, id: u8) -> Option<u8> {
+    if read(bus, dev, func, 0x04) >> 16 & 0x10 == 0 {
+        return None;
+    }
+    let mut at = (read(bus, dev, func, 0x34) & 0xfc) as u8;
+    for _ in 0..48 {
+        if at == 0 {
+            return None;
+        }
+        let header = read(bus, dev, func, at);
+        if header as u8 == id {
+            return Some(at);
+        }
+        at = (header >> 8) as u8 & 0xfc;
+    }
+    None
+}
+
+/// Physical address of memory BAR `index`, if it is one.
+fn memory_bar(bus: u8, dev: u8, func: u8, index: u8) -> Option<u64> {
+    let off = 0x10 + 4 * index;
+    let bar = read(bus, dev, func, off);
+    if bar & 1 != 0 {
+        return None;
+    }
+    let mut base = (bar & !0xf) as u64;
+    if bar >> 1 & 3 == 2 {
+        base |= (read(bus, dev, func, off + 4) as u64) << 32;
+    }
+    (base != 0).then_some(base)
+}
+
+/// Sets up MSI-X entry 0 of the device to raise a freshly allocated vector,
+/// enables MSI-X and turns legacy INTx off. Returns the interrupt capability.
+fn enable_msix(bus: u8, dev: u8, func: u8) -> Option<Handle> {
+    let cap = find_capability(bus, dev, func, 0x11)?;
+    let table = read(bus, dev, func, cap + 4);
+    let bar = memory_bar(bus, dev, func, (table & 7) as u8)?;
+    let table_phys = bar + (table & !7) as u64;
+    let page = table_phys & !0xfff;
+    // Memory decoding must be on before the table can be written.
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command | 0x7 | 1 << 10);
+    let msi = libfoddi::device::msi_alloc(IRQ_CONTROL).ok()?;
+    let (address, data) = libfoddi::device::msi_message(msi).ok()?;
+    let mem = libfoddi::ipc::mem_device(DEVICE_MEMORY, page, 4096).ok()?;
+    // Each device's table gets its own page in the window.
+    let window = MSIX_WINDOW + NEXT_WINDOW.fetch_add(1, Ordering::Relaxed) * 4096;
+    libfoddi::ipc::mem_map(mem, window).ok()?;
+    let entry = (window + (table_phys - page)) as *mut u32;
+    // SAFETY: entry 0 of the MSI-X table, mapped uncached just above; each
+    // entry is address low, address high, data, vector control.
+    unsafe {
+        core::ptr::write_volatile(entry, address as u32);
+        core::ptr::write_volatile(entry.add(1), (address >> 32) as u32);
+        core::ptr::write_volatile(entry.add(2), data);
+        core::ptr::write_volatile(entry.add(3), 0);
+    }
+    let control = read(bus, dev, func, cap);
+    write(bus, dev, func, cap, (control | 1 << 31) & !(1 << 30));
+    Some(msi)
+}
+
+/// Starts the virtio network driver for the device at bus/dev/func.
+fn start_virtio_net(bus: u8, dev: u8, func: u8) {
+    let Some((base, size)) = io_bar0(bus, dev, func) else {
+        println!("devmgr: virtio-net has no I/O BAR, skipped");
+        return;
+    };
+    let Some(irq) = enable_msix(bus, dev, func) else {
+        println!("devmgr: cannot set up MSI-X for virtio-net");
+        return;
+    };
+    let Ok(ports) = ports_narrow(ALL_PORTS, base, size) else { return };
+    let grants = [
+        Grant::all(ports),
+        Grant::all(irq),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("virtio-net", &grants, [base as u64, size as u64, 0, 0]) {
+        Ok(p) => {
+            println!("devmgr: started virtio-net (pid {}) for ports {base:#x}", process::pid(p))
+        }
+        Err(e) => println!("devmgr: cannot start virtio-net: error {e}"),
+    }
 }
 
 /// Starts the virtio block driver for the device at bus/dev/func.
@@ -133,6 +235,9 @@ fn main() -> i32 {
                 count += 1;
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_BLK_LEGACY {
                     start_virtio_blk(bus, dev, func);
+                }
+                if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
+                    start_virtio_net(bus, dev, func);
                 }
             }
         }

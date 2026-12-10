@@ -17,7 +17,14 @@ use crate::cap::Capability;
 use crate::sched::{self, ThreadId};
 use crate::sync::SpinLock;
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+
+/// Label of the message `recv` returns when the endpoint's bound
+/// notification fires instead of a call; `data[0]` holds the bits.
+pub const NOTIFICATION_LABEL: u64 = u64::MAX;
+/// Reply token returned with a notification message (nothing to reply to).
+pub const NO_TOKEN: ThreadId = 0;
 
 /// Number of data words in a message.
 pub const MESSAGE_WORDS: usize = 6;
@@ -60,6 +67,9 @@ fn with_slot<R>(tid: ThreadId, f: impl FnOnce(&mut Slot) -> R) -> R {
 
 pub struct Endpoint {
     state: SpinLock<EndpointState>,
+    /// A notification whose signals also wake receivers of this endpoint,
+    /// so a server can wait for calls and events at the same time.
+    bound: SpinLock<Option<Arc<Notification>>>,
 }
 
 #[derive(Default)]
@@ -72,7 +82,47 @@ struct EndpointState {
 
 impl Endpoint {
     pub fn new() -> Endpoint {
-        Endpoint { state: SpinLock::new(EndpointState::default()) }
+        Endpoint { state: SpinLock::new(EndpointState::default()), bound: SpinLock::new(None) }
+    }
+
+    /// Binds `n` to this endpoint (replacing any earlier binding).
+    pub fn bind_notification(self: &Arc<Self>, n: Arc<Notification>) {
+        n.state.lock().endpoint = Some(Arc::downgrade(self));
+        *self.bound.lock() = Some(n);
+        // Bits that were already pending reach a waiting receiver now.
+        self.deliver_notification();
+    }
+
+    fn notification_message(bits: u64) -> Message {
+        let mut data = [0; MESSAGE_WORDS];
+        data[0] = bits;
+        Message { label: NOTIFICATION_LABEL, data, cap: None, badge: 0 }
+    }
+
+    /// Hands pending bits of the bound notification to a waiting receiver.
+    fn deliver_notification(&self) {
+        let Some(n) = self.bound.lock().clone() else { return };
+        crate::arch::context::without_interrupts(|| {
+            let receiver = {
+                let mut st = self.state.lock();
+                let mut found = None;
+                while let Some(r) = st.receivers.pop_front() {
+                    if sched::is_alive(r) {
+                        found = Some(r);
+                        break;
+                    }
+                }
+                found
+            };
+            let Some(r) = receiver else { return };
+            let bits = n.take();
+            if bits == 0 {
+                self.state.lock().receivers.push_front(r);
+                return;
+            }
+            with_slot(r, |s| s.incoming = Some((Self::notification_message(bits), NO_TOKEN)));
+            sched::wake(r);
+        });
     }
 
     /// Sends `msg` and waits for the reply.
@@ -125,6 +175,11 @@ impl Endpoint {
                         }
                     }
                     if found.is_none() {
+                        // A pending event counts like a waiting call.
+                        let bits = self.bound.lock().as_ref().map_or(0, |n| n.take());
+                        if bits != 0 {
+                            return Some((Self::notification_message(bits), NO_TOKEN));
+                        }
                         st.receivers.push_back(me);
                     }
                     found
@@ -186,6 +241,8 @@ pub struct Notification {
 struct NotificationState {
     bits: u64,
     waiter: Option<ThreadId>,
+    /// Endpoint this notification is bound to, if any.
+    endpoint: Option<Weak<Endpoint>>,
 }
 
 impl Notification {
@@ -195,14 +252,22 @@ impl Notification {
 
     /// Sets `bits` and wakes the waiter, if any.
     pub fn signal(&self, bits: u64) {
-        let waiter = {
+        let (waiter, endpoint) = {
             let mut st = self.state.lock();
             st.bits |= bits;
-            st.waiter.take()
+            (st.waiter.take(), st.endpoint.as_ref().and_then(Weak::upgrade))
         };
         if let Some(w) = waiter {
             sched::wake(w);
         }
+        if let Some(ep) = endpoint {
+            ep.deliver_notification();
+        }
+    }
+
+    /// Takes and clears the pending bits without waiting.
+    fn take(&self) -> u64 {
+        core::mem::take(&mut self.state.lock().bits)
     }
 
     /// Waits until at least one bit is set, then returns and clears them.

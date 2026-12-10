@@ -139,6 +139,7 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         APIC_TIMER => {
             let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
             super::apic::end_of_interrupt();
+            crate::timer::tick(now);
             crate::sched::tick(now);
             // May switch to another thread; this one resumes here later and
             // returns from the interrupt normally.
@@ -147,6 +148,14 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         APIC_SPURIOUS => {} // No EOI for spurious APIC interrupts.
         v if (DEVICE_BASE..DEVICE_BASE + super::ioapic::MAX_GSI as u64).contains(&v) => {
             crate::irq::handle((v - DEVICE_BASE) as u32);
+            super::apic::end_of_interrupt();
+            crate::sched::preempt_if_needed();
+        }
+        v if (crate::irq::MSI_BASE as u64
+            ..crate::irq::MSI_BASE as u64 + crate::irq::MSI_COUNT as u64)
+            .contains(&v) =>
+        {
+            crate::irq::handle_msi(v as u8);
             super::apic::end_of_interrupt();
             crate::sched::preempt_if_needed();
         }

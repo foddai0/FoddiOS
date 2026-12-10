@@ -14,6 +14,8 @@ pub struct MemoryObject {
     frames: Vec<u64>,
     /// False for device memory (for example the framebuffer), which is never freed.
     owned: bool,
+    /// Device registers: mapped with caching disabled.
+    uncached: bool,
 }
 
 impl MemoryObject {
@@ -29,12 +31,12 @@ impl MemoryObject {
                 Some(f) => frames.push(f),
                 None => {
                     // Dropping the partial object frees what was allocated.
-                    drop(MemoryObject { frames, owned: true });
+                    drop(MemoryObject { frames, owned: true, uncached: false });
                     return None;
                 }
             }
         }
-        Some(MemoryObject { frames, owned: true })
+        Some(MemoryObject { frames, owned: true, uncached: false })
     }
 
     /// Allocates a zero-filled object backed by physically consecutive frames,
@@ -48,6 +50,7 @@ impl MemoryObject {
         Some(MemoryObject {
             frames: (0..pages).map(|i| base + i * PAGE_SIZE).collect(),
             owned: true,
+            uncached: false,
         })
     }
 
@@ -61,7 +64,18 @@ impl MemoryObject {
     pub fn physical(phys: u64, size: u64) -> MemoryObject {
         let start = super::align_down(phys, PAGE_SIZE);
         let pages = (align_up(phys + size, PAGE_SIZE) - start) / PAGE_SIZE;
-        MemoryObject { frames: (0..pages).map(|i| start + i * PAGE_SIZE).collect(), owned: false }
+        MemoryObject {
+            frames: (0..pages).map(|i| start + i * PAGE_SIZE).collect(),
+            owned: false,
+            uncached: false,
+        }
+    }
+
+    /// Wraps device registers (MMIO), mapped uncached.
+    pub fn device(phys: u64, size: u64) -> MemoryObject {
+        let mut obj = Self::physical(phys, size);
+        obj.uncached = true;
+        obj
     }
 
     pub fn size(&self) -> u64 {
@@ -72,6 +86,11 @@ impl MemoryObject {
     /// pages are marked shared, so freeing the address space leaves the
     /// frames to the object.
     pub fn map_into(&self, root: u64, virt: u64, flags: Flags) -> Result<(), MapError> {
+        let flags = if self.uncached {
+            flags.union(Flags::NO_CACHE).union(Flags::WRITE_THROUGH)
+        } else {
+            flags
+        };
         for (i, &f) in self.frames.iter().enumerate() {
             paging::map_in(root, virt + i as u64 * PAGE_SIZE, f, flags.union(Flags::SHARED))?;
         }

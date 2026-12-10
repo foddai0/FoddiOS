@@ -1,0 +1,9 @@
+[package]
+name = "virtio-net"
+version = "0.1.0"
+edition = "2024"
+description = "virtio network card driver (legacy interface, MSI-X)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
