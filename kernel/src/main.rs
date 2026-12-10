@@ -1,127 +1,82 @@
-//! FoddiOS microkernel — milestone M0 skeleton.
+//! FoddiOS microkernel.
 //!
-//! At this stage the kernel only proves that the whole toolchain works:
-//! Limine loads it, it prints a line on the first serial port (COM1) and
-//! then halts. Milestone M1 replaces this with a structured kernel
-//! (serial driver, framebuffer console, panic handler).
+//! Boot flow (M1): Limine loads the kernel in 64-bit long mode and jumps to
+//! [`kmain`]. The kernel brings up its debug outputs (serial port and
+//! framebuffer console), prints the boot banner and then either idles or,
+//! when started with `selftest`, runs the in-kernel tests.
 
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
-use core::panic::PanicInfo;
+mod arch;
+mod boot;
+mod console;
+mod log;
+mod panic;
+mod qemu;
+mod selftest;
+mod serial;
+mod sync;
 
-/// Limine boot protocol markers and base revision.
-///
-/// The bootloader scans the `.limine_requests*` sections for these magic
-/// values. We ask for base revision 6, the latest one documented by the
-/// Limine version we ship (see `tools/limine.sh`).
-mod limine {
-    #[used]
-    #[unsafe(link_section = ".limine_requests_start")]
-    static REQUESTS_START: [u64; 4] = [
-        0xf6b8f4b39de7d1ae,
-        0xfab91a6940fcb9cf,
-        0x785c6ed015d3e316,
-        0x181e920a7852b9d9,
-    ];
+use console::Rgb;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-    #[used]
-    #[unsafe(link_section = ".limine_requests")]
-    pub static BASE_REVISION: [u64; 3] = [0xf9562b2d5c95a6c8, 0x6a7b384944536bdc, 6];
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-    #[used]
-    #[unsafe(link_section = ".limine_requests_end")]
-    static REQUESTS_END: [u64; 2] = [0xadc0e0531bb10d03, 0x9572709f31764c62];
+static TEST_MODE: AtomicBool = AtomicBool::new(false);
+
+/// True when the kernel runs under the automated test harness.
+pub fn test_mode() -> bool {
+    TEST_MODE.load(Ordering::Relaxed)
 }
 
-/// I/O port of the first serial port (COM1).
-const COM1: u16 = 0x3f8;
-
-/// I/O port of QEMU's `isa-debug-exit` device, used only by `make test`.
-/// On a machine without that device, writes to this port are ignored.
-const QEMU_DEBUG_EXIT: u16 = 0xf4;
-
-/// Writes one byte to an I/O port.
-///
-/// # Safety
-/// Writing to arbitrary I/O ports can reconfigure hardware; callers must
-/// only use ports they own.
-unsafe fn outb(port: u16, value: u8) {
-    unsafe {
-        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags))
-    };
-}
-
-/// Reads one byte from an I/O port.
-///
-/// # Safety
-/// See [`outb`].
-unsafe fn inb(port: u16) -> u8 {
-    let value: u8;
-    unsafe {
-        asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack, preserves_flags))
-    };
-    value
-}
-
-/// Minimal COM1 setup: 115200 baud, 8 data bits, no parity, 1 stop bit.
-fn serial_init() {
-    // SAFETY: COM1 is a standard PC device owned by the kernel.
-    unsafe {
-        outb(COM1 + 1, 0x00); // Disable interrupts.
-        outb(COM1 + 3, 0x80); // Enable DLAB to set the baud rate divisor.
-        outb(COM1, 0x01); // Divisor low byte (115200 baud).
-        outb(COM1 + 1, 0x00); // Divisor high byte.
-        outb(COM1 + 3, 0x03); // 8N1, DLAB off.
-        outb(COM1 + 2, 0xc7); // Enable and clear FIFOs.
-        outb(COM1 + 4, 0x03); // DTR + RTS.
-    }
-}
-
-fn serial_write(text: &str) {
-    for byte in text.bytes() {
-        // SAFETY: COM1 is a standard PC device owned by the kernel.
-        unsafe {
-            // Wait until the transmit holding register is empty.
-            while inb(COM1 + 5) & 0x20 == 0 {}
-            outb(COM1, byte);
-        }
-    }
-}
-
-/// Stops the CPU forever.
-fn halt() -> ! {
-    loop {
-        // SAFETY: `cli; hlt` only stops this CPU.
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
-    }
-}
-
-/// Kernel entry point, called by Limine in 64-bit long mode.
+/// Kernel entry point, called by Limine.
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    serial_init();
+    serial::init();
 
-    // The bootloader sets the last element to 0 if it supports our revision.
-    // SAFETY: the bootloader may have written to this static before we ran.
-    let revision = unsafe { core::ptr::read_volatile(&limine::BASE_REVISION[2]) };
-    if revision != 0 {
-        serial_write("FoddiOS: unsupported Limine base revision\n");
-        halt();
+    if !boot::base_revision_supported() {
+        serial_println!("FoddiOS: the bootloader does not support Limine base revision 6");
+        arch::halt_forever();
     }
 
-    serial_write("FoddiOS M0: kernel reached, toolchain OK\n");
+    let cmdline = boot::cmdline();
+    let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
+    TEST_MODE.store(
+        has_flag("selftest") || has_flag("panictest"),
+        Ordering::Relaxed,
+    );
 
-    // Tell QEMU (when running `make test`) that the boot succeeded.
-    // SAFETY: harmless on machines without the debug-exit device.
-    unsafe { outb(QEMU_DEBUG_EXIT, 0x10) };
+    let fb = console::init();
+    print_banner();
 
-    halt();
+    if let Some(info) = boot::BOOTLOADER_INFO.response() {
+        log::ok(format_args!("Booted by {} {}", info.name(), info.version()));
+    }
+    match fb {
+        Some((w, h)) => log::ok(format_args!("Framebuffer console {w}x{h}")),
+        None => log::warn(format_args!("No usable framebuffer, serial output only")),
+    }
+    log::ok(format_args!("Command line: \"{cmdline}\""));
+
+    if has_flag("panictest") {
+        panic!("panic test requested on the command line");
+    }
+    if has_flag("selftest") {
+        selftest::run_all();
+    }
+
+    kprintln!();
+    kprintln!("FoddiOS M1: boot complete. Nothing else to do yet, halting.");
+    arch::halt_forever();
 }
 
-#[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    serial_write("FoddiOS: kernel panic\n");
-    halt();
+fn print_banner() {
+    console::with(|c| c.set_fg(Rgb::ACCENT));
+    kprintln!();
+    kprintln!("  FoddiOS {VERSION}");
+    console::with(|c| c.set_fg(Rgb::GREY));
+    kprintln!("  A microkernel operating system written from scratch");
+    console::with(|c| c.set_fg(Rgb::WHITE));
+    kprintln!();
 }
