@@ -1,0 +1,9 @@
+[package]
+name = "init"
+version = "0.1.0"
+edition = "2024"
+description = "The first user program started by the kernel"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }

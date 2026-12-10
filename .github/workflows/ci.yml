@@ -26,9 +26,7 @@ jobs:
           key: limine-${{ hashFiles('tools/limine.sh') }}
 
       - name: Format and lint
-        run: |
-          cargo fmt --check
-          cargo clippy --release -- -D warnings
+        run: make lint
 
       - name: Build ISO and boot test (BIOS + UEFI)
         run: make test

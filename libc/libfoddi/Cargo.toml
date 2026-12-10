@@ -1,0 +1,8 @@
+[package]
+name = "libfoddi"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS system library: syscall wrappers and program runtime"
+publish = false
+
+[dependencies]

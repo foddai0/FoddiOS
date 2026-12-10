@@ -13,6 +13,8 @@ _Last updated: 2026-12-10_
 
 - **M4 — Threads and scheduler**: kernel threads with 64 KiB stacks and guard pages (`mm/stack.rs`); context switch in assembly (`arch/x86_64/context.rs`); preemptive scheduler with 4 priority levels, round-robin within a level, 20 ms time slice driven by the APIC timer, sleep/yield/join/exit, dedicated idle thread, stack reaping (`sched/mod.rs`). Page faults run on their own IST stack so kernel stack overflows are reported clearly.
 
+- **M5 — Userspace and syscalls**: per-process address spaces sharing the kernel half (`mm/paging.rs`: `new_root`, `map_in`, `translate_in`, `free_root`); `syscall`/`sysret` entry path and ring-3 entry (`arch/x86_64/syscall.rs`); TSS.RSP0 and the syscall stack switched with each thread; static ELF loader (`proc/elf.rs`); processes freed when their last thread exits (`proc/mod.rs`); ustar initrd loaded as a Limine module (`initrd.rs`); provisional system calls (`syscall.rs`, documented in `docs/abi/syscalls.md`); user exceptions kill only the offending process. Userspace: `libc/libfoddi` (entry point, syscall wrappers, println) and `userland/` (`init`, plus test programs `fault`, `peek-kernel`, `bad-syscall`). The kernel and userland are separate Cargo workspaces because they need different code models.
+
 ## Testing
 `make test` boots three images in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot must reach "boot complete";
@@ -20,10 +22,13 @@ _Last updated: 2026-12-10_
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
 - `build/test/pftest.iso` (cmdline `pftest`) — reading an unmapped address must produce a decoded page-fault panic;
-- `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow.
+- `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow;
+- `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
+
+`make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M5 — Userspace and syscalls**: per-process address spaces (sharing the kernel half), ring 3 entry, `syscall`/`sysret`, TSS.rsp0 per thread, ELF loader, an initrd module from Limine with the first user program (`init`) written in Rust (`userland/`).
+- **M6 — IPC and capabilities**: IPC endpoints, synchronous call/reply messages, notifications, shared memory objects, per-process capability tables; replace `debug_write` with a console server reached over IPC where practical.
 
 ## Open problems / notes
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).

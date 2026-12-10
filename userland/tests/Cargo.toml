@@ -1,0 +1,21 @@
+[package]
+name = "usertests"
+version = "0.1.0"
+edition = "2024"
+description = "User programs that check kernel protection (run by the usertest boot image)"
+publish = false
+
+[[bin]]
+name = "fault"
+path = "src/fault.rs"
+
+[[bin]]
+name = "peek-kernel"
+path = "src/peek_kernel.rs"
+
+[[bin]]
+name = "bad-syscall"
+path = "src/bad_syscall.rs"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }

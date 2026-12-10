@@ -14,8 +14,8 @@ foddios/
 ├── kernel/      the microkernel (arch/x86_64, mm, sched, ipc, cap)
 ├── servers/     userspace system servers (init, devmgr, vfs, netd, display)
 ├── drivers/     device drivers, each running as a userspace process
-├── libc/        system library for user programs (libfoddi)
-├── userland/    shell and basic utilities
+├── libc/        system library for user programs (libc/libfoddi)
+├── userland/    init, shell and basic utilities (separate Cargo workspace)
 ├── ui/          GUI toolkit and desktop (from the GUI milestone)
 ├── locale/      message catalogs (en, it)
 ├── tools/       build scripts, toolchain, QEMU test runner

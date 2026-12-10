@@ -249,3 +249,66 @@ pub struct ExecutableAddressResponse {
 #[unsafe(link_section = ".limine_requests")]
 pub static EXECUTABLE_ADDRESS: Request<ExecutableAddressResponse> =
     Request::new(id(0x71ba76863cc55f63, 0xb2644a48c516a487), 0);
+
+// ---------------------------------------------------------------- Modules
+
+#[repr(C)]
+pub struct Uuid {
+    pub a: u32,
+    pub b: u16,
+    pub c: u16,
+    pub d: [u8; 8],
+}
+
+/// A file loaded by the bootloader (`limine_file`).
+#[repr(C)]
+pub struct File {
+    pub revision: u64,
+    pub address: *const u8,
+    pub size: u64,
+    path: *const c_char,
+    string: *const c_char,
+    pub media_type: u32,
+    _unused: u32,
+    pub tftp_ip: [u8; 4],
+    pub tftp_port: u32,
+    pub partition_index: u32,
+    pub mbr_disk_id: u32,
+    pub gpt_disk_uuid: Uuid,
+    pub gpt_part_uuid: Uuid,
+    pub part_uuid: Uuid,
+}
+
+impl File {
+    pub fn path(&self) -> &'static str {
+        // SAFETY: the bootloader provides a NUL-terminated string.
+        unsafe { CStr::from_ptr(self.path) }.to_str().unwrap_or("")
+    }
+
+    pub fn data(&self) -> &'static [u8] {
+        // SAFETY: the bootloader loaded `size` bytes at `address` (direct map).
+        unsafe { core::slice::from_raw_parts(self.address, self.size as usize) }
+    }
+}
+
+#[repr(C)]
+pub struct ModuleResponse {
+    pub revision: u64,
+    pub module_count: u64,
+    modules: *const *const File,
+}
+
+impl ModuleResponse {
+    pub fn modules(&self) -> impl Iterator<Item = &'static File> {
+        let modules = self.modules;
+        (0..self.module_count as usize).map(move |i| {
+            // SAFETY: the bootloader provides `module_count` valid pointers.
+            unsafe { &**modules.add(i) }
+        })
+    }
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static MODULES: Request<ModuleResponse> =
+    Request::new(id(0x3e7e279702be32af, 0xca1c4f3bd1280cee), 0);

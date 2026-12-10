@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds a hybrid BIOS/UEFI ISO around the kernel.
-# Usage: tools/mkiso.sh <kernel-elf> <output.iso> [kernel command line]
+# Usage: tools/mkiso.sh <kernel-elf> <initrd.tar> <output.iso> [kernel command line]
 set -euo pipefail
 
 KERNEL="$1"
-OUT="$2"
-CMDLINE="${3:-}"
+INITRD="$2"
+OUT="$3"
+CMDLINE="${4:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIMINE="$ROOT/build/limine"
 STAGE="$(mktemp -d)"
@@ -13,6 +14,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/boot/limine" "$STAGE/EFI/BOOT"
 cp "$KERNEL" "$STAGE/boot/kernel"
+cp "$INITRD" "$STAGE/boot/initrd.tar"
 cp "$ROOT/boot/limine.conf" "$STAGE/boot/limine/limine.conf"
 if [[ -n "$CMDLINE" ]]; then
     # Test images boot immediately with the given command line.

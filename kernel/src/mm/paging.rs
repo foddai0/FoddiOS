@@ -88,6 +88,7 @@ static LOCK: SpinLock<()> = SpinLock::new(());
 /// 256..512 of the PML4.
 pub fn init() {
     let _guard = LOCK.lock();
+    KERNEL_ROOT.store(read_cr3(), core::sync::atomic::Ordering::Relaxed);
     // SAFETY: CR3 points to the active PML4.
     let pml4 = unsafe { table(read_cr3()) };
     for entry in pml4.iter_mut().skip(256) {
@@ -98,11 +99,24 @@ pub fn init() {
     }
 }
 
-/// Maps the 4 KiB page at `virt` to the frame at `phys` in the active address space.
+/// Physical address of the kernel's own PML4 (the one Limine built).
+static KERNEL_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn kernel_root() -> u64 {
+    KERNEL_ROOT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Maps the 4 KiB page at `virt` to the frame at `phys` in the active address
+/// space. Use it for kernel-half addresses, which all address spaces share.
 pub fn map(virt: u64, phys: u64, flags: Flags) -> Result<(), MapError> {
+    map_in(read_cr3(), virt, phys, flags)
+}
+
+/// Maps the 4 KiB page at `virt` to `phys` in the hierarchy rooted at `root`.
+pub fn map_in(root: u64, virt: u64, phys: u64, flags: Flags) -> Result<(), MapError> {
     let _guard = LOCK.lock();
     let idx = indices(virt);
-    let mut table_phys = read_cr3();
+    let mut table_phys = root;
     // Intermediate tables are permissive; the leaf entry decides access.
     let parent_flags = Flags::PRESENT
         .union(Flags::WRITABLE)
@@ -157,16 +171,25 @@ pub fn unmap(virt: u64) -> Option<u64> {
     Some(entry & ADDRESS_MASK)
 }
 
-/// Translates a virtual address to a physical one, following huge pages.
+/// Translates a virtual address of the active address space.
 pub fn translate(virt: u64) -> Option<u64> {
+    translate_in(read_cr3(), virt).map(|(phys, _)| phys)
+}
+
+/// Translates `virt` in the hierarchy rooted at `root`, following huge pages.
+/// Also returns the effective flags (USER and WRITABLE must be set at every
+/// level to apply).
+pub fn translate_in(root: u64, virt: u64) -> Option<(u64, Flags)> {
     let idx = indices(virt);
-    let mut table_phys = read_cr3();
+    let mut table_phys = root;
+    let mut effective = Flags::USER.union(Flags::WRITABLE).bits();
     for (level, &i) in idx.iter().enumerate() {
         // SAFETY: `table_phys` is a page table of the active hierarchy.
         let entry = unsafe { table(table_phys) }[i];
         if entry & Flags::PRESENT.bits() == 0 {
             return None;
         }
+        effective &= entry | !(Flags::USER.union(Flags::WRITABLE).bits());
         let is_leaf = level == 3 || (level > 0 && entry & Flags::HUGE.bits() != 0);
         if is_leaf {
             // Page size: 1 GiB at level 1 (PDPT), 2 MiB at level 2, 4 KiB at level 3.
@@ -176,7 +199,10 @@ pub fn translate(virt: u64) -> Option<u64> {
                 _ => PAGE_SIZE,
             };
             let base = entry & ADDRESS_MASK & !(page_size - 1);
-            return Some(base + (virt & (page_size - 1)));
+            let flags = Flags(
+                (effective & Flags::USER.union(Flags::WRITABLE).bits()) | Flags::PRESENT.bits(),
+            );
+            return Some((base + (virt & (page_size - 1)), flags));
         }
         table_phys = entry & ADDRESS_MASK;
     }
@@ -202,4 +228,66 @@ pub fn map_mmio(phys: u64, size: u64) -> Result<u64, MapError> {
         map(base + i * PAGE_SIZE, start + i * PAGE_SIZE, Flags::MMIO)?;
     }
     Ok(base + (phys - start))
+}
+
+/// Loads a new page-table root into CR3 (switches address space).
+///
+/// # Safety
+/// `root` must be a valid PML4 that maps the kernel half like the kernel's own.
+pub unsafe fn switch_root(root: u64) {
+    if read_cr3() != root {
+        // SAFETY: guaranteed by the caller.
+        unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+    }
+}
+
+/// Creates a new PML4 with an empty user half and the shared kernel half.
+pub fn new_root() -> Option<u64> {
+    let root = frame::alloc_zeroed()?;
+    // SAFETY: both are valid PML4 tables; only the kernel half is copied.
+    unsafe {
+        let src = table(kernel_root());
+        let dst = table(root);
+        dst[256..].copy_from_slice(&src[256..]);
+    }
+    Some(root)
+}
+
+/// Frees the user half of a hierarchy (all user frames and page tables) and
+/// the PML4 itself. The kernel half is shared and left untouched.
+///
+/// # Safety
+/// `root` must not be loaded in CR3 and must not be used afterwards.
+pub unsafe fn free_root(root: u64) {
+    // SAFETY: walks tables owned exclusively by this address space.
+    unsafe fn free_level(table_phys: u64, level: usize) {
+        // SAFETY: `table_phys` is a page table of the hierarchy being freed.
+        let t = unsafe { table(table_phys) };
+        for &entry in t.iter() {
+            if entry & Flags::PRESENT.bits() == 0 {
+                continue;
+            }
+            let phys = entry & ADDRESS_MASK;
+            if level > 1 && entry & Flags::HUGE.bits() == 0 {
+                // SAFETY: lower-level table of the same hierarchy.
+                unsafe { free_level(phys, level - 1) };
+            } else {
+                // SAFETY: leaf frame owned by this address space.
+                unsafe { frame::free(phys) };
+            }
+        }
+        // SAFETY: the table itself is no longer referenced.
+        unsafe { frame::free(table_phys) };
+    }
+    let _guard = LOCK.lock();
+    // SAFETY: guaranteed by the caller.
+    let pml4 = unsafe { table(root) };
+    for &entry in pml4[..256].iter() {
+        if entry & Flags::PRESENT.bits() != 0 {
+            // SAFETY: user-half PDPT owned by this address space.
+            unsafe { free_level(entry & ADDRESS_MASK, 3) };
+        }
+    }
+    // SAFETY: the PML4 is no longer used.
+    unsafe { frame::free(root) };
 }

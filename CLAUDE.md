@@ -13,7 +13,7 @@ These rules apply to every contributor, human or AI.
 - One milestone at a time, on a branch `mN-name`, merged through a PR once `make test` passes in CI. Tag `mN` after merge.
 - Every milestone extends `make test` so CI checks the new behaviour by booting the ISO in QEMU.
 - `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.
-- `cargo fmt --check` and `cargo clippy -- -D warnings` must pass.
+- `make lint` (rustfmt + clippy with `-D warnings` on the kernel and userland workspaces) must pass.
 
 ## Working in short sessions
 - Work in small steps and commit + push often, so the next session can resume from the repository alone.

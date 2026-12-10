@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["kernel"]
+members = ["init", "tests"]
 
 [profile.dev]
 panic = "abort"
@@ -8,4 +8,3 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 opt-level = 2
-debug = true

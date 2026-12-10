@@ -13,14 +13,17 @@ extern crate alloc;
 mod arch;
 mod boot;
 mod console;
+mod initrd;
 mod log;
 mod mm;
 mod panic;
+mod proc;
 mod qemu;
 mod sched;
 mod selftest;
 mod serial;
 mod sync;
+mod syscall;
 
 use console::Rgb;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -47,9 +50,16 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        ["selftest", "panictest", "divtest", "pftest", "stacktest"]
-            .iter()
-            .any(|f| has_flag(f)),
+        [
+            "selftest",
+            "panictest",
+            "divtest",
+            "pftest",
+            "stacktest",
+            "usertest",
+        ]
+        .iter()
+        .any(|f| has_flag(f)),
         Ordering::Relaxed,
     );
 
@@ -117,10 +127,41 @@ extern "C" fn kmain() -> ! {
     }
 
     demo_threads();
+
+    let files = initrd::entries().count();
+    if files == 0 {
+        log::warn(format_args!("No initrd: no user programs to start"));
+    } else {
+        log::ok(format_args!("Initrd with {files} files"));
+    }
+    if has_flag("usertest") {
+        run_user_tests();
+    }
+    match proc::spawn_from_initrd("init") {
+        Ok((pid, tid)) => {
+            log::ok(format_args!("Started init (pid {pid})"));
+            sched::join(tid);
+        }
+        Err(e) => log::warn(format_args!("Cannot start init: {e}")),
+    }
+
     kprintln!();
-    kprintln!("FoddiOS M4: boot complete. Idling.");
+    kprintln!("FoddiOS M5: boot complete. Idling.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
+}
+
+/// Runs user programs that try to break isolation; each must be stopped
+/// without harming the kernel.
+fn run_user_tests() {
+    for name in ["fault", "peek-kernel", "bad-syscall"] {
+        match proc::spawn_from_initrd(name) {
+            Ok((_, tid)) => sched::join(tid),
+            Err(e) => panic!("cannot start user test {name}: {e}"),
+        }
+    }
+    kprintln!("user tests done, kernel still alive");
+    qemu::exit(qemu::ExitCode::Success);
 }
 
 /// Two threads taking turns, to show the scheduler at work on screen.
