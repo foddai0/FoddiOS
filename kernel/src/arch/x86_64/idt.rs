@@ -1,6 +1,6 @@
 //! Interrupt Descriptor Table.
 
-use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE};
+use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE, PAGE_FAULT_IST};
 use super::isr::isr_stub_table;
 use core::arch::asm;
 use core::mem::size_of;
@@ -57,10 +57,10 @@ pub fn init() {
     unsafe {
         let idt = &raw mut IDT;
         for (vector, &stub) in isr_stub_table.iter().enumerate() {
-            let ist = if vector == super::interrupts::DOUBLE_FAULT as usize {
-                DOUBLE_FAULT_IST
-            } else {
-                0
+            let ist = match vector as u64 {
+                super::interrupts::DOUBLE_FAULT => DOUBLE_FAULT_IST,
+                super::interrupts::PAGE_FAULT => PAGE_FAULT_IST,
+                _ => 0,
             };
             // `int3` may be used from ring 3 later (debuggers), so DPL 3.
             let dpl = if vector == super::interrupts::BREAKPOINT as usize {

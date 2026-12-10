@@ -146,6 +146,9 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         }
         PAGE_FAULT => {
             let address = read_cr2();
+            if crate::mm::stack::is_guard_page(address) {
+                panic!("Kernel stack overflow (page fault at {address:#018x})\n{frame}");
+            }
             panic!(
                 "Page fault at {address:#018x} ({}, {}, {})\n{frame}",
                 if frame.error_code & 1 != 0 {
@@ -170,8 +173,12 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
             EXCEPTION_NAMES[v as usize]
         ),
         APIC_TIMER => {
-            TICKS.fetch_add(1, Ordering::Relaxed);
+            let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
             super::apic::end_of_interrupt();
+            crate::sched::tick(now);
+            // May switch to another thread; this one resumes here later and
+            // returns from the interrupt normally.
+            crate::sched::preempt_if_needed();
         }
         APIC_SPURIOUS => {} // No EOI for spurious APIC interrupts.
         v @ 32..=47 => {

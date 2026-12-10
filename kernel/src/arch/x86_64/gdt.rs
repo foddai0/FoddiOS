@@ -19,6 +19,9 @@ const TSS_SELECTOR: u16 = 0x28;
 
 /// IST slot (1-based, as used in IDT entries) for the double-fault handler.
 pub const DOUBLE_FAULT_IST: u8 = 1;
+/// IST slot for the page-fault handler, so that a kernel stack overflow
+/// (a fault on the guard page) can still be reported.
+pub const PAGE_FAULT_IST: u8 = 2;
 
 const STACK_SIZE: usize = 16 * 1024;
 
@@ -26,6 +29,7 @@ const STACK_SIZE: usize = 16 * 1024;
 struct Stack([u8; STACK_SIZE]);
 
 static mut DOUBLE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
+static mut PAGE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
 
 /// 64-bit Task State Segment (Intel SDM vol. 3, section 8.7).
 #[repr(C, packed(4))]
@@ -77,6 +81,8 @@ pub fn init() {
         let stack_top = (&raw const DOUBLE_FAULT_STACK as u64) + STACK_SIZE as u64;
         let tss = &raw mut TSS;
         (*tss).ist[(DOUBLE_FAULT_IST - 1) as usize] = stack_top;
+        let pf_top = (&raw const PAGE_FAULT_STACK as u64) + STACK_SIZE as u64;
+        (*tss).ist[(PAGE_FAULT_IST - 1) as usize] = pf_top;
 
         let base = tss as u64;
         let limit = (size_of::<Tss>() - 1) as u64;
