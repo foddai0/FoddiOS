@@ -41,7 +41,7 @@ framebuffer. Everything is drawn by the CPU.
 - A retained widget tree: more code and allocation for no gain at this size.
 
 ## Consequences
-- One full-screen program at a time for now; the desktop (M13) extends the
+- One full-screen program at a time for now; the desktop (M12) extends the
   server with windows and a z-order.
 - Text sizes are limited to the rasterized set; new sizes mean re-running
   the generator.

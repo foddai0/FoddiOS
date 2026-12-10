@@ -47,4 +47,4 @@ program a capability with badge 2; the server refuses `INPUT_*` from any
 other badge with `EPERM`.
 
 Only one surface is shown at a time; a new `DISPLAY_ATTACH` replaces it.
-Windows and several programs on screen come with the desktop (M13).
+Windows and several programs on screen come with the desktop (M12).

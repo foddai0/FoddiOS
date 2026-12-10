@@ -43,15 +43,15 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M12 — Setup and first boot** (branch `m12-setup`): animated splash, "Try FoddiOS" or "Install on disk" (disk choice, partitioning, FAT32 writing, copy, bootloader), keyboard layout (Italian), onboarding by name.
-- Then M13 desktop, M14 TLS and HTTP.
+- **M12 — Desktop** (current, branch `m12-desktop`): windows in the display server (stacking, focus, dragging), taskbar at the bottom with start menu, open apps and clock, system-looking controls, first apps in windows. Valerio found the M11 widgets too "web-like": desktop controls are more compact.
+- Then M13 files (FAT32 writing, file manager, new folder), M14 setup and installation (full-screen steps in the style of an appliance installer), M15 TLS and HTTP. Roadmap reordered again at Valerio's request.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` is read-only; writing is needed for the installer (M10b).
-- `fs-check` and `net-check` run at every boot as demos; the shell (M15) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M12).
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M16) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M14).
 - No `mem_unmap`: the display server cannot release a surface.
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.

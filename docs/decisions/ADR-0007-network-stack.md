@@ -40,5 +40,5 @@ interpreter.
 - `devmgr` now holds broad device powers (IRQ control, device memory). It is
   small and trusted, like `init`.
 - TCP is a minimal client implementation; servers (listen) and performance
-  features come when needed. TLS is M14.
+  features come when needed. TLS is M15.
 - Each MSI vector targets the boot CPU; SMP will need to spread them.
