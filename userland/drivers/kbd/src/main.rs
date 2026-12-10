@@ -46,6 +46,12 @@ fn main() -> i32 {
         return 1;
     }
     println!("kbd: ready");
+    if libfoddi::start_args()[0] == 1 {
+        // Crash test (requested by init): fail like a buggy driver would.
+        println!("kbd: crash test, reading address 0");
+        // SAFETY: deliberately invalid; the kernel kills this process.
+        let _ = unsafe { core::ptr::read_volatile(core::ptr::null::<u8>()) };
+    }
 
     let (mut shift, mut caps) = (false, false);
     let mut extended = false;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["init", "tests", "servers/console", "drivers/kbd"]
+members = ["init", "tests", "servers/console", "servers/devmgr", "drivers/kbd"]
 
 [profile.dev]
 panic = "abort"

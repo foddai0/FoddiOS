@@ -108,3 +108,9 @@ pub const IRQ_BIND: u64 = 30;
 pub const IRQ_ACK: u64 = 31;
 pub const PORT_IN: u64 = 32;
 pub const PORT_OUT: u64 = 33;
+
+pub const PROC_SPAWN: u64 = 40;
+pub const PROC_WATCH: u64 = 41;
+pub const PROC_STATUS: u64 = 42;
+pub const PROC_PID: u64 = 43;
+pub const EAGAIN: i64 = -11;
