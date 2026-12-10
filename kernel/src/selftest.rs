@@ -52,6 +52,26 @@ const TESTS: &[Test] = &[
         name: "mm::heap_alignment",
         run: tests::heap_alignment,
     },
+    Test {
+        name: "sched::preemption_interleaves",
+        run: tests::preemption_interleaves,
+    },
+    Test {
+        name: "sched::sleep_duration",
+        run: tests::sleep_duration,
+    },
+    Test {
+        name: "sched::yield_ping_pong",
+        run: tests::yield_ping_pong,
+    },
+    Test {
+        name: "sched::priority_runs_first",
+        run: tests::priority_runs_first,
+    },
+    Test {
+        name: "sched::many_threads_and_reaping",
+        run: tests::many_threads_and_reaping,
+    },
 ];
 
 pub fn run_all() -> ! {
@@ -72,6 +92,126 @@ mod tests {
     use alloc::boxed::Box;
     use alloc::string::String;
     use alloc::vec::Vec;
+
+    use crate::sched::{self, Priority};
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    /// Two busy threads that never yield must both make progress: only
+    /// timer preemption can make that happen.
+    pub fn preemption_interleaves() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let (stop, counters) = (stop.clone(), counters.clone());
+            ids.push(sched::spawn("spinner", Priority::Normal, move || {
+                while !stop.load(Ordering::Relaxed) {
+                    counters[i].fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+        }
+        sched::sleep_ms(200);
+        stop.store(true, Ordering::Relaxed);
+        for id in ids {
+            sched::join(id);
+        }
+        let (a, b) = (
+            counters[0].load(Ordering::Relaxed),
+            counters[1].load(Ordering::Relaxed),
+        );
+        assert!(a > 0 && b > 0, "a thread starved: {a} / {b}");
+        let names: Vec<_> = sched::threads().iter().map(|t| t.name).collect();
+        assert!(!names.contains(&"spinner"), "exited threads still listed");
+    }
+
+    pub fn sleep_duration() {
+        use crate::arch::interrupts::ticks;
+        let start = ticks();
+        sched::sleep_ms(100);
+        let elapsed = ticks() - start;
+        assert!(
+            (10..=25).contains(&elapsed),
+            "slept {elapsed} ticks instead of ~10"
+        );
+    }
+
+    pub fn yield_ping_pong() {
+        let turn = Arc::new(AtomicU64::new(0));
+        let other = {
+            let turn = turn.clone();
+            sched::spawn("pong", Priority::Normal, move || {
+                for i in 0..100 {
+                    while turn.load(Ordering::Acquire) != i * 2 + 1 {
+                        sched::yield_now();
+                    }
+                    turn.store(i * 2 + 2, Ordering::Release);
+                }
+            })
+        };
+        for i in 0..100 {
+            while turn.load(Ordering::Acquire) != i * 2 {
+                sched::yield_now();
+            }
+            turn.store(i * 2 + 1, Ordering::Release);
+        }
+        sched::join(other);
+        assert_eq!(turn.load(Ordering::Relaxed), 200);
+    }
+
+    pub fn priority_runs_first() {
+        let order = Arc::new(AtomicU64::new(0));
+        let low_saw = Arc::new(AtomicU64::new(0));
+        let me = sched::current();
+        let low = {
+            let (order, low_saw) = (order.clone(), low_saw.clone());
+            sched::spawn("low", Priority::Low, move || {
+                low_saw.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            })
+        };
+        // A high-priority thread preempts us immediately and runs first.
+        let high = {
+            let order = order.clone();
+            sched::spawn("high", Priority::High, move || {
+                order.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        assert_eq!(
+            order.load(Ordering::SeqCst),
+            1,
+            "high-priority thread did not run first"
+        );
+        assert_eq!(sched::current(), me);
+        sched::join(high);
+        sched::join(low); // Low only runs while we sleep in `join`.
+        assert_eq!(low_saw.load(Ordering::SeqCst), 2);
+    }
+
+    pub fn many_threads_and_reaping() {
+        let free_before = frame::free_count();
+        let done = Arc::new(AtomicU64::new(0));
+        for _round in 0..3 {
+            let ids: Vec<_> = (0..40)
+                .map(|_| {
+                    let done = done.clone();
+                    sched::spawn("worker", Priority::Normal, move || {
+                        done.fetch_add(1, Ordering::Relaxed);
+                    })
+                })
+                .collect();
+            for id in ids {
+                sched::join(id);
+            }
+        }
+        assert_eq!(done.load(Ordering::Relaxed), 120);
+        // Stacks are reused, so memory use must not grow with every round.
+        sched::spawn("reaper-trigger", Priority::Normal, || {});
+        let used = free_before.saturating_sub(frame::free_count());
+        assert!(
+            used < 2 * 1024,
+            "kernel stacks leaked: {used} frames in use"
+        );
+    }
 
     pub fn timer_ticks() {
         use crate::arch::interrupts::{ticks, wait};

@@ -1,6 +1,7 @@
 //! x86_64 support code.
 
 pub mod apic;
+pub mod context;
 pub mod gdt;
 pub mod idt;
 pub mod interrupts;

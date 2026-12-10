@@ -1,0 +1,395 @@
+//! Kernel threads and the preemptive scheduler.
+//!
+//! - Every thread has its own kernel stack (with a guard page).
+//! - Four priority levels; the highest non-empty level always runs, and
+//!   threads of equal priority share the CPU round-robin.
+//! - The APIC timer drives preemption: a thread runs for at most
+//!   [`QUANTUM_TICKS`] ticks before the next ready thread of the same
+//!   priority gets the CPU.
+//! - A dedicated idle thread halts the CPU when nothing else is ready.
+//!
+//! Single CPU for now: the scheduler state is protected by a spin lock that
+//! is only taken with interrupts disabled.
+
+use crate::arch::context::{init_stack, switch_context, without_interrupts};
+use crate::arch::interrupts;
+use crate::mm::stack::KernelStack;
+use crate::sync::SpinLock;
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Timer ticks a thread may run before being preempted (20 ms at 100 Hz).
+pub const QUANTUM_TICKS: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Priority {
+    Idle = 0,
+    Low = 1,
+    Normal = 2,
+    High = 3,
+}
+
+const LEVELS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Ready,
+    Running,
+    Sleeping { until_tick: u64 },
+    Dead,
+}
+
+pub type ThreadId = u64;
+
+struct Thread {
+    id: ThreadId,
+    name: &'static str,
+    priority: Priority,
+    state: State,
+    /// Saved stack pointer while the thread is not running.
+    rsp: u64,
+    /// `None` for the boot thread, which runs on the bootloader's stack.
+    /// Only held so that it is freed together with the thread.
+    _stack: Option<KernelStack>,
+}
+
+// Threads are boxed on purpose: `schedule` keeps a raw pointer to a
+// thread's saved stack pointer across the switch, so its address must not
+// move when the vector grows.
+#[allow(clippy::vec_box)]
+struct Scheduler {
+    threads: Vec<Box<Thread>>,
+    ready: [VecDeque<ThreadId>; LEVELS],
+    current: ThreadId,
+    next_id: ThreadId,
+    quantum_left: u32,
+    /// Stacks of exited threads, freed later from another thread's context.
+    graveyard: Vec<Box<Thread>>,
+}
+
+impl Scheduler {
+    fn thread_mut(&mut self, id: ThreadId) -> &mut Thread {
+        self.threads
+            .iter_mut()
+            .find(|t| t.id == id)
+            .expect("unknown thread")
+    }
+
+    fn make_ready(&mut self, id: ThreadId) {
+        let t = self.thread_mut(id);
+        t.state = State::Ready;
+        let level = t.priority as usize;
+        // Capacity was reserved at spawn time: this never allocates, which
+        // matters because it can run inside the timer interrupt.
+        self.ready[level].push_back(id);
+    }
+
+    fn pick_next(&mut self) -> Option<ThreadId> {
+        self.ready.iter_mut().rev().find_map(|q| q.pop_front())
+    }
+
+    fn highest_ready(&self) -> Option<Priority> {
+        const P: [Priority; LEVELS] = [
+            Priority::Idle,
+            Priority::Low,
+            Priority::Normal,
+            Priority::High,
+        ];
+        (0..LEVELS)
+            .rev()
+            .find(|&l| !self.ready[l].is_empty())
+            .map(|l| P[l])
+    }
+
+    fn reserve_queues(&mut self) {
+        let n = self.threads.len();
+        for q in &mut self.ready {
+            if q.capacity() < n {
+                q.reserve(n - q.len());
+            }
+        }
+    }
+}
+
+static SCHED: SpinLock<Option<Scheduler>> = SpinLock::new(None);
+static NEED_RESCHEDULE: AtomicBool = AtomicBool::new(false);
+
+/// Turns the current (boot) context into thread 0.
+pub fn init() {
+    let boot = Box::new(Thread {
+        id: 0,
+        name: "kmain",
+        priority: Priority::Normal,
+        state: State::Running,
+        rsp: 0,
+        _stack: None,
+    });
+    without_interrupts(|| {
+        let mut threads = Vec::with_capacity(16);
+        threads.push(boot);
+        let mut sched = Scheduler {
+            threads,
+            ready: Default::default(),
+            current: 0,
+            next_id: 1,
+            quantum_left: QUANTUM_TICKS,
+            graveyard: Vec::new(),
+        };
+        sched.reserve_queues();
+        *SCHED.lock() = Some(sched);
+    });
+    // The idle thread runs only when nothing else can, and halts the CPU
+    // until the next interrupt.
+    spawn("idle", Priority::Idle, || {
+        loop {
+            interrupts::wait();
+        }
+    });
+}
+
+/// Creates a new kernel thread running `f`.
+pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
+where
+    F: FnOnce() + Send + 'static,
+{
+    reap();
+    let stack = KernelStack::new().expect("out of memory for a kernel stack");
+    // Double box: a thin pointer to a fat `dyn FnOnce` fits in one register.
+    let closure: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
+    let arg = Box::into_raw(closure) as u64;
+    // SAFETY: the stack is freshly mapped and unused.
+    let rsp = unsafe { init_stack(stack.top(), run_closure as *const () as u64, arg) };
+
+    let id = without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().expect("scheduler not initialized");
+        let id = sched.next_id;
+        sched.next_id += 1;
+        sched.threads.push(Box::new(Thread {
+            id,
+            name,
+            priority,
+            state: State::Ready,
+            rsp,
+            _stack: Some(stack),
+        }));
+        sched.reserve_queues();
+        sched.make_ready(id);
+        if priority > sched.thread_mut(sched.current).priority {
+            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+        }
+        id
+    });
+    preempt_if_needed();
+    id
+}
+
+/// Entry point of every new thread, called by the context-switch trampoline.
+pub extern "C" fn thread_start(entry: u64, arg: u64) -> ! {
+    // A new thread starts right after a context switch with interrupts off.
+    interrupts::enable();
+    // SAFETY: `entry` is the address of a function with this signature, set by `spawn`.
+    let entry: extern "C" fn(u64) = unsafe { core::mem::transmute(entry as usize) };
+    entry(arg);
+    exit();
+}
+
+extern "C" fn run_closure(arg: u64) {
+    // SAFETY: `arg` was produced by `Box::into_raw` in `spawn` and is used once.
+    let closure = unsafe { Box::from_raw(arg as *mut Box<dyn FnOnce() + Send>) };
+    closure();
+}
+
+/// Terminates the current thread.
+pub fn exit() -> ! {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().unwrap();
+        let current = sched.current;
+        sched.thread_mut(current).state = State::Dead;
+    });
+    schedule();
+    unreachable!("a dead thread was scheduled again");
+}
+
+/// Frees the stacks of threads that have exited.
+fn reap() {
+    let dead: Vec<Box<Thread>> = without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else {
+            return Vec::new();
+        };
+        core::mem::take(&mut sched.graveyard)
+    });
+    drop(dead); // Unmaps the stacks, outside the scheduler lock.
+}
+
+/// Gives up the CPU to another ready thread of the same or higher priority.
+pub fn yield_now() {
+    schedule();
+}
+
+/// Sleeps for at least `ms` milliseconds.
+pub fn sleep_ms(ms: u64) {
+    let ticks = ms.div_ceil(1000 / interrupts::TICK_HZ as u64).max(1);
+    let until_tick = interrupts::ticks() + ticks;
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().unwrap();
+        let current = sched.current;
+        sched.thread_mut(current).state = State::Sleeping { until_tick };
+    });
+    schedule();
+}
+
+/// Waits until thread `id` has exited.
+pub fn join(id: ThreadId) {
+    loop {
+        let alive = without_interrupts(|| {
+            SCHED
+                .lock()
+                .as_ref()
+                .unwrap()
+                .threads
+                .iter()
+                .any(|t| t.id == id && t.state != State::Dead)
+        });
+        if !alive {
+            return;
+        }
+        sleep_ms(10);
+    }
+}
+
+/// Id of the running thread.
+pub fn current() -> ThreadId {
+    without_interrupts(|| SCHED.lock().as_ref().map_or(0, |s| s.current))
+}
+
+/// Called from the timer interrupt on every tick.
+pub fn tick(now: u64) {
+    let mut guard = SCHED.lock();
+    let Some(sched) = guard.as_mut() else { return };
+
+    // Wake sleepers whose time has come.
+    let mut woken = [0; 64];
+    let mut count = 0;
+    for t in sched.threads.iter() {
+        if let State::Sleeping { until_tick } = t.state
+            && until_tick <= now
+            && count < woken.len()
+        {
+            woken[count] = t.id;
+            count += 1;
+        }
+    }
+    for &id in &woken[..count] {
+        sched.make_ready(id);
+    }
+
+    let current_priority = sched.thread_mut(sched.current).priority;
+    sched.quantum_left = sched.quantum_left.saturating_sub(1);
+    let higher_ready = sched.highest_ready().is_some_and(|p| p > current_priority);
+    let peer_ready = sched.highest_ready().is_some_and(|p| p == current_priority);
+    if higher_ready || (sched.quantum_left == 0 && peer_ready) {
+        NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Called at the end of an interrupt: switches threads if the timer asked for it.
+pub fn preempt_if_needed() {
+    if NEED_RESCHEDULE.swap(false, Ordering::Relaxed) {
+        schedule();
+    }
+}
+
+/// Picks the next thread and switches to it. If the current thread is still
+/// running it goes to the back of its ready queue.
+pub fn schedule() {
+    without_interrupts(|| {
+        let switch = {
+            let mut guard = SCHED.lock();
+            let Some(sched) = guard.as_mut() else { return };
+            let current = sched.current;
+            let cur_state = sched.thread_mut(current).state;
+            let cur_priority = sched.thread_mut(current).priority;
+
+            // A running thread keeps the CPU if nothing of equal or higher
+            // priority is ready.
+            if cur_state == State::Running
+                && !sched.highest_ready().is_some_and(|p| p >= cur_priority)
+            {
+                sched.quantum_left = QUANTUM_TICKS;
+                return;
+            }
+            let Some(next) = sched.pick_next() else {
+                // Nothing else to run (only possible if the current thread is
+                // still runnable, which is handled above, or during shutdown).
+                assert!(
+                    cur_state == State::Running,
+                    "no runnable thread: the idle thread is missing"
+                );
+                return;
+            };
+            if cur_state == State::Running {
+                sched.make_ready(current);
+            }
+            if cur_state == State::Dead {
+                let idx = sched.threads.iter().position(|t| t.id == current).unwrap();
+                let dead = sched.threads.swap_remove(idx);
+                sched.graveyard.push(dead);
+            }
+
+            sched.thread_mut(next).state = State::Running;
+            sched.current = next;
+            sched.quantum_left = QUANTUM_TICKS;
+
+            let old_rsp: *mut u64 = match sched.threads.iter_mut().find(|t| t.id == current) {
+                Some(t) => &mut t.rsp,
+                // Dead thread: its context is never resumed; save into the graveyard entry.
+                None => &mut sched.graveyard.last_mut().unwrap().rsp,
+            };
+            let new_rsp = sched.thread_mut(next).rsp;
+            (old_rsp, new_rsp)
+        };
+        // SAFETY: `old_rsp` points into a boxed `Thread` that outlives the
+        // switch (dead threads stay in the graveyard until reaped by another
+        // thread); `new_rsp` was saved by a previous switch or `init_stack`.
+        unsafe { switch_context(switch.0, switch.1) };
+    });
+}
+
+/// Information about one thread, for diagnostics (the future `ps`).
+#[allow(dead_code)]
+pub struct ThreadInfo {
+    pub id: ThreadId,
+    pub name: &'static str,
+    pub priority: Priority,
+    pub state: State,
+}
+
+/// Snapshot of all threads.
+pub fn threads() -> Vec<ThreadInfo> {
+    let mut out = Vec::new();
+    let snapshot: Vec<(ThreadId, &'static str, Priority, State)> = without_interrupts(|| {
+        let guard = SCHED.lock();
+        guard
+            .as_ref()
+            .unwrap()
+            .threads
+            .iter()
+            .map(|t| (t.id, t.name, t.priority, t.state))
+            .collect()
+    });
+    for (id, name, priority, state) in snapshot {
+        out.push(ThreadInfo {
+            id,
+            name,
+            priority,
+            state,
+        });
+    }
+    out
+}

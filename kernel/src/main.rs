@@ -17,6 +17,7 @@ mod log;
 mod mm;
 mod panic;
 mod qemu;
+mod sched;
 mod selftest;
 mod serial;
 mod sync;
@@ -46,7 +47,7 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        ["selftest", "panictest", "divtest", "pftest"]
+        ["selftest", "panictest", "divtest", "pftest", "stacktest"]
             .iter()
             .any(|f| has_flag(f)),
         Ordering::Relaxed,
@@ -85,6 +86,11 @@ extern "C" fn kmain() -> ! {
         arch::interrupts::TICK_HZ,
         apic_hz / 1_000_000
     ));
+    sched::init();
+    log::ok(format_args!(
+        "Scheduler started ({} ms time slice)",
+        sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
+    ));
 
     if has_flag("panictest") {
         panic!("panic test requested on the command line");
@@ -99,15 +105,48 @@ extern "C" fn kmain() -> ! {
         // SAFETY: deliberately invalid; the page-fault handler panics.
         let _ = unsafe { core::ptr::read_volatile(0xffff_e000_dead_0000 as *const u64) };
     }
+    if has_flag("stacktest") {
+        // Unbounded recursion in a thread must hit the stack guard page.
+        let t = sched::spawn("overflow", sched::Priority::Normal, || {
+            recurse(0);
+        });
+        sched::join(t);
+    }
     if has_flag("selftest") {
         selftest::run_all();
     }
 
+    demo_threads();
     kprintln!();
-    kprintln!("FoddiOS M3: boot complete. Idling.");
-    loop {
-        arch::interrupts::wait();
-    }
+    kprintln!("FoddiOS M4: boot complete. Idling.");
+    // Nothing left for the boot thread: the idle thread takes over.
+    sched::exit();
+}
+
+/// Two threads taking turns, to show the scheduler at work on screen.
+fn demo_threads() {
+    let a = sched::spawn("demo-a", sched::Priority::Normal, || {
+        for i in 1..=3 {
+            kprintln!("  [thread A] step {i}");
+            sched::sleep_ms(100);
+        }
+    });
+    sched::sleep_ms(50);
+    let b = sched::spawn("demo-b", sched::Priority::Normal, || {
+        for i in 1..=3 {
+            kprintln!("  [thread B] step {i}");
+            sched::sleep_ms(100);
+        }
+    });
+    sched::join(a);
+    sched::join(b);
+}
+
+/// Recursion that never ends, used by the stack-overflow test.
+#[allow(unconditional_recursion)]
+fn recurse(depth: u64) -> u64 {
+    let buffer = core::hint::black_box([depth; 64]);
+    recurse(depth + 1) + buffer[0]
 }
 
 /// Raw `div` instruction, so that a zero divisor raises the CPU exception

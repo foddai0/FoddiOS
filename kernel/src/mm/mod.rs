@@ -12,6 +12,7 @@
 pub mod frame;
 pub mod heap;
 pub mod paging;
+pub mod stack;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
