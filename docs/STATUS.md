@@ -37,6 +37,7 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
+- After M10: **M10b — Setup and first boot** (animated boot splash, try-or-install choice, onboarding, welcome screen), requested by Valerio.
 - **M9 — Filesystem**: `vfs` server, in-RAM initfs, a block driver (virtio-blk first, found through `devmgr`), FAT32 server; a program reads a file from the virtual disk. Needs: a way for `devmgr` to hand out device capabilities (BAR memory, IRQ via MSI or I/O APIC), DMA-able memory with known physical addresses, and a name service so clients can find `vfs`.
 
 ## Open problems / notes
