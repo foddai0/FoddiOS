@@ -1,6 +1,8 @@
 # Display protocol (provisional)
 
-The display server (`userland/servers/display`) owns the framebuffer.
+The display server (`userland/servers/display`) owns the screens: the
+bootloader's framebuffer at start, then the outputs of a GPU driver when
+one registers (see [Screens](#screens)).
 Programs draw into shared **surfaces** (windows, panels, popups) and ask the
 server to show parts of them. The server composes the surfaces in stacking
 order, draws window frames (title bar, border, shadow, close button) and
@@ -16,8 +18,10 @@ badge identifies it:
 | Badge | Who | Extra rights |
 |-------|-----|--------------|
 | 1 | PS/2 driver (from init) | `INPUT_*` |
-| 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*` |
+| 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE` |
+| 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
+| 16+ with bit 32 | System apps (Settings), minted with `CLIENT_NEW` bit 0 | `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 
 A client starts with `DISPLAY_HELLO`, passing a 4 KiB memory object that
 holds its **event ring**, then `DISPLAY_EVENTS` with a notification.
@@ -40,6 +44,7 @@ after queueing.
 | 7 Focus | Keyboard focus gained (1) or lost (0) | 1 / 0 | – |
 | 8 Dismissed | A popup was hidden by a click outside it | – | – |
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
+| 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE006` for Left, Right, Up, Down, Home,
@@ -76,10 +81,43 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
-| 18 | `CLIENT_NEW` | – | `cap` = new client capability, `data[0]` its badge |
+| 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
+| 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer |
+| 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen | – (`EINVAL` if screens would overlap or not all touch) |
+| 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
+| 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
 | 32 | `INPUT_KEY` | `data[0]` key code | – |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from
 the wrong badge), `ENOMEM` (no free slot).
+
+## Screens
+
+Desktop coordinates span all screens. Each output has a rectangle in
+them, one is the **main screen** (where the shell puts the taskbar and the
+server places new windows; `DISPLAY_HELLO` answers its size), and the
+pointer moves from one screen to another only across edges that touch.
+With **eased pointer movement** (on by default) the pointer that leaves a
+screen where no neighbour is directly beside it jumps to the nearest point
+of a screen sharing that edge, instead of stopping.
+
+Every output has a back buffer the server composes into and a scanout
+buffer the user sees; the pointer is drawn only on the scanout buffer.
+
+### GPU protocol
+
+A GPU driver calls `GPU_REGISTER` with its own endpoint. After replying,
+the server calls the driver (constants in `libfoddi::display::gpu`):
+
+| Label | Name | Request | Reply |
+|-------|------|---------|-------|
+| 1 | `GPU_OUTPUTS` | – | `data[0]` count ≤ 5, `data[1 + i]` = connected \| width `<< 16` \| height `<< 32` |
+| 2 | `GPU_SETUP` | `cap` = memory (`w * h * 4`, `0x00RRGGBB`, `READ`/`WRITE`/`GRANT`), `data[0]` output, `data[1]` w, `data[2]` h | – (the memory becomes that output's scanout buffer) |
+| 3 | `GPU_FLUSH` | `data[0]` output, `data[1..5]` x, y, w, h | – (answered before the copy) |
+
+The server sets up every connected output, places them left to right with
+the first one as main screen, stops using the bootloader framebuffer and
+sends `OutputsChanged`. The arrangement is not saved yet: it is lost at
+reboot until FAT32 writing (M14) gives settings a place on disk.

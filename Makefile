@@ -93,7 +93,7 @@ test: iso test-isos $(DISK)
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
 	  QEMU_IDLE_TIMEOUT=70 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M12: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M13: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Start" "on MenuItem(2)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,134" \
 	      "about: closed" "shell: about exited with code 0" "on Task(0)" \

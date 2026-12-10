@@ -12,7 +12,9 @@
 //! protocol (`libfoddi::display::gpu`): it reports the outputs, turns
 //! memory the display server shares into scanout resources, and copies
 //! dirty rectangles to the host. Commands are synchronous; completion is
-//! polled (each takes microseconds on a virtual GPU).
+//! polled (each takes microseconds on a virtual GPU). A flush is answered
+//! before it is carried out, so the display server keeps composing while
+//! the device copies.
 
 #![no_std]
 #![no_main]

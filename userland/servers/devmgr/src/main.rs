@@ -6,7 +6,8 @@
 //! Capabilities: 0 = I/O ports 0xCF8-0xCFF, 1 = all I/O ports (to hand out
 //! device ranges), 2 = the block endpoint for the disk driver, 3 = MSI
 //! allocation, 4 = device memory, 5 = the NIC endpoint for the network
-//! driver, 6 = netd's event notification (passed to the network driver).
+//! driver, 6 = netd's event notification (passed to the network driver),
+//! 7 = the display server endpoint with the GPU badge (for the GPU driver).
 
 #![no_std]
 #![no_main]

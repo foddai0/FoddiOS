@@ -156,7 +156,7 @@ extern "C" fn kmain() -> ! {
     start_init(has_flag("crashtest"), has_flag("nettest"));
 
     kprintln!();
-    kprintln!("FoddiOS M12: kernel boot complete.");
+    kprintln!("FoddiOS M13: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }

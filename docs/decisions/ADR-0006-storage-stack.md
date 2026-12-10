@@ -11,7 +11,7 @@ M9 brings the first real I/O path: a disk driver, filesystems and a way for prog
 - **Bulk data** moves through one shared buffer per client/server pair (64 KiB), handed over once with `ATTACH`. Each server maps a client's buffer in its own 16 MiB window, so a client cannot make its buffer overlap another client's.
 - **Device access.** init receives a capability for all I/O ports and passes it only to `devmgr`, which narrows it (`ports_narrow`) to one device's BAR for each driver. Drivers ask for physically contiguous memory (`mem_create` flag) and learn its physical address (`mem_phys`) to program DMA.
 - **virtio-blk first**, through the legacy (transitional) I/O-port interface: simplest to drive, and QEMU's default. Completion is polled for now; PCI interrupt routing (needs ACPI `_PRT` or MSI) comes later. AHCI (needed for VirtualBox) follows.
-- **FAT32 first** for the disk: universal, simple, readable by every host OS, and what UEFI system partitions use. Our own filesystem is a post-M18 idea.
+- **FAT32 first** for the disk: universal, simple, readable by every host OS, and what UEFI system partitions use. Our own filesystem is a post-M19 idea.
 
 ## Alternatives
 - A vfs that forwards every request: simpler clients, but every byte crosses one more process. Rejected.
