@@ -19,6 +19,9 @@ impl Flags {
     pub const WRITE_THROUGH: Flags = Flags(1 << 3);
     pub const NO_CACHE: Flags = Flags(1 << 4);
     pub const HUGE: Flags = Flags(1 << 7);
+    /// Software bit (ignored by the CPU): the frame belongs to a shared
+    /// memory object and must not be freed with the address space.
+    pub const SHARED: Flags = Flags(1 << 9);
     pub const NO_EXECUTE: Flags = Flags(1 << 63);
 
     /// Kernel read/write data, not executable.
@@ -271,7 +274,7 @@ pub unsafe fn free_root(root: u64) {
             if level > 1 && entry & Flags::HUGE.bits() == 0 {
                 // SAFETY: lower-level table of the same hierarchy.
                 unsafe { free_level(phys, level - 1) };
-            } else {
+            } else if entry & Flags::SHARED.bits() == 0 {
                 // SAFETY: leaf frame owned by this address space.
                 unsafe { frame::free(phys) };
             }

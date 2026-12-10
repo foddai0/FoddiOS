@@ -11,6 +11,7 @@
 
 pub mod frame;
 pub mod heap;
+pub mod memobj;
 pub mod paging;
 pub mod stack;
 

@@ -15,6 +15,8 @@ _Last updated: 2026-12-10_
 
 - **M5 — Userspace and syscalls**: per-process address spaces sharing the kernel half (`mm/paging.rs`: `new_root`, `map_in`, `translate_in`, `free_root`); `syscall`/`sysret` entry path and ring-3 entry (`arch/x86_64/syscall.rs`); TSS.RSP0 and the syscall stack switched with each thread; static ELF loader (`proc/elf.rs`); processes freed when their last thread exits (`proc/mod.rs`); ustar initrd loaded as a Limine module (`initrd.rs`); provisional system calls (`syscall.rs`, documented in `docs/abi/syscalls.md`); user exceptions kill only the offending process. Userspace: `libc/libfoddi` (entry point, syscall wrappers, println) and `userland/` (`init`, plus test programs `fault`, `peek-kernel`, `bad-syscall`). The kernel and userland are separate Cargo workspaces because they need different code models.
 
+- **M6 — IPC and capabilities**: per-process capability tables with rights (`cap.rs`); synchronous endpoints with call/recv/reply, capability transfer and peer-death handling, notifications (`ipc/mod.rs`); shareable memory objects (`mm/memobj.rs`); 11 new system calls; all spin locks now disable interrupts while held. See ADR-0005. QEMU/TCG baseline: ~48k IPC round trips per second.
+
 ## Testing
 `make test` boots three images in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot must reach "boot complete";
@@ -25,10 +27,12 @@ _Last updated: 2026-12-10_
 - `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow;
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
+- `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
+
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M6 — IPC and capabilities**: IPC endpoints, synchronous call/reply messages, notifications, shared memory objects, per-process capability tables; replace `debug_write` with a console server reached over IPC where practical.
+- **M7 — First userspace drivers**: I/O APIC, interrupt forwarding to notifications, I/O-port and device-memory capabilities, a keyboard driver and a console server in userspace.
 
 ## Open problems / notes
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).

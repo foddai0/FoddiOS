@@ -74,3 +74,21 @@ pub fn getpid() -> u64 {
 pub fn uptime_ms() -> u64 {
     syscall0(UPTIME_MS) as u64
 }
+
+pub const CAP_CLOSE: u64 = 16;
+pub const CAP_DUP: u64 = 17;
+pub const ENDPOINT_CREATE: u64 = 20;
+pub const IPC_CALL: u64 = 21;
+pub const IPC_RECV: u64 = 22;
+pub const IPC_REPLY: u64 = 23;
+pub const NOTIFY_CREATE: u64 = 24;
+pub const NOTIFY_SIGNAL: u64 = 25;
+pub const NOTIFY_WAIT: u64 = 26;
+pub const MEM_CREATE: u64 = 27;
+pub const MEM_MAP: u64 = 28;
+
+pub const EPERM: i64 = -1;
+pub const EBADF: i64 = -9;
+pub const ENOMEM: i64 = -12;
+pub const EEXIST: i64 = -17;
+pub const EPIPE: i64 = -32;
