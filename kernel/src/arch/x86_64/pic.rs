@@ -1,7 +1,7 @@
 //! Legacy 8259 Programmable Interrupt Controllers.
 //!
-//! Used in M2 for the timer interrupt. It will be replaced by the Local APIC
-//! and I/O APIC once paging lets us map their registers (M3/M4).
+//! The PIC is only remapped and masked: interrupts are delivered through the
+//! Local APIC (and, for devices, the I/O APIC in a later milestone).
 
 use super::port::{inb, outb};
 

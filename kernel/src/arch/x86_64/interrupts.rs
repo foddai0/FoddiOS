@@ -8,13 +8,17 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub const BREAKPOINT: u64 = 3;
 pub const DOUBLE_FAULT: u64 = 8;
 pub const PAGE_FAULT: u64 = 14;
-pub const TIMER: u64 = pic::IRQ_BASE as u64;
+pub const PIC_BASE: u64 = pic::IRQ_BASE as u64;
+pub const APIC_TIMER: u64 = super::apic::TIMER_VECTOR as u64;
+pub const APIC_SPURIOUS: u64 = super::apic::SPURIOUS_VECTOR as u64;
+
+/// System timer frequency in Hz.
+pub const TICK_HZ: u32 = 100;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
 
 /// Number of timer ticks since the timer was started.
-#[allow(dead_code)] // Used by the timer from M3.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
@@ -165,12 +169,13 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
             "CPU exception: {} (vector {v})\n{frame}",
             EXCEPTION_NAMES[v as usize]
         ),
-        TIMER => {
+        APIC_TIMER => {
             TICKS.fetch_add(1, Ordering::Relaxed);
-            pic::end_of_interrupt(0);
+            super::apic::end_of_interrupt();
         }
+        APIC_SPURIOUS => {} // No EOI for spurious APIC interrupts.
         v @ 32..=47 => {
-            let irq = (v - TIMER) as u8;
+            let irq = (v - PIC_BASE) as u8;
             // IRQ 7 and 15 can be spurious: no EOI for those (only the master
             // needs one for a spurious IRQ 15).
             if (irq == 7 || irq == 15) && !pic::is_in_service(irq) {
@@ -201,11 +206,16 @@ pub fn wait() {
 /// Silences the legacy PIC and enables interrupts.
 ///
 /// Limine (base revision 6) masks the Local APIC LINT0 line, so legacy PIC
-/// interrupts never reach the CPU. The system timer therefore moves to the
-/// Local APIC timer in M3, once paging lets us map the APIC registers.
-/// The PIC is still remapped so that a stray IRQ cannot be mistaken for a
-/// CPU exception.
+/// interrupts never reach the CPU; the system timer is the Local APIC timer
+/// (see [`start_timer`]). The PIC is still remapped so that a stray IRQ
+/// cannot be mistaken for a CPU exception.
 pub fn init() {
     pic::init();
     enable();
+}
+
+/// Starts the Local APIC timer at [`TICK_HZ`]. Needs the memory manager.
+/// Returns the measured APIC timer base frequency in Hz.
+pub fn start_timer() -> u64 {
+    super::apic::init(TICK_HZ)
 }

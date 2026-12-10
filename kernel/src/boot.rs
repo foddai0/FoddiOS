@@ -174,3 +174,78 @@ impl BootloaderInfoResponse {
 #[unsafe(link_section = ".limine_requests")]
 pub static BOOTLOADER_INFO: Request<BootloaderInfoResponse> =
     Request::new(id(0xf55038d8e2a1202f, 0x279426fcf5f59740), 0);
+
+// ------------------------------------------------- Higher-half direct map
+
+#[repr(C)]
+pub struct HhdmResponse {
+    pub revision: u64,
+    /// Virtual address at which physical address 0 is mapped.
+    pub offset: u64,
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static HHDM: Request<HhdmResponse> =
+    Request::new(id(0x48dcf1cb8ad2b852, 0x63984e959a98244b), 0);
+
+// ------------------------------------------------------------- Memory map
+
+/// Memory map entry types (Limine protocol values).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u64)]
+#[allow(dead_code)] // All variants exist so that any value from the bootloader is valid.
+pub enum MemoryKind {
+    Usable = 0,
+    Reserved = 1,
+    AcpiReclaimable = 2,
+    AcpiNvs = 3,
+    BadMemory = 4,
+    BootloaderReclaimable = 5,
+    ExecutableAndModules = 6,
+    Framebuffer = 7,
+    ReservedMapped = 8,
+}
+
+#[repr(C)]
+pub struct MemoryMapEntry {
+    pub base: u64,
+    pub length: u64,
+    pub kind: MemoryKind,
+}
+
+#[repr(C)]
+pub struct MemoryMapResponse {
+    pub revision: u64,
+    pub entry_count: u64,
+    entries: *const *const MemoryMapEntry,
+}
+
+impl MemoryMapResponse {
+    pub fn entries(&self) -> impl Iterator<Item = &'static MemoryMapEntry> + Clone {
+        let entries = self.entries;
+        (0..self.entry_count as usize).map(move |i| {
+            // SAFETY: the bootloader provides `entry_count` valid pointers.
+            unsafe { &**entries.add(i) }
+        })
+    }
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static MEMORY_MAP: Request<MemoryMapResponse> =
+    Request::new(id(0x67cf3d9d378a806f, 0xe304acdfc50c3c62), 0);
+
+// ------------------------------------------------------ Executable address
+
+#[repr(C)]
+pub struct ExecutableAddressResponse {
+    pub revision: u64,
+    pub physical_base: u64,
+    pub virtual_base: u64,
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static EXECUTABLE_ADDRESS: Request<ExecutableAddressResponse> =
+    Request::new(id(0x71ba76863cc55f63, 0xb2644a48c516a487), 0);
