@@ -10,7 +10,7 @@ LIMINE  := build/limine
 OVMF    ?= /usr/share/ovmf/OVMF.fd
 IMAGE   := foddios-build
 
-.PHONY: all iso kernel limine run run-uefi test clean distclean docker-image docker-%
+.PHONY: all iso test-isos kernel limine run run-uefi test clean distclean docker-image docker-%
 
 all: iso
 
@@ -21,21 +21,11 @@ limine:
 	tools/limine.sh
 
 iso: kernel limine
-	rm -rf build/iso_root
-	mkdir -p build/iso_root/boot/limine build/iso_root/EFI/BOOT
-	cp $(KERNEL) build/iso_root/boot/kernel
-	cp boot/limine.conf build/iso_root/boot/limine/
-	cp $(LIMINE)/share/limine/limine-bios.sys \
-	   $(LIMINE)/share/limine/limine-bios-cd.bin \
-	   $(LIMINE)/share/limine/limine-uefi-cd.bin build/iso_root/boot/limine/
-	cp $(LIMINE)/share/limine/BOOTX64.EFI build/iso_root/EFI/BOOT/
-	xorriso -as mkisofs -R -r -J -V FODDIOS \
-	    -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
-	    -hfsplus -apm-block-size 2048 \
-	    --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
-	    --protective-msdos-label build/iso_root -o $(ISO) 2>/dev/null
-	$(LIMINE)/bin/limine bios-install $(ISO) 2>/dev/null
-	@echo "==> $(ISO) ready"
+	tools/mkiso.sh $(KERNEL) $(ISO)
+
+test-isos: kernel limine
+	tools/mkiso.sh $(KERNEL) build/test/selftest.iso selftest
+	tools/mkiso.sh $(KERNEL) build/test/panictest.iso panictest
 
 run: iso
 	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
@@ -43,13 +33,17 @@ run: iso
 run-uefi: iso
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio
 
-test: iso
-	tools/qemu-test.sh $(ISO) "FoddiOS M0: kernel reached" bios
-	tools/qemu-test.sh $(ISO) "FoddiOS M0: kernel reached" uefi
+test: iso test-isos
+	@for fw in bios uefi; do \
+	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M1: boot complete" || exit 1; \
+	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
+	done
+	@echo "==> all boot tests passed"
 
 clean:
 	cargo clean
-	rm -rf build/iso_root $(ISO) build/*.log
+	rm -rf $(ISO) build/test build/*.log
 
 distclean: clean
 	rm -rf build

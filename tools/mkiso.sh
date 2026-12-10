@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Builds a hybrid BIOS/UEFI ISO around the kernel.
+# Usage: tools/mkiso.sh <kernel-elf> <output.iso> [kernel command line]
+set -euo pipefail
+
+KERNEL="$1"
+OUT="$2"
+CMDLINE="${3:-}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LIMINE="$ROOT/build/limine"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+mkdir -p "$STAGE/boot/limine" "$STAGE/EFI/BOOT"
+cp "$KERNEL" "$STAGE/boot/kernel"
+cp "$ROOT/boot/limine.conf" "$STAGE/boot/limine/limine.conf"
+if [[ -n "$CMDLINE" ]]; then
+    # Test images boot immediately with the given command line.
+    sed -i -e 's/^timeout:.*/timeout: 0/' "$STAGE/boot/limine/limine.conf"
+    printf '    cmdline: %s\n' "$CMDLINE" >> "$STAGE/boot/limine/limine.conf"
+fi
+cp "$LIMINE/share/limine/limine-bios.sys" \
+   "$LIMINE/share/limine/limine-bios-cd.bin" \
+   "$LIMINE/share/limine/limine-uefi-cd.bin" "$STAGE/boot/limine/"
+cp "$LIMINE/share/limine/BOOTX64.EFI" "$STAGE/EFI/BOOT/"
+
+mkdir -p "$(dirname "$OUT")"
+xorriso -as mkisofs -R -r -J -V FODDIOS \
+    -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+    -hfsplus -apm-block-size 2048 \
+    --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
+    --protective-msdos-label "$STAGE" -o "$OUT" 2>/dev/null
+"$LIMINE/bin/limine" bios-install "$OUT" 2>/dev/null
+echo "==> $OUT${CMDLINE:+ (cmdline: $CMDLINE)}"
