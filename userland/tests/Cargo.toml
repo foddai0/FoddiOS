@@ -17,5 +17,13 @@ path = "src/peek_kernel.rs"
 name = "bad-syscall"
 path = "src/bad_syscall.rs"
 
+[[bin]]
+name = "ipc-server"
+path = "src/ipc_server.rs"
+
+[[bin]]
+name = "ipc-client"
+path = "src/ipc_client.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }

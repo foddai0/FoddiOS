@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init fault peek-kernel bad-syscall
+USER_PROGRAMS := init fault peek-kernel bad-syscall ipc-server ipc-client
 INITRD    := build/initrd.tar
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
@@ -44,6 +44,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 
 run: iso
 	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
@@ -53,13 +54,14 @@ run-uefi: iso
 
 test: iso test-isos
 	@for fw in bios uefi; do \
-	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M5: boot complete" "[thread B] step 3" "Hello from userspace! I am init" "process 1 exited with code 0" || exit 1; \
+	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M6: boot complete" "[thread B] step 3" "Hello from userspace! I am init" "process 1 exited with code 0" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "user tests done, kernel still alive" || exit 1; \
+	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@echo "==> all boot tests passed"
 

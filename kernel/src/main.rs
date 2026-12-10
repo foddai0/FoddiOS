@@ -12,8 +12,10 @@ extern crate alloc;
 
 mod arch;
 mod boot;
+mod cap;
 mod console;
 mod initrd;
+mod ipc;
 mod log;
 mod mm;
 mod panic;
@@ -137,6 +139,9 @@ extern "C" fn kmain() -> ! {
     if has_flag("usertest") {
         run_user_tests();
     }
+    if has_flag("ipctest") {
+        run_ipc_test();
+    }
     match proc::spawn_from_initrd("init") {
         Ok((pid, tid)) => {
             log::ok(format_args!("Started init (pid {pid})"));
@@ -146,7 +151,7 @@ extern "C" fn kmain() -> ! {
     }
 
     kprintln!();
-    kprintln!("FoddiOS M5: boot complete. Idling.");
+    kprintln!("FoddiOS M6: boot complete. Idling.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }
@@ -161,6 +166,30 @@ fn run_user_tests() {
         }
     }
     kprintln!("user tests done, kernel still alive");
+    qemu::exit(qemu::ExitCode::Success);
+}
+
+/// Starts an IPC server and client connected by one endpoint: the server
+/// may only receive on it, the client may only call it.
+fn run_ipc_test() {
+    use alloc::sync::Arc;
+    use cap::{Capability, Object, Rights};
+    let ep = Arc::new(ipc::Endpoint::new());
+    let server_cap = Capability {
+        object: Object::Endpoint(ep.clone()),
+        rights: Rights::RECV,
+    };
+    let client_cap = Capability {
+        object: Object::Endpoint(ep),
+        rights: Rights::SEND,
+    };
+    let server =
+        proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap]).expect("ipc-server");
+    let client =
+        proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap]).expect("ipc-client");
+    sched::join(client.1);
+    sched::join(server.1);
+    kprintln!("ipc test done");
     qemu::exit(qemu::ExitCode::Success);
 }
 

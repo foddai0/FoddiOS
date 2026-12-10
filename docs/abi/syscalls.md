@@ -1,4 +1,4 @@
-# System call ABI (M5, provisional)
+# System call ABI (provisional)
 
 FoddiOS user programs enter the kernel with the `syscall` instruction.
 
@@ -18,16 +18,38 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 3 | `sleep_ms` | `milliseconds` | 0 |
 | 4 | `getpid` | – | process id |
 | 5 | `uptime_ms` | – | milliseconds since boot |
+| 16 | `cap_close` | `handle` | 0 |
+| 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
+| 20 | `endpoint_create` | – | handle (all rights) |
+| 21 | `ipc_call` | `endpoint`, `msg_ptr` | 0; the reply overwrites the message (needs `SEND`) |
+| 22 | `ipc_recv` | `endpoint`, `msg_ptr` | reply token (needs `RECV`) |
+| 23 | `ipc_reply` | `token`, `msg_ptr` | 0 |
+| 24 | `notify_create` | – | handle (all rights) |
+| 25 | `notify_signal` | `handle`, `bits` | 0 (needs `SEND`) |
+| 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
+| 27 | `mem_create` | `size` (≤ 16 MiB) | handle (all rights) |
+| 28 | `mem_map` | `handle`, `addr` (page aligned) | 0; writable only with `WRITE` (needs `READ`) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
+| `EPERM` | -1 | The capability lacks the required right |
+| `EBADF` | -9 | Invalid handle, or a handle of the wrong object type |
+| `ENOMEM` | -12 | Out of memory or capability slots |
+| `EEXIST` | -17 | The mapping would overlap existing memory |
+| `EPIPE` | -32 | The server exited before replying |
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |
 
-This set is temporary. From M6 the kernel interface becomes the microkernel
-primitives (IPC endpoints, messages, capabilities, memory objects), and
-services such as console output move to userspace servers.
+## Messages
+
+A message in user memory is 64 bytes: `label: u64`, `data: [u64; 6]`,
+`cap: u64` (a handle to transfer, or `u64::MAX` for none). A received
+capability is installed in the receiver's table and its new handle is
+written in `cap`. See ADR-0005 for the model.
+
+Calls 0–5 are early conveniences; `debug_write` will move to a console
+server reached over IPC.
 
 ## Program layout
 

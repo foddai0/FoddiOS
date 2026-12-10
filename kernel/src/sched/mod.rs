@@ -40,7 +40,11 @@ const LEVELS: usize = 4;
 pub enum State {
     Ready,
     Running,
-    Sleeping { until_tick: u64 },
+    Sleeping {
+        until_tick: u64,
+    },
+    /// Waiting for an event (IPC, notification); woken by [`wake`].
+    Blocked,
     Dead,
 }
 
@@ -246,6 +250,7 @@ extern "C" fn run_closure(arg: u64) {
 
 /// Terminates the current thread.
 pub fn exit() -> ! {
+    crate::ipc::thread_exiting(current());
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
@@ -303,6 +308,54 @@ pub fn join(id: ThreadId) {
         }
         sleep_ms(10);
     }
+}
+
+/// Marks the current thread as blocked. The caller must then release its
+/// locks and call [`schedule`] with interrupts still disabled, so that no
+/// wake-up can be lost in between (single CPU).
+pub fn prepare_block() {
+    let mut guard = SCHED.lock();
+    let sched = guard.as_mut().unwrap();
+    let current = sched.current;
+    sched.thread_mut(current).state = State::Blocked;
+}
+
+/// Makes a blocked thread runnable again. Does nothing for other states.
+pub fn wake(id: ThreadId) {
+    {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let Some(t) = sched.threads.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if t.state != State::Blocked {
+            return;
+        }
+        sched.make_ready(id);
+        let current = sched.current;
+        let woken_priority = sched.thread_mut(id).priority;
+        if woken_priority > sched.thread_mut(current).priority {
+            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// True if the thread exists and has not exited.
+pub fn is_alive(id: ThreadId) -> bool {
+    let guard = SCHED.lock();
+    guard.as_ref().is_some_and(|s| {
+        s.threads
+            .iter()
+            .any(|t| t.id == id && t.state != State::Dead)
+    })
+}
+
+/// The process of the running thread, if any.
+pub fn current_process() -> Option<Arc<Process>> {
+    let mut guard = SCHED.lock();
+    let sched = guard.as_mut()?;
+    let current = sched.current;
+    sched.thread_mut(current).process.clone()
 }
 
 /// Process id of the running thread, if it belongs to a user process.

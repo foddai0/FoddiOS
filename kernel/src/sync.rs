@@ -4,10 +4,12 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// A simple test-and-set spin lock.
+/// A test-and-set spin lock that disables interrupts while it is held.
 ///
-/// It does not disable interrupts: once interrupt handlers exist they must
-/// not take a lock that the interrupted code may already hold (see M2).
+/// Disabling interrupts makes every critical section non-preemptible: a
+/// thread can never be switched out while holding a lock, so another thread
+/// (or an interrupt handler) never spins on a lock whose holder cannot run.
+/// The previous interrupt state is restored when the guard is dropped.
 pub struct SpinLock<T> {
     locked: AtomicBool,
     value: UnsafeCell<T>,
@@ -28,6 +30,7 @@ impl<T> SpinLock<T> {
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
+        let irq = crate::arch::context::disable_interrupts();
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -37,15 +40,22 @@ impl<T> SpinLock<T> {
                 core::hint::spin_loop();
             }
         }
-        SpinLockGuard { lock: self }
+        SpinLockGuard { lock: self, irq }
     }
 
     /// Takes the lock if it is free, without waiting.
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
-        self.locked
+        let irq = crate::arch::context::disable_interrupts();
+        match self
+            .locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| SpinLockGuard { lock: self })
+        {
+            Ok(_) => Some(SpinLockGuard { lock: self, irq }),
+            Err(_) => {
+                crate::arch::context::restore_interrupts(irq);
+                None
+            }
+        }
     }
 
     /// Forcibly releases the lock. Only for the panic path, where the
@@ -60,6 +70,8 @@ impl<T> SpinLock<T> {
 
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    /// Whether interrupts were enabled before the lock was taken.
+    irq: bool,
 }
 
 impl<T> Deref for SpinLockGuard<'_, T> {
@@ -80,5 +92,6 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        crate::arch::context::restore_interrupts(self.irq);
     }
 }

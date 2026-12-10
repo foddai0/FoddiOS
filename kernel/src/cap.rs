@@ -1,0 +1,84 @@
+//! Capabilities: unforgeable references to kernel objects.
+//!
+//! Every process owns a capability table. User code names a capability by
+//! its index in the table (a "handle"); the kernel checks the handle and the
+//! rights it carries on every system call. A process can only use objects
+//! it was given, and can pass a capability on (possibly with fewer rights)
+//! in an IPC message.
+
+use crate::ipc::{Endpoint, Notification};
+use crate::mm::memobj::MemoryObject;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+/// Access rights carried by a capability (bit flags).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rights(pub u32);
+
+impl Rights {
+    pub const READ: Rights = Rights(1 << 0);
+    pub const WRITE: Rights = Rights(1 << 1);
+    /// Call an endpoint / signal a notification.
+    pub const SEND: Rights = Rights(1 << 2);
+    /// Receive on an endpoint / wait on a notification.
+    pub const RECV: Rights = Rights(1 << 3);
+    /// Copy the capability (or send it in a message).
+    pub const GRANT: Rights = Rights(1 << 4);
+    pub const ALL: Rights = Rights(0x1f);
+
+    pub const fn contains(self, other: Rights) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn intersect(self, other: Rights) -> Rights {
+        Rights(self.0 & other.0)
+    }
+}
+
+/// A kernel object a capability can refer to.
+#[derive(Clone)]
+pub enum Object {
+    Endpoint(Arc<Endpoint>),
+    Notification(Arc<Notification>),
+    Memory(Arc<MemoryObject>),
+}
+
+#[derive(Clone)]
+pub struct Capability {
+    pub object: Object,
+    pub rights: Rights,
+}
+
+/// Index of a capability in a process's table.
+pub type Handle = u32;
+
+/// Maximum number of capabilities per process.
+pub const MAX_CAPS: usize = 1024;
+
+#[derive(Default)]
+pub struct CapTable {
+    slots: Vec<Option<Capability>>,
+}
+
+impl CapTable {
+    /// Stores a capability in the lowest free slot.
+    pub fn insert(&mut self, cap: Capability) -> Option<Handle> {
+        if let Some(i) = self.slots.iter().position(Option::is_none) {
+            self.slots[i] = Some(cap);
+            return Some(i as Handle);
+        }
+        if self.slots.len() >= MAX_CAPS {
+            return None;
+        }
+        self.slots.push(Some(cap));
+        Some((self.slots.len() - 1) as Handle)
+    }
+
+    pub fn get(&self, handle: Handle) -> Option<&Capability> {
+        self.slots.get(handle as usize)?.as_ref()
+    }
+
+    pub fn remove(&mut self, handle: Handle) -> Option<Capability> {
+        self.slots.get_mut(handle as usize)?.take()
+    }
+}

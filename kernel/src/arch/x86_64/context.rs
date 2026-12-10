@@ -81,17 +81,35 @@ pub fn interrupts_enabled() -> bool {
     flags & (1 << 9) != 0
 }
 
+/// Disables interrupts and returns whether they were enabled before.
+pub fn disable_interrupts() -> bool {
+    let was_enabled = interrupts_enabled();
+    if was_enabled {
+        // SAFETY: disabling interrupts is always allowed in ring 0.
+        unsafe { asm!("cli", options(nostack)) };
+    }
+    was_enabled
+}
+
+/// Re-enables interrupts if `was_enabled` (from [`disable_interrupts`]).
+pub fn restore_interrupts(was_enabled: bool) {
+    if was_enabled {
+        // SAFETY: interrupts were enabled before the matching disable.
+        unsafe { asm!("sti", options(nostack)) };
+    }
+}
+
 /// Runs `f` with interrupts disabled, restoring the previous state afterwards.
 pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     let was_enabled = interrupts_enabled();
     if was_enabled {
         // SAFETY: disabling interrupts is always allowed in ring 0.
-        unsafe { asm!("cli", options(nomem, nostack)) };
+        unsafe { asm!("cli", options(nostack)) };
     }
     let result = f();
     if was_enabled {
         // SAFETY: interrupts were enabled before.
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        unsafe { asm!("sti", options(nostack)) };
     }
     result
 }
