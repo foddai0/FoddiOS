@@ -58,9 +58,14 @@ of `w` pixels) plus a layer and flags:
 - layers: 0 background (wallpaper), 1 normal (windows), 2 top (taskbar,
   menus, full-screen setup);
 - `FLAG_DECORATED` (`1 << 8`): the server draws a 38 px title bar above the
-  content, a border, rounded corners and a shadow; the user moves the window
-  by its title bar and closes it with its button;
-- `FLAG_POPUP` (`1 << 9`): a click outside hides it and sends `Dismissed`.
+  content (centred title, a round close button at the left), a border,
+  rounded corners and a shadow; the user moves the window by its title bar
+  and closes it with its button. Title bars stay below the menu bar
+  (`MENU_BAR_SPACE`) and windows above the dock (`TASKBAR_SPACE`);
+- `FLAG_POPUP` (`1 << 9`): a click outside hides it and sends `Dismissed`;
+- `FLAG_ALPHA` (`1 << 10`): pixels are `0xAARRGGBB` with straight alpha and
+  are blended over what is below; fully transparent pixels let the pointer
+  through to the surface below.
 
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
 showing a surface does the same (except background surfaces and popups).

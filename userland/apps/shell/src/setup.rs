@@ -3,7 +3,7 @@
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
-use foddi_gfx::{Canvas, Rect};
+use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, tr};
 use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::ipc;
@@ -145,8 +145,12 @@ impl Setup<'_> {
         let (w, h) = (self.surface.width, self.surface.height);
         let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
         c.set_clip(region);
-        c.fill_gradient(Rect::new(0, 0, w, h), color::BRAND_SOFT, color::CANVAS);
-        ui::panel(&mut c, l.panel);
+        if region == Rect::new(0, 0, w, h) {
+            crate::desktop::paint_wallpaper(&mut c, w, h);
+            c.drop_shadow(l.panel, size::PANEL_RADIUS, 24, 8, Color::hex(0x000000), 150);
+        }
+        c.fill_round_rect(l.panel, size::PANEL_RADIUS, color::CONTROL_BORDER);
+        c.fill_round_rect(l.panel.inset(1), size::PANEL_RADIUS - 1, color::CANVAS);
         ui::logo(&mut c, &f.medium28, l.logo);
         let x = l.panel.x + PAD;
         f.medium28.draw(&mut c, x, l.title_y, tr(lang, "setup.welcome.title"), color::FOREGROUND);

@@ -307,7 +307,8 @@ impl<'a> Canvas<'a> {
 
     /// A soft drop shadow around the rounded rectangle `r` (moved down by
     /// `offset_y`), fading out over `size` pixels from `alpha`. Only the
-    /// outside of the shape is drawn: the shape itself goes on top.
+    /// outside of the shape and the strip its offset uncovers are drawn:
+    /// the shape itself goes on top.
     pub fn drop_shadow(&mut self, r: Rect, radius: i32, size: i32, offset_y: i32, c: Color, alpha: u32) {
         let s = Rect::new(r.x, r.y + offset_y, r.w, r.h);
         let area = s.inset(-size).intersect(&self.clip);
@@ -317,15 +318,24 @@ impl<'a> Canvas<'a> {
             let mut x = area.x - 1;
             while x + 1 < area.right() {
                 x += 1;
-                if dy == 0 && x >= s.x && x < s.right() - 1 {
-                    // Inside the shape: jump to its right edge.
+                let under_caster = y >= r.y + radius && y < r.bottom() - radius;
+                if dy == 0 && under_caster && x >= s.x && x < s.right() - 1 {
+                    // Hidden under the shape that casts it: jump past it.
                     x = s.right() - 1;
                     continue;
                 }
                 // Distance (in 1/4 px) from the rounded rectangle's edge.
                 let dx = (s.x + radius - x).max(x - (s.right() - 1 - radius)).max(0) as i64;
                 let d = (((dx * dx + dy * dy) * 16) as u64).isqrt() as i64 - radius as i64 * 4;
-                if d <= 0 || d >= reach {
+                if d >= reach {
+                    continue;
+                }
+                if d <= 0 {
+                    // Inside the shadow but not under the caster (the strip
+                    // the offset uncovers): full strength.
+                    if !r.contains(x, y) {
+                        self.blend(x, y, c, alpha);
+                    }
                     continue;
                 }
                 let f = (reach - d) as u32;

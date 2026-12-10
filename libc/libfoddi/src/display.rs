@@ -94,9 +94,12 @@ pub const FLAG_POPUP: u64 = 1 << 9;
 /// rounded corners, shadows).
 pub const FLAG_ALPHA: u64 = 1 << 10;
 
-/// Space at the bottom of the screen kept free for the taskbar: windows
+/// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
-pub const TASKBAR_SPACE: i32 = 72;
+pub const TASKBAR_SPACE: i32 = 80;
+/// Height of the menu bar at the top of the main screen: window title bars
+/// stay below it.
+pub const MENU_BAR_SPACE: i32 = 30;
 
 /// Lets the server choose a window's position.
 pub const PLACE_AUTO: i32 = i32::MIN;

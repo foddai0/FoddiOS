@@ -1,4 +1,4 @@
-//! Maestrale design tokens and desktop widgets.
+//! Design tokens and desktop widgets.
 //!
 //! The colours and type come from the Maestrale design system; the controls
 //! have desktop proportions (compact, small radii) rather than web ones.
@@ -8,32 +8,42 @@
 
 use crate::{Canvas, Color, Font, Rect};
 
-/// Maestrale colour tokens (light theme) plus desktop chrome colours.
+/// Colour tokens of the FoddiOS theme: dark graphite surfaces with a warm
+/// orange accent (chosen by Valerio, 2026-12-10). The names are semantic, so
+/// a light theme can come back as another set of values.
 pub mod color {
     use crate::Color;
 
-    pub const PRIMARY: Color = Color::hex(0x2453c4);
-    pub const PRIMARY_HOVER: Color = Color::hex(0x1e47ab);
-    pub const PRIMARY_PRESSED: Color = Color::hex(0x193c91);
-    pub const PRIMARY_DISABLED: Color = Color::hex(0xa9bbe6);
+    /// Accent: default buttons, selection, switches.
+    pub const PRIMARY: Color = Color::hex(0xec7a32);
+    pub const PRIMARY_HOVER: Color = Color::hex(0xf38c4a);
+    pub const PRIMARY_PRESSED: Color = Color::hex(0xd0662a);
+    pub const PRIMARY_DISABLED: Color = Color::hex(0x5c3e2c);
     pub const ON_PRIMARY: Color = Color::hex(0xffffff);
-    pub const CANVAS: Color = Color::hex(0xf5f6fd);
-    pub const SURFACE: Color = Color::hex(0xffffff);
-    pub const FOREGROUND: Color = Color::hex(0x0f1115);
-    pub const MUTED: Color = Color::hex(0x6b7079);
-    pub const BORDER: Color = Color::hex(0xe2e2e2);
-    pub const NAV_ACTIVE: Color = Color::hex(0xcee0fd);
-    pub const NAV_ACTIVE_TEXT: Color = Color::hex(0x04204e);
-    pub const NAV_FILL: Color = Color::hex(0xecf1f8);
-    pub const NAV_HOVER: Color = Color::hex(0xe5ebf5);
-    pub const BRAND_SOFT: Color = Color::hex(0xe8eefb);
-    pub const SUCCESS: Color = Color::hex(0x15803d);
-    pub const WARNING: Color = Color::hex(0xb45309);
+    /// Window background.
+    pub const CANVAS: Color = Color::hex(0x1c1b1f);
+    /// Cards, fields and menus on the window background.
+    pub const SURFACE: Color = Color::hex(0x27262b);
+    pub const FOREGROUND: Color = Color::hex(0xf2f1f4);
+    pub const MUTED: Color = Color::hex(0x9d9ba3);
+    pub const BORDER: Color = Color::hex(0x3a393f);
+    /// Selected row in a list or sidebar.
+    pub const NAV_ACTIVE: Color = Color::hex(0x3f2b20);
+    pub const NAV_ACTIVE_TEXT: Color = Color::hex(0xffb27c);
+    pub const NAV_FILL: Color = Color::hex(0x2c2b30);
+    pub const NAV_HOVER: Color = Color::hex(0x323137);
+    /// Soft accent halo (focus rings).
+    pub const BRAND_SOFT: Color = Color::hex(0x5a3520);
+    pub const SUCCESS: Color = Color::hex(0x3fb950);
+    pub const WARNING: Color = Color::hex(0xf0a030);
+    pub const DANGER: Color = Color::hex(0xe5484d);
     /// Outline of buttons and fields.
-    pub const CONTROL_BORDER: Color = Color::hex(0xccd2dc);
-    pub const CONTROL_HOVER: Color = Color::hex(0xf2f4f8);
-    pub const CONTROL_PRESSED: Color = Color::hex(0xe6eaf1);
-    pub const SEPARATOR: Color = Color::hex(0xe6e9ef);
+    pub const CONTROL_BORDER: Color = Color::hex(0x46454c);
+    pub const CONTROL_HOVER: Color = Color::hex(0x34333a);
+    pub const CONTROL_PRESSED: Color = Color::hex(0x3d3c43);
+    pub const SEPARATOR: Color = Color::hex(0x333238);
+    /// Icon tiles of features that do not exist yet.
+    pub const TILE_DISABLED: Color = Color::hex(0x4a4950);
 }
 
 /// Sizes in pixels.
@@ -169,7 +179,7 @@ pub fn menu_item(c: &mut Canvas, font: &Font, r: Rect, icon: Color, glyph: &str,
         c.fill_round_rect(r, size::CONTROL_RADIUS, color::NAV_HOVER);
     }
     let tile = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
-    let tile_color = if state == State::Disabled { Color::hex(0xc5cad3) } else { icon };
+    let tile_color = if state == State::Disabled { color::TILE_DISABLED } else { icon };
     c.fill_round_rect(tile, 6, tile_color);
     centered_label(c, font, tile, glyph, color::ON_PRIMARY);
     let text = if state == State::Disabled { color::MUTED } else { color::FOREGROUND };
