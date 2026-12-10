@@ -52,3 +52,9 @@ framebuffer. Everything is drawn by the CPU.
   redrawing only dirty rectangles.
 - A surface mapping is never removed (no `mem_unmap` yet): the server's
   address space only grows. Fine for now; `mem_unmap` will fix it.
+- On 2026-12-10 Valerio chose a new look from a reference picture: dark
+  graphite surfaces with a warm orange accent, a menu bar at the top (app
+  menu, app in front, date and time), a floating Dock at the bottom and
+  windows with a centred title and a round close button. The colour tokens
+  in `foddi_gfx::ui::color` keep semantic names, so a light theme can come
+  back as a second set of values; the Maestrale type and proportions stay.

@@ -46,15 +46,18 @@ const FIRST_CLIENT_BADGE: u64 = 16;
 const RADIUS: i32 = 10;
 const SHADOW: i32 = 18;
 const SHADOW_OFFSET: i32 = 6;
-const BACKGROUND: Color = Color::hex(0xf5f6fd);
-const TITLE_FOCUSED: Color = Color::hex(0xf3f5fa);
-const TITLE_UNFOCUSED: Color = Color::hex(0xfafbfd);
-const FRAME_BORDER: Color = Color::hex(0xd9dde5);
-const TEXT: Color = Color::hex(0x0f1115);
-const MUTED: Color = Color::hex(0x6b7079);
-const CLOSE_HOVER: Color = Color::hex(0xe5484d);
-const WHITE: Color = Color::hex(0xffffff);
-const SHADOW_COLOR: Color = Color::hex(0x0f1830);
+const BACKGROUND: Color = Color::hex(0x141316);
+const TITLE_FOCUSED: Color = Color::hex(0x242328);
+const TITLE_UNFOCUSED: Color = Color::hex(0x1e1d21);
+const FRAME_BORDER: Color = Color::hex(0x3e3d44);
+const TITLE_SEPARATOR: Color = Color::hex(0x2c2b30);
+const TEXT: Color = Color::hex(0xe8e7ea);
+const MUTED: Color = Color::hex(0x85838b);
+const CLOSE: Color = Color::hex(0xff5f57);
+const CLOSE_PRESSED: Color = Color::hex(0xc9443e);
+const CLOSE_IDLE: Color = Color::hex(0x4a4950);
+const CLOSE_MARK: Color = Color::hex(0x4d0f0c);
+const SHADOW_COLOR: Color = Color::hex(0x000000);
 
 #[derive(Clone, Copy)]
 struct Client {
@@ -103,11 +106,20 @@ impl Surface {
 
     fn close_button(&self) -> Rect {
         let f = self.frame();
-        Rect::new(f.right() - 44, f.y + 7, 36, TITLE_HEIGHT - 14)
+        // A round button at the left end of the title bar.
+        Rect::new(f.x + 10, f.y + (TITLE_HEIGHT - 20) / 2, 20, 20)
     }
 
     fn title(&self) -> &str {
         core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
+    }
+
+    /// The pixel at desktop point (x, y), which must be inside `rect`.
+    fn pixel(&self, x: i32, y: i32) -> u32 {
+        let i = (y - self.rect.y) as usize * self.rect.w as usize + (x - self.rect.x) as usize;
+        // SAFETY: the surface memory is mapped at `addr` and holds
+        // rect.w * rect.h pixels (checked at creation); (x, y) is inside.
+        unsafe { core::ptr::read_volatile((self.addr as *const u32).add(i)) }
     }
 }
 
@@ -288,7 +300,7 @@ impl Server {
                 && !self.outputs.iter().flatten().any(|o| !o.rect.intersect(&s.frame()).is_empty())
             {
                 s.rect.x = p.x + (p.w - s.rect.w).max(0) / 2;
-                s.rect.y = p.y + TITLE_HEIGHT + 40;
+                s.rect.y = p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 40;
             }
         }
         self.outputs_changed();
@@ -360,8 +372,13 @@ impl Server {
                 t.rect = Rect::new(s.rect.x - ox, s.rect.y - oy, s.rect.w, s.rect.h);
                 if s.decorated {
                     let focused = self.focus == Some(i);
-                    let pressed = self.pressed_close == Some(i) || self.hover == Hit::Close(i);
-                    draw_frame(&mut c, &t, focused, pressed as u8 * 2, &self.fonts.medium14);
+                    let over = self.hover == Hit::Close(i);
+                    let close = match (self.pressed_close == Some(i), over) {
+                        (true, true) => 2,
+                        (true, false) | (false, true) => 1,
+                        _ => 0,
+                    };
+                    draw_frame(&mut c, &t, focused, close, &self.fonts.medium14);
                 }
                 copy_content(&mut c, &t, local);
             }
@@ -512,6 +529,10 @@ impl Server {
             if !s.visible || !s.frame().contains(x, y) {
                 continue;
             }
+            if s.alpha && s.rect.contains(x, y) && s.pixel(x, y) >> 24 == 0 {
+                // Fully transparent: clicks go to what is below.
+                continue;
+            }
             if s.rect.contains(x, y) {
                 return Hit::Content(i);
             }
@@ -539,7 +560,8 @@ impl Server {
             let before = s.footprint();
             let b = self.bounds();
             let x = (nx - ox).clamp(b.x + 80 - s.rect.w, b.right() - 80);
-            let y = (ny - oy).clamp(b.y + TITLE_HEIGHT, b.bottom() - TASKBAR_SPACE - 8);
+            let y = (ny - oy)
+                .clamp(b.y + MENU_BAR_SPACE + TITLE_HEIGHT, b.bottom() - TASKBAR_SPACE - 8);
             self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
             let after = self.surfaces[i].unwrap().footprint();
             self.compose(before.union(&after));
@@ -721,11 +743,11 @@ impl Server {
             self.placed += 1;
             let p = self.primary();
             x = p.x + (p.w - w) / 2 - 150 + k * 36;
-            y = p.y + (p.h - TASKBAR_SPACE - h) / 2 - 40 + k * 30;
+            y = p.y + (p.h - TASKBAR_SPACE - h) / 2 - 20 + k * 30;
             x = x.clamp(p.x + 16, (p.right() - w - 16).max(p.x + 16));
             y = y.clamp(
-                p.y + TITLE_HEIGHT + 12,
-                (p.bottom() - TASKBAR_SPACE - 8 - h).max(p.y + TITLE_HEIGHT + 12),
+                p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12,
+                (p.bottom() - TASKBAR_SPACE - 8 - h).max(p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12),
             );
         }
         self.next_id += 1;
@@ -956,26 +978,37 @@ fn valid_layout(outputs: &[Option<Output>; MAX_OUTPUTS]) -> bool {
 /// Draws a window's shadow, frame, title and close button.
 fn draw_frame(c: &mut Canvas, s: &Surface, focused: bool, close: u8, font: &foddi_gfx::Font) {
     let f = s.frame();
-    let alpha = if focused { 58 } else { 30 };
+    let alpha = if focused { 150 } else { 90 };
     c.drop_shadow(f, RADIUS, SHADOW, SHADOW_OFFSET, SHADOW_COLOR, alpha);
     c.fill_round_rect(f, RADIUS, FRAME_BORDER);
     let bar = if focused { TITLE_FOCUSED } else { TITLE_UNFOCUSED };
     c.fill_round_rect(f.inset(1), RADIUS - 1, bar);
     // Separator between title bar and content.
-    c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), Color::hex(0xe6e9ef));
+    c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), TITLE_SEPARATOR);
+    // Title centred over the whole bar, clear of the close button.
     let text = if focused { TEXT } else { MUTED };
     let cb = s.close_button();
-    let old = c.set_clip(Rect::new(f.x, f.y, cb.x - f.x - 4, TITLE_HEIGHT).intersect(&c.clip()));
-    font.draw_centered_v(c, f.x + 16, f.y, TITLE_HEIGHT - 1, s.title(), text);
+    let room = Rect::new(cb.right() + 8, f.y, f.right() - cb.right() - 16, TITLE_HEIGHT);
+    let tw = font.width(s.title());
+    let tx = (f.x + (f.w - tw) / 2).max(room.x);
+    let old = c.set_clip(room.intersect(&c.clip()));
+    font.draw_centered_v(c, tx, f.y, TITLE_HEIGHT - 1, s.title(), text);
     c.set_clip(old);
-    let mark = if close != 0 {
-        c.fill_round_rect(cb, 6, CLOSE_HOVER);
-        WHITE
-    } else {
-        text
+    // Close: a red dot (grey when the window is in the background) that
+    // shows its cross under the pointer.
+    let (cx, cy) = (cb.x + cb.w / 2, cb.y + cb.h / 2);
+    let dot = match (close, focused) {
+        (2, _) => CLOSE_PRESSED,
+        (1, _) | (_, true) => CLOSE,
+        _ => CLOSE_IDLE,
     };
-    let w = font.width("\u{d7}");
-    font.draw_centered_v(c, cb.x + (cb.w - w) / 2, cb.y, cb.h, "\u{d7}", mark);
+    c.fill_circle(cx, cy, 7, dot);
+    if close != 0 {
+        for k in -3..=3 {
+            c.fill_rect(Rect::new(cx + k - 1, cy + k - 1, 2, 2), CLOSE_MARK);
+            c.fill_rect(Rect::new(cx + k - 1, cy - k - 1, 2, 2), CLOSE_MARK);
+        }
+    }
 }
 
 /// Copies a surface's pixels inside `clip`, rounding a window's bottom

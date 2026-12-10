@@ -29,7 +29,7 @@ use libfoddi::println;
 libfoddi::entry!(main);
 
 const W: i32 = 920;
-const H: i32 = 660;
+const H: i32 = 630;
 const SIDEBAR_W: i32 = 260;
 const CONTENT_X: i32 = SIDEBAR_W + 24;
 const CONTENT_W: i32 = W - CONTENT_X - 28;
@@ -37,19 +37,19 @@ const NAV_Y: i32 = 108;
 const NAV_H: i32 = 36;
 const CARD_RADIUS: i32 = 8;
 /// Arrangement area of the Displays page.
-const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 240);
+const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 /// Screens dropped this close (desktop pixels) to lining up are aligned.
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key, icon glyph and colour.
 const NAV: [(&str, &str, Color); 7] = [
-    ("settings.nav.system", "S", Color::hex(0x2453c4)),
-    ("settings.nav.personalization", "P", Color::hex(0xc2410c)),
-    ("settings.nav.network", "N", Color::hex(0x0e7490)),
-    ("settings.nav.apps", "A", Color::hex(0x7c3aed)),
-    ("settings.nav.accounts", "U", Color::hex(0x15803d)),
-    ("settings.nav.time", "L", Color::hex(0xb45309)),
-    ("settings.nav.about", "i", Color::hex(0x475569)),
+    ("settings.nav.system", "S", Color::hex(0xec7a32)),
+    ("settings.nav.personalization", "P", Color::hex(0xf97316)),
+    ("settings.nav.network", "N", Color::hex(0x14b8a6)),
+    ("settings.nav.apps", "A", Color::hex(0x8b5cf6)),
+    ("settings.nav.accounts", "U", Color::hex(0x22c55e)),
+    ("settings.nav.time", "L", Color::hex(0xf59e0b)),
+    ("settings.nav.about", "i", Color::hex(0x6b7280)),
 ];
 const NAV_SYSTEM: usize = 0;
 const NAV_ABOUT: usize = 6;
@@ -57,11 +57,11 @@ const NAV_ABOUT: usize = 6;
 /// Rows of the System page: title and description keys, glyph, colour.
 /// Only the first one (Displays) exists so far.
 const SYSTEM_ROWS: [(&str, &str, &str, Color); 5] = [
-    ("settings.displays", "settings.displays.desc", "D", Color::hex(0x2453c4)),
-    ("settings.sound", "settings.sound.desc", "A", Color::hex(0x0e7490)),
-    ("settings.notifications", "settings.notifications.desc", "N", Color::hex(0xc2410c)),
-    ("settings.power", "settings.power.desc", "P", Color::hex(0x15803d)),
-    ("settings.storage", "settings.storage.desc", "M", Color::hex(0x475569)),
+    ("settings.displays", "settings.displays.desc", "D", Color::hex(0x3b82f6)),
+    ("settings.sound", "settings.sound.desc", "A", Color::hex(0x14b8a6)),
+    ("settings.notifications", "settings.notifications.desc", "N", Color::hex(0xf97316)),
+    ("settings.power", "settings.power.desc", "P", Color::hex(0x22c55e)),
+    ("settings.storage", "settings.storage.desc", "M", Color::hex(0x6b7280)),
 ];
 const ROW_H: i32 = 68;
 
@@ -182,7 +182,7 @@ impl Settings<'_> {
 
     /// The display card and its rows (resolution, position, main).
     fn display_card(&self) -> Rect {
-        Rect::new(CONTENT_X, 362, CONTENT_W, 44 + 44 + 64)
+        Rect::new(CONTENT_X, 342, CONTENT_W, 44 + 44 + 64)
     }
 
     fn main_row(&self) -> Rect {
@@ -191,7 +191,7 @@ impl Settings<'_> {
     }
 
     fn ease_row(&self) -> Rect {
-        Rect::new(CONTENT_X, 558, CONTENT_W, 72)
+        Rect::new(CONTENT_X, 538, CONTENT_W, 72)
     }
 
     fn toggle_at(row: Rect) -> (i32, i32) {
@@ -293,7 +293,7 @@ impl Settings<'_> {
 
     fn card(c: &mut Canvas, r: Rect, state: State) {
         let fill = match state {
-            State::Hover => Color::hex(0xfafbfe),
+            State::Hover => Color::hex(0x2d2c32),
             State::Pressed => color::CONTROL_HOVER,
             _ => color::SURFACE,
         };
@@ -328,7 +328,7 @@ impl Settings<'_> {
                 r.x + 20,
                 r.y + 18,
                 glyph,
-                if ready { *tile } else { Color::hex(0xc5cad3) },
+                if ready { *tile } else { color::TILE_DISABLED },
             );
             f.medium14.draw(c, r.x + 68, r.y + 30, tr(self.lang, title), color::FOREGROUND);
             f.regular14.draw(c, r.x + 68, r.y + 50, tr(self.lang, desc), color::MUTED);
@@ -346,7 +346,7 @@ impl Settings<'_> {
         self.title(c, tr(self.lang, NAV[section].0));
         let r = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
         Self::card(c, r, State::Normal);
-        self.icon(c, r.x + 20, r.y + 20, NAV[section].1, Color::hex(0xc5cad3));
+        self.icon(c, r.x + 20, r.y + 20, NAV[section].1, color::TILE_DISABLED);
         let f = self.f;
         f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
         let text = tr(self.lang, "settings.soon.text");
@@ -436,7 +436,7 @@ impl Settings<'_> {
         let heading = tr_fmt(self.lang, "settings.display.n", num.as_str(), &mut n);
         let mut heading_buf = Text::<40>::new();
         let _ = heading_buf.write_str(heading);
-        f.medium16.draw(c, CONTENT_X, 348, heading_buf.as_str(), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 328, heading_buf.as_str(), color::FOREGROUND);
         let card = self.display_card();
         Self::card(c, card, State::Normal);
         let mut res = Text::<24>::new();
@@ -462,7 +462,7 @@ impl Settings<'_> {
             false,
         );
 
-        f.medium16.draw(c, CONTENT_X, 544, tr(self.lang, "settings.pointer"), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 524, tr(self.lang, "settings.pointer"), color::FOREGROUND);
         let ease = self.ease_row();
         Self::card(c, ease, State::Normal);
         self.toggle_row(

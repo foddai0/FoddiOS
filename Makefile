@@ -61,27 +61,27 @@ run-uefi: iso $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
 # The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
-# pick Italian, type a name, open About from the start menu, drag it by its
-# title bar, close it, minimize the welcome window from the taskbar.
+# pick Italian, type a name, open About from the Dock, drag it by its title
+# bar, close it with its red dot, hide the welcome window from the Dock.
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:491,762 press release wait:1 \
-  move:-2000,-2000 move:573,612 press release until:about:_ready wait:1 dump:build/screen-desktop-$$fw.ppm \
-  move:-2000,-2000 move:415,153 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:911,253 press release until:about_exited wait:1 \
-  move:-2000,-2000 move:605,762 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:756,754 press release until:about:_ready wait:1 \
+  dump:build/screen-desktop-$$fw.ppm \
+  move:-2000,-2000 move:415,169 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:535,269 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:524,754 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
 
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
-# down onto screen 3, then make screen 2 the main one (the taskbar moves).
+# down onto screen 3, then make screen 2 the main one (the Dock moves).
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:491,762 press release wait:1 \
-  move:-2000,-2000 move:573,572 press release until:settings:_ready wait:1 dump@0:build/screen-settings.ppm \
-  move:-2000,-2000 move:466,164 press release until:settings:_page_displays wait:1 \
-  move:-2000,-2000 move:814,264 press move:-317,100 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,754 press release until:settings:_ready wait:1 \
+  dump@0:build/screen-settings.ppm \
+  move:-2000,-2000 move:466,194 press release until:settings:_page_displays wait:1 \
+  move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
-  move:-2000,-2000 move:-2000,-2000 move:698,238 press release wait:0.5 \
-  move:-2000,-2000 move:918,532 press release until:primary_at_1280 wait:1 dump@1:build/screen-main.ppm
+  move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
+  move:-2000,-2000 move:918,542 press release until:primary_at_1280 wait:1 dump@1:build/screen-main.ppm
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 	tools/mkdisk.sh $(DISK)
@@ -95,25 +95,25 @@ test: iso test-isos $(DISK)
 	  QEMU_IDLE_TIMEOUT=70 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M13: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
-	      "shell: desktop ready" "welcome: ready" "on Start" "on MenuItem(2)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,134" \
-	      "about: closed" "shell: about exited with code 0" "on Task(0)" \
+	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
+	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
-	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 640,400=0f1115 has=2453c4 || exit 1; \
-	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=2453c4 has=cee0fd || exit 1; \
-	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,240=f3f5fa || exit 1; \
-	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm has=2453c4 || exit 1; \
+	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,256=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 736,745=14b8a6 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar at 1657,736" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: dock at 1770,720" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 403,748=2453c4 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 504,745=ec7a32 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
