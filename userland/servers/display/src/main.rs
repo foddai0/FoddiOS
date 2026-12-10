@@ -1,24 +1,27 @@
 //! Display server.
 //!
-//! Capabilities: 0 = its endpoint (RECV), 1 = the framebuffer memory object.
+//! Capabilities: 0 = its endpoint (RECV, SEND and GRANT, to mint client
+//! capabilities), 1 = the framebuffer memory object.
 //! Start arguments: width, height, pitch (bytes), colour shifts (R, G, B in
 //! bytes 0..2).
 //!
-//! It owns the screen. One program at a time attaches a full-screen
-//! surface and asks for rectangles of it to be shown (`DISPLAY_PRESENT`);
-//! the server copies them to the framebuffer and draws the mouse pointer
-//! on top, so moving the pointer never involves the program. Input from the
-//! PS/2 driver (badge `BADGE_INPUT`) is queued in the surface's event ring.
-//! Protocol: `docs/abi/display.md`.
+//! Programs create surfaces (windows, panels, popups) in shared memory and
+//! present dirty rectangles. The server composes them in stacking order into
+//! a back buffer, draws title bars, borders and shadows of windows, copies
+//! the result to the framebuffer and draws the pointer on top. Input from
+//! the PS/2 driver goes to the surface under the pointer or to the focused
+//! one. Windows are moved by their title bar without the program's help.
+//! Protocol: `docs/abi/display.md`; design: ADR-0008.
 
 #![no_std]
 #![no_main]
 
-use libfoddi::display::{
-    BADGE_INPUT, DISPLAY_ATTACH, DISPLAY_EVENTS, DISPLAY_INFO, DISPLAY_PRESENT, Event, EventKind,
-    EventRing, HEADER_SIZE, INPUT_KEY, INPUT_MOUSE, surface_size,
-};
-use libfoddi::ipc::{self, Handle, Message};
+mod pointer;
+
+use foddi_gfx::fonts::Fonts;
+use foddi_gfx::{Canvas, Color, Rect, round_rect_coverage};
+use libfoddi::display::*;
+use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
 use libfoddi::syscall::{EINVAL, ENOMEM, EPERM};
 
@@ -27,60 +30,130 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
 const FB_ADDR: u64 = 0x1_0000_0000;
-/// Surfaces are mapped one after another from here (there is no unmap yet,
-/// so a program that restarts gets a fresh window).
-const SURFACE_BASE: u64 = 0x2_0000_0000;
-const SURFACE_WINDOW: u64 = 64 << 20;
-const MAX_SURFACES: u64 = 16;
+const BACK_ADDR: u64 = 0x1_8000_0000;
+/// Client rings and surfaces are mapped one after another from here.
+/// Mappings are never removed (no unmap call yet); the space is large.
+const MAP_BASE: u64 = 0x2_0000_0000;
 
-/// Shown where no surface is attached (Maestrale canvas).
-const BACKGROUND: u32 = 0xf5f6fd;
+const MAX_CLIENTS: usize = 16;
+const MAX_SURFACES: usize = 32;
+/// First badge handed to programs started by the shell.
+const FIRST_CLIENT_BADGE: u64 = 16;
 
-/// The arrow pointer: B = outline, W = fill, anything else transparent.
-const POINTER: [&[u8; 12]; 19] = [
-    b"B...........",
-    b"BB..........",
-    b"BWB.........",
-    b"BWWB........",
-    b"BWWWB.......",
-    b"BWWWWB......",
-    b"BWWWWWB.....",
-    b"BWWWWWWB....",
-    b"BWWWWWWWB...",
-    b"BWWWWWWWWB..",
-    b"BWWWWWWWWWB.",
-    b"BWWWWWWBBBBB",
-    b"BWWWBWWB....",
-    b"BWWBBWWB....",
-    b"BWB..BWWB...",
-    b"BB...BWWB...",
-    b"B.....BWWB..",
-    b"......BWWB..",
-    b".......BB...",
-];
-const POINTER_W: i32 = 12;
-const POINTER_H: i32 = 19;
-const OUTLINE: u32 = 0x0f1115;
-const FILL: u32 = 0xffffff;
+/// Window frame look (Maestrale palette, desktop proportions).
+const RADIUS: i32 = 10;
+const SHADOW: i32 = 18;
+const SHADOW_OFFSET: i32 = 6;
+const BACKGROUND: Color = Color::hex(0xf5f6fd);
+const TITLE_FOCUSED: Color = Color::hex(0xf3f5fa);
+const TITLE_UNFOCUSED: Color = Color::hex(0xfafbfd);
+const FRAME_BORDER: Color = Color::hex(0xd9dde5);
+const TEXT: Color = Color::hex(0x0f1115);
+const MUTED: Color = Color::hex(0x6b7079);
+const CLOSE_HOVER: Color = Color::hex(0xe5484d);
+const WHITE: Color = Color::hex(0xffffff);
+const SHADOW_COLOR: Color = Color::hex(0x0f1830);
+
+#[derive(Clone, Copy)]
+struct Client {
+    badge: u64,
+    ring: u64,
+    notify: Option<(Handle, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Surface {
+    id: u32,
+    owner: u64,
+    addr: u64,
+    /// Content rectangle on screen.
+    rect: Rect,
+    layer: u64,
+    decorated: bool,
+    popup: bool,
+    visible: bool,
+    /// Stacking order within the layer (higher is on top).
+    z: u32,
+    title: [u8; 32],
+    title_len: usize,
+}
+
+impl Surface {
+    /// The window including title bar (decorated) or just the content.
+    fn frame(&self) -> Rect {
+        if self.decorated {
+            let r = self.rect;
+            Rect::new(r.x - 1, r.y - TITLE_HEIGHT, r.w + 2, r.h + TITLE_HEIGHT + 1)
+        } else {
+            self.rect
+        }
+    }
+
+    /// Everything the surface may paint, shadow included.
+    fn footprint(&self) -> Rect {
+        if !self.decorated {
+            return self.rect;
+        }
+        let f = self.frame();
+        Rect::new(f.x - SHADOW, f.y - SHADOW, f.w + 2 * SHADOW, f.h + 2 * SHADOW + SHADOW_OFFSET)
+    }
+
+    fn close_button(&self) -> Rect {
+        let f = self.frame();
+        Rect::new(f.right() - 44, f.y + 7, 36, TITLE_HEIGHT - 14)
+    }
+
+    fn title(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
+    }
+}
+
+/// What the pointer is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    None,
+    Content(usize),
+    Title(usize),
+    Close(usize),
+}
 
 struct Server {
     width: i32,
     height: i32,
-    /// Framebuffer pixels per row.
     stride: usize,
     shifts: (u32, u32, u32),
-    /// Framebuffer already uses 0x00RRGGBB.
     native: bool,
-    /// Address of the attached surface (header page first).
-    surface: Option<u64>,
-    attached: u64,
-    events: Option<(Handle, u64)>,
+    fonts: Fonts,
+    clients: [Option<Client>; MAX_CLIENTS],
+    surfaces: [Option<Surface>; MAX_SURFACES],
+    next_id: u32,
+    next_z: u32,
+    next_badge: u64,
+    next_map: u64,
     x: i32,
     y: i32,
     buttons: u64,
+    focus: Option<usize>,
+    /// Surface whose content got the button press (receives moves and the
+    /// release even outside it).
+    capture: Option<usize>,
+    /// Window being dragged and the pointer offset from its content origin.
+    drag: Option<(usize, i32, i32)>,
+    pressed_close: Option<usize>,
+    hover: Hit,
+    placed: i32,
+}
+
+fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
+    let addr = *next;
+    let size = ipc::mem_map(mem, addr)?;
+    *next += size.div_ceil(0x20_0000).max(1) * 0x20_0000;
+    Ok((addr, size))
 }
 
 impl Server {
+    // ---- pixels -------------------------------------------------------
+
     fn fb(&mut self) -> &mut [u32] {
         // SAFETY: the framebuffer is mapped at FB_ADDR and holds `height`
         // rows of `stride` pixels; `&mut self` makes the borrow unique.
@@ -97,144 +170,644 @@ impl Server {
         r << self.shifts.0 | g << self.shifts.1 | b << self.shifts.2
     }
 
-    /// The surface pixel at (x, y), or the background colour.
-    fn base(&self, x: i32, y: i32) -> u32 {
-        match self.surface {
-            Some(addr) => {
-                let i = y as usize * self.width as usize + x as usize;
-                // SAFETY: (x, y) is on screen and the surface holds
-                // width * height pixels after its header page.
-                unsafe { ((addr + HEADER_SIZE) as *const u32).add(i).read_volatile() }
-            }
-            None => BACKGROUND,
-        }
-    }
-
-    /// Copies a rectangle of the surface (or the background) to the screen.
-    fn copy(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        let x0 = x.clamp(0, self.width);
-        let y0 = y.clamp(0, self.height);
-        let x1 = x.saturating_add(w).clamp(0, self.width);
-        let y1 = y.saturating_add(h).clamp(0, self.height);
-        if x0 >= x1 {
+    /// Copies a rectangle of the back buffer to the screen.
+    fn flush(&mut self, r: Rect) {
+        let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
+        if r.is_empty() {
             return;
         }
-        if let (true, Some(addr)) = (self.native, self.surface) {
-            // Fast path: same pixel format, copy whole rows.
-            let (w, stride) = (self.width as usize, self.stride);
-            // SAFETY: the surface holds width * height pixels after its
-            // header page; nothing else borrows it here.
-            let src = unsafe {
-                core::slice::from_raw_parts(
-                    (addr + HEADER_SIZE) as *const u32,
-                    w * self.height as usize,
-                )
-            };
-            let fb = self.fb();
-            for yy in y0 as usize..y1 as usize {
-                let (a, b) = (x0 as usize, x1 as usize);
-                fb[yy * stride + a..yy * stride + b].copy_from_slice(&src[yy * w + a..yy * w + b]);
-            }
-            return;
-        }
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let px = self.to_fb(self.base(xx, yy));
-                let stride = self.stride;
-                self.fb()[yy as usize * stride + xx as usize] = px;
+        let (w, stride, native) = (self.width as usize, self.stride, self.native);
+        // SAFETY: as in `back`; read-only here.
+        let back = unsafe {
+            core::slice::from_raw_parts(BACK_ADDR as *const u32, w * self.height as usize)
+        };
+        let shifts = self.shifts;
+        let fb = self.fb();
+        for y in r.y as usize..r.bottom() as usize {
+            let (a, b) = (r.x as usize, r.right() as usize);
+            let src = &back[y * w + a..y * w + b];
+            let dst = &mut fb[y * stride + a..y * stride + b];
+            if native {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, s) in dst.iter_mut().zip(src) {
+                    let (r, g, b) = ((s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff);
+                    *d = r << shifts.0 | g << shifts.1 | b << shifts.2;
+                }
             }
         }
     }
 
     fn draw_pointer(&mut self) {
-        for (dy, row) in POINTER.iter().enumerate() {
-            for (dx, &p) in row.iter().enumerate() {
-                let (x, y) = (self.x + dx as i32, self.y + dy as i32);
-                if x >= self.width || y >= self.height {
+        let (px, py) = (self.x, self.y);
+        // SAFETY: as in `flush`; read-only here.
+        let n = self.width as usize * self.height as usize;
+        let back = unsafe { core::slice::from_raw_parts(BACK_ADDR as *const u32, n) };
+        for (dy, row) in pointer::SHAPE.iter().enumerate() {
+            for (dx, &a) in row.iter().enumerate() {
+                let (x, y) = (px + dx as i32, py + dy as i32);
+                if a == b' ' || x >= self.width || y >= self.height {
                     continue;
                 }
-                let rgb = match p {
-                    b'B' => OUTLINE,
-                    b'W' => FILL,
-                    _ => continue,
-                };
-                let px = self.to_fb(rgb);
+                let under = Color(back[y as usize * self.width as usize + x as usize]);
+                let c = pointer::color(a, under);
+                let v = self.to_fb(c.0);
                 let stride = self.stride;
-                self.fb()[y as usize * stride + x as usize] = px;
+                self.fb()[y as usize * stride + x as usize] = v;
             }
         }
     }
 
-    fn overlaps_pointer(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
-        x < self.x + POINTER_W && self.x < x + w && y < self.y + POINTER_H && self.y < y + h
+    fn pointer_rect(&self) -> Rect {
+        Rect::new(self.x, self.y, pointer::WIDTH, pointer::HEIGHT)
     }
 
-    fn present(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        self.copy(x, y, w, h);
-        if self.overlaps_pointer(x, y, w, h) {
+    // ---- composition --------------------------------------------------
+
+    /// Surface indices from bottom to top.
+    fn order(&self) -> ([usize; MAX_SURFACES], usize) {
+        let mut order = [0; MAX_SURFACES];
+        let mut n = 0;
+        for (i, s) in self.surfaces.iter().enumerate() {
+            if s.is_some() {
+                order[n] = i;
+                n += 1;
+            }
+        }
+        let key = |i: usize| {
+            let s = self.surfaces[i].as_ref().unwrap();
+            (s.layer, s.z)
+        };
+        // Insertion sort: few surfaces.
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && key(order[j - 1]) > key(order[j]) {
+                order.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        (order, n)
+    }
+
+    /// Recomposes `r` and shows it.
+    fn compose(&mut self, r: Rect) {
+        let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
+        if r.is_empty() {
+            return;
+        }
+        let (order, n) = self.order();
+        let focus = self.focus;
+        let hover = self.hover;
+        let pressed_close = self.pressed_close;
+        let n_px = self.width as usize * self.height as usize;
+        // SAFETY: the back buffer is mapped at BACK_ADDR with n_px pixels;
+        // nothing else touches it while this canvas lives.
+        let px = unsafe { core::slice::from_raw_parts_mut(BACK_ADDR as *mut u32, n_px) };
+        let mut c = Canvas::new(px, self.width, self.height, self.width as usize);
+        let font = &self.fonts.medium14;
+        c.set_clip(r);
+        c.fill_rect(r, BACKGROUND);
+        for &i in &order[..n] {
+            let s = self.surfaces[i].as_ref().unwrap();
+            if !s.visible || s.footprint().intersect(&r).is_empty() {
+                continue;
+            }
+            if s.decorated {
+                let focused = focus == Some(i);
+                let close = if pressed_close == Some(i) || hover == Hit::Close(i) { 2 } else { 0 };
+                draw_frame(&mut c, s, focused, close, font);
+            }
+            copy_content(&mut c, s, r);
+        }
+        self.flush(r);
+        if !self.pointer_rect().intersect(&r).is_empty() {
             self.draw_pointer();
         }
     }
 
-    fn ring(&mut self) -> Option<&mut EventRing> {
-        // SAFETY: the header page of the attached surface holds the ring;
-        // the program only writes `tail`.
-        self.surface.map(|addr| unsafe { &mut *(addr as *mut EventRing) })
+    fn compose_surface(&mut self, i: usize) {
+        if let Some(s) = self.surfaces[i] {
+            self.compose(s.footprint());
+        }
     }
 
-    /// Queues events and wakes the program.
-    fn send(&mut self, events: &[Event]) {
-        let Some(ring) = self.ring() else { return };
-        let mut any = false;
-        for e in events {
-            any |= ring.push(*e);
-        }
-        if let (true, Some((n, bits))) = (any, self.events) {
+    // ---- clients and events -------------------------------------------
+
+    fn client(&mut self, badge: u64) -> Option<&mut Client> {
+        self.clients.iter_mut().flatten().find(|c| c.badge == badge)
+    }
+
+    fn send(&mut self, badge: u64, e: Event) {
+        let Some(c) = self.client(badge) else { return };
+        // SAFETY: the client's ring page is mapped at `c.ring`; the client
+        // only writes `tail`.
+        let ring = unsafe { &mut *(c.ring as *mut EventRing) };
+        if ring.push(e)
+            && let Some((n, bits)) = c.notify
+        {
             let _ = ipc::notify_signal(n, bits);
+        }
+    }
+
+    fn send_to(&mut self, i: usize, kind: EventKind, code: u32, x: i32, y: i32) {
+        if let Some(s) = self.surfaces[i] {
+            self.send(s.owner, Event::new(kind, s.id, code, x, y));
+        }
+    }
+
+    fn windows_changed(&mut self) {
+        self.send(BADGE_SHELL, Event::new(EventKind::WindowsChanged, 0, 0, 0, 0));
+    }
+
+    fn find(&self, owner: u64, id: u64) -> Option<usize> {
+        self.surfaces.iter().position(|s| s.is_some_and(|s| s.id as u64 == id && s.owner == owner))
+    }
+
+    fn is_window(&self, i: usize) -> bool {
+        self.surfaces[i].is_some_and(|s| s.layer == LAYER_NORMAL && s.decorated)
+    }
+
+    fn set_focus(&mut self, new: Option<usize>) {
+        if new == self.focus {
+            return;
+        }
+        let old = core::mem::replace(&mut self.focus, new);
+        if let Some(o) = old {
+            self.send_to(o, EventKind::Focus, 0, 0, 0);
+            if self.is_window(o) {
+                self.compose_surface(o);
+            }
+        }
+        if let Some(n) = new {
+            self.send_to(n, EventKind::Focus, 1, 0, 0);
+        }
+        self.windows_changed();
+    }
+
+    fn raise(&mut self, i: usize) {
+        self.next_z += 1;
+        if let Some(s) = self.surfaces[i].as_mut() {
+            s.z = self.next_z;
+        }
+    }
+
+    /// Focuses the top visible window, if any.
+    fn focus_top_window(&mut self) {
+        let (order, n) = self.order();
+        let top = order[..n]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.surfaces[i].is_some_and(|s| s.visible && s.layer == LAYER_NORMAL));
+        self.set_focus(top);
+    }
+
+    fn show(&mut self, i: usize, visible: bool) {
+        let Some(s) = self.surfaces[i].as_mut() else { return };
+        s.visible = visible;
+        let (layer, popup) = (s.layer, s.popup);
+        if visible && s.decorated && s.z == 0 {
+            let f = s.frame();
+            println!("display: window '{}' at {},{} size {}x{}", s.title(), f.x, f.y, f.w, f.h);
+        }
+        if visible {
+            self.raise(i);
+            if layer != LAYER_BACKGROUND && !popup {
+                self.set_focus(Some(i));
+            }
+            self.compose_surface(i);
+        } else {
+            self.compose_surface(i);
+            if self.focus == Some(i) {
+                self.focus = None;
+                self.focus_top_window();
+            }
+            self.forget(i);
+        }
+        if self.is_window(i) {
+            self.windows_changed();
+        }
+    }
+
+    /// Drops pointer state that refers to surface `i`.
+    fn forget(&mut self, i: usize) {
+        if self.capture == Some(i) {
+            self.capture = None;
+        }
+        if self.drag.is_some_and(|d| d.0 == i) {
+            self.drag = None;
+        }
+        if self.pressed_close == Some(i) {
+            self.pressed_close = None;
+        }
+        if matches!(self.hover, Hit::Content(h) | Hit::Title(h) | Hit::Close(h) if h == i) {
+            self.hover = Hit::None;
+        }
+    }
+
+    fn destroy(&mut self, i: usize) {
+        let was_window = self.is_window(i);
+        let Some(s) = self.surfaces[i].take() else { return };
+        self.forget(i);
+        self.compose(s.footprint());
+        if self.focus == Some(i) {
+            self.focus = None;
+            self.focus_top_window();
+        }
+        if was_window {
+            self.windows_changed();
+        }
+    }
+
+    // ---- pointer --------------------------------------------------------
+
+    fn hit(&self, x: i32, y: i32) -> Hit {
+        let (order, n) = self.order();
+        for &i in order[..n].iter().rev() {
+            let s = self.surfaces[i].as_ref().unwrap();
+            if !s.visible || !s.frame().contains(x, y) {
+                continue;
+            }
+            if s.rect.contains(x, y) {
+                return Hit::Content(i);
+            }
+            if s.close_button().contains(x, y) {
+                return Hit::Close(i);
+            }
+            return Hit::Title(i);
+        }
+        Hit::None
+    }
+
+    fn local(&self, i: usize) -> (i32, i32) {
+        let r = self.surfaces[i].unwrap().rect;
+        (self.x - r.x, self.y - r.y)
+    }
+
+    fn move_pointer(&mut self, nx: i32, ny: i32) {
+        let old = self.pointer_rect();
+        self.x = nx;
+        self.y = ny;
+        self.flush(old);
+        self.draw_pointer();
+
+        if let Some((i, ox, oy)) = self.drag {
+            let Some(s) = self.surfaces[i] else { return };
+            let before = s.footprint();
+            let x = (nx - ox).clamp(80 - s.rect.w, self.width - 80);
+            let y = (ny - oy).clamp(TITLE_HEIGHT, self.height - 48);
+            self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
+            let after = self.surfaces[i].unwrap().footprint();
+            self.compose(before.union(&after));
+            return;
+        }
+        if let Some(i) = self.capture {
+            let (lx, ly) = self.local(i);
+            self.send_to(i, EventKind::MouseMove, 0, lx, ly);
+            return;
+        }
+        let hit = self.hit(nx, ny);
+        if hit != self.hover {
+            let old = core::mem::replace(&mut self.hover, hit);
+            if let Hit::Content(o) = old
+                && hit != Hit::Content(o)
+            {
+                self.send_to(o, EventKind::Leave, 0, 0, 0);
+            }
+            if let Hit::Close(o) = old {
+                self.compose(self.surfaces[o].map_or(Rect::default(), |s| s.close_button()));
+            }
+            if let Hit::Close(n) = hit {
+                self.compose(self.surfaces[n].unwrap().close_button());
+            }
+        }
+        if let Hit::Content(i) = hit {
+            let (lx, ly) = self.local(i);
+            self.send_to(i, EventKind::MouseMove, 0, lx, ly);
+        }
+    }
+
+    fn button(&mut self, button: u32, down: bool) {
+        if down {
+            // A click outside an open popup closes it.
+            for i in 0..MAX_SURFACES {
+                if let Some(s) = self.surfaces[i]
+                    && s.popup
+                    && s.visible
+                    && !s.rect.contains(self.x, self.y)
+                {
+                    self.show(i, false);
+                    self.send_to(i, EventKind::Dismissed, 0, 0, 0);
+                }
+            }
+            let hit = self.hit(self.x, self.y);
+            let target = match hit {
+                Hit::Content(i) | Hit::Title(i) | Hit::Close(i) => Some(i),
+                Hit::None => None,
+            };
+            if let Some(i) = target
+                && self.surfaces[i].is_some_and(|s| s.layer == LAYER_NORMAL)
+            {
+                let (order, n) = self.order();
+                let on_top = order[..n].last() == Some(&i);
+                let focused = self.focus == Some(i);
+                self.raise(i);
+                self.set_focus(Some(i));
+                if !on_top || !focused {
+                    self.compose_surface(i);
+                }
+            }
+            match hit {
+                Hit::Close(i) if button == 0 => {
+                    self.pressed_close = Some(i);
+                    self.compose(self.surfaces[i].unwrap().close_button());
+                }
+                Hit::Title(i) if button == 0 => {
+                    let r = self.surfaces[i].unwrap().rect;
+                    self.drag = Some((i, self.x - r.x, self.y - r.y));
+                }
+                Hit::Content(i) => {
+                    self.capture = Some(i);
+                    let (lx, ly) = self.local(i);
+                    self.send_to(i, EventKind::ButtonDown, button, lx, ly);
+                }
+                _ => {}
+            }
+        } else {
+            if button == 0 {
+                self.drag = None;
+                if let Some(i) = self.pressed_close.take() {
+                    let close = self.surfaces[i].unwrap().close_button();
+                    self.compose(close);
+                    if close.contains(self.x, self.y) {
+                        self.send_to(i, EventKind::Close, 0, 0, 0);
+                    }
+                }
+            }
+            if let Some(i) = self.capture {
+                let (lx, ly) = self.local(i);
+                self.send_to(i, EventKind::ButtonUp, button, lx, ly);
+                if self.buttons == 0 {
+                    self.capture = None;
+                }
+            }
         }
     }
 
     fn mouse(&mut self, dx: i64, dy: i64, buttons: u64) {
         let nx = (self.x as i64 + dx).clamp(0, self.width as i64 - 1) as i32;
         let ny = (self.y as i64 + dy).clamp(0, self.height as i64 - 1) as i32;
-        let mut events = [Event { kind: 0, code: 0, x: 0, y: 0 }; 4];
-        let mut n = 0;
         if (nx, ny) != (self.x, self.y) {
-            self.copy(self.x, self.y, POINTER_W, POINTER_H);
-            self.x = nx;
-            self.y = ny;
-            self.draw_pointer();
-            events[n] = Event { kind: EventKind::MouseMove as u32, code: 0, x: nx, y: ny };
-            n += 1;
+            self.move_pointer(nx, ny);
         }
-        for button in 0..3 {
-            let bit = 1 << button;
-            if (buttons ^ self.buttons) & bit != 0 {
-                let kind =
-                    if buttons & bit != 0 { EventKind::ButtonDown } else { EventKind::ButtonUp };
-                events[n] = Event { kind: kind as u32, code: button, x: nx, y: ny };
-                n += 1;
+        let changed = buttons ^ self.buttons;
+        self.buttons = buttons;
+        for b in 0..3 {
+            if changed & (1 << b) != 0 {
+                self.button(b, buttons & (1 << b) != 0);
             }
         }
-        self.buttons = buttons;
-        self.send(&events[..n]);
     }
 
-    fn attach(&mut self, mem: Handle) -> i64 {
-        if self.attached == MAX_SURFACES {
-            return ENOMEM;
+    fn key(&mut self, code: u32) {
+        if let Some(i) = self.focus {
+            self.send_to(i, EventKind::Key, code, self.x, self.y);
         }
-        let addr = SURFACE_BASE + self.attached * SURFACE_WINDOW;
-        match ipc::mem_map(mem, addr) {
-            Ok(size) if size >= surface_size(self.width as u32, self.height as u32) => {}
-            Ok(_) => return EINVAL,
-            Err(e) => return e,
+    }
+
+    // ---- requests -------------------------------------------------------
+
+    fn create(&mut self, badge: u64, msg: &Message) -> Result<u64, i64> {
+        let (w, h) = unpack(msg.data[0]);
+        let (mut x, mut y) = unpack(msg.data[1]);
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 || msg.cap == ipc::NO_CAP {
+            return Err(EINVAL);
         }
-        self.attached += 1;
-        self.surface = Some(addr);
-        self.events = None;
-        println!("display: surface attached");
-        0
+        let slot = self.surfaces.iter().position(|s| s.is_none()).ok_or(ENOMEM)?;
+        let mem = msg.cap as Handle;
+        let mapped = map(&mut self.next_map, mem);
+        let _ = ipc::cap_close(mem);
+        let (addr, size) = mapped?;
+        if size < w as u64 * h as u64 * 4 {
+            return Err(EINVAL);
+        }
+        let layer = (msg.data[2] & 0xff).min(LAYER_TOP);
+        let decorated = msg.data[2] & FLAG_DECORATED != 0;
+        if x == PLACE_AUTO || y == PLACE_AUTO {
+            let k = self.placed % 6;
+            self.placed += 1;
+            x = (self.width - w) / 2 - 150 + k * 36;
+            y = (self.height - 48 - h) / 2 - 60 + k * 30;
+            x = x.clamp(16, (self.width - w - 16).max(16));
+            y = y.clamp(TITLE_HEIGHT + 12, (self.height - 60 - h).max(TITLE_HEIGHT + 12));
+        }
+        self.next_id += 1;
+        self.surfaces[slot] = Some(Surface {
+            id: self.next_id,
+            owner: badge,
+            addr,
+            rect: Rect::new(x, y, w, h),
+            layer,
+            decorated,
+            popup: msg.data[2] & FLAG_POPUP != 0,
+            visible: false,
+            z: 0,
+            title: [0; 32],
+            title_len: 0,
+        });
+        Ok(self.next_id as u64)
+    }
+
+    fn handle(&mut self, badge: u64, msg: &Message, reply: &mut Message) -> Result<(), i64> {
+        let shell = badge == BADGE_SHELL;
+        let surface = |s: &Server| s.find(badge, msg.data[0]).ok_or(EINVAL);
+        match msg.label {
+            DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
+                let mem = msg.cap as Handle;
+                let mapped = map(&mut self.next_map, mem);
+                let _ = ipc::cap_close(mem);
+                let (ring, size) = mapped?;
+                if size < 4096 {
+                    return Err(EINVAL);
+                }
+                let slot =
+                    match self.clients.iter().position(|c| c.is_some_and(|c| c.badge == badge)) {
+                        Some(i) => i,
+                        None => self.clients.iter().position(|c| c.is_none()).ok_or(ENOMEM)?,
+                    };
+                self.clients[slot] = Some(Client { badge, ring, notify: None });
+                reply.data[0] = self.width as u64;
+                reply.data[1] = self.height as u64;
+            }
+            DISPLAY_EVENTS if msg.cap != ipc::NO_CAP => {
+                let n = msg.cap as Handle;
+                let c = self.client(badge).ok_or(EINVAL)?;
+                if let Some((old, _)) = c.notify.replace((n, msg.data[0])) {
+                    let _ = ipc::cap_close(old);
+                }
+            }
+            SURFACE_CREATE if self.client(badge).is_some() => {
+                reply.data[0] = self.create(badge, msg)?;
+            }
+            SURFACE_TITLE => {
+                let i = surface(self)?;
+                let n = (msg.data[1] as usize).min(32);
+                let s = self.surfaces[i].as_mut().unwrap();
+                for (k, w) in msg.data[2..6].iter().enumerate() {
+                    s.title[k * 8..k * 8 + 8].copy_from_slice(&w.to_le_bytes());
+                }
+                s.title_len = n;
+                if s.visible && s.decorated {
+                    let f = s.frame();
+                    self.compose(Rect::new(f.x, f.y, f.w, TITLE_HEIGHT));
+                }
+                if self.is_window(i) {
+                    self.windows_changed();
+                }
+            }
+            SURFACE_PRESENT => {
+                let i = surface(self)?;
+                let s = self.surfaces[i].unwrap();
+                let [x, y, w, h] =
+                    [msg.data[1], msg.data[2], msg.data[3], msg.data[4]].map(|v| v as i32);
+                if s.visible {
+                    let r = Rect::new(s.rect.x + x, s.rect.y + y, w, h).intersect(&s.rect);
+                    self.compose(r);
+                }
+            }
+            SURFACE_SHOW => {
+                let i = surface(self)?;
+                self.show(i, msg.data[1] != 0);
+            }
+            SURFACE_MOVE => {
+                let i = surface(self)?;
+                let (x, y) = unpack(msg.data[1]);
+                let s = self.surfaces[i].as_mut().unwrap();
+                let before = s.footprint();
+                s.rect = Rect::new(x, y, s.rect.w, s.rect.h);
+                let (after, visible) = (s.footprint(), s.visible);
+                if visible {
+                    self.compose(before.union(&after));
+                }
+            }
+            SURFACE_DESTROY => {
+                let i = surface(self)?;
+                self.destroy(i);
+            }
+            WINDOW_LIST if shell => {
+                let (order, n) = self.order();
+                let windows = order[..n].iter().copied().filter(|&i| self.is_window(i));
+                if let Some(i) = windows.clone().nth(msg.data[0] as usize) {
+                    let s = self.surfaces[i].unwrap();
+                    reply.data[0] = s.id as u64;
+                    reply.data[1] = (self.focus == Some(i)) as u64
+                        | (s.visible as u64) << 1
+                        | (s.title_len as u64) << 8;
+                    for (k, w) in s.title.chunks(8).enumerate() {
+                        reply.data[2 + k] = u64::from_le_bytes(w.try_into().unwrap());
+                    }
+                }
+            }
+            WINDOW_ACTIVATE if shell => {
+                let i = self
+                    .surfaces
+                    .iter()
+                    .position(|s| s.is_some_and(|s| s.id as u64 == msg.data[0]))
+                    .filter(|&i| self.is_window(i))
+                    .ok_or(EINVAL)?;
+                let s = self.surfaces[i].unwrap();
+                if s.visible && self.focus == Some(i) {
+                    self.show(i, false);
+                } else {
+                    self.show(i, true);
+                }
+            }
+            CLIENT_NEW if shell => {
+                let badge = self.next_badge;
+                self.next_badge += 1;
+                let cap = ipc::cap_mint(ENDPOINT, rights::SEND | rights::GRANT, badge)?;
+                reply.cap = cap as u64;
+                reply.data[0] = badge;
+            }
+            CLIENT_GONE if shell => {
+                let gone = msg.data[0];
+                for i in 0..MAX_SURFACES {
+                    if self.surfaces[i].is_some_and(|s| s.owner == gone) {
+                        self.destroy(i);
+                    }
+                }
+                if let Some(slot) =
+                    self.clients.iter().position(|c| c.is_some_and(|c| c.badge == gone))
+                {
+                    if let Some((n, _)) = self.clients[slot].unwrap().notify {
+                        let _ = ipc::cap_close(n);
+                    }
+                    self.clients[slot] = None;
+                }
+            }
+            INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
+            INPUT_MOUSE if badge == BADGE_INPUT => {
+                self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2])
+            }
+            WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | INPUT_KEY | INPUT_MOUSE => {
+                return Err(EPERM);
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(())
+    }
+}
+
+/// Draws a window's shadow, frame, title and close button.
+fn draw_frame(c: &mut Canvas, s: &Surface, focused: bool, close: u8, font: &foddi_gfx::Font) {
+    let f = s.frame();
+    let alpha = if focused { 58 } else { 30 };
+    c.drop_shadow(f, RADIUS, SHADOW, SHADOW_OFFSET, SHADOW_COLOR, alpha);
+    c.fill_round_rect(f, RADIUS, FRAME_BORDER);
+    let bar = if focused { TITLE_FOCUSED } else { TITLE_UNFOCUSED };
+    c.fill_round_rect(f.inset(1), RADIUS - 1, bar);
+    // Separator between title bar and content.
+    c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), Color::hex(0xe6e9ef));
+    let text = if focused { TEXT } else { MUTED };
+    let cb = s.close_button();
+    let old = c.set_clip(Rect::new(f.x, f.y, cb.x - f.x - 4, TITLE_HEIGHT).intersect(&c.clip()));
+    font.draw_centered_v(c, f.x + 16, f.y, TITLE_HEIGHT - 1, s.title(), text);
+    c.set_clip(old);
+    let mark = if close != 0 {
+        c.fill_round_rect(cb, 6, CLOSE_HOVER);
+        WHITE
+    } else {
+        text
+    };
+    let w = font.width("\u{d7}");
+    font.draw_centered_v(c, cb.x + (cb.w - w) / 2, cb.y, cb.h, "\u{d7}", mark);
+}
+
+/// Copies a surface's pixels inside `clip`, rounding a window's bottom
+/// corners.
+fn copy_content(c: &mut Canvas, s: &Surface, clip: Rect) {
+    let r = s.rect.intersect(&clip);
+    if r.is_empty() {
+        return;
+    }
+    let w = s.rect.w as usize;
+    // SAFETY: the surface memory is mapped at `addr` and holds w * h
+    // pixels (checked at creation).
+    let src = unsafe { core::slice::from_raw_parts(s.addr as *const u32, w * s.rect.h as usize) };
+    let rounded = if s.decorated { s.frame().inset(1) } else { Rect::default() };
+    let corner_top = s.rect.bottom() - RADIUS;
+    for y in r.y..r.bottom() {
+        let row = (y - s.rect.y) as usize * w;
+        let (a, b) = ((r.x - s.rect.x) as usize, (r.right() - s.rect.x) as usize);
+        if s.decorated && y >= corner_top {
+            for (k, &px) in src[row + a..row + b].iter().enumerate() {
+                let x = r.x + k as i32;
+                let cov = round_rect_coverage(&rounded, RADIUS - 1, x, y);
+                c.blend(x, y, Color(px), cov);
+            }
+        } else {
+            c.put_row(r.x, y, &src[row + a..row + b]);
+        }
     }
 }
 
@@ -242,6 +815,11 @@ fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     if ipc::mem_map(FRAMEBUFFER, FB_ADDR).is_err() {
         println!("display: cannot map the framebuffer");
+        return 1;
+    }
+    let back = ipc::mem_create(width * height * 4).and_then(|m| ipc::mem_map(m, BACK_ADDR));
+    if back.is_err() {
+        println!("display: cannot allocate the back buffer");
         return 1;
     }
     let shifts =
@@ -252,48 +830,38 @@ fn main() -> i32 {
         stride: pitch as usize / 4,
         shifts,
         native: shifts == (16, 8, 0),
-        surface: None,
-        attached: 0,
-        events: None,
+        fonts: Fonts::load(),
+        clients: [None; MAX_CLIENTS],
+        surfaces: [None; MAX_SURFACES],
+        next_id: 0,
+        next_z: 0,
+        next_badge: FIRST_CLIENT_BADGE,
+        next_map: MAP_BASE,
         x: width as i32 / 2,
         y: height as i32 / 2,
         buttons: 0,
+        focus: None,
+        capture: None,
+        drag: None,
+        pressed_close: None,
+        hover: Hit::None,
+        placed: 0,
     };
-    s.copy(0, 0, s.width, s.height);
-    s.draw_pointer();
+    s.compose(Rect::new(0, 0, s.width, s.height));
     println!("display: ready ({width}x{height})");
 
     let mut msg = Message::new(0);
     loop {
         let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { continue };
         let mut reply = Message::new(0);
-        match msg.label {
-            DISPLAY_INFO => {
-                reply.data[0] = width;
-                reply.data[1] = height;
-            }
-            DISPLAY_ATTACH if msg.cap != ipc::NO_CAP => {
-                reply.label = s.attach(msg.cap as Handle) as u64;
-            }
-            DISPLAY_EVENTS if msg.cap != ipc::NO_CAP && s.surface.is_some() => {
-                s.events = Some((msg.cap as Handle, msg.data[0]));
-            }
-            DISPLAY_PRESENT if s.surface.is_some() => {
-                let [x, y, w, h] =
-                    [msg.data[0], msg.data[1], msg.data[2], msg.data[3]].map(|v| v as i32);
-                s.present(x, y, w, h);
-            }
-            INPUT_KEY if badge == BADGE_INPUT => {
-                let e =
-                    Event { kind: EventKind::Key as u32, code: msg.data[0] as u32, x: s.x, y: s.y };
-                s.send(&[e]);
-            }
-            INPUT_MOUSE if badge == BADGE_INPUT => {
-                s.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2]);
-            }
-            INPUT_KEY | INPUT_MOUSE => reply.label = EPERM as u64,
-            _ => reply.label = EINVAL as u64,
+        if let Err(e) = s.handle(badge, &msg, &mut reply) {
+            reply = Message::new(e as u64);
         }
+        let minted = (msg.label == CLIENT_NEW && reply.cap != ipc::NO_CAP).then_some(reply.cap);
         let _ = ipc::reply(token, &reply);
+        if let Some(cap) = minted {
+            // The program got its copy with the reply.
+            let _ = ipc::cap_close(cap as Handle);
+        }
     }
 }

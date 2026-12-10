@@ -1,44 +1,77 @@
-//! The display protocol: programs draw into a shared surface and ask the
-//! display server to show it; input events come back through a ring in the
-//! same surface. See `docs/abi/display.md`.
-//!
-//! A surface is one memory object: a 4 KiB header page holding the
-//! [`EventRing`], then `width * height` pixels (`0x00RRGGBB`, rows of
-//! `width` pixels).
+//! The display protocol: programs draw into shared surfaces (windows,
+//! panels, popups) and ask the display server to show them; input events
+//! come back through a per-client ring. See `docs/abi/display.md`.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ipc::{self, Handle, Message, rights};
 
-/// Screen size. Reply: `data[0]` width, `data[1]` height.
-pub const DISPLAY_INFO: u64 = 1;
-/// Attach a surface (`cap` = memory object of at least
-/// `surface_size(width, height)` bytes). It replaces the shown surface.
-pub const DISPLAY_ATTACH: u64 = 2;
-/// Give the server a notification (`cap`, needs `SEND`) to signal with
-/// `data[0]` bits whenever events are queued.
-pub const DISPLAY_EVENTS: u64 = 3;
-/// Show the rectangle `data[0..4]` (x, y, w, h) of the surface.
-pub const DISPLAY_PRESENT: u64 = 4;
+/// Start a session: `cap` = the client's event ring (one 4 KiB memory
+/// object). Reply: `data[0]` screen width, `data[1]` height.
+pub const DISPLAY_HELLO: u64 = 1;
+/// Give the server a notification (`cap`, `SEND`) to signal with `data[0]`
+/// bits whenever events are queued.
+pub const DISPLAY_EVENTS: u64 = 2;
+/// Create a surface: `cap` = pixel memory (at least `w * h * 4` bytes),
+/// `data[0]` = `w << 32 | h`, `data[1]` = `x << 32 | y` (as `i32`;
+/// [`PLACE_AUTO`] lets the server place a window), `data[2]` = layer |
+/// flags. Reply: `data[0]` surface id. New surfaces are hidden.
+pub const SURFACE_CREATE: u64 = 3;
+/// Set the title: `data[0]` id, `data[1]` length (≤ 40), `data[2..6]`
+/// UTF-8 bytes.
+pub const SURFACE_TITLE: u64 = 4;
+/// Show the rectangle `data[1..5]` (x, y, w, h, surface coordinates) of
+/// surface `data[0]`.
+pub const SURFACE_PRESENT: u64 = 5;
+/// Show (`data[1]` = 1, also raises and focuses) or hide (0) a surface.
+pub const SURFACE_SHOW: u64 = 6;
+/// Move surface `data[0]` to `data[1]` = `x << 32 | y`.
+pub const SURFACE_MOVE: u64 = 7;
+/// Destroy surface `data[0]`.
+pub const SURFACE_DESTROY: u64 = 8;
 
-/// Input driver → display: a key press. `data[0]` is a [`Key`] code.
-pub const INPUT_KEY: u64 = 16;
-/// Input driver → display: relative mouse motion. `data[0]` dx, `data[1]`
-/// dy (as `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right,
-/// 2 middle).
-pub const INPUT_MOUSE: u64 = 17;
+/// Shell only: the `data[0]`-th window in stacking order (bottom first).
+/// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
+/// bit 1 visible), `data[2..6]` up to 32 title bytes, length in
+/// `data[1] >> 8`.
+pub const WINDOW_LIST: u64 = 16;
+/// Shell only: show, raise and focus window `data[0]`; if it is already
+/// focused, hide it (minimize).
+pub const WINDOW_ACTIVATE: u64 = 17;
+/// Shell only: a new client capability for a program. Reply: `cap`, and
+/// `data[0]` its client id.
+pub const CLIENT_NEW: u64 = 18;
+/// Shell only: client `data[0]` has exited; destroy its surfaces.
+pub const CLIENT_GONE: u64 = 19;
 
-/// Badge of the input driver's capability; only it may send `INPUT_*`.
+/// Input driver: a key press. `data[0]` is a [`key`] code.
+pub const INPUT_KEY: u64 = 32;
+/// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
+/// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
+/// middle).
+pub const INPUT_MOUSE: u64 = 33;
+
+/// Badge of the input driver's capability.
 pub const BADGE_INPUT: u64 = 1;
-/// Badge of the application's capability.
-pub const BADGE_APP: u64 = 2;
+/// Badge of the desktop shell's capability.
+pub const BADGE_SHELL: u64 = 2;
 
-/// Size of the header page in front of the pixels.
-pub const HEADER_SIZE: u64 = 4096;
+/// Surface layers, bottom to top.
+pub const LAYER_BACKGROUND: u64 = 0;
+pub const LAYER_NORMAL: u64 = 1;
+pub const LAYER_TOP: u64 = 2;
+/// Flag: the server draws a title bar, border and shadow, and the window
+/// can be moved and closed.
+pub const FLAG_DECORATED: u64 = 1 << 8;
+/// Flag: a popup (menu); a click outside hides it and sends
+/// [`EventKind::Dismissed`].
+pub const FLAG_POPUP: u64 = 1 << 9;
 
-pub const fn surface_size(width: u32, height: u32) -> u64 {
-    HEADER_SIZE + width as u64 * height as u64 * 4
-}
+/// Lets the server choose a window's position.
+pub const PLACE_AUTO: i32 = i32::MIN;
+
+/// Height of the title bar the server draws above decorated windows.
+pub const TITLE_HEIGHT: i32 = 38;
 
 /// Key codes: Unicode scalar values for text (and `\n`, `\t`, `\x08`
 /// backspace, `\x1b` escape), private-use values for the rest.
@@ -62,14 +95,26 @@ pub mod key {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum EventKind {
+    /// A key press for the focused surface; `code` is a [`key`] code.
     Key = 1,
+    /// The pointer moved over the surface; (x, y) in surface coordinates.
     MouseMove = 2,
+    /// `code`: 0 left, 1 right, 2 middle.
     ButtonDown = 3,
     ButtonUp = 4,
+    /// The pointer left the surface.
+    Leave = 5,
+    /// The user clicked the window's close button.
+    Close = 6,
+    /// The surface gained (`code` 1) or lost (0) the keyboard focus.
+    Focus = 7,
+    /// A popup was hidden by a click outside it.
+    Dismissed = 8,
+    /// Shell only: windows were added, removed, focused or retitled.
+    WindowsChanged = 9,
 }
 
-/// One input event. For keys `code` is a key code; for mouse events it is
-/// the button (0 left, 1 right, 2 middle) and (x, y) the pointer position.
+/// One input event.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub struct Event {
@@ -77,12 +122,23 @@ pub struct Event {
     pub code: u32,
     pub x: i32,
     pub y: i32,
+    pub surface: u32,
+    _reserved: [u32; 3],
 }
 
-pub const RING_SIZE: usize = 128;
+impl Event {
+    pub const fn new(kind: EventKind, surface: u32, code: u32, x: i32, y: i32) -> Event {
+        Event { kind: kind as u32, code, x, y, surface, _reserved: [0; 3] }
+    }
 
-/// Single-producer (server), single-consumer (program) ring in the
-/// surface's header page.
+    pub fn is(&self, kind: EventKind) -> bool {
+        self.kind == kind as u32
+    }
+}
+
+pub const RING_SIZE: usize = 120;
+
+/// Single-producer (server), single-consumer (program) event ring.
 #[repr(C)]
 pub struct EventRing {
     /// Next slot the server writes; only the server stores it.
@@ -92,6 +148,8 @@ pub struct EventRing {
     _reserved: [u32; 2],
     pub events: [Event; RING_SIZE],
 }
+
+const _: () = assert!(core::mem::size_of::<EventRing>() <= 4096);
 
 impl EventRing {
     /// Server side: queues `e`; returns false when the ring is full.
@@ -119,83 +177,214 @@ impl EventRing {
     }
 }
 
-/// Where a program maps its surface.
-const SURFACE_ADDR: u64 = 0x2_0000_0000;
+/// Where a program maps its event ring and surfaces.
+const RING_ADDR: u64 = 0x2_0000_0000;
+const SURFACES_ADDR: u64 = 0x2_0020_0000;
 
 /// A program's connection to the display server.
 pub struct Display {
     ep: Handle,
     pub width: u32,
     pub height: u32,
-    /// Notification signalled (bit [`Display::EVENT_BIT`]) when events
-    /// arrive. Programs may arm their own timers on it with other bits.
+    /// Signalled (bit [`Display::EVENT_BIT`]) when events arrive. Programs
+    /// may arm their own timers on it with other bits.
     pub notification: Handle,
+    next_addr: u64,
 }
 
-impl Display {
-    pub const EVENT_BIT: u64 = 1;
+/// A window, panel or popup.
+pub struct Surface {
+    pub id: u32,
+    pub width: i32,
+    pub height: i32,
+    addr: u64,
+}
 
-    /// Creates a surface the size of the screen, attaches it and asks for
-    /// event notifications.
-    pub fn connect(ep: Handle) -> Result<Display, i64> {
-        let mut msg = Message::new(DISPLAY_INFO);
-        ipc::call(ep, &mut msg)?;
-        let (width, height) = (msg.data[0] as u32, msg.data[1] as u32);
-        let mem = ipc::mem_create(surface_size(width, height))?;
-        ipc::mem_map(mem, SURFACE_ADDR)?;
-        let mut msg = Message::new(DISPLAY_ATTACH);
-        msg.cap = mem as u64;
-        ipc::call(ep, &mut msg)?;
-        check(&msg)?;
-        let notification = ipc::notify_create()?;
-        let mut msg = Message::new(DISPLAY_EVENTS);
-        // The server only needs to signal it.
-        let send_only = ipc::cap_dup(notification, rights::SEND | rights::GRANT)?;
-        msg.cap = send_only as u64;
-        msg.data[0] = Self::EVENT_BIT;
-        let result = ipc::call(ep, &mut msg);
-        let _ = ipc::cap_close(send_only);
-        result?;
-        check(&msg)?;
-        Ok(Display { ep, width, height, notification })
-    }
-
-    /// The surface's pixels.
+impl Surface {
     pub fn pixels(&mut self) -> &mut [u32] {
         let n = self.width as usize * self.height as usize;
-        // SAFETY: the surface is mapped at SURFACE_ADDR with room for the
-        // header page and n pixels, and `&mut self` makes this borrow unique.
-        unsafe { core::slice::from_raw_parts_mut((SURFACE_ADDR + HEADER_SIZE) as *mut u32, n) }
+        // SAFETY: the surface memory is mapped at `addr` with room for n
+        // pixels, and `&mut self` makes this borrow unique.
+        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, n) }
     }
+}
 
-    fn ring(&mut self) -> &mut EventRing {
-        // SAFETY: the header page is mapped and holds the ring; the server
-        // only writes `head` and the slots past it.
-        unsafe { &mut *(SURFACE_ADDR as *mut EventRing) }
-    }
+fn pack(a: i32, b: i32) -> u64 {
+    (a as u32 as u64) << 32 | b as u32 as u64
+}
 
-    /// The next queued input event, if any.
-    pub fn next_event(&mut self) -> Option<Event> {
-        self.ring().pop()
-    }
-
-    /// Shows the rectangle (x, y, w, h) of the surface on the screen.
-    pub fn present(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), i64> {
-        let mut msg = Message::new(DISPLAY_PRESENT);
-        msg.data[..4].copy_from_slice(&[x as u64, y as u64, w as u64, h as u64]);
-        ipc::call(self.ep, &mut msg)?;
-        check(&msg)
-    }
-
-    /// Waits for events or one of the program's timers; returns the bits.
-    pub fn wait(&self) -> Result<u64, i64> {
-        ipc::notify_wait(self.notification)
-    }
+/// Splits [`pack`]ed coordinates.
+pub fn unpack(v: u64) -> (i32, i32) {
+    ((v >> 32) as u32 as i32, v as u32 as i32)
 }
 
 fn check(msg: &Message) -> Result<(), i64> {
     match msg.label as i64 {
         0 => Ok(()),
         e => Err(e),
+    }
+}
+
+impl Display {
+    pub const EVENT_BIT: u64 = 1;
+
+    /// Starts a session and asks for event notifications.
+    pub fn connect(ep: Handle) -> Result<Display, i64> {
+        let ring = ipc::mem_create(4096)?;
+        ipc::mem_map(ring, RING_ADDR)?;
+        let mut msg = Message::new(DISPLAY_HELLO);
+        msg.cap = ring as u64;
+        ipc::call(ep, &mut msg)?;
+        check(&msg)?;
+        let (width, height) = (msg.data[0] as u32, msg.data[1] as u32);
+        let notification = ipc::notify_create()?;
+        let send_only = ipc::cap_dup(notification, rights::SEND | rights::GRANT)?;
+        let mut msg = Message::new(DISPLAY_EVENTS);
+        msg.cap = send_only as u64;
+        msg.data[0] = Self::EVENT_BIT;
+        let result = ipc::call(ep, &mut msg);
+        let _ = ipc::cap_close(send_only);
+        result?;
+        check(&msg)?;
+        Ok(Display { ep, width, height, notification, next_addr: SURFACES_ADDR })
+    }
+
+    fn call(&self, label: u64, data: &[u64]) -> Result<Message, i64> {
+        let mut msg = Message::new(label);
+        msg.data[..data.len()].copy_from_slice(data);
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)?;
+        Ok(msg)
+    }
+
+    /// Creates a hidden surface of `w` x `h` pixels at (x, y) with the
+    /// given layer and flags, titled `title`.
+    pub fn create(&mut self, w: i32, h: i32, x: i32, y: i32, layer_flags: u64, title: &str) -> Result<Surface, i64> {
+        let size = (w as u64 * h as u64 * 4).div_ceil(4096) * 4096;
+        let mem = ipc::mem_create(size)?;
+        let addr = self.next_addr;
+        ipc::mem_map(mem, addr)?;
+        // Keep 2 MiB alignment between surfaces.
+        self.next_addr += size.div_ceil(0x20_0000) * 0x20_0000;
+        let mut msg = Message::new(SURFACE_CREATE);
+        msg.cap = mem as u64;
+        msg.data[0] = pack(w, h);
+        msg.data[1] = pack(x, y);
+        msg.data[2] = layer_flags;
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)?;
+        let s = Surface { id: msg.data[0] as u32, width: w, height: h, addr };
+        if !title.is_empty() {
+            self.set_title(&s, title)?;
+        }
+        Ok(s)
+    }
+
+    pub fn set_title(&self, s: &Surface, title: &str) -> Result<(), i64> {
+        let mut msg = Message::new(SURFACE_TITLE);
+        let bytes = title.as_bytes();
+        let mut n = bytes.len().min(32);
+        while !title.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut buf = [0u8; 32];
+        buf[..n].copy_from_slice(&bytes[..n]);
+        msg.data[0] = s.id as u64;
+        msg.data[1] = n as u64;
+        for (i, w) in buf.chunks(8).enumerate() {
+            msg.data[2 + i] = u64::from_le_bytes(w.try_into().unwrap());
+        }
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)
+    }
+
+    /// Shows the rectangle (x, y, w, h) of surface `s`.
+    pub fn present(&self, s: &Surface, x: i32, y: i32, w: i32, h: i32) -> Result<(), i64> {
+        self.call(SURFACE_PRESENT, &[s.id as u64, x as u64, y as u64, w as u64, h as u64]).map(|_| ())
+    }
+
+    pub fn present_all(&self, s: &Surface) -> Result<(), i64> {
+        self.present(s, 0, 0, s.width, s.height)
+    }
+
+    pub fn show(&self, s: &Surface, visible: bool) -> Result<(), i64> {
+        self.call(SURFACE_SHOW, &[s.id as u64, visible as u64]).map(|_| ())
+    }
+
+    pub fn move_to(&self, s: &Surface, x: i32, y: i32) -> Result<(), i64> {
+        self.call(SURFACE_MOVE, &[s.id as u64, pack(x, y)]).map(|_| ())
+    }
+
+    pub fn destroy(&self, s: Surface) -> Result<(), i64> {
+        self.call(SURFACE_DESTROY, &[s.id as u64]).map(|_| ())
+    }
+
+    fn ring(&mut self) -> &mut EventRing {
+        // SAFETY: the ring page is mapped at RING_ADDR; the server only
+        // writes `head` and the slots past it.
+        unsafe { &mut *(RING_ADDR as *mut EventRing) }
+    }
+
+    /// The next queued event, if any.
+    pub fn next_event(&mut self) -> Option<Event> {
+        self.ring().pop()
+    }
+
+    /// Waits for events or one of the program's timers; returns the bits.
+    pub fn wait(&self) -> Result<u64, i64> {
+        ipc::notify_wait(self.notification)
+    }
+
+    /// Shell only: the `index`-th window. Returns (id, focused, visible,
+    /// title bytes, title length).
+    pub fn window(&self, index: usize) -> Result<Option<WindowInfo>, i64> {
+        let msg = self.call(WINDOW_LIST, &[index as u64])?;
+        if msg.data[0] == 0 {
+            return Ok(None);
+        }
+        let mut title = [0u8; 32];
+        for (i, w) in msg.data[2..6].iter().enumerate() {
+            title[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        Ok(Some(WindowInfo {
+            id: msg.data[0] as u32,
+            focused: msg.data[1] & 1 != 0,
+            visible: msg.data[1] & 2 != 0,
+            title,
+            title_len: ((msg.data[1] >> 8) as usize).min(32),
+        }))
+    }
+
+    /// Shell only.
+    pub fn activate(&self, id: u32) -> Result<(), i64> {
+        self.call(WINDOW_ACTIVATE, &[id as u64]).map(|_| ())
+    }
+
+    /// Shell only: a display capability for a new program, and its client id.
+    pub fn new_client(&self) -> Result<(Handle, u64), i64> {
+        let mut msg = Message::new(CLIENT_NEW);
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)?;
+        Ok((msg.cap as Handle, msg.data[0]))
+    }
+
+    /// Shell only.
+    pub fn client_gone(&self, client: u64) -> Result<(), i64> {
+        self.call(CLIENT_GONE, &[client]).map(|_| ())
+    }
+}
+
+/// A window as the shell sees it.
+pub struct WindowInfo {
+    pub id: u32,
+    pub focused: bool,
+    pub visible: bool,
+    title: [u8; 32],
+    title_len: usize,
+}
+
+impl WindowInfo {
+    pub fn title(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
     }
 }

@@ -41,11 +41,14 @@ framebuffer. Everything is drawn by the CPU.
 - A retained widget tree: more code and allocation for no gain at this size.
 
 ## Consequences
-- One full-screen program at a time for now; the desktop (M12) extends the
-  server with windows and a z-order.
+- Since M12 the server composes several surfaces in layers (background,
+  windows, top) into a back buffer and draws window frames itself
+  (server-side decorations): every window looks the same and can be moved
+  even when its program is busy. The desktop shell is an ordinary client
+  with extra rights (window list, minting app capabilities).
 - Text sizes are limited to the rasterized set; new sizes mean re-running
   the generator.
 - Rendering speed depends on the CPU; full-screen redraws are avoided by
   redrawing only dirty rectangles.
-- A surface mapping is never removed (no `mem_unmap` yet), so a program that
-  restarts often uses up the server's 16 surface windows.
+- A surface mapping is never removed (no `mem_unmap` yet): the server's
+  address space only grows. Fine for now; `mem_unmap` will fix it.

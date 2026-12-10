@@ -5,6 +5,8 @@
 
 #![no_std]
 
+pub mod time;
+
 const EN: &str = include_str!("../../../locale/en.txt");
 const IT: &str = include_str!("../../../locale/it.txt");
 
@@ -35,6 +37,16 @@ impl Lang {
         }
     }
 
+    /// The language with this index in [`Lang::ALL`] (programs receive it
+    /// as a start argument); English for unknown values.
+    pub fn from_index(i: u64) -> Lang {
+        Lang::ALL.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u64 {
+        Lang::ALL.iter().position(|l| *l == self).unwrap_or(0) as u64
+    }
+
     fn catalog(self) -> &'static str {
         match self {
             Lang::English => EN,
@@ -58,6 +70,49 @@ fn lookup(catalog: &'static str, key: &str) -> Option<&'static str> {
 /// key itself.
 pub fn tr(lang: Lang, key: &'static str) -> &'static str {
     lookup(lang.catalog(), key).or_else(|| lookup(EN, key)).unwrap_or(key)
+}
+
+/// Like [`tr`] for keys built at run time (such as `month.3`).
+pub fn tr_dyn<'k>(lang: Lang, key: &'k str) -> &'k str {
+    lookup(lang.catalog(), key).or_else(|| lookup(EN, key)).unwrap_or(key)
+}
+
+/// A small fixed-capacity string for formatting without a heap.
+pub struct Text<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Text<N> {
+    pub const fn new() -> Self {
+        Text { buf: [0; N], len: 0 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> core::fmt::Write for Text<N> {
+    /// Appends what fits; text past the capacity is dropped on a
+    /// character boundary.
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for c in s.chars() {
+            let n = c.len_utf8();
+            if self.len + n > N {
+                break;
+            }
+            c.encode_utf8(&mut self.buf[self.len..]);
+            self.len += n;
+        }
+        Ok(())
+    }
 }
 
 /// Writes `tr(lang, key)` into `out`, replacing the first `{}` with `arg`.

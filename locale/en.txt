@@ -6,7 +6,35 @@ setup.language = Language
 setup.name.label = What's your name?
 setup.name.placeholder = Your name
 setup.continue = Continue
-setup.hello = Hello, {}!
-setup.hello.subtitle = Nice to meet you. The rest of the setup is coming soon.
-setup.back = Back
-footer.version = FoddiOS M11 preview
+footer.version = FoddiOS 0.1 preview
+
+app.welcome = Welcome
+app.about = About FoddiOS
+app.files = Files
+app.terminal = Terminal
+menu.soon = coming soon
+
+welcome.hello = Hello, {}!
+welcome.text = This is your desktop. Open apps from the F menu at the bottom left, drag windows by their title bar and switch between them in the taskbar.
+welcome.start = Get started
+
+about.version = Version
+about.kernel = Kernel
+about.kernel.value = Microkernel written in Rust
+about.screen = Screen
+about.uptime = Running for
+about.language = Language
+about.ok = OK
+
+month.1 = Jan
+month.2 = Feb
+month.3 = Mar
+month.4 = Apr
+month.5 = May
+month.6 = Jun
+month.7 = Jul
+month.8 = Aug
+month.9 = Sep
+month.10 = Oct
+month.11 = Nov
+month.12 = Dec

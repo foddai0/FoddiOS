@@ -1,8 +1,8 @@
 [package]
-name = "setup"
+name = "about"
 version = "0.1.0"
 edition = "2024"
-description = "First-boot setup: language, name and (later) installation"
+description = "FoddiOS app: about window"
 publish = false
 
 [dependencies]

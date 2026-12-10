@@ -12,6 +12,7 @@ pub const YIELD: u64 = 2;
 pub const SLEEP_MS: u64 = 3;
 pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
+pub const TIME_NOW: u64 = 6;
 
 /// Generic error returned in `rax` (as a negative number).
 pub const EINVAL: i64 = -22;
@@ -84,6 +85,11 @@ pub fn getpid() -> u64 {
 
 pub fn uptime_ms() -> u64 {
     syscall0(UPTIME_MS) as u64
+}
+
+/// Wall-clock time: milliseconds since 1970-01-01 00:00 UTC.
+pub fn time_now_ms() -> u64 {
+    syscall0(TIME_NOW) as u64
 }
 
 pub const CAP_CLOSE: u64 = 16;

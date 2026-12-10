@@ -1,0 +1,50 @@
+//! Desktop shell.
+//!
+//! Capabilities: 0 = display server endpoint (SEND, shell badge).
+//!
+//! At first boot it shows the welcome screen (language and name). Then it
+//! draws the desktop: wallpaper, taskbar at the bottom with the start menu,
+//! the open windows and a clock, and starts apps (each a separate process
+//! with its own display capability) from the start menu.
+
+#![no_std]
+#![no_main]
+
+mod desktop;
+mod setup;
+
+use foddi_gfx::fonts::Fonts;
+use libfoddi::display::Display;
+use libfoddi::ipc;
+use libfoddi::println;
+
+libfoddi::entry!(main);
+
+const DISPLAY: ipc::Handle = 0;
+
+/// Notification bits (bit 0 is display events).
+pub const TIMER_CARET: u64 = 1 << 1;
+pub const TIMER_CLOCK: u64 = 1 << 2;
+/// One bit per running app, from here up.
+pub const APP_EXIT_SHIFT: u32 = 8;
+
+fn main() -> i32 {
+    let mut display = match Display::connect(DISPLAY) {
+        Ok(d) => d,
+        Err(e) => {
+            println!("shell: cannot reach the display server: error {e}");
+            return 1;
+        }
+    };
+    let fonts = Fonts::load();
+    let Some((lang, name)) = setup::run(&mut display, &fonts) else { return 1 };
+    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name) {
+        Ok(d) => d,
+        Err(e) => {
+            println!("shell: cannot create the desktop: error {e}");
+            return 1;
+        }
+    };
+    desk.start_app(&display, 0);
+    desk.run(&mut display)
+}

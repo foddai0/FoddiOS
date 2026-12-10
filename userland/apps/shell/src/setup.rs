@@ -1,0 +1,299 @@
+//! The first-boot welcome screen: a full-screen step with the language
+//! choice and the user's name. (The installer steps come in M14.)
+
+use foddi_gfx::fonts::Fonts;
+use foddi_gfx::ui::{self, ButtonKind, State, color, size};
+use foddi_gfx::{Canvas, Rect};
+use foddi_locale::{Lang, tr};
+use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
+use libfoddi::ipc;
+use libfoddi::println;
+
+use crate::TIMER_CARET;
+
+const BLINK_MS: u64 = 530;
+const PANEL_W: i32 = 480;
+const PAD: i32 = 40;
+const TEXT_W: i32 = PANEL_W - 2 * PAD;
+const LINE_16: i32 = 24;
+
+/// The name the user typed, at most 24 bytes (it travels to apps in their
+/// start arguments).
+#[derive(Clone, Copy)]
+pub struct Name {
+    pub bytes: [u8; 24],
+    pub len: usize,
+}
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Lang(usize),
+    Field,
+    Continue,
+}
+
+struct Layout {
+    panel: Rect,
+    logo: Rect,
+    title_y: i32,
+    subtitle_y: i32,
+    lang_label_y: i32,
+    langs: Rect,
+    name_label_y: i32,
+    field: Rect,
+    button: Rect,
+    footer_y: i32,
+}
+
+struct Setup<'a> {
+    fonts: &'a Fonts,
+    surface: Surface,
+    lang: Lang,
+    name: Name,
+    caret: bool,
+    hover: Option<Target>,
+    pressed: Option<Target>,
+}
+
+impl Setup<'_> {
+    fn layout(&self) -> Layout {
+        let f = self.fonts;
+        let (w, h) = (self.surface.width, self.surface.height);
+        let mut y = PAD;
+        let logo = Rect::new(PAD, y, 48, 48);
+        y += 48 + 24 + f.medium28.ascent;
+        let title_y = y;
+        y += f.medium28.descent + 8 + f.regular16.ascent;
+        let subtitle_y = y;
+        let subtitle = tr(self.lang, "setup.welcome.subtitle");
+        y += (f.regular16.line_count(subtitle, TEXT_W) - 1) * LINE_16;
+        y += f.regular16.descent + 28 + f.medium14.ascent;
+        let lang_label_y = y;
+        y += f.medium14.descent + 8;
+        let langs = Rect::new(PAD, y, 240, size::CONTROL_HEIGHT + 4);
+        y += langs.h + 24 + f.medium14.ascent;
+        let name_label_y = y;
+        y += f.medium14.descent + 8;
+        let field = Rect::new(PAD, y, TEXT_W, size::FIELD_HEIGHT);
+        y += field.h + 32;
+        let bw = ui::button_width(&f.medium14, tr(self.lang, "setup.continue"));
+        let button = Rect::new(PANEL_W - PAD - bw, y, bw, size::CONTROL_HEIGHT);
+        y += button.h + PAD;
+        let panel = Rect::new((w - PANEL_W) / 2, (h - y) / 2 - 12, PANEL_W, y);
+        let (dx, dy) = (panel.x, panel.y);
+        let shift = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
+        Layout {
+            panel,
+            logo: shift(logo),
+            title_y: title_y + dy,
+            subtitle_y: subtitle_y + dy,
+            lang_label_y: lang_label_y + dy,
+            langs: shift(langs),
+            name_label_y: name_label_y + dy,
+            field: shift(field),
+            button: shift(button),
+            footer_y: h - 28,
+        }
+    }
+
+    fn target_at(&self, x: i32, y: i32) -> Option<Target> {
+        let l = self.layout();
+        if let Some(i) = ui::segments::<2>(l.langs).iter().position(|r| r.contains(x, y)) {
+            Some(Target::Lang(i))
+        } else if l.field.contains(x, y) {
+            Some(Target::Field)
+        } else if l.button.contains(x, y) {
+            Some(Target::Continue)
+        } else {
+            None
+        }
+    }
+
+    fn target_rect(&self, t: Target) -> Rect {
+        let l = self.layout();
+        match t {
+            Target::Lang(_) => l.langs,
+            // Room for the focus halo.
+            Target::Field => l.field.inset(-4),
+            Target::Continue => l.button,
+        }
+    }
+
+    fn redraw(&mut self, d: &Display, region: Rect) {
+        let l = self.layout();
+        let f = self.fonts;
+        let lang = self.lang;
+        let enabled = self.name.len > 0;
+        let state = match (enabled, self.pressed, self.hover) {
+            (false, _, _) => State::Disabled,
+            (_, Some(Target::Continue), Some(Target::Continue)) => State::Pressed,
+            (_, _, Some(Target::Continue)) => State::Hover,
+            _ => State::Normal,
+        };
+        let lang_hover = match self.hover {
+            Some(Target::Lang(i)) => Some(i),
+            _ => None,
+        };
+        let name = self.name;
+        let caret = self.caret;
+        let (w, h) = (self.surface.width, self.surface.height);
+        let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
+        c.set_clip(region);
+        c.fill_gradient(Rect::new(0, 0, w, h), color::BRAND_SOFT, color::CANVAS);
+        ui::panel(&mut c, l.panel);
+        ui::logo(&mut c, &f.medium28, l.logo);
+        let x = l.panel.x + PAD;
+        f.medium28.draw(&mut c, x, l.title_y, tr(lang, "setup.welcome.title"), color::FOREGROUND);
+        let subtitle = tr(lang, "setup.welcome.subtitle");
+        f.regular16.draw_wrapped(&mut c, x, l.subtitle_y, TEXT_W, LINE_16, subtitle, color::MUTED);
+        f.medium14.draw(&mut c, x, l.lang_label_y, tr(lang, "setup.language"), color::FOREGROUND);
+        let labels = [Lang::English.native_name(), Lang::Italian.native_name()];
+        ui::segmented(&mut c, &f.medium14, l.langs, labels, lang.index() as usize, lang_hover);
+        f.medium14.draw(&mut c, x, l.name_label_y, tr(lang, "setup.name.label"), color::FOREGROUND);
+        let placeholder = tr(lang, "setup.name.placeholder");
+        ui::text_field(&mut c, &f.regular16, l.field, name.as_str(), placeholder, true, caret);
+        let label = tr(lang, "setup.continue");
+        ui::button(&mut c, &f.medium14, l.button, label, ButtonKind::Primary, state);
+        let footer = tr(lang, "footer.version");
+        let fw = f.regular14.width(footer);
+        f.regular14.draw(&mut c, (w - fw) / 2, l.footer_y, footer, color::MUTED);
+        let r = region.intersect(&c.bounds());
+        let _ = d.present(&self.surface, r.x, r.y, r.w, r.h);
+    }
+
+    fn redraw_all(&mut self, d: &Display) {
+        let r = Rect::new(0, 0, self.surface.width, self.surface.height);
+        self.redraw(d, r);
+    }
+
+    fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
+        if let Some(t) = t {
+            let r = self.target_rect(t).inset(-2);
+            self.redraw(d, r);
+        }
+    }
+
+    /// Returns true when the user is done.
+    fn activate(&mut self, d: &Display, t: Target) -> bool {
+        match t {
+            Target::Lang(i) => {
+                let lang = Lang::ALL[i];
+                if lang != self.lang {
+                    self.lang = lang;
+                    println!("shell: language {}", lang.code());
+                    self.redraw_all(d);
+                }
+                false
+            }
+            Target::Field => false,
+            Target::Continue => self.name.len > 0,
+        }
+    }
+
+    fn key(&mut self, d: &Display, k: u32) -> bool {
+        let old = self.name.len;
+        match k {
+            key::ENTER => return self.name.len > 0,
+            key::BACKSPACE => {
+                let n = &mut self.name;
+                if n.len > 0 {
+                    n.len -= 1;
+                    while n.len > 0 && n.bytes[n.len] & 0xc0 == 0x80 {
+                        n.len -= 1;
+                    }
+                }
+            }
+            k => {
+                let Some(ch) = char::from_u32(k).filter(|c| !c.is_control() && k < 0xe000) else {
+                    return false;
+                };
+                let mut buf = [0u8; 4];
+                let enc = ch.encode_utf8(&mut buf).as_bytes();
+                let n = &mut self.name;
+                if n.len + enc.len() <= n.bytes.len() {
+                    n.bytes[n.len..n.len + enc.len()].copy_from_slice(enc);
+                    n.len += enc.len();
+                }
+            }
+        }
+        self.caret = true;
+        self.redraw_target(d, Some(Target::Field));
+        if (old == 0) != (self.name.len == 0) {
+            self.redraw_target(d, Some(Target::Continue));
+        }
+        false
+    }
+
+    /// Returns true when the user is done.
+    fn event(&mut self, d: &Display, e: Event) -> bool {
+        if e.is(EventKind::Key) {
+            return self.key(d, e.code);
+        }
+        let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
+        if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
+            if target != self.hover {
+                let old = core::mem::replace(&mut self.hover, target);
+                self.redraw_target(d, old);
+                self.redraw_target(d, target);
+            }
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            println!("shell: click at {},{}", e.x, e.y);
+            self.hover = target;
+            self.pressed = target;
+            self.redraw_target(d, target);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            let pressed = self.pressed.take();
+            self.redraw_target(d, pressed);
+            if let Some(t) = pressed.filter(|t| Some(*t) == target) {
+                return self.activate(d, t);
+            }
+        }
+        false
+    }
+}
+
+/// Shows the welcome screen until the user continues. Returns the chosen
+/// language and name.
+pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
+    let (w, h) = (d.width as i32, d.height as i32);
+    let surface = d.create(w, h, 0, 0, LAYER_TOP, "").ok()?;
+    let mut s = Setup {
+        fonts,
+        surface,
+        lang: Lang::English,
+        name: Name { bytes: [0; 24], len: 0 },
+        caret: true,
+        hover: None,
+        pressed: None,
+    };
+    s.redraw_all(d);
+    let _ = d.show(&s.surface, true);
+    let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
+    println!("shell: ready");
+    loop {
+        let bits = d.wait().ok()?;
+        let mut done = false;
+        while let Some(e) = d.next_event() {
+            if e.surface == s.surface.id && !done {
+                done = s.event(d, e);
+            }
+        }
+        if done {
+            println!("shell: name '{}' language {}", s.name.as_str(), s.lang.code());
+            let (lang, name) = (s.lang, s.name);
+            let _ = d.destroy(s.surface);
+            return Some((lang, name));
+        }
+        if bits & TIMER_CARET != 0 {
+            s.caret = !s.caret;
+            s.redraw_target(d, Some(Target::Field));
+            let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
+        }
+    }
+}
