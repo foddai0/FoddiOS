@@ -14,6 +14,7 @@ These rules apply to every contributor, human or AI.
 - Every milestone extends `make test` so CI checks the new behaviour by booting the ISO in QEMU.
 - `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.
 - `make lint` (rustfmt + clippy with `-D warnings` on the kernel and userland workspaces) must pass.
+- **Verify before pushing.** Every push triggers CI, and a failing CI run emails Valerio. Before each `git push`, `make lint` and the full `make test` (BIOS and UEFI) must pass locally on the exact commit being pushed. Push work in progress only when it passes too; otherwise keep it in local commits. `tools/pre-push` (install with `ln -s ../../tools/pre-push .git/hooks/pre-push`) runs `make lint` and refuses the push if it fails.
 
 ## Working in short sessions
 - Work in small steps and commit + push often, so the next session can resume from the repository alone.
