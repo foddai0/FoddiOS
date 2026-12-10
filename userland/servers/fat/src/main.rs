@@ -62,13 +62,13 @@ impl Open {
     /// closes them when `node` is `None` (the entry is gone).
     fn update(&mut self, slot: Slot, node: Option<Node>) {
         for item in self.0.iter_mut() {
-            if let Some((_, n)) = item {
-                if n.entry == Some(slot) {
-                    match node {
-                        Some(new) => *n = new,
-                        None => *item = None,
-                    }
-                }
+            let Some((_, n)) = item else { continue };
+            if n.entry != Some(slot) {
+                continue;
+            }
+            match node {
+                Some(new) => *n = new,
+                None => *item = None,
             }
         }
     }

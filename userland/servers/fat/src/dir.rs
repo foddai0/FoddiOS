@@ -591,10 +591,10 @@ pub fn rename(vol: &mut Volume, old: &[u8], new: &[u8]) -> Result<(Slot, Node), 
     let (parent, name) = split(new);
     let name = valid_name(name)?;
     let dir = parent_dir(vol, parent)?;
-    if let Some(existing) = find(vol, dir.cluster, name.as_bytes())? {
-        if existing.node.entry != f.node.entry {
-            return Err(EEXIST);
-        }
+    if let Some(existing) = find(vol, dir.cluster, name.as_bytes())?
+        && existing.node.entry != f.node.entry
+    {
+        return Err(EEXIST);
     }
     if f.node.is_dir {
         // A directory cannot move into itself or one of its subdirectories.

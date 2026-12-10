@@ -121,6 +121,9 @@ pub mod key {
     pub const HOME: u32 = 0xe004;
     pub const END: u32 = 0xe005;
     pub const DELETE: u32 = 0xe006;
+    pub const PAGE_UP: u32 = 0xe007;
+    pub const PAGE_DOWN: u32 = 0xe008;
+    pub const F2: u32 = 0xe012;
     /// Shift was held (added to TAB for Shift+Tab).
     pub const SHIFT: u32 = 0x10_0000;
 }
@@ -148,6 +151,9 @@ pub enum EventKind {
     WindowsChanged = 9,
     /// Screens were added or rearranged (sent to every client).
     OutputsChanged = 10,
+    /// The mouse wheel turned over the surface: `code` is the number of
+    /// steps as an `i32`, positive towards the user (scroll down).
+    Scroll = 11,
 }
 
 /// One input event.
@@ -159,12 +165,15 @@ pub struct Event {
     pub x: i32,
     pub y: i32,
     pub surface: u32,
-    _reserved: [u32; 3],
+    /// When the display server queued the event: milliseconds since boot,
+    /// wrapping (for double clicks).
+    pub time: u32,
+    _reserved: [u32; 2],
 }
 
 impl Event {
     pub const fn new(kind: EventKind, surface: u32, code: u32, x: i32, y: i32) -> Event {
-        Event { kind: kind as u32, code, x, y, surface, _reserved: [0; 3] }
+        Event { kind: kind as u32, code, x, y, surface, time: 0, _reserved: [0; 2] }
     }
 
     pub fn is(&self, kind: EventKind) -> bool {

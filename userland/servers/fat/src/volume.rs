@@ -36,7 +36,7 @@ impl Disk {
     /// Writes whole sectors of the volume from `data` at `sector`.
     pub fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), i64> {
         let count = data.len() / SECTOR;
-        if count == 0 || data.len() % SECTOR != 0 || data.len() > self.buf.len() {
+        if count == 0 || !data.len().is_multiple_of(SECTOR) || data.len() > self.buf.len() {
             return Err(EIO);
         }
         self.buf[..data.len()].copy_from_slice(data);

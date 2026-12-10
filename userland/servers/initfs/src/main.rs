@@ -11,7 +11,7 @@
 use libfoddi::fs::{self, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
-use libfoddi::syscall::{EBADF, EINVAL, EROFS, EISDIR, ENOENT, ENOMEM, ENOTDIR};
+use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, EROFS};
 
 libfoddi::entry!(main);
 

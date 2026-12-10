@@ -79,15 +79,25 @@ fn mouse_command(b: u8) -> bool {
 }
 
 /// Enables the auxiliary (mouse) port and its interrupt, then turns on
-/// data reporting with default settings.
-fn init_mouse() -> bool {
+/// data reporting with default settings. Returns `None` without a mouse,
+/// otherwise whether it has a wheel.
+fn init_mouse() -> Option<bool> {
     command(0xa8); // enable the auxiliary port
     command(0x20); // read the configuration byte
-    let Some(config) = read_data() else { return false };
+    let config = read_data()?;
     // Bit 1: mouse interrupt on; bit 5: mouse clock disabled (clear it).
     command(0x60);
     write_data((config | 1 << 1) & !(1 << 5));
-    mouse_command(0xf6) && mouse_command(0xf4)
+    if !mouse_command(0xf6) {
+        return None;
+    }
+    // Wheel mice switch to 4-byte packets after the sample rates 200, 100,
+    // 80 and then report device id 3.
+    for rate in [200, 100, 80] {
+        let _ = mouse_command(0xf3) && mouse_command(rate);
+    }
+    let wheel = mouse_command(0xf2) && read_data() == Some(3);
+    mouse_command(0xf4).then_some(wheel)
 }
 
 fn drain() {
@@ -123,6 +133,8 @@ impl Keyboard {
                 0x47 => Some(key::HOME),
                 0x4f => Some(key::END),
                 0x53 => Some(key::DELETE),
+                0x49 => Some(key::PAGE_UP),
+                0x51 => Some(key::PAGE_DOWN),
                 0x1c => Some(key::ENTER), // keypad Enter
                 _ => None,
             };
@@ -137,6 +149,7 @@ impl Keyboard {
                 None
             }
             _ if released => None,
+            0x3c => Some(key::F2),
             k if (k as usize) < NORMAL.len() => {
                 let mut c = if self.shift { SHIFTED[k as usize] } else { NORMAL[k as usize] };
                 if self.caps && c.is_ascii_alphabetic() {
@@ -153,32 +166,39 @@ impl Keyboard {
     }
 }
 
+/// Motion of one or more packets: dx, dy (growing downwards), wheel
+/// steps (positive towards the user) and buttons.
+type Motion = (i64, i64, i64, u64);
+
 struct Mouse {
-    packet: [u8; 3],
+    packet: [u8; 4],
     len: usize,
+    /// 4 with a wheel, else 3.
+    size: usize,
 }
 
 impl Mouse {
-    /// Collects packet bytes; returns (dx, dy, buttons) for a full packet,
-    /// with y growing downwards like the screen.
-    fn byte(&mut self, b: u8) -> Option<(i64, i64, u64)> {
+    /// Collects packet bytes; returns the motion of a full packet.
+    fn byte(&mut self, b: u8) -> Option<Motion> {
         // The first byte always has bit 3 set; resynchronize if not.
         if self.len == 0 && b & 0x08 == 0 {
             return None;
         }
         self.packet[self.len] = b;
         self.len += 1;
-        if self.len < 3 {
+        if self.len < self.size {
             return None;
         }
         self.len = 0;
-        let [flags, x, y] = self.packet;
+        let [flags, x, y, z] = self.packet;
         if flags & 0xc0 != 0 {
             return None; // overflow: the values are meaningless
         }
         let dx = x as i64 - if flags & 0x10 != 0 { 256 } else { 0 };
         let dy = y as i64 - if flags & 0x20 != 0 { 256 } else { 0 };
-        Some((dx, -dy, (flags & 0x07) as u64))
+        // The wheel is a 4-bit two's complement number.
+        let dz = if self.size == 4 { ((z << 4) as i8 >> 4) as i64 } else { 0 };
+        Some((dx, -dy, dz, (flags & 0x07) as u64))
     }
 }
 
@@ -196,13 +216,14 @@ fn main() -> i32 {
     drain();
     let mouse = init_mouse();
     drain();
+    let wheel = mouse == Some(true);
     if irq_bind(KBD_IRQ, notification, 1).is_err() {
         println!("ps2: cannot bind IRQ 1");
         return 1;
     }
     println!("ps2: keyboard ready");
-    if mouse && irq_bind(MOUSE_IRQ, notification, 2).is_ok() {
-        println!("ps2: mouse ready");
+    if mouse.is_some() && irq_bind(MOUSE_IRQ, notification, 2).is_ok() {
+        println!("ps2: mouse ready{}", if wheel { " (wheel)" } else { "" });
     } else {
         println!("ps2: no mouse");
     }
@@ -214,13 +235,13 @@ fn main() -> i32 {
     }
 
     let mut kbd = Keyboard { shift: false, caps: false, extended: false };
-    let mut ms = Mouse { packet: [0; 3], len: 0 };
+    let mut ms = Mouse { packet: [0; 4], len: 0, size: if wheel { 4 } else { 3 } };
     // Motion read but not sent yet: consecutive packets with the same
     // buttons are merged, so a slow display server never falls behind.
-    let mut pending: Option<(i64, i64, u64)> = None;
-    let flush = |pending: &mut Option<(i64, i64, u64)>| {
-        if let Some((dx, dy, buttons)) = pending.take() {
-            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons]);
+    let mut pending: Option<Motion> = None;
+    let flush = |pending: &mut Option<Motion>| {
+        if let Some((dx, dy, dz, buttons)) = pending.take() {
+            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64]);
         }
     };
     loop {
@@ -247,14 +268,14 @@ fn main() -> i32 {
             }
             let b = port_in(PORTS, DATA).unwrap_or(0);
             if st & FROM_MOUSE != 0 {
-                if let Some((dx, dy, buttons)) = ms.byte(b) {
+                if let Some((dx, dy, dz, buttons)) = ms.byte(b) {
                     match pending {
-                        Some((px, py, pb)) if pb == buttons => {
-                            pending = Some((px + dx, py + dy, pb))
+                        Some((px, py, pz, pb)) if pb == buttons => {
+                            pending = Some((px + dx, py + dy, pz + dz, pb))
                         }
                         _ => {
                             flush(&mut pending);
-                            pending = Some((dx, dy, buttons));
+                            pending = Some((dx, dy, dz, buttons));
                         }
                     }
                 }
