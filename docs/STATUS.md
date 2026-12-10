@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-10 (M14)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -33,8 +33,10 @@ _Last updated: 2026-12-10_
 
 - **Theme** (branch `m13-theme`, after M13): new look chosen by Valerio from a reference picture: dark graphite surfaces with an orange accent (`ui::color` tokens), warm wallpaper with smooth orange glows, menu bar at the top (F app menu, app in front, date and time), floating Dock at the bottom (app icons, running dots, name on hover), windows with a centred title and a round red close button. Fully transparent pixels of alpha surfaces now let clicks through; drop shadows also darken the strip their offset uncovers.
 
+- **M14 — Files** (branch `m14-files`): the `fat` server writes (create, write, truncate, rename/move, remove; long names with 8.3 aliases; growing folders; timestamps), write-through to the disk (ADR-0010, `docs/abi/fs.md`). New app `apps/files` in the style of desktop explorers: back/forward/up and a breadcrumb, commands (new folder, new text file, rename, delete with confirmation and recursive removal), navigation pane (disk, its top folders, the read-only system image), details list (name, date modified, type, size), status bar; names edited in place (F2); text viewer window with wheel scrolling. PS/2 wheel mice and the `Scroll` event, F2 and Page Up/Down keys, event timestamps for double clicks. Apps that use files get the vfs capability from the shell.
+
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" again;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -50,13 +52,14 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M14 — Files** (branch `m14-files`): FAT32 writing (create, write, rename, delete), a detailed file manager in the style of desktop explorers (sidebar with disks and folders, list/details view, new folder, rename, delete), text viewer; settings saved to disk (screen arrangement, language). Done when a folder created in the file manager is still there after a reboot.
-- Then M15 setup and installation (full-screen steps in the style of an appliance installer), M16 TLS and HTTP.
+- **M15 — Setup and installation** (branch `m15-setup`): full-screen steps in the style of an appliance installer ("Try FoddiOS" or "Install on disk"), GPT and a boot partition, the user account saved to the disk with the user's folders (Desktop, Documents) and settings (language, screen arrangement). The desktop folder and saved settings planned for M14 moved here, since they belong to the user account.
+- Then M16 TLS and HTTP.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
-- `fat` is read-only; writing comes in M14 (files) and is needed for the installer (M15).
+- `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
+- Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
 - `fs-check` and `net-check` run at every boot as demos; the terminal (M17) replaces them.
 - Keyboard layout is US only; the Italian layout comes with the setup (M15).
 - No `mem_unmap`: the display server cannot release a surface mapping.
@@ -64,7 +67,7 @@ _Last updated: 2026-12-10_
 - The time zone is fixed to Central Europe; a setting comes with the setup (M15).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
-- Screen arrangement and pointer options are lost at reboot (no writable settings store before M14).
+- Screen arrangement and pointer options are lost at reboot; M15 saves them with the user account.
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.

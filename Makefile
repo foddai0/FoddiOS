@@ -76,17 +76,19 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # and name it "Progetti", go in with a double click, make "nota.txt", go
 # back, open Vision.txt in the viewer and scroll it with the wheel, then
 # make another folder and delete it with the Delete key and the dialog.
+# The window opens at 71,62 here (after About), so its content starts at
+# 72,100.
 FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
-  move:-2000,-2000 move:100,153 press release until:files:_created_folder wait:0.5 \
+  move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
-  move:-2000,-2000 move:330,278 dclick until:files:_open_Disk:/Progetti wait:0.5 \
-  move:-2000,-2000 move:270,153 press release until:files:_created_file wait:0.3 \
+  move:-2000,-2000 move:366,298 dclick until:files:_open_Disk:/Progetti wait:0.5 \
+  move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
   n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
-  move:-2000,-2000 move:64,106 press release until:files:_open_Disk:/_ wait:0.5 \
-  move:-2000,-2000 move:330,362 dclick until:files:_viewing wait:1 \
-  move:-2000,-2000 move:560,400 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
-  esc until:viewer_closed wait:0.5 move:-2000,-2000 move:500,520 press release wait:0.3 \
-  move:-2000,-2000 move:100,153 press release until:files:_created_folder wait:0.3 ret wait:0.3 \
+  move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
+  move:-2000,-2000 move:366,382 dclick until:files:_viewing wait:1 \
+  move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
+  esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
+  move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.3 ret wait:0.3 \
   delete wait:0.8 dump:build/screen-delete-$$fw.ppm ret until:files:_deleted wait:0.5
 
 # Second boot on the same disk: the folder made in Files is still there.
@@ -130,7 +132,7 @@ test: iso test-isos $(DISK)
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
-	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 644,445=ec7a32 560,450=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
