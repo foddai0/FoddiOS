@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+foddi-font = { path = "../libc/font" }
 
 [profile.dev]
 panic = "abort"

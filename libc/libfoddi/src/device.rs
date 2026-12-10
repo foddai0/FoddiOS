@@ -1,0 +1,29 @@
+//! Access to devices for userspace drivers: I/O ports and interrupts, both
+//! guarded by capabilities.
+
+use crate::ipc::Handle;
+use crate::syscall::*;
+
+/// Reads a byte from an I/O port covered by the capability `ports`.
+pub fn port_in(ports: Handle, port: u16) -> Result<u8, i64> {
+    let r = syscall2(PORT_IN, ports as u64, port as u64);
+    if r < 0 { Err(r) } else { Ok(r as u8) }
+}
+
+/// Writes a byte to an I/O port covered by the capability `ports`.
+pub fn port_out(ports: Handle, port: u16, value: u8) -> Result<(), i64> {
+    let r = syscall3(PORT_OUT, ports as u64, port as u64, value as u64);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+/// Delivers the interrupt `irq` as `bits` on the notification `n`.
+pub fn irq_bind(irq: Handle, n: Handle, bits: u64) -> Result<(), i64> {
+    let r = syscall3(IRQ_BIND, irq as u64, n as u64, bits);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+/// Re-enables the interrupt line after the device has been serviced.
+pub fn irq_ack(irq: Handle) -> Result<(), i64> {
+    let r = syscall1(IRQ_ACK, irq as u64);
+    if r < 0 { Err(r) } else { Ok(()) }
+}

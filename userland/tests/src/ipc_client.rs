@@ -47,56 +47,30 @@ fn main() -> i32 {
     page[..14].copy_from_slice(b"hello, server!");
     let mut msg = Message::new(2);
     msg.cap = mem as u64;
-    all_ok &= check(
-        ipc::call(ENDPOINT, &mut msg).is_ok() && msg.label == 0,
-        "server saw shared memory",
-    );
-    all_ok &= check(
-        &page[100..114] == b"hello, client!",
-        "client saw server's write",
-    );
+    all_ok &=
+        check(ipc::call(ENDPOINT, &mut msg).is_ok() && msg.label == 0, "server saw shared memory");
+    all_ok &= check(&page[100..114] == b"hello, client!", "client saw server's write");
 
     // 3. A notification passed as a capability and signalled by the server.
     let n = ipc::notify_create().expect("notify_create");
     let mut msg = Message::new(3);
     msg.cap = n as u64;
-    all_ok &= check(
-        ipc::call(ENDPOINT, &mut msg).is_ok() && msg.label == 0,
-        "server signalled",
-    );
+    all_ok &= check(ipc::call(ENDPOINT, &mut msg).is_ok() && msg.label == 0, "server signalled");
     all_ok &= check(ipc::notify_wait(n) == Ok(0b101), "notification bits");
 
     // 4. Rights and handle checks.
     let mut msg = Message::new(1);
-    all_ok &= check(
-        ipc::recv(ENDPOINT, &mut msg) == Err(syscall::EPERM),
-        "recv needs RECV right",
-    );
-    all_ok &= check(
-        ipc::call(77, &mut msg) == Err(syscall::EBADF),
-        "invalid handle",
-    );
-    all_ok &= check(
-        ipc::cap_dup(ENDPOINT, 0) == Err(syscall::EPERM),
-        "dup needs GRANT right",
-    );
-    all_ok &= check(
-        ipc::call(mem, &mut msg) == Err(syscall::EBADF),
-        "memory object is not an endpoint",
-    );
-    all_ok &= check(
-        ipc::mem_map(mem, SHARED_AT) == Err(syscall::EEXIST),
-        "no overlapping mappings",
-    );
+    all_ok &= check(ipc::recv(ENDPOINT, &mut msg) == Err(syscall::EPERM), "recv needs RECV right");
+    all_ok &= check(ipc::call(77, &mut msg) == Err(syscall::EBADF), "invalid handle");
+    all_ok &= check(ipc::cap_dup(ENDPOINT, 0) == Err(syscall::EPERM), "dup needs GRANT right");
+    all_ok &=
+        check(ipc::call(mem, &mut msg) == Err(syscall::EBADF), "memory object is not an endpoint");
+    all_ok &=
+        check(ipc::mem_map(mem, SHARED_AT) == Err(syscall::EEXIST), "no overlapping mappings");
     let copy = ipc::cap_dup(n, ipc::rights::SEND).expect("dup notification");
-    all_ok &= check(
-        ipc::notify_wait(copy) == Err(syscall::EPERM),
-        "dup reduced rights",
-    );
-    all_ok &= check(
-        ipc::cap_close(copy).is_ok() && ipc::cap_close(copy) == Err(syscall::EBADF),
-        "close",
-    );
+    all_ok &= check(ipc::notify_wait(copy) == Err(syscall::EPERM), "dup reduced rights");
+    all_ok &=
+        check(ipc::cap_close(copy).is_ok() && ipc::cap_close(copy) == Err(syscall::EBADF), "close");
 
     // 5. Stop the server.
     let mut msg = Message::new(99);

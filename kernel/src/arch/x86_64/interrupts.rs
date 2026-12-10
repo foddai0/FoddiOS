@@ -11,6 +11,7 @@ pub const PAGE_FAULT: u64 = 14;
 pub const PIC_BASE: u64 = pic::IRQ_BASE as u64;
 pub const APIC_TIMER: u64 = super::apic::TIMER_VECTOR as u64;
 pub const APIC_SPURIOUS: u64 = super::apic::SPURIOUS_VECTOR as u64;
+pub const DEVICE_BASE: u64 = super::ioapic::IRQ_VECTOR_BASE as u64;
 
 /// System timer frequency in Hz.
 pub const TICK_HZ: u32 = 100;
@@ -58,41 +59,13 @@ pub struct InterruptFrame {
 
 impl fmt::Display for InterruptFrame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "RIP {:#018x}  CS {:#06x}  RFLAGS {:#018x}",
-            self.rip, self.cs, self.rflags
-        )?;
-        writeln!(
-            f,
-            "RSP {:#018x}  SS {:#06x}  ERR {:#x}",
-            self.rsp, self.ss, self.error_code
-        )?;
-        writeln!(
-            f,
-            "RAX {:#018x}  RBX {:#018x}  RCX {:#018x}",
-            self.rax, self.rbx, self.rcx
-        )?;
-        writeln!(
-            f,
-            "RDX {:#018x}  RSI {:#018x}  RDI {:#018x}",
-            self.rdx, self.rsi, self.rdi
-        )?;
-        writeln!(
-            f,
-            "RBP {:#018x}  R8  {:#018x}  R9  {:#018x}",
-            self.rbp, self.r8, self.r9
-        )?;
-        writeln!(
-            f,
-            "R10 {:#018x}  R11 {:#018x}  R12 {:#018x}",
-            self.r10, self.r11, self.r12
-        )?;
-        write!(
-            f,
-            "R13 {:#018x}  R14 {:#018x}  R15 {:#018x}",
-            self.r13, self.r14, self.r15
-        )
+        writeln!(f, "RIP {:#018x}  CS {:#06x}  RFLAGS {:#018x}", self.rip, self.cs, self.rflags)?;
+        writeln!(f, "RSP {:#018x}  SS {:#06x}  ERR {:#x}", self.rsp, self.ss, self.error_code)?;
+        writeln!(f, "RAX {:#018x}  RBX {:#018x}  RCX {:#018x}", self.rax, self.rbx, self.rcx)?;
+        writeln!(f, "RDX {:#018x}  RSI {:#018x}  RDI {:#018x}", self.rdx, self.rsi, self.rdi)?;
+        writeln!(f, "RBP {:#018x}  R8  {:#018x}  R9  {:#018x}", self.rbp, self.r8, self.r9)?;
+        writeln!(f, "R10 {:#018x}  R11 {:#018x}  R12 {:#018x}", self.r10, self.r11, self.r12)?;
+        write!(f, "R13 {:#018x}  R14 {:#018x}  R15 {:#018x}", self.r13, self.r14, self.r15)
     }
 }
 
@@ -155,27 +128,14 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
             }
             panic!(
                 "Page fault at {address:#018x} ({}, {}, {})\n{frame}",
-                if frame.error_code & 1 != 0 {
-                    "protection violation"
-                } else {
-                    "page not present"
-                },
-                if frame.error_code & 2 != 0 {
-                    "write"
-                } else {
-                    "read"
-                },
-                if frame.error_code & 4 != 0 {
-                    "user mode"
-                } else {
-                    "kernel mode"
-                },
+                if frame.error_code & 1 != 0 { "protection violation" } else { "page not present" },
+                if frame.error_code & 2 != 0 { "write" } else { "read" },
+                if frame.error_code & 4 != 0 { "user mode" } else { "kernel mode" },
             );
         }
-        v @ 0..=31 => panic!(
-            "CPU exception: {} (vector {v})\n{frame}",
-            EXCEPTION_NAMES[v as usize]
-        ),
+        v @ 0..=31 => {
+            panic!("CPU exception: {} (vector {v})\n{frame}", EXCEPTION_NAMES[v as usize])
+        }
         APIC_TIMER => {
             let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
             super::apic::end_of_interrupt();
@@ -185,6 +145,11 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
             crate::sched::preempt_if_needed();
         }
         APIC_SPURIOUS => {} // No EOI for spurious APIC interrupts.
+        v if (DEVICE_BASE..DEVICE_BASE + super::ioapic::MAX_GSI as u64).contains(&v) => {
+            crate::irq::handle((v - DEVICE_BASE) as u32);
+            super::apic::end_of_interrupt();
+            crate::sched::preempt_if_needed();
+        }
         v @ 32..=47 => {
             let irq = (v - PIC_BASE) as u8;
             // IRQ 7 and 15 can be spurious: no EOI for those (only the master
@@ -213,10 +178,7 @@ fn kill_user_process(frame: &InterruptFrame) -> ! {
             frame.rip
         );
     } else {
-        crate::kprintln!(
-            "[kernel] process {pid} ({name}) killed: {what}, rip {:#x}",
-            frame.rip
-        );
+        crate::kprintln!("[kernel] process {pid} ({name}) killed: {what}, rip {:#x}", frame.rip);
     }
     // Interrupts are re-enabled by the next thread's saved RFLAGS.
     crate::sched::exit();

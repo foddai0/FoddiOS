@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rasterizes a TrueType monospace font into the 8x16 bitmap font used by the
-kernel console. Output: kernel/src/console/font_data.rs (generated, committed).
+kernel console. Output: libc/font/src/data.rs (generated, committed).
 
 Usage: tools/fontgen/gen_font.py [path/to/font.ttf]
 Default font: DejaVu Sans Mono (Bitstream Vera / DejaVu license, see
@@ -14,7 +14,7 @@ WIDTH, HEIGHT = 8, 16
 FONT = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 # Printable ASCII plus Latin-1 Supplement (covers Italian accented letters).
 RANGES = [(0x20, 0x7E), (0xA0, 0xFF)]
-OUT = Path(__file__).resolve().parents[2] / "kernel/src/console/font_data.rs"
+OUT = Path(__file__).resolve().parents[2] / "libc/font/src/data.rs"
 
 font = ImageFont.truetype(FONT, 13)
 ascent, _ = font.getmetrics()

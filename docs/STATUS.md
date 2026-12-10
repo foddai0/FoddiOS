@@ -17,9 +17,11 @@ _Last updated: 2026-12-10_
 
 - **M6 — IPC and capabilities**: per-process capability tables with rights (`cap.rs`); synchronous endpoints with call/recv/reply, capability transfer and peer-death handling, notifications (`ipc/mod.rs`); shareable memory objects (`mm/memobj.rs`); 11 new system calls; all spin locks now disable interrupts while held. See ADR-0005. QEMU/TCG baseline: ~48k IPC round trips per second.
 
+- **M7 — First userspace drivers**: ACPI MADT reader (`acpi.rs`); I/O APIC driver routing GSIs to vectors 64–127 (`arch/x86_64/ioapic.rs`); interrupt forwarding to notifications with mask-until-ack (`irq.rs`); new capability types for IRQ lines and I/O port ranges, and memory objects wrapping device memory; process start arguments. Userspace: `drivers/kbd` (PS/2, scancode set 1, US layout) and `servers/console` (draws on the framebuffer, line editing). The kernel hands the screen over to the console server after boot and then logs to serial only; the panic screen still works. Font moved to the shared crate `libc/font`.
+
 ## Testing
-`make test` boots three images in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot must reach "boot complete";
+`make test` boots the images below in both BIOS and UEFI:
+- `build/foddios.iso` — normal boot must reach "boot complete"; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -32,7 +34,7 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M7 — First userspace drivers**: I/O APIC, interrupt forwarding to notifications, I/O-port and device-memory capabilities, a keyboard driver and a console server in userspace.
+- **M8 — Supervision**: `init` receives the root capabilities and starts, monitors and restarts the servers and drivers (move `start_drivers` out of the kernel); a way to wait for a process exit; `devmgr` enumerating PCI.
 
 ## Open problems / notes
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).

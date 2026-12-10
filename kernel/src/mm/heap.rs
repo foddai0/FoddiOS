@@ -184,17 +184,11 @@ unsafe impl GlobalAlloc for KernelHeap {
 }
 
 #[global_allocator]
-static HEAP: KernelHeap = KernelHeap(SpinLock::new(Heap {
-    head: None,
-    end: HEAP_START,
-}));
+static HEAP: KernelHeap = KernelHeap(SpinLock::new(Heap { head: None, end: HEAP_START }));
 
 /// Maps the initial heap area.
 pub fn init() {
-    assert!(
-        HEAP.0.lock().grow(INITIAL_SIZE),
-        "cannot map the initial kernel heap"
-    );
+    assert!(HEAP.0.lock().grow(INITIAL_SIZE), "cannot map the initial kernel heap");
 }
 
 /// Bytes of address space currently mapped for the heap.

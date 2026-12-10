@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init fault peek-kernel bad-syscall ipc-server ipc-client
+USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client
 INITRD    := build/initrd.tar
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
@@ -54,7 +54,8 @@ run-uefi: iso
 
 test: iso test-isos
 	@for fw in bios uefi; do \
-	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M6: boot complete" "[thread B] step 3" "Hello from userspace! I am init" "process 1 exited with code 0" || exit 1; \
+	  QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M7: boot complete" "[thread B] step 3" "console: ready" "kbd: ready" "Hello from userspace! I am init" "exited with code 0" "console: line 'Hello word1'" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \

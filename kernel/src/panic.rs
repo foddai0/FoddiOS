@@ -27,16 +27,10 @@ fn panic(info: &PanicInfo) -> ! {
     let _ = writeln!(SERIAL.lock(), "\n*** KERNEL PANIC ***");
     let _ = writeln!(SERIAL.lock(), "{}", info.message());
     if let Some(loc) = location {
-        let _ = writeln!(
-            SERIAL.lock(),
-            "at {}:{}:{}",
-            loc.file(),
-            loc.line(),
-            loc.column()
-        );
+        let _ = writeln!(SERIAL.lock(), "at {}:{}:{}", loc.file(), loc.line(), loc.column());
     }
 
-    crate::console::with(|c| {
+    crate::console::with_forced(|c| {
         c.set_colors(Rgb::WHITE, Rgb::PANIC_BG);
         c.clear();
         let _ = writeln!(c, "\n  *** KERNEL PANIC ***");

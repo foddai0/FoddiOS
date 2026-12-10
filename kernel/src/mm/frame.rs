@@ -62,11 +62,7 @@ impl Bitmap {
 /// Builds the bitmap from the memory map. Returns the usable memory in bytes.
 pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u64 {
     let usable = entries.clone().filter(|e| e.kind == MemoryKind::Usable);
-    let top = usable
-        .clone()
-        .map(|e| e.base + e.length)
-        .max()
-        .expect("no usable memory");
+    let top = usable.clone().map(|e| e.base + e.length).max().expect("no usable memory");
     let usable_bytes: u64 = usable.clone().map(|e| e.length).sum();
 
     let frames = (top / PAGE_SIZE) as usize;
@@ -86,12 +82,7 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     let bits =
         unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, words) };
     bits.fill(u64::MAX);
-    let mut bitmap = Bitmap {
-        bits,
-        frames,
-        free: 0,
-        next: 0,
-    };
+    let mut bitmap = Bitmap { bits, frames, free: 0, next: 0 };
 
     for e in usable {
         let start = align_up(e.base, PAGE_SIZE) / PAGE_SIZE;
@@ -114,11 +105,7 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
 
 /// Allocates one 4 KiB physical frame. The contents are not cleared.
 pub fn alloc() -> Option<u64> {
-    ALLOCATOR
-        .lock()
-        .as_mut()?
-        .alloc()
-        .map(|f| f as u64 * PAGE_SIZE)
+    ALLOCATOR.lock().as_mut()?.alloc().map(|f| f as u64 * PAGE_SIZE)
 }
 
 /// Allocates one 4 KiB physical frame filled with zeros.

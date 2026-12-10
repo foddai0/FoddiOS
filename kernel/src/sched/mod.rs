@@ -66,9 +66,7 @@ struct Thread {
 impl Thread {
     /// Page-table root to load when this thread runs.
     fn root(&self) -> u64 {
-        self.process
-            .as_ref()
-            .map_or_else(paging::kernel_root, |p| p.root)
+        self.process.as_ref().map_or_else(paging::kernel_root, |p| p.root)
     }
 }
 
@@ -88,10 +86,7 @@ struct Scheduler {
 
 impl Scheduler {
     fn thread_mut(&mut self, id: ThreadId) -> &mut Thread {
-        self.threads
-            .iter_mut()
-            .find(|t| t.id == id)
-            .expect("unknown thread")
+        self.threads.iter_mut().find(|t| t.id == id).expect("unknown thread")
     }
 
     fn make_ready(&mut self, id: ThreadId) {
@@ -108,16 +103,9 @@ impl Scheduler {
     }
 
     fn highest_ready(&self) -> Option<Priority> {
-        const P: [Priority; LEVELS] = [
-            Priority::Idle,
-            Priority::Low,
-            Priority::Normal,
-            Priority::High,
-        ];
-        (0..LEVELS)
-            .rev()
-            .find(|&l| !self.ready[l].is_empty())
-            .map(|l| P[l])
+        const P: [Priority; LEVELS] =
+            [Priority::Idle, Priority::Low, Priority::Normal, Priority::High];
+        (0..LEVELS).rev().find(|&l| !self.ready[l].is_empty()).map(|l| P[l])
     }
 
     fn reserve_queues(&mut self) {
@@ -181,12 +169,13 @@ pub fn spawn_user(
     process: Arc<Process>,
     entry: u64,
     user_rsp: u64,
+    args: [u64; 4],
     priority: Priority,
 ) -> ThreadId {
     spawn_in("user", priority, Some(process), move || {
         // SAFETY: the scheduler loaded this process's address space and
         // registered our kernel stack before switching to this thread.
-        unsafe { crate::arch::syscall::enter_user(entry, user_rsp) }
+        unsafe { crate::arch::syscall::enter_user(entry, user_rsp, args) }
     })
 }
 
@@ -343,11 +332,7 @@ pub fn wake(id: ThreadId) {
 /// True if the thread exists and has not exited.
 pub fn is_alive(id: ThreadId) -> bool {
     let guard = SCHED.lock();
-    guard.as_ref().is_some_and(|s| {
-        s.threads
-            .iter()
-            .any(|t| t.id == id && t.state != State::Dead)
-    })
+    guard.as_ref().is_some_and(|s| s.threads.iter().any(|t| t.id == id && t.state != State::Dead))
 }
 
 /// The process of the running thread, if any.
@@ -385,9 +370,7 @@ pub fn current_name() -> alloc::string::String {
         let sched = guard.as_mut().unwrap();
         let current = sched.current;
         let t = sched.thread_mut(current);
-        t.process
-            .as_ref()
-            .map_or_else(|| alloc::string::String::from(t.name), |p| p.name.clone())
+        t.process.as_ref().map_or_else(|| alloc::string::String::from(t.name), |p| p.name.clone())
     })
 }
 
@@ -518,12 +501,7 @@ pub fn threads() -> Vec<ThreadInfo> {
             .collect()
     });
     for (id, name, priority, state) in snapshot {
-        out.push(ThreadInfo {
-            id,
-            name,
-            priority,
-            state,
-        });
+        out.push(ThreadInfo { id, name, priority, state });
     }
     out
 }

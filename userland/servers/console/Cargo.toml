@@ -1,0 +1,10 @@
+[package]
+name = "console"
+version = "0.1.0"
+edition = "2024"
+description = "Console server: owns the framebuffer and draws text for other processes"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-font = { path = "../../../libc/font" }

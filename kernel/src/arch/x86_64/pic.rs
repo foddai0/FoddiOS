@@ -48,11 +48,7 @@ pub fn init() {
 /// Unmasks one IRQ line (0..15).
 #[allow(dead_code)]
 pub fn unmask(irq: u8) {
-    let (port, bit) = if irq < 8 {
-        (PIC1_DATA, irq)
-    } else {
-        (PIC2_DATA, irq - 8)
-    };
+    let (port, bit) = if irq < 8 { (PIC1_DATA, irq) } else { (PIC2_DATA, irq - 8) };
     // SAFETY: read-modify-write of the PIC mask register.
     unsafe {
         let mask = inb(port) & !(1 << bit);

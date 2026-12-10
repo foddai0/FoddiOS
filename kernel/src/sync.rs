@@ -23,10 +23,7 @@ unsafe impl<T: Send> Send for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
     pub const fn new(value: T) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            value: UnsafeCell::new(value),
-        }
+        Self { locked: AtomicBool::new(false), value: UnsafeCell::new(value) }
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
@@ -46,10 +43,7 @@ impl<T> SpinLock<T> {
     /// Takes the lock if it is free, without waiting.
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
         let irq = crate::arch::context::disable_interrupts();
-        match self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        {
+        match self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => Some(SpinLockGuard { lock: self, irq }),
             Err(_) => {
                 crate::arch::context::restore_interrupts(irq);

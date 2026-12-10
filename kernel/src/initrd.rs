@@ -14,11 +14,7 @@ pub struct Entry {
 }
 
 fn archive() -> Option<&'static [u8]> {
-    boot::MODULES
-        .response()?
-        .modules()
-        .find(|m| m.path().ends_with("initrd.tar"))
-        .map(|m| m.data())
+    boot::MODULES.response()?.modules().find(|m| m.path().ends_with("initrd.tar")).map(|m| m.data())
 }
 
 /// Parses an octal number field of a tar header.

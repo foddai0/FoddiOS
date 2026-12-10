@@ -42,20 +42,12 @@ pub struct MemoryInfo {
 
 /// Initializes the frame allocator, the kernel page-table helpers and the heap.
 pub fn init() -> MemoryInfo {
-    let hhdm = crate::boot::HHDM
-        .response()
-        .expect("bootloader did not provide the HHDM")
-        .offset;
+    let hhdm = crate::boot::HHDM.response().expect("bootloader did not provide the HHDM").offset;
     HHDM_OFFSET.store(hhdm, Ordering::Relaxed);
 
-    let map = crate::boot::MEMORY_MAP
-        .response()
-        .expect("bootloader did not provide a memory map");
+    let map = crate::boot::MEMORY_MAP.response().expect("bootloader did not provide a memory map");
     let usable_bytes = frame::init(map.entries());
     paging::init();
     heap::init();
-    MemoryInfo {
-        usable_bytes,
-        free_frames: frame::free_count(),
-    }
+    MemoryInfo { usable_bytes, free_frames: frame::free_count() }
 }
