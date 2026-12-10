@@ -20,19 +20,22 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 5 | `uptime_ms` | – | milliseconds since boot |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
+| 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |
 | 20 | `endpoint_create` | – | handle (all rights) |
 | 21 | `ipc_call` | `endpoint`, `msg_ptr` | 0; the reply overwrites the message (needs `SEND`) |
-| 22 | `ipc_recv` | `endpoint`, `msg_ptr` | reply token (needs `RECV`) |
+| 22 | `ipc_recv` | `endpoint`, `msg_ptr`, `badge_ptr` | reply token (needs `RECV`); if `badge_ptr` ≠ 0 the caller's badge is stored there |
 | 23 | `ipc_reply` | `token`, `msg_ptr` | 0 |
 | 24 | `notify_create` | – | handle (all rights) |
 | 25 | `notify_signal` | `handle`, `bits` | 0 (needs `SEND`) |
 | 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
-| 27 | `mem_create` | `size` (≤ 16 MiB) | handle (all rights) |
-| 28 | `mem_map` | `handle`, `addr` (page aligned) | 0; writable only with `WRITE` (needs `READ`) |
+| 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights); flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
+| 28 | `mem_map` | `handle`, `addr` (page aligned) | the object size; writable only with `WRITE` (needs `READ`) |
+| 29 | `mem_phys` | `handle`, `offset` | physical address of that byte, for device DMA (needs `READ` and `WRITE`) |
 | 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
 | 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
 | 32 | `port_in` | `ports`, `port` | the value read (needs `READ`, port inside the capability's range) |
 | 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
+| 34 | `ports_narrow` | `ports`, `base`, `count` | new I/O port capability for a sub-range (needs `GRANT`) |
 | 40 | `proc_spawn` | `request_ptr` | process handle (see below) |
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |

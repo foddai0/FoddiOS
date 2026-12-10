@@ -24,6 +24,7 @@ pub const UPTIME_MS: u64 = 5;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
+pub const CAP_MINT: u64 = 18;
 pub const ENDPOINT_CREATE: u64 = 20;
 pub const IPC_CALL: u64 = 21;
 pub const IPC_RECV: u64 = 22;
@@ -33,10 +34,12 @@ pub const NOTIFY_SIGNAL: u64 = 25;
 pub const NOTIFY_WAIT: u64 = 26;
 pub const MEM_CREATE: u64 = 27;
 pub const MEM_MAP: u64 = 28;
+pub const MEM_PHYS: u64 = 29;
 pub const IRQ_BIND: u64 = 30;
 pub const IRQ_ACK: u64 = 31;
 pub const PORT_IN: u64 = 32;
 pub const PORT_OUT: u64 = 33;
+pub const PORTS_NARROW: u64 = 34;
 pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
@@ -123,7 +126,7 @@ fn read_message(ptr: u64) -> Result<Message, i64> {
         }
         Some(cap)
     };
-    Ok(Message { label: w[0], data, cap })
+    Ok(Message { label: w[0], data, cap, badge: 0 })
 }
 
 /// Writes a message to user memory, installing a transferred capability in
@@ -153,13 +156,14 @@ fn install_cap(cap: Capability) -> Result<Handle, i64> {
     process.caps.lock().insert(cap).ok_or(ENOMEM)
 }
 
-fn endpoint(handle: u64, need: Rights) -> Result<Arc<Endpoint>, i64> {
+/// Returns the endpoint behind `handle` and the badge of the capability.
+fn endpoint(handle: u64, need: Rights) -> Result<(Arc<Endpoint>, u64), i64> {
     let cap = get_cap(handle)?;
     if !cap.rights.contains(need) {
         return Err(EPERM);
     }
     match cap.object {
-        Object::Endpoint(ep) => Ok(ep),
+        Object::Endpoint(ep, badge) => Ok((ep, badge)),
         _ => Err(EBADF),
     }
 }
@@ -310,14 +314,49 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let rights = cap.rights.intersect(Rights(a1 as u32));
             install_cap(Capability { object: cap.object, rights }).map(|h| h as i64)
         }
+        CAP_MINT => {
+            // Copy an unbadged endpoint capability with a badge.
+            let cap = get_cap(a0)?;
+            if !cap.rights.contains(Rights::GRANT) {
+                return Err(EPERM);
+            }
+            let Object::Endpoint(ep, 0) = cap.object else {
+                return Err(EINVAL);
+            };
+            if a2 == 0 {
+                return Err(EINVAL);
+            }
+            let rights = cap.rights.intersect(Rights(a1 as u32));
+            install_cap(Capability { object: Object::Endpoint(ep, a2), rights }).map(|h| h as i64)
+        }
+        PORTS_NARROW => {
+            // Copy an I/O port capability restricted to a sub-range.
+            let cap = get_cap(a0)?;
+            if !cap.rights.contains(Rights::GRANT) {
+                return Err(EPERM);
+            }
+            let Object::IoPorts { base, count } = cap.object else {
+                return Err(EBADF);
+            };
+            let (new_base, new_count) = (a1, a2);
+            if new_count == 0
+                || new_base < base as u64
+                || new_base + new_count > base as u64 + count as u64
+            {
+                return Err(EINVAL);
+            }
+            let object = Object::IoPorts { base: new_base as u16, count: new_count as u16 };
+            install_cap(Capability { object, rights: cap.rights }).map(|h| h as i64)
+        }
         ENDPOINT_CREATE => install_cap(Capability {
-            object: Object::Endpoint(Arc::new(Endpoint::new())),
+            object: Object::Endpoint(Arc::new(Endpoint::new()), 0),
             rights: Rights::ALL,
         })
         .map(|h| h as i64),
         IPC_CALL => {
-            let ep = endpoint(a0, Rights::SEND)?;
-            let msg = read_message(a1)?;
+            let (ep, badge) = endpoint(a0, Rights::SEND)?;
+            let mut msg = read_message(a1)?;
+            msg.badge = badge;
             check_user(a1, USER_MESSAGE_SIZE, true)?;
             match ep.call(msg) {
                 Ok(reply) => write_message(a1, reply).map(|_| 0),
@@ -326,10 +365,17 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             }
         }
         IPC_RECV => {
-            let ep = endpoint(a0, Rights::RECV)?;
+            let (ep, _) = endpoint(a0, Rights::RECV)?;
             check_user(a1, USER_MESSAGE_SIZE, true)?;
+            if a2 != 0 {
+                check_user(a2, 8, true)?;
+            }
             let (msg, token) = ep.recv();
+            let badge = msg.badge;
             write_message(a1, msg)?;
+            if a2 != 0 {
+                copy_to_user(a2, &badge.to_le_bytes())?;
+            }
             Ok(token as i64)
         }
         IPC_REPLY => {
@@ -347,9 +393,22 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         NOTIFY_WAIT => Ok(notification(a0, Rights::RECV)?.wait() as i64),
         MEM_CREATE => {
-            let obj = MemoryObject::new(a0).ok_or(ENOMEM)?;
+            // Flag bit 0: physically contiguous (for device DMA).
+            let obj =
+                if a1 & 1 != 0 { MemoryObject::new_contiguous(a0) } else { MemoryObject::new(a0) }
+                    .ok_or(ENOMEM)?;
             install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
                 .map(|h| h as i64)
+        }
+        MEM_PHYS => {
+            let cap = get_cap(a0)?;
+            let Object::Memory(obj) = cap.object else {
+                return Err(EBADF);
+            };
+            if !cap.rights.contains(Rights::READ.union(Rights::WRITE)) {
+                return Err(EPERM);
+            }
+            obj.phys_at(a1).map(|p| p as i64).ok_or(EINVAL)
         }
         MEM_MAP => {
             let cap = get_cap(a0)?;
@@ -379,8 +438,9 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 page += crate::mm::PAGE_SIZE;
             }
             obj.map_into(process.root, virt, flags).map_err(|_| ENOMEM)?;
+            let size = obj.size();
             process.mappings.lock().push(obj);
-            Ok(0)
+            Ok(size as i64)
         }
         DEBUG_WRITE => {
             if a1 > MAX_DEBUG_WRITE {

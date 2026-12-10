@@ -30,6 +30,10 @@ impl Rights {
         self.0 & other.0 == other.0
     }
 
+    pub const fn union(self, other: Rights) -> Rights {
+        Rights(self.0 | other.0)
+    }
+
     pub const fn intersect(self, other: Rights) -> Rights {
         Rights(self.0 & other.0)
     }
@@ -38,7 +42,9 @@ impl Rights {
 /// A kernel object a capability can refer to.
 #[derive(Clone)]
 pub enum Object {
-    Endpoint(Arc<Endpoint>),
+    /// An endpoint and the badge that calls through this capability carry
+    /// (0 = unbadged). Servers use badges to tell their clients apart.
+    Endpoint(Arc<Endpoint>, u64),
     Notification(Arc<Notification>),
     Memory(Arc<MemoryObject>),
     /// A device interrupt line (Global System Interrupt number).

@@ -21,9 +21,11 @@ _Last updated: 2026-12-10_
 
 - **M8 — Supervision**: process capabilities with exit codes and exit watching (`proc_spawn`, `proc_watch`, `proc_status`, `proc_pid`); port I/O of 1, 2 and 4 bytes. The kernel no longer starts drivers: it starts `init` with the root capabilities (framebuffer, keyboard ports and IRQ, PCI configuration ports). `init` is now a supervisor: it starts `console`, `kbd` and `devmgr`, hands each only the capabilities it needs, and restarts a service that exits or crashes (up to 5 times). New `servers/devmgr` enumerates PCI devices. Tested by crashing the keyboard driver on purpose: it is restarted and typing works again.
 
+- **M9 — Filesystem**: endpoint badges (`cap_mint`, badge delivered by `ipc_recv`), physically contiguous memory and physical addresses for DMA (`mem_create` flag, `mem_phys`), narrowed I/O port capabilities (`ports_narrow`); `mem_map` returns the object size. `devmgr` now starts `drivers/virtio-blk` (legacy virtio over I/O ports, polled) for each virtio disk. New servers: `initfs` (the initrd as `/boot`), `fat` (FAT32, read-only, 8.3 and long names, whole disk or first MBR partition) and `vfs` (mount table that hands out badged capabilities). Protocols in `docs/abi/fs.md`, design in ADR-0006. `fs-check` lists `/boot`, lists `/disk`, reads text files and checks a 200 KB file byte by byte. The test disk is built by `tools/mkdisk.sh` (mtools).
+
 ## Testing
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot must reach "boot complete"; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -37,10 +39,14 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M9 — Filesystem**: `vfs` server, in-RAM initfs, a block driver (virtio-blk first, found through `devmgr`), FAT32 server; a program reads a file from the virtual disk. Needs: a way for `devmgr` to hand out device capabilities (BAR memory, IRQ via MSI or I/O APIC), DMA-able memory with known physical addresses, and a name service so clients can find `vfs`.
-- After M10: **M10b — Setup and first boot** (animated boot splash, try-or-install choice, onboarding, welcome screen), requested by Valerio.
+- **M10 — Shell, utilities and localization**: fuller libfoddi (heap, strings), a text shell on the console with `ls`, `cat`, `echo`, `ps`, `kill`; message catalogs EN/IT and an Italian keyboard layout.
+- Then **M10b — Setup and first boot** (animated boot splash, try-or-install choice, onboarding, welcome screen), requested by Valerio. Needs FAT32 writing, a partitioning step and installing Limine on the disk.
 
 ## Open problems / notes
+- PCI device interrupts are not routed yet (virtio-blk polls). Needs ACPI `_PRT` (AML) or MSI/MSI-X.
+- No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
+- `fat` is read-only; writing is needed for the installer (M10b).
+- `fs-check` runs at every boot as a demo; the shell (M10) replaces it.
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.

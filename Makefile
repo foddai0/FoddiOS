@@ -8,14 +8,16 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client devmgr
+USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+                 virtio-blk initfs fat vfs fs-check
 INITRD    := build/initrd.tar
+DISK      := build/disk.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 
-.PHONY: all iso test-isos kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -47,16 +49,27 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 
-run: iso
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
+QEMU_DISK_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
+                  -device virtio-blk-pci,drive=disk0,disable-legacy=off
 
-run-uefi: iso
-	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio
+run: iso $(DISK)
+	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio $(QEMU_DISK_ARGS)
 
-test: iso test-isos
+run-uefi: iso $(DISK)
+	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DISK_ARGS)
+
+$(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
+	tools/mkdisk.sh $(DISK)
+
+disk: $(DISK)
+
+test: iso test-isos $(DISK)
 	@for fw in bios uefi; do \
-	  QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M8: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" || exit 1; \
+	  QEMU_DISK=$(DISK) QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M9: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" \
+	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
+	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" || exit 1; \
 	  QEMU_KEYS="h i ret" QEMU_KEYS_AFTER="init: restarted kbd" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "kbd: crash test" "init: kbd (pid" "exited with code -1" "init: restarted kbd" "console: line 'hi'" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
@@ -76,7 +89,7 @@ lint:
 
 clean:
 	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done
-	rm -rf $(ISO) $(INITRD) build/initrd build/test build/*.log
+	rm -rf $(ISO) $(INITRD) $(DISK) build/initrd build/test build/*.log
 
 distclean: clean
 	rm -rf build

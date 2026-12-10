@@ -26,6 +26,11 @@ pub fn phys_to_virt(phys: u64) -> u64 {
     phys + HHDM_OFFSET.load(Ordering::Relaxed)
 }
 
+/// Converts a direct-map virtual address back to its physical address.
+pub fn virt_to_phys(virt: u64) -> u64 {
+    virt - HHDM_OFFSET.load(Ordering::Relaxed)
+}
+
 pub const fn align_down(value: u64, align: u64) -> u64 {
     value & !(align - 1)
 }

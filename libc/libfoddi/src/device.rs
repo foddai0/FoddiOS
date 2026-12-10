@@ -39,3 +39,22 @@ pub fn port_out32(ports: Handle, port: u16, value: u32) -> Result<(), i64> {
     let r = syscall3(PORT_OUT, ports as u64, port as u64 | (4 << 16), value as u64);
     if r < 0 { Err(r) } else { Ok(()) }
 }
+
+/// Reads a 16-bit value from an I/O port.
+pub fn port_in16(ports: Handle, port: u16) -> Result<u16, i64> {
+    let r = syscall2(PORT_IN, ports as u64, port as u64 | (2 << 16));
+    if r < 0 { Err(r) } else { Ok(r as u16) }
+}
+
+/// Writes a 16-bit value to an I/O port.
+pub fn port_out16(ports: Handle, port: u16, value: u16) -> Result<(), i64> {
+    let r = syscall3(PORT_OUT, ports as u64, port as u64 | (2 << 16), value as u64);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+/// Makes a copy of an I/O port capability limited to `[base, base + count)`,
+/// which must lie inside the original range.
+pub fn ports_narrow(ports: Handle, base: u16, count: u16) -> Result<Handle, i64> {
+    let r = syscall3(PORTS_NARROW, ports as u64, base as u64, count as u64);
+    if r < 0 { Err(r) } else { Ok(r as Handle) }
+}

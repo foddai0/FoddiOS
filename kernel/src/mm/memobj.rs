@@ -7,6 +7,8 @@ use alloc::vec::Vec;
 
 /// Largest memory object a process can create (16 MiB).
 pub const MAX_SIZE: u64 = 16 << 20;
+/// Largest physically contiguous memory object (1 MiB).
+pub const MAX_CONTIGUOUS: u64 = 1 << 20;
 
 pub struct MemoryObject {
     frames: Vec<u64>,
@@ -33,6 +35,26 @@ impl MemoryObject {
             }
         }
         Some(MemoryObject { frames, owned: true })
+    }
+
+    /// Allocates a zero-filled object backed by physically consecutive frames,
+    /// for devices that need one DMA region (at most 1 MiB).
+    pub fn new_contiguous(size: u64) -> Option<MemoryObject> {
+        if size == 0 || size > MAX_CONTIGUOUS {
+            return None;
+        }
+        let pages = align_up(size, PAGE_SIZE) / PAGE_SIZE;
+        let base = frame::alloc_contiguous_zeroed(pages as usize)?;
+        Some(MemoryObject {
+            frames: (0..pages).map(|i| base + i * PAGE_SIZE).collect(),
+            owned: true,
+        })
+    }
+
+    /// Physical address of the byte at `offset`, for programming device DMA.
+    pub fn phys_at(&self, offset: u64) -> Option<u64> {
+        let frame = self.frames.get((offset / PAGE_SIZE) as usize)?;
+        Some(frame + offset % PAGE_SIZE)
     }
 
     /// Wraps existing physical memory (device memory) without owning it.

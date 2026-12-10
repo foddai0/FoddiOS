@@ -25,5 +25,9 @@ path = "src/ipc_server.rs"
 name = "ipc-client"
 path = "src/ipc_client.rs"
 
+[[bin]]
+name = "fs-check"
+path = "src/fs_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }

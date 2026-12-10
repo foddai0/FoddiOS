@@ -40,6 +40,27 @@ impl Bitmap {
         }
     }
 
+    fn is_used(&self, frame: usize) -> bool {
+        self.bits[frame / 64] & (1 << (frame % 64)) != 0
+    }
+
+    /// First-fit search for `count` consecutive free frames.
+    fn alloc_run(&mut self, count: usize) -> Option<usize> {
+        let mut start = 0;
+        while start + count <= self.frames {
+            match (start..start + count).rev().find(|&f| self.is_used(f)) {
+                Some(used) => start = used + 1,
+                None => {
+                    for f in start..start + count {
+                        self.set_used(f);
+                    }
+                    return Some(start);
+                }
+            }
+        }
+        None
+    }
+
     fn alloc(&mut self) -> Option<usize> {
         let words = self.bits.len();
         for i in 0..words {
@@ -106,6 +127,15 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
 /// Allocates one 4 KiB physical frame. The contents are not cleared.
 pub fn alloc() -> Option<u64> {
     ALLOCATOR.lock().as_mut()?.alloc().map(|f| f as u64 * PAGE_SIZE)
+}
+
+/// Allocates `count` physically consecutive frames filled with zeros (for
+/// device DMA rings). Returns the address of the first one.
+pub fn alloc_contiguous_zeroed(count: usize) -> Option<u64> {
+    let phys = ALLOCATOR.lock().as_mut()?.alloc_run(count)? as u64 * PAGE_SIZE;
+    // SAFETY: the frames were just allocated and are mapped in the direct map.
+    unsafe { core::ptr::write_bytes(phys_to_virt(phys) as *mut u8, 0, count * PAGE_SIZE as usize) };
+    Some(phys)
 }
 
 /// Allocates one 4 KiB physical frame filled with zeros.

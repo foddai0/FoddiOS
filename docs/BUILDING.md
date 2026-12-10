@@ -23,9 +23,10 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | Command | What it does |
 |---------|--------------|
 | `make iso` | Builds the kernel, fetches and builds the pinned Limine release, creates `build/foddios.iso` |
-| `make run` | Boots the ISO in QEMU (legacy BIOS), serial output on the terminal |
+| `make run` | Boots the ISO in QEMU (legacy BIOS) with the test disk attached, serial output on the terminal |
 | `make run-uefi` | Same with UEFI firmware (OVMF) |
 | `make test` | Headless boot test with BIOS and UEFI; fails if the expected serial output is missing |
+| `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
 
 ## Running the ISO on Windows
