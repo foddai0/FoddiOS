@@ -11,9 +11,7 @@ use core::mem::size_of;
 
 pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
-#[allow(dead_code)] // Used from M5 (userspace).
 pub const USER_DATA: u16 = 0x18 | 3;
-#[allow(dead_code)] // Used from M5 (userspace).
 pub const USER_CODE: u16 = 0x20 | 3;
 const TSS_SELECTOR: u16 = 0x28;
 
@@ -122,5 +120,14 @@ pub fn init() {
             tss = in(reg) TSS_SELECTOR as u64,
             tmp = out(reg) _,
         );
+    }
+}
+
+/// Sets the stack used when an interrupt arrives in ring 3.
+pub fn set_rsp0(top: u64) {
+    // SAFETY: single CPU; the CPU only reads RSP0 on a privilege change.
+    unsafe {
+        let tss = &raw mut TSS;
+        (*tss).rsp[0] = top;
     }
 }

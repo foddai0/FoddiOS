@@ -8,6 +8,7 @@ pub mod interrupts;
 mod isr;
 pub mod pic;
 pub mod port;
+pub mod syscall;
 
 use core::arch::asm;
 
@@ -23,4 +24,5 @@ pub fn halt_forever() -> ! {
 pub fn init_cpu() {
     gdt::init();
     idt::init();
+    syscall::init();
 }

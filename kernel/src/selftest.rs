@@ -72,6 +72,18 @@ const TESTS: &[Test] = &[
         name: "sched::many_threads_and_reaping",
         run: tests::many_threads_and_reaping,
     },
+    Test {
+        name: "initrd::parse",
+        run: tests::initrd_parse,
+    },
+    Test {
+        name: "proc::address_space_isolation",
+        run: tests::address_space_isolation,
+    },
+    Test {
+        name: "proc::spawn_and_free",
+        run: tests::process_spawn_and_free,
+    },
 ];
 
 pub fn run_all() -> ! {
@@ -211,6 +223,66 @@ mod tests {
             used < 2 * 1024,
             "kernel stacks leaked: {used} frames in use"
         );
+    }
+
+    pub fn initrd_parse() {
+        let names: Vec<_> = crate::initrd::entries().map(|e| e.name).collect();
+        assert!(
+            names.contains(&"init"),
+            "init missing from initrd: {names:?}"
+        );
+        let init = crate::initrd::find("init").unwrap();
+        assert_eq!(&init[..4], b"\x7fELF");
+        assert!(crate::initrd::find("does-not-exist").is_none());
+    }
+
+    pub fn address_space_isolation() {
+        const VIRT: u64 = 0x1000_0000;
+        let a = paging::new_root().unwrap();
+        let b = paging::new_root().unwrap();
+        let frame_a = frame::alloc_zeroed().unwrap();
+        let user = paging::Flags::PRESENT
+            .union(paging::Flags::USER)
+            .union(paging::Flags::WRITABLE);
+        paging::map_in(a, VIRT, frame_a, user).unwrap();
+        assert_eq!(paging::translate_in(a, VIRT).map(|(p, _)| p), Some(frame_a));
+        assert!(
+            paging::translate_in(b, VIRT).is_none(),
+            "user mapping leaked to another space"
+        );
+        // The kernel half is shared, but never user-accessible.
+        let (_, kflags) =
+            paging::translate_in(b, 0xffff_ffff_8000_0000).expect("kernel not mapped");
+        assert!(
+            !kflags.contains(paging::Flags::USER),
+            "kernel memory is user-accessible"
+        );
+        let before = frame::free_count();
+        // SAFETY: neither root is loaded in CR3.
+        unsafe {
+            paging::free_root(a);
+            paging::free_root(b);
+        }
+        assert!(
+            frame::free_count() > before,
+            "address space memory not freed"
+        );
+    }
+
+    pub fn process_spawn_and_free() {
+        // bad-syscall exits immediately; start it repeatedly and check that
+        // processes give back their memory.
+        let warmup = crate::proc::spawn_from_initrd("bad-syscall").expect("spawn failed");
+        sched::join(warmup.1);
+        sched::spawn("reaper-trigger", Priority::Normal, || {});
+        let before = frame::free_count();
+        for _ in 0..20 {
+            let (_, tid) = crate::proc::spawn_from_initrd("bad-syscall").expect("spawn failed");
+            sched::join(tid);
+        }
+        sched::spawn("reaper-trigger", Priority::Normal, || {});
+        let leaked = before.saturating_sub(frame::free_count());
+        assert!(leaked < 64, "processes leaked {leaked} frames");
     }
 
     pub fn timer_ticks() {

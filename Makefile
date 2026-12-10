@@ -2,33 +2,48 @@
 #   make iso   - build build/foddios.iso
 #   make run   - boot the ISO in QEMU (BIOS); `make run-uefi` for UEFI
 #   make test  - boot headless in QEMU (BIOS and UEFI) and check serial output
+#   make lint  - rustfmt and clippy for every Rust workspace
 #   make docker-<target> - run any target inside the pinned build container
 
-ISO     := build/foddios.iso
-KERNEL  := target/x86_64-unknown-none/release/kernel
-LIMINE  := build/limine
-OVMF    ?= /usr/share/ovmf/OVMF.fd
-IMAGE   := foddios-build
+ISO       := build/foddios.iso
+KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
+USER_BIN  := userland/target/x86_64-unknown-none/release
+USER_PROGRAMS := init fault peek-kernel bad-syscall
+INITRD    := build/initrd.tar
+LIMINE    := build/limine
+OVMF      ?= /usr/share/ovmf/OVMF.fd
+IMAGE     := foddios-build
+WORKSPACES := kernel userland
 
-.PHONY: all iso test-isos kernel limine run run-uefi test clean distclean docker-image docker-%
+.PHONY: all iso test-isos kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
 kernel:
-	cargo build --release -p foddios-kernel
+	cd kernel && cargo build --release
+
+userland:
+	cd userland && cargo build --release
+
+initrd: userland
+	rm -rf build/initrd
+	mkdir -p build/initrd
+	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) build/initrd/
+	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS)
 
 limine:
 	tools/limine.sh
 
-iso: kernel limine
-	tools/mkiso.sh $(KERNEL) $(ISO)
+iso: kernel initrd limine
+	tools/mkiso.sh $(KERNEL) $(INITRD) $(ISO)
 
-test-isos: kernel limine
-	tools/mkiso.sh $(KERNEL) build/test/selftest.iso selftest
-	tools/mkiso.sh $(KERNEL) build/test/panictest.iso panictest
-	tools/mkiso.sh $(KERNEL) build/test/divtest.iso divtest
-	tools/mkiso.sh $(KERNEL) build/test/pftest.iso pftest
-	tools/mkiso.sh $(KERNEL) build/test/stacktest.iso stacktest
+test-isos: kernel initrd limine
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 
 run: iso
 	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
@@ -38,18 +53,24 @@ run-uefi: iso
 
 test: iso test-isos
 	@for fw in bios uefi; do \
-	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M4: boot complete" "[thread B] step 3" || exit 1; \
+	  tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M5: boot complete" "[thread B] step 3" "Hello from userspace! I am init" "process 1 exited with code 0" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "user tests done, kernel still alive" || exit 1; \
 	done
 	@echo "==> all boot tests passed"
 
+lint:
+	@for ws in $(WORKSPACES); do \
+	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
+	done
+
 clean:
-	cargo clean
-	rm -rf $(ISO) build/test build/*.log
+	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done
+	rm -rf $(ISO) $(INITRD) build/initrd build/test build/*.log
 
 distclean: clean
 	rm -rf build

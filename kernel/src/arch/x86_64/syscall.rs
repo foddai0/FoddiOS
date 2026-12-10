@@ -1,0 +1,174 @@
+//! `syscall` / `sysret` entry path and the jump to user mode.
+//!
+//! The `syscall` instruction does not switch stacks, so the entry stub swaps
+//! to the current thread's kernel stack, whose top the scheduler keeps in
+//! [`set_kernel_stack`]. Single CPU for now: the two scratch slots below
+//! become per-CPU data (via GS) when SMP arrives.
+
+use super::gdt::{KERNEL_CODE, USER_CODE, USER_DATA};
+use core::arch::{asm, global_asm};
+
+const IA32_EFER: u32 = 0xc000_0080;
+const IA32_STAR: u32 = 0xc000_0081;
+const IA32_LSTAR: u32 = 0xc000_0082;
+const IA32_FMASK: u32 = 0xc000_0084;
+
+/// Kernel stack top of the running thread (loaded on syscall entry).
+#[unsafe(no_mangle)]
+static mut SYSCALL_KERNEL_RSP: u64 = 0;
+/// Scratch slot for the user stack pointer during entry.
+#[unsafe(no_mangle)]
+static mut SYSCALL_USER_RSP: u64 = 0;
+
+/// Registers saved by `syscall_entry`, in stack order.
+#[repr(C)]
+pub struct SyscallFrame {
+    pub rax: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub r10: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub user_rflags: u64,
+    pub user_rip: u64,
+    pub user_rsp: u64,
+}
+
+global_asm!(
+    ".global syscall_entry",
+    "syscall_entry:",
+    // Interrupts are off here (FMASK clears IF).
+    "mov [rip + SYSCALL_USER_RSP], rsp",
+    "mov rsp, [rip + SYSCALL_KERNEL_RSP]",
+    "push qword ptr [rip + SYSCALL_USER_RSP]",
+    "push rcx", // User RIP.
+    "push r11", // User RFLAGS.
+    "push rbp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "push r10",
+    "push r8",
+    "push r9",
+    "push rax",
+    "mov rdi, rsp",
+    "cld",
+    "call {dispatch}",
+    // Interrupts must stay off from here until `sysretq`: once RSP holds the
+    // user stack, an interrupt would push its frame onto it.
+    "cli",
+    "pop rax",
+    "pop r9",
+    "pop r8",
+    "pop r10",
+    "pop rdx",
+    "pop rsi",
+    "pop rdi",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "pop r11",
+    "pop rcx",
+    "pop rsp",
+    "sysretq",
+    dispatch = sym crate::syscall::dispatch,
+);
+
+unsafe extern "C" {
+    fn syscall_entry();
+}
+
+fn write_msr(msr: u32, value: u64) {
+    // SAFETY: only called with architectural MSRs that exist on x86_64.
+    unsafe {
+        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32,
+            options(nomem, nostack))
+    };
+}
+
+fn read_msr(msr: u32) -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: only called with architectural MSRs that exist on x86_64.
+    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// Enables the `syscall` instruction.
+pub fn init() {
+    // EFER.SCE (bit 0): enable syscall/sysret. EFER.NXE (bit 11) is already
+    // set by Limine, which uses NX in its page tables.
+    write_msr(IA32_EFER, read_msr(IA32_EFER) | 1);
+    // STAR[47:32]: kernel CS (SS = CS + 8).
+    // STAR[63:48]: base for sysret: CS = base + 16, SS = base + 8 (RPL 3).
+    let sysret_base = (USER_DATA & !3) - 8;
+    write_msr(
+        IA32_STAR,
+        ((sysret_base as u64 | 3) << 48) | ((KERNEL_CODE as u64) << 32),
+    );
+    write_msr(IA32_LSTAR, syscall_entry as *const () as u64);
+    // Clear IF, TF, DF and AC on entry.
+    write_msr(IA32_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
+}
+
+/// Records the kernel stack of the thread about to run, for both the
+/// `syscall` entry path and interrupts from ring 3 (TSS.RSP0).
+pub fn set_kernel_stack(top: u64) {
+    // SAFETY: single CPU; called by the scheduler with interrupts disabled.
+    unsafe { SYSCALL_KERNEL_RSP = top };
+    super::gdt::set_rsp0(top);
+}
+
+/// Drops to ring 3 at `rip` with the stack pointer `rsp`. Never returns.
+///
+/// # Safety
+/// The active address space must map `rip` and `rsp` as user pages, and the
+/// kernel stack of this thread must be registered with [`set_kernel_stack`].
+pub unsafe fn enter_user(rip: u64, rsp: u64) -> ! {
+    // SAFETY: builds an interrupt-return frame for ring 3; all general
+    // registers are cleared so no kernel data leaks to user space.
+    unsafe {
+        asm!(
+            "push {ss}",
+            "push {rsp}",
+            "push 0x202", // RFLAGS: IF set.
+            "push {cs}",
+            "push {rip}",
+            "xor eax, eax",
+            "xor ebx, ebx",
+            "xor ecx, ecx",
+            "xor edx, edx",
+            "xor esi, esi",
+            "xor edi, edi",
+            "xor ebp, ebp",
+            "xor r8d, r8d",
+            "xor r9d, r9d",
+            "xor r10d, r10d",
+            "xor r11d, r11d",
+            "xor r12d, r12d",
+            "xor r13d, r13d",
+            "xor r14d, r14d",
+            "xor r15d, r15d",
+            "iretq",
+            ss = in(reg) USER_DATA as u64,
+            rsp = in(reg) rsp,
+            cs = in(reg) USER_CODE as u64,
+            rip = in(reg) rip,
+            options(noreturn),
+        )
+    }
+}

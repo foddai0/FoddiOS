@@ -140,6 +140,10 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    // An exception raised by user code kills the process, not the kernel.
+    if frame.vector < 32 && frame.vector != BREAKPOINT && frame.cs & 3 == 3 {
+        kill_user_process(frame);
+    }
     match frame.vector {
         BREAKPOINT => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
@@ -196,6 +200,26 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         }
         v => crate::serial_println!("unexpected interrupt vector {v}"),
     }
+}
+
+fn kill_user_process(frame: &InterruptFrame) -> ! {
+    let pid = crate::sched::current_pid().unwrap_or(0);
+    let name = crate::sched::current_name();
+    let what = EXCEPTION_NAMES[frame.vector as usize];
+    if frame.vector == PAGE_FAULT {
+        crate::kprintln!(
+            "[kernel] process {pid} ({name}) killed: {what} at address {:#x}, rip {:#x}",
+            read_cr2(),
+            frame.rip
+        );
+    } else {
+        crate::kprintln!(
+            "[kernel] process {pid} ({name}) killed: {what}, rip {:#x}",
+            frame.rip
+        );
+    }
+    // Interrupts are re-enabled by the next thread's saved RFLAGS.
+    crate::sched::exit();
 }
 
 /// Enables maskable interrupts on this CPU.

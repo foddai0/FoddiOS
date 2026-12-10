@@ -13,10 +13,13 @@
 
 use crate::arch::context::{init_stack, switch_context, without_interrupts};
 use crate::arch::interrupts;
+use crate::mm::paging;
 use crate::mm::stack::KernelStack;
+use crate::proc::{Pid, Process};
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -51,8 +54,18 @@ struct Thread {
     /// Saved stack pointer while the thread is not running.
     rsp: u64,
     /// `None` for the boot thread, which runs on the bootloader's stack.
-    /// Only held so that it is freed together with the thread.
-    _stack: Option<KernelStack>,
+    stack: Option<KernelStack>,
+    /// The user process this thread belongs to (`None` for kernel threads).
+    process: Option<Arc<Process>>,
+}
+
+impl Thread {
+    /// Page-table root to load when this thread runs.
+    fn root(&self) -> u64 {
+        self.process
+            .as_ref()
+            .map_or_else(paging::kernel_root, |p| p.root)
+    }
 }
 
 // Threads are boxed on purpose: `schedule` keeps a raw pointer to a
@@ -124,7 +137,8 @@ pub fn init() {
         priority: Priority::Normal,
         state: State::Running,
         rsp: 0,
-        _stack: None,
+        stack: None,
+        process: None,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -154,6 +168,33 @@ pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
 where
     F: FnOnce() + Send + 'static,
 {
+    spawn_in(name, priority, None, f)
+}
+
+/// Creates a thread of a user process. It starts in the kernel and drops to
+/// ring 3 at `entry` with the user stack pointer `user_rsp`.
+pub fn spawn_user(
+    process: Arc<Process>,
+    entry: u64,
+    user_rsp: u64,
+    priority: Priority,
+) -> ThreadId {
+    spawn_in("user", priority, Some(process), move || {
+        // SAFETY: the scheduler loaded this process's address space and
+        // registered our kernel stack before switching to this thread.
+        unsafe { crate::arch::syscall::enter_user(entry, user_rsp) }
+    })
+}
+
+fn spawn_in<F>(
+    name: &'static str,
+    priority: Priority,
+    process: Option<Arc<Process>>,
+    f: F,
+) -> ThreadId
+where
+    F: FnOnce() + Send + 'static,
+{
     reap();
     let stack = KernelStack::new().expect("out of memory for a kernel stack");
     // Double box: a thin pointer to a fat `dyn FnOnce` fits in one register.
@@ -173,7 +214,8 @@ where
             priority,
             state: State::Ready,
             rsp,
-            _stack: Some(stack),
+            stack: Some(stack),
+            process,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
@@ -261,6 +303,39 @@ pub fn join(id: ThreadId) {
         }
         sleep_ms(10);
     }
+}
+
+/// Process id of the running thread, if it belongs to a user process.
+pub fn current_pid() -> Option<Pid> {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut()?;
+        let current = sched.current;
+        sched.thread_mut(current).process.as_ref().map(|p| p.pid)
+    })
+}
+
+/// Page-table root of the running thread.
+pub fn current_root() -> u64 {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().unwrap();
+        let current = sched.current;
+        sched.thread_mut(current).root()
+    })
+}
+
+/// Name of the running thread's process, or of the thread itself.
+pub fn current_name() -> alloc::string::String {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().unwrap();
+        let current = sched.current;
+        let t = sched.thread_mut(current);
+        t.process
+            .as_ref()
+            .map_or_else(|| alloc::string::String::from(t.name), |p| p.name.clone())
+    })
 }
 
 /// Id of the running thread.
@@ -351,7 +426,13 @@ pub fn schedule() {
                 // Dead thread: its context is never resumed; save into the graveyard entry.
                 None => &mut sched.graveyard.last_mut().unwrap().rsp,
             };
-            let new_rsp = sched.thread_mut(next).rsp;
+            let next_thread = sched.thread_mut(next);
+            let new_rsp = next_thread.rsp;
+            if let Some(stack) = &next_thread.stack {
+                crate::arch::syscall::set_kernel_stack(stack.top());
+            }
+            // SAFETY: every root maps the shared kernel half.
+            unsafe { paging::switch_root(next_thread.root()) };
             (old_rsp, new_rsp)
         };
         // SAFETY: `old_rsp` points into a boxed `Thread` that outlives the
