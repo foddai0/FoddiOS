@@ -11,7 +11,7 @@ Done:
 - `make iso`, `make run`, `make test`; CI workflow; Docker build environment.
 
 Next:
-- Verify CI is green on GitHub and tag `m0`.
+- M0 closed: CI green on GitHub (run 48614950370). The `m0` tag could not be pushed from the agent session (tag pushes are blocked there); create it from GitHub or locally.
 - M1: structured kernel (serial driver module, framebuffer console with a built-in font, panic handler with message).
 
 Open problems:
