@@ -38,11 +38,29 @@ pub const WINDOW_LIST: u64 = 16;
 /// Shell only: show, raise and focus window `data[0]`; if it is already
 /// focused, hide it (minimize).
 pub const WINDOW_ACTIVATE: u64 = 17;
-/// Shell only: a new client capability for a program. Reply: `cap`, and
-/// `data[0]` its client id.
+/// Shell only: a new client capability for a program. Bit 0 of `data[0]`
+/// makes it a system client (may arrange screens, like Settings). Reply:
+/// `cap`, and `data[0]` its client id.
 pub const CLIENT_NEW: u64 = 18;
 /// Shell only: client `data[0]` has exited; destroy its surfaces.
 pub const CLIENT_GONE: u64 = 19;
+
+/// The `data[0]`-th output (screen). Reply: `data[0]` 1 if it exists,
+/// `data[1]` x,y and `data[2]` w,h (packed) in desktop coordinates,
+/// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement).
+pub const OUTPUT_LIST: u64 = 20;
+/// Shell and system clients: place output `data[0]` at `data[1]` (x,y
+/// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
+/// overlap and must all be connected through touching edges.
+pub const OUTPUT_CONFIGURE: u64 = 21;
+/// Shell and system clients: bit 0 of `data[0]` eases pointer movement
+/// between screens (where edges only partly touch, the pointer jumps to
+/// the nearest point of the neighbouring screen instead of stopping).
+pub const POINTER_EASE: u64 = 22;
+
+/// GPU driver: register (`cap` = the driver's endpoint, SEND). The
+/// display server then drives the outputs through the GPU protocol.
+pub const GPU_REGISTER: u64 = 24;
 
 /// Input driver: a key press. `data[0]` is a [`key`] code.
 pub const INPUT_KEY: u64 = 32;
@@ -55,6 +73,10 @@ pub const INPUT_MOUSE: u64 = 33;
 pub const BADGE_INPUT: u64 = 1;
 /// Badge of the desktop shell's capability.
 pub const BADGE_SHELL: u64 = 2;
+/// Badge bit of system clients (see [`CLIENT_NEW`]).
+pub const BADGE_SYSTEM: u64 = 1 << 32;
+/// Badge of the GPU driver's capability.
+pub const BADGE_GPU: u64 = 3;
 
 /// Surface layers, bottom to top.
 pub const LAYER_BACKGROUND: u64 = 0;
@@ -121,6 +143,8 @@ pub enum EventKind {
     Dismissed = 8,
     /// Shell only: windows were added, removed, focused or retitled.
     WindowsChanged = 9,
+    /// Screens were added or rearranged (sent to every client).
+    OutputsChanged = 10,
 }
 
 /// One input event.
@@ -218,7 +242,8 @@ impl Surface {
     }
 }
 
-fn pack(a: i32, b: i32) -> u64 {
+/// Packs two coordinates into one message word.
+pub fn pack(a: i32, b: i32) -> u64 {
     (a as u32 as u64) << 32 | b as u32 as u64
 }
 
@@ -370,8 +395,9 @@ impl Display {
     }
 
     /// Shell only: a display capability for a new program, and its client id.
-    pub fn new_client(&self) -> Result<(Handle, u64), i64> {
+    pub fn new_client(&self, system: bool) -> Result<(Handle, u64), i64> {
         let mut msg = Message::new(CLIENT_NEW);
+        msg.data[0] = system as u64;
         ipc::call(self.ep, &mut msg)?;
         check(&msg)?;
         Ok((msg.cap as Handle, msg.data[0]))
@@ -381,6 +407,81 @@ impl Display {
     pub fn client_gone(&self, client: u64) -> Result<(), i64> {
         self.call(CLIENT_GONE, &[client]).map(|_| ())
     }
+}
+
+/// Most screens the display server drives.
+pub const MAX_OUTPUTS: usize = 5;
+
+/// A screen in desktop coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub index: usize,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+    /// Eased pointer movement between screens (the same for all).
+    pub ease: bool,
+}
+
+impl Display {
+    /// The `index`-th screen.
+    pub fn output(&self, index: usize) -> Result<Option<Output>, i64> {
+        let msg = self.call(OUTPUT_LIST, &[index as u64])?;
+        if msg.data[0] == 0 {
+            return Ok(None);
+        }
+        let (x, y) = unpack(msg.data[1]);
+        let (width, height) = unpack(msg.data[2]);
+        let flags = msg.data[3];
+        Ok(Some(Output { index, x, y, width, height, primary: flags & 1 != 0, ease: flags & 2 != 0 }))
+    }
+
+    /// All screens, and the primary one's size becomes
+    /// `width` and `height`. With no answer, one screen of that size.
+    pub fn outputs(&mut self) -> [Option<Output>; MAX_OUTPUTS] {
+        let mut out = [None; MAX_OUTPUTS];
+        for (i, slot) in out.iter_mut().enumerate() {
+            match self.output(i) {
+                Ok(Some(o)) => *slot = Some(o),
+                _ => break,
+            }
+        }
+        if out[0].is_none() {
+            let (width, height) = (self.width as i32, self.height as i32);
+            out[0] = Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true });
+        }
+        if let Some(p) = out.iter().flatten().find(|o| o.primary) {
+            (self.width, self.height) = (p.width as u32, p.height as u32);
+        }
+        out
+    }
+
+    /// Shell and system clients: moves a screen and optionally makes it the
+    /// primary one.
+    pub fn configure_output(&self, index: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
+        self.call(OUTPUT_CONFIGURE, &[index as u64, pack(x, y), primary as u64]).map(|_| ())
+    }
+
+    /// Shell and system clients: turns eased pointer movement on or off.
+    pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
+        self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+}
+
+/// The protocol between the display server and a GPU driver.
+pub mod gpu {
+    /// Reply: `data[0]` number of outputs (≤ 5); `data[1 + i]` =
+    /// enabled | width << 16 | height << 32 of output i (its preferred mode).
+    pub const GPU_OUTPUTS: u64 = 1;
+    /// Show memory `cap` (`w * h * 4` bytes, `0x00RRGGBB`) on output
+    /// `data[0]`, `data[1]` = width, `data[2]` = height. Replaces a previous
+    /// buffer of that output.
+    pub const GPU_SETUP: u64 = 2;
+    /// Push rectangle `data[1..5]` (x, y, w, h) of output `data[0]`'s buffer
+    /// to the screen.
+    pub const GPU_FLUSH: u64 = 3;
 }
 
 /// A window as the shell sees it.

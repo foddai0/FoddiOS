@@ -258,11 +258,34 @@ impl Setup<'_> {
     }
 }
 
+/// The primary screen's rectangle.
+fn primary(d: &mut Display) -> Rect {
+    let outputs = d.outputs();
+    let p = outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
+    Rect::new(p.x, p.y, p.width, p.height)
+}
+
+impl Setup<'_> {
+    /// Keeps the welcome screen on the primary screen.
+    fn follow_primary(&mut self, d: &mut Display) {
+        let p = primary(d);
+        if (p.w, p.h) == (self.surface.width, self.surface.height) {
+            let _ = d.move_to(&self.surface, p.x, p.y);
+            return;
+        }
+        let Ok(new) = d.create(p.w, p.h, p.x, p.y, LAYER_TOP, "") else { return };
+        let old = core::mem::replace(&mut self.surface, new);
+        self.redraw_all(d);
+        let _ = d.show(&self.surface, true);
+        let _ = d.destroy(old);
+    }
+}
+
 /// Shows the welcome screen until the user continues. Returns the chosen
 /// language and name.
 pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
-    let (w, h) = (d.width as i32, d.height as i32);
-    let surface = d.create(w, h, 0, 0, LAYER_TOP, "").ok()?;
+    let p = primary(d);
+    let surface = d.create(p.w, p.h, p.x, p.y, LAYER_TOP, "").ok()?;
     let mut s = Setup {
         fonts,
         surface,
@@ -280,7 +303,9 @@ pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
         let bits = d.wait().ok()?;
         let mut done = false;
         while let Some(e) = d.next_event() {
-            if e.surface == s.surface.id && !done {
+            if e.is(EventKind::OutputsChanged) {
+                s.follow_primary(d);
+            } else if e.surface == s.surface.id && !done {
                 done = s.event(d, e);
             }
         }

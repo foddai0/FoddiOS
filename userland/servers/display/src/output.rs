@@ -1,0 +1,116 @@
+//! Screens. Each output has a back buffer that windows are composed into
+//! and a scanout buffer the user sees: the bootloader's framebuffer, or
+//! memory shared with the GPU driver. The pointer is drawn only on the
+//! scanout buffer, so moving it needs no recomposition.
+
+use foddi_gfx::{Color, Rect};
+use libfoddi::display::gpu;
+use libfoddi::ipc::{self, Handle, Message};
+
+use crate::pointer;
+
+#[derive(Clone, Copy)]
+pub struct Output {
+    /// Scanout number on the GPU (0 for the bootloader framebuffer).
+    pub index: usize,
+    /// Position and size in desktop coordinates.
+    pub rect: Rect,
+    pub primary: bool,
+    /// Back buffer: `rect.w * rect.h` pixels, 0x00RRGGBB.
+    pub back: u64,
+    /// Scanout buffer and its row length in pixels.
+    pub scan: u64,
+    pub stride: usize,
+    /// Colour bit positions of the scanout buffer (R, G, B).
+    pub shifts: (u32, u32, u32),
+    /// GPU driver to tell about changes, if the scanout belongs to one.
+    pub gpu: Option<Handle>,
+}
+
+impl Output {
+    pub fn back(&self) -> &'static mut [u32] {
+        let n = self.rect.w as usize * self.rect.h as usize;
+        // SAFETY: the back buffer is mapped at `back` with n pixels and is
+        // used only by this single-threaded server, one borrow at a time.
+        unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, n) }
+    }
+
+    fn scan(&self) -> &'static mut [u32] {
+        let n = self.stride * self.rect.h as usize;
+        // SAFETY: the scanout buffer is mapped at `scan` with `stride`
+        // pixels per row and `rect.h` rows.
+        unsafe { core::slice::from_raw_parts_mut(self.scan as *mut u32, n) }
+    }
+
+    fn native(&self) -> bool {
+        self.shifts == (16, 8, 0)
+    }
+
+    fn convert(&self, rgb: u32) -> u32 {
+        if self.native() {
+            return rgb & 0x00ff_ffff;
+        }
+        let (r, g, b) = ((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+        r << self.shifts.0 | g << self.shifts.1 | b << self.shifts.2
+    }
+
+    /// Copies `r` (desktop coordinates) from the back buffer to the screen
+    /// and draws the pointer at (px, py) over it.
+    pub fn flush(&self, r: Rect, px: i32, py: i32) {
+        let local = Rect::new(r.x - self.rect.x, r.y - self.rect.y, r.w, r.h)
+            .intersect(&Rect::new(0, 0, self.rect.w, self.rect.h));
+        if local.is_empty() {
+            return;
+        }
+        let (w, stride) = (self.rect.w as usize, self.stride);
+        let (back, scan) = (self.back(), self.scan());
+        for y in local.y as usize..local.bottom() as usize {
+            let (a, b) = (local.x as usize, local.right() as usize);
+            let src = &back[y * w + a..y * w + b];
+            let dst = &mut scan[y * stride + a..y * stride + b];
+            if self.native() {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = self.convert(*s);
+                }
+            }
+        }
+        let p = Rect::new(px, py, pointer::WIDTH, pointer::HEIGHT);
+        if !p.intersect(&r).is_empty() {
+            self.draw_pointer(px, py);
+        }
+        self.push(local);
+    }
+
+    fn draw_pointer(&self, px: i32, py: i32) {
+        let (back, scan) = (self.back(), self.scan());
+        let w = self.rect.w as usize;
+        for (dy, row) in pointer::SHAPE.iter().enumerate() {
+            for (dx, &a) in row.iter().enumerate() {
+                let (x, y) = (px + dx as i32 - self.rect.x, py + dy as i32 - self.rect.y);
+                if a == b' ' || x < 0 || y < 0 || x >= self.rect.w || y >= self.rect.h {
+                    continue;
+                }
+                let under = Color(back[y as usize * w + x as usize]);
+                scan[y as usize * self.stride + x as usize] =
+                    self.convert(pointer::color(a, under).0);
+            }
+        }
+    }
+
+    /// Tells the GPU driver that `local` changed.
+    pub fn push(&self, local: Rect) {
+        if let Some(g) = self.gpu {
+            let mut msg = Message::new(gpu::GPU_FLUSH);
+            msg.data[..5].copy_from_slice(&[
+                self.index as u64,
+                local.x as u64,
+                local.y as u64,
+                local.w as u64,
+                local.h as u64,
+            ]);
+            let _ = ipc::call(g, &mut msg);
+        }
+    }
+}

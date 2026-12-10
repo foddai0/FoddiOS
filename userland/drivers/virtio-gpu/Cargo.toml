@@ -1,0 +1,9 @@
+[package]
+name = "virtio-gpu"
+version = "0.1.0"
+edition = "2024"
+description = "virtio GPU driver (2D): screens for the display server"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

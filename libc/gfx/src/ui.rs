@@ -191,3 +191,34 @@ pub fn property_row(c: &mut Canvas, label_font: &Font, value_font: &Font, r: Rec
     value_font.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::FOREGROUND);
     c.fill_rect(Rect::new(r.x, r.bottom() - 1, r.w, 1), color::SEPARATOR);
 }
+
+/// The size of a [`toggle`] switch.
+pub const TOGGLE_W: i32 = 40;
+pub const TOGGLE_H: i32 = 20;
+
+/// An on/off switch of [`TOGGLE_W`] x [`TOGGLE_H`] at (x, y).
+pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
+    let r = Rect::new(x, y, TOGGLE_W, TOGGLE_H);
+    let rad = TOGGLE_H / 2;
+    let knob = if on {
+        let fill = if state == State::Hover { color::PRIMARY_HOVER } else { color::PRIMARY };
+        c.fill_round_rect(r, rad, fill);
+        color::ON_PRIMARY
+    } else {
+        let fill = if state == State::Hover { color::CONTROL_HOVER } else { color::SURFACE };
+        c.fill_round_rect(r, rad, color::MUTED);
+        c.fill_round_rect(r.inset(1), rad - 1, fill);
+        color::MUTED
+    };
+    let d = if state == State::Hover { 14 } else { 12 };
+    let cx = if on { r.right() - rad } else { r.x + rad };
+    c.fill_circle(cx, r.y + rad, d / 2, knob);
+}
+
+/// A small chevron pointing right, about 6 x 11 pixels, at (x, y).
+pub fn chevron(c: &mut Canvas, x: i32, y: i32, col: Color) {
+    for i in 0..6 {
+        c.fill_rect(Rect::new(x + i, y + i, 2, 1), col);
+        c.fill_rect(Rect::new(x + i, y + 10 - i, 2, 1), col);
+    }
+}

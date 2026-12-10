@@ -83,6 +83,8 @@ fn main() -> i32 {
     let display_input =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
             .expect("init: mint");
+    let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
+        .expect("init: mint");
     let display_shell =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
             .expect("init: mint");
@@ -133,6 +135,7 @@ fn main() -> i32 {
                 Grant::all(DEVICE_MEMORY),
                 Grant::all(nic_ep),
                 Grant::only(net_events, rights::SEND | rights::GRANT),
+                Grant::only(display_gpu, rights::SEND | rights::GRANT),
             ],
             [0; 4],
             false,

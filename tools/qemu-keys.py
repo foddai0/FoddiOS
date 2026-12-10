@@ -9,6 +9,7 @@ Actions:
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
   dump:PATH       screenshot (PPM) to PATH
+  dump@N:PATH     screenshot of screen N of the virtio GPU (id gpu0)
   until:TEXT      wait until TEXT appears in the serial log
   wait:SECONDS    pause
 """
@@ -58,16 +59,22 @@ for action in actions:
             monitor(f"mouse_move {sx} {sy}", 0.05)
             dx -= sx
             dy -= sy
-        time.sleep(0.2)
+        # QEMU's PS/2 mouse keeps motion that did not fit in its small
+        # queue and sends it only with the next input event: nudge it so
+        # nothing is left over to merge with the next move.
+        for _ in range(4):
+            monitor("mouse_move 0 0", 0.1)
+        time.sleep(0.1)
     elif action == "press":
         monitor("mouse_button 1", 0.3)
     elif action == "release":
         monitor("mouse_button 0", 0.3)
-    elif action.startswith("dump:"):
-        path = os.path.abspath(action[5:])
+    elif action.startswith("dump:") or action.startswith("dump@"):
+        head, _, path = action[5:].partition(":") if action[4] == "@" else (None, None, action[5:])
+        path = os.path.abspath(path)
         if os.path.exists(path):
             os.remove(path)
-        monitor(f"screendump {path}", 0.5)
+        monitor(f"screendump {path}" + (f" gpu0 {head}" if head else ""), 0.5)
         for _ in range(50):
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 break
