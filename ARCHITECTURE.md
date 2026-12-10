@@ -81,9 +81,9 @@ foddios/
 
 User-visible strings are never hard-coded in programs: they are looked up by key in a message catalog (`locale/en/*.ftl`-like key/value files, format to be fixed in an ADR at milestone M10). English is the default and the fallback; Italian is the second shipped language. The active language is a system setting.
 
-## 5. Claude integration (future, not now)
+## 5. Claude integration
 
-Talking to Claude requires: a network driver, a TCP/IP stack, DNS, **TLS** (HTTPS), an HTTP client and secure credential storage. TLS is the most delicate part: it will be written carefully or, only with Valerio's explicit approval, a single well-audited external crypto library may be allowed. The shape of the integration (a `claude-d` system server with an API for apps, and how the user's account is connected) will be decided in a dedicated ADR at milestone M19.
+Talking to Claude requires: a network driver, a TCP/IP stack, DNS, **TLS** (HTTPS), an HTTP client and secure credential storage. TLS and its cryptography are written from scratch from the standards (M15). A system server, `claude-d`, owns the API key and the only connection to the Claude API; apps hold a capability to it and never see the key. The design, the account connection and the agent's permission model are in ADR-0011.
 
 ## 6. Build and test
 

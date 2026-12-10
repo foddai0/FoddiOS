@@ -52,22 +52,22 @@ _Last updated: 2026-12-10 (M14)_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M15 — Setup and installation** (branch `m15-setup`): full-screen steps in the style of an appliance installer ("Try FoddiOS" or "Install on disk"), GPT and a boot partition, the user account saved to the disk with the user's folders (Desktop, Documents) and settings (language, screen arrangement). The desktop folder and saved settings planned for M14 moved here, since they belong to the user account.
-- Then M16 TLS and HTTP.
+- **M15 — TLS and HTTPS** (branch `m15-tls`): cryptography written from the standards, a kernel random number source, a TLS 1.3 client with certificate checks, an HTTP/1.1 client; tested against a local TLS server. The roadmap was reordered after M14 (ADR-0011): Claude integration (M15–M19) comes before setup and installation (now M20).
+- Then M16 Claude connection and the "Ask Claude" app.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
-- `fs-check` and `net-check` run at every boot as demos; the terminal (M17) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M15).
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M21) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M20).
 - No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
-- The time zone is fixed to Central Europe; a setting comes with the setup (M15).
+- The time zone is fixed to Central Europe; a setting comes with the setup (M20).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
-- Screen arrangement and pointer options are lost at reboot; M15 saves them with the user account.
+- Screen arrangement and pointer options are lost at reboot; M20 saves them with the user account.
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.
