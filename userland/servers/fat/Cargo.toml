@@ -1,0 +1,9 @@
+[package]
+name = "fat"
+version = "0.1.0"
+edition = "2024"
+description = "FAT32 filesystem server"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

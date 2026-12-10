@@ -1,0 +1,9 @@
+[package]
+name = "initfs"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only filesystem over the initrd"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

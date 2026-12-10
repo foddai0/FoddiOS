@@ -32,6 +32,9 @@ jobs:
         run: make test
 
       - name: Upload ISO
+        # The ISO is a convenience download; an outage of the artifact
+        # service must not turn a build whose tests passed red.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: foddios-iso

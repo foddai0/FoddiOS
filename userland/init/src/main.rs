@@ -2,7 +2,7 @@
 //!
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 keyboard I/O ports, 2 keyboard IRQ, 3 PCI
-//! configuration ports. Init creates the IPC endpoints that connect the
+//! configuration ports, 4 all I/O ports, 5 the initrd. Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -19,6 +19,8 @@ const FRAMEBUFFER: Handle = 0;
 const KBD_PORTS: Handle = 1;
 const KBD_IRQ: Handle = 2;
 const PCI_PORTS: Handle = 3;
+const ALL_PORTS: Handle = 4;
+const INITRD: Handle = 5;
 
 /// Give up on a service after this many restarts.
 const MAX_RESTARTS: u32 = 5;
@@ -63,6 +65,11 @@ fn main() -> i32 {
 
     let console_ep = ipc::endpoint_create().expect("init: endpoint");
     let events = ipc::notify_create().expect("init: notification");
+    // Storage: devmgr -> block driver <- fat <- vfs <- clients.
+    let block_ep = ipc::endpoint_create().expect("init: endpoint");
+    let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
+    let fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
 
     let mut services = [
         Service {
@@ -94,7 +101,60 @@ fn main() -> i32 {
         },
         Service {
             name: "devmgr",
-            grants: [Some(Grant::only(PCI_PORTS, rights::READ | rights::WRITE)), None, None, None],
+            grants: [
+                Some(Grant::only(PCI_PORTS, rights::READ | rights::WRITE)),
+                Some(Grant::all(ALL_PORTS)),
+                Some(Grant::all(block_ep)),
+                None,
+            ],
+            args: [0; 4],
+            keep_alive: false,
+            process: None,
+            restarts: 0,
+        },
+        Service {
+            name: "initfs",
+            grants: [
+                Some(Grant::only(initfs_ep, rights::RECV)),
+                Some(Grant::only(INITRD, rights::READ)),
+                None,
+                None,
+            ],
+            args: [0; 4],
+            keep_alive: true,
+            process: None,
+            restarts: 0,
+        },
+        Service {
+            name: "fat",
+            grants: [
+                Some(Grant::only(fat_ep, rights::RECV)),
+                Some(Grant::only(block_ep, rights::SEND)),
+                None,
+                None,
+            ],
+            args: [0; 4],
+            // Exits when there is no FAT32 disk; nothing to restart then.
+            keep_alive: false,
+            process: None,
+            restarts: 0,
+        },
+        Service {
+            name: "vfs",
+            grants: [
+                Some(Grant::only(vfs_ep, rights::RECV)),
+                Some(Grant::all(initfs_ep)),
+                Some(Grant::all(fat_ep)),
+                None,
+            ],
+            args: [0; 4],
+            keep_alive: true,
+            process: None,
+            restarts: 0,
+        },
+        Service {
+            name: "fs-check",
+            grants: [Some(Grant::only(vfs_ep, rights::SEND)), None, None, None],
             args: [0; 4],
             keep_alive: false,
             process: None,

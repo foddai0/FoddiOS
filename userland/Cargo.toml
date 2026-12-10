@@ -1,6 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["init", "tests", "servers/console", "servers/devmgr", "drivers/kbd"]
+members = [
+    "init",
+    "tests",
+    "servers/console",
+    "servers/devmgr",
+    "servers/vfs",
+    "servers/initfs",
+    "servers/fat",
+    "drivers/kbd",
+    "drivers/virtio-blk",
+]
 
 [profile.dev]
 panic = "abort"

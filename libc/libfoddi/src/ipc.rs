@@ -48,7 +48,8 @@ pub fn call(ep: Handle, msg: &mut Message) -> Result<(), i64> {
 
 /// Waits for a call on `ep`. Returns the reply token.
 pub fn recv(ep: Handle, msg: &mut Message) -> Result<u64, i64> {
-    result(syscall2(IPC_RECV, ep as u64, msg as *mut Message as u64))
+    // The third argument (badge pointer) must be 0 when unused.
+    result(syscall3(IPC_RECV, ep as u64, msg as *mut Message as u64, 0))
 }
 
 /// Answers the call identified by `token`.
@@ -73,9 +74,10 @@ pub fn mem_create(size: u64) -> Result<Handle, i64> {
     result(syscall1(MEM_CREATE, size)).map(|h| h as Handle)
 }
 
-/// Maps a memory object at the page-aligned user address `addr`.
-pub fn mem_map(mem: Handle, addr: u64) -> Result<(), i64> {
-    result(syscall2(MEM_MAP, mem as u64, addr)).map(|_| ())
+/// Maps a memory object at the page-aligned user address `addr`. Returns
+/// the size of the object (a whole number of pages).
+pub fn mem_map(mem: Handle, addr: u64) -> Result<u64, i64> {
+    result(syscall2(MEM_MAP, mem as u64, addr))
 }
 
 /// Copies a capability with a subset of its rights.
@@ -85,4 +87,35 @@ pub fn cap_dup(h: Handle, rights: u32) -> Result<Handle, i64> {
 
 pub fn cap_close(h: Handle) -> Result<(), i64> {
     result(syscall1(CAP_CLOSE, h as u64)).map(|_| ())
+}
+
+/// Waits for a call on `ep` like [`recv`], and also returns the badge of
+/// the capability the caller used. Returns `(token, badge)`.
+pub fn recv_badged(ep: Handle, msg: &mut Message) -> Result<(u64, u64), i64> {
+    let mut badge = 0u64;
+    let token = result(syscall3(
+        IPC_RECV,
+        ep as u64,
+        msg as *mut Message as u64,
+        &mut badge as *mut u64 as u64,
+    ))?;
+    Ok((token, badge))
+}
+
+/// Copies an unbadged endpoint capability, adding `badge` (non-zero) and
+/// keeping only `rights`. Calls through the copy carry the badge.
+pub fn cap_mint(ep: Handle, rights: u32, badge: u64) -> Result<Handle, i64> {
+    result(syscall3(CAP_MINT, ep as u64, rights as u64, badge)).map(|h| h as Handle)
+}
+
+/// Creates a physically contiguous memory object (at most 1 MiB) for
+/// device DMA.
+pub fn mem_create_dma(size: u64) -> Result<Handle, i64> {
+    result(syscall2(MEM_CREATE, size, 1)).map(|h| h as Handle)
+}
+
+/// Physical address of the byte at `offset` in a memory object (needs
+/// read and write rights). Used to program device DMA.
+pub fn mem_phys(mem: Handle, offset: u64) -> Result<u64, i64> {
+    result(syscall2(MEM_PHYS, mem as u64, offset))
 }

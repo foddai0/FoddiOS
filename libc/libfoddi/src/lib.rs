@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod device;
+pub mod fs;
 pub mod ipc;
 pub mod process;
 pub mod syscall;

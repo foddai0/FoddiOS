@@ -18,11 +18,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fat"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "foddi-font"
 version = "0.1.0"
 
 [[package]]
 name = "init"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "initfs"
 version = "0.1.0"
 dependencies = [
  "libfoddi",
@@ -41,6 +55,20 @@ version = "0.1.0"
 
 [[package]]
 name = "usertests"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "vfs"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "virtio-blk"
 version = "0.1.0"
 dependencies = [
  "libfoddi",

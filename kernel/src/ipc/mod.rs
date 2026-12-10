@@ -29,6 +29,8 @@ pub struct Message {
     pub data: [u64; MESSAGE_WORDS],
     /// An optional capability transferred with the message.
     pub cap: Option<Capability>,
+    /// Badge of the capability the caller used (set by the kernel).
+    pub badge: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]

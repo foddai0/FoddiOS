@@ -3,6 +3,8 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
+# Environment: QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_KEYS
+#   types keys after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -14,6 +16,11 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+if [[ -n "${QEMU_DISK:-}" ]]; then
+    # A disk on a transitional virtio-blk device (legacy I/O interface on).
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0"
+        -device virtio-blk-pci,drive=disk0,disable-legacy=off)
+fi
 if [[ "$FIRMWARE" == "uefi" ]]; then
     QEMU_ARGS+=(-bios "${OVMF:-/usr/share/ovmf/OVMF.fd}")
 fi

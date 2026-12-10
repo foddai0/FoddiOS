@@ -1,0 +1,9 @@
+[package]
+name = "virtio-blk"
+version = "0.1.0"
+edition = "2024"
+description = "virtio block device driver (legacy interface)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

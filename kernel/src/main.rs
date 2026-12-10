@@ -146,7 +146,7 @@ extern "C" fn kmain() -> ! {
     start_init(has_flag("crashtest"));
 
     kprintln!();
-    kprintln!("FoddiOS M8: kernel boot complete.");
+    kprintln!("FoddiOS M9: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }
@@ -156,7 +156,8 @@ extern "C" fn kmain() -> ! {
 ///
 /// Capabilities given to init (see `userland/init`):
 /// 0 framebuffer memory, 1 keyboard I/O ports, 2 keyboard IRQ,
-/// 3 PCI configuration ports. Start arguments: framebuffer width, height,
+/// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
+/// device ranges), 5 the initrd (read-only memory). Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test.
 fn start_init(crash_test: bool) {
@@ -176,6 +177,8 @@ fn start_init(crash_test: bool) {
         Capability { object: Object::IoPorts { base: 0x60, count: 5 }, rights: Rights::ALL },
         Capability { object: Object::Irq(gsi), rights: Rights::ALL },
         Capability { object: Object::IoPorts { base: 0xcf8, count: 8 }, rights: Rights::ALL },
+        Capability { object: Object::IoPorts { base: 0, count: 0xffff }, rights: Rights::ALL },
+        Capability { object: initrd_memory(), rights: Rights::READ.union(Rights::GRANT) },
     ];
     let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
     if crash_test {
@@ -188,6 +191,21 @@ fn start_init(crash_test: bool) {
         }
         Err(e) => log::warn(format_args!("Cannot start init: {e}")),
     }
+}
+
+/// The initrd as a read-only memory object, for the `initfs` server. The
+/// object size is rounded up to whole pages; the archive's own end-of-archive
+/// blocks mark where the data stops.
+fn initrd_memory() -> cap::Object {
+    use alloc::sync::Arc;
+    use mm::memobj::MemoryObject;
+    let obj = match initrd::archive() {
+        Some(data) => {
+            MemoryObject::physical(mm::virt_to_phys(data.as_ptr() as u64), data.len() as u64)
+        }
+        None => MemoryObject::new(4096).unwrap(),
+    };
+    cap::Object::Memory(Arc::new(obj))
 }
 
 /// Runs user programs that try to break isolation; each must be stopped
@@ -209,8 +227,8 @@ fn run_ipc_test() {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
     let ep = Arc::new(ipc::Endpoint::new());
-    let server_cap = Capability { object: Object::Endpoint(ep.clone()), rights: Rights::RECV };
-    let client_cap = Capability { object: Object::Endpoint(ep), rights: Rights::SEND };
+    let server_cap = Capability { object: Object::Endpoint(ep.clone(), 0), rights: Rights::RECV };
+    let client_cap = Capability { object: Object::Endpoint(ep, 0), rights: Rights::SEND };
     let server = proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap], [0; 4])
         .expect("ipc-server");
     let client = proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap], [0; 4])
