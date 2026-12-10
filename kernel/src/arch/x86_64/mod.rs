@@ -1,5 +1,10 @@
 //! x86_64 support code.
 
+pub mod gdt;
+pub mod idt;
+pub mod interrupts;
+mod isr;
+pub mod pic;
 pub mod port;
 
 use core::arch::asm;
@@ -10,4 +15,10 @@ pub fn halt_forever() -> ! {
         // SAFETY: `cli; hlt` only stops the current CPU; it touches no memory.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
+}
+
+/// Sets up the CPU tables (GDT, TSS, IDT). Interrupts stay disabled.
+pub fn init_cpu() {
+    gdt::init();
+    idt::init();
 }
