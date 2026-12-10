@@ -26,7 +26,7 @@ use foddi_gfx::{Canvas, Color, Rect, round_rect_coverage};
 use libfoddi::display::*;
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
-use libfoddi::syscall::{EINVAL, ENOMEM, EPERM};
+use libfoddi::syscall::{self, EINVAL, ENOMEM, EPERM};
 
 libfoddi::entry!(main);
 
@@ -398,8 +398,9 @@ impl Server {
         self.clients.iter_mut().flatten().find(|c| c.badge == badge)
     }
 
-    fn send(&mut self, badge: u64, e: Event) {
+    fn send(&mut self, badge: u64, mut e: Event) {
         let Some(c) = self.client(badge) else { return };
+        e.time = syscall::uptime_ms() as u32;
         // SAFETY: the client's ring page is mapped at `c.ring`; the client
         // only writes `tail`.
         let ring = unsafe { &mut *(c.ring as *mut EventRing) };
@@ -714,6 +715,22 @@ impl Server {
             .map(|o| (x.clamp(o.x, o.right() - 1), y.clamp(o.y, o.bottom() - 1)))
     }
 
+    /// Sends wheel steps to the surface under the pointer (or the one
+    /// holding the pointer while a button is down).
+    fn wheel(&mut self, steps: i64) {
+        if steps == 0 {
+            return;
+        }
+        let target = self.capture.or(match self.hit(self.x, self.y) {
+            Hit::Content(i) => Some(i),
+            _ => None,
+        });
+        if let Some(i) = target {
+            let (lx, ly) = self.local(i);
+            self.send_to(i, EventKind::Scroll, steps as i32 as u32, lx, ly);
+        }
+    }
+
     fn key(&mut self, code: u32) {
         if let Some(i) = self.focus {
             self.send_to(i, EventKind::Key, code, self.x, self.y);
@@ -922,7 +939,8 @@ impl Server {
             }
             INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
             INPUT_MOUSE if badge == BADGE_INPUT => {
-                self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2])
+                self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2]);
+                self.wheel(msg.data[3] as i64);
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
             | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE => {

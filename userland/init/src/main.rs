@@ -170,7 +170,16 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
-        Service::new("shell", &[Grant::only(display_shell, rights::SEND)], [0; 4], true),
+        Service::new(
+            "shell",
+            &[
+                Grant::only(display_shell, rights::SEND),
+                // Passed on to apps that use files.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
     ];

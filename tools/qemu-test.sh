@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -11,6 +11,8 @@ ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
 NAME="$(basename "$ISO" .iso)-$FIRMWARE"
 LOG="$(dirname "$ISO")/$NAME.log"
 TIMEOUT="${QEMU_TIMEOUT:-60}"
+# "timeout" runs: QEMU_IDLE_TIMEOUT is the most they may last; they end
+# early once the expected lines are all in the log.
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
 QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d
@@ -18,8 +20,11 @@ QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
-    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the image.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=on"
+    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
+    # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
+    SNAPSHOT=on
+    [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT"
         -device virtio-blk-pci,drive=disk0,disable-legacy=off)
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
@@ -59,8 +64,32 @@ if [[ -n "${QEMU_KEYS:-}" ]]; then
     KEYS_PID=$!
 fi
 
-timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}"
+timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}" &
+QEMU_PID=$!
+EARLY=""
+if [[ "$EXPECT" == "timeout" ]]; then
+    # Stop as soon as the key script is done and every expected line is in
+    # the log, instead of waiting for the whole timeout.
+    while kill -0 "$QEMU_PID" 2>/dev/null; do
+        sleep 1
+        if [[ -n "$KEYS_PID" ]] && kill -0 "$KEYS_PID" 2>/dev/null; then
+            continue
+        fi
+        all=1
+        for text in "$@"; do
+            grep -qF -- "$text" "$LOG" 2>/dev/null || { all=0; break; }
+        done
+        if [[ $all -eq 1 ]]; then
+            sleep 1
+            EARLY=1
+            kill "$QEMU_PID" 2>/dev/null
+            break
+        fi
+    done
+fi
+wait "$QEMU_PID"
 STATUS=$?
+[[ -n "$EARLY" ]] && STATUS=124
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
 for pid in "${SCREEN_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 

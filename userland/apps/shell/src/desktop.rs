@@ -16,7 +16,7 @@ use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
     MENU_BAR_SPACE, Surface, TASKBAR_SPACE,
 };
-use libfoddi::ipc::{self, Handle};
+use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
@@ -53,6 +53,8 @@ struct App {
     color: Color,
     /// May change system-wide display settings.
     system: bool,
+    /// Gets the vfs capability (reads and writes files).
+    files: bool,
 }
 
 const APPS: [App; 5] = [
@@ -62,14 +64,23 @@ const APPS: [App; 5] = [
         glyph: "W",
         color: Color::hex(0xec7a32),
         system: false,
+        files: false,
     },
-    App { program: "", title: "app.files", glyph: "F", color: Color::hex(0x3b82f6), system: false },
+    App {
+        program: "files",
+        title: "app.files",
+        glyph: "F",
+        color: Color::hex(0x3b82f6),
+        system: false,
+        files: true,
+    },
     App {
         program: "settings",
         title: "app.settings",
         glyph: "S",
         color: Color::hex(0x6b7280),
         system: true,
+        files: false,
     },
     App {
         program: "",
@@ -77,6 +88,7 @@ const APPS: [App; 5] = [
         glyph: ">",
         color: Color::hex(0x3f3f46),
         system: false,
+        files: false,
     },
     App {
         program: "about",
@@ -84,6 +96,7 @@ const APPS: [App; 5] = [
         glyph: "i",
         color: Color::hex(0x14b8a6),
         system: false,
+        files: false,
     },
 ];
 
@@ -554,7 +567,9 @@ impl<'a> Desktop<'a> {
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
-        match process::spawn(app.program, &[Grant::all(cap)], args) {
+        let grants = [Grant::all(cap), Grant::only(crate::VFS, rights::SEND)];
+        let grants = if app.files { &grants[..] } else { &grants[..1] };
+        match process::spawn(app.program, grants, args) {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));

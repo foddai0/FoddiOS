@@ -8,9 +8,12 @@ Actions:
   a, shift-a, ret, spc, backspace ...  a key (QEMU `sendkey` names)
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
+  dclick          double click with the left button
+  wheel:N         turn the mouse wheel N steps (positive: towards the user)
   dump:PATH       screenshot (PPM) to PATH
   dump@N:PATH     screenshot of screen N of the virtio GPU (id gpu0)
-  until:TEXT      wait until TEXT appears in the serial log
+  until:TEXT      wait until TEXT appears in the serial log (after the
+                  point where the previous until matched; _ is a space)
   wait:SECONDS    pause
 """
 import os
@@ -21,13 +24,22 @@ import time
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
 
+# Each wait looks only at the log after the previous match, so a line
+# that appears several times (such as "created folder") is waited for anew.
+seen = 0
+
+
 def wait_for(text, seconds=60):
+    global seen
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
             with open(log_path, "rb") as f:
-                if text.encode() in f.read():
-                    return
+                log = f.read()
+            at = log.find(text.encode(), seen)
+            if at >= 0:
+                seen = at + len(text)
+                return
         except FileNotFoundError:
             pass
         time.sleep(0.2)
@@ -65,6 +77,18 @@ for action in actions:
         for _ in range(4):
             monitor("mouse_move 0 0", 0.1)
         time.sleep(0.1)
+    elif action.startswith("wheel:"):
+        # One monitor command is one wheel step, whatever its size, and a
+        # positive value turns the wheel away from the user (up).
+        steps = int(action[6:])
+        for _ in range(abs(steps)):
+            monitor(f"mouse_move 0 0 {-1 if steps > 0 else 1}", 0.15)
+        for _ in range(2):
+            monitor("mouse_move 0 0", 0.1)
+    elif action == "dclick":
+        for state in (1, 0, 1, 0):
+            monitor(f"mouse_button {state}", 0.02)
+        time.sleep(0.3)
     elif action == "press":
         monitor("mouse_button 1", 0.3)
     elif action == "release":

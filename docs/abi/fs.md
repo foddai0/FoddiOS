@@ -4,7 +4,8 @@ Implemented in `libc/libfoddi/src/fs.rs` (constants, client `Mount`, server
 helper `Clients`). See ADR-0006 for the design. Messages use the layout in
 `syscalls.md`; a reply's label is 0 on success or a negative error code
 (`ENOENT` -2, `EIO` -5, `EBADF` -9, `ENOMEM` -12, `ENOTDIR` -20, `EISDIR`
--21, `EINVAL` -22).
+-21, `EINVAL` -22, `EEXIST` -17, `ENOSPC` -28, `EROFS` -30,
+`ENAMETOOLONG` -36, `ENOTEMPTY` -39).
 
 ## vfs
 
@@ -23,12 +24,32 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | Label | Request | Reply |
 |-------|---------|-------|
 | 1 `ATTACH` | `cap`: memory object to share | – |
-| 2 `OPEN` | path in the buffer, `data[0]` its length | `data[0]` file id, `data[1]` size, `data[2]` 1 for a directory |
+| 2 `OPEN` | path in the buffer, `data[0]` its length | `data[0]` file id, `data[1]` size, `data[2]` 1 for a directory, `data[3]` last change |
 | 3 `READ` | `data[0]` file id, `data[1]` offset, `data[2]` length | bytes in the buffer, `data[0]` count (0 at the end) |
-| 4 `READDIR` | `data[0]` directory id, `data[1]` entry index | name in the buffer, `data[0]` name length, `data[1]` size, `data[2]` 1 for a directory, `data[3]` 0 past the last entry |
+| 4 `READDIR` | `data[0]` directory id, `data[1]` entry index | name in the buffer (≤ 255 bytes), `data[0]` name length, `data[1]` size, `data[2]` 1 for a directory, `data[3]` 0 past the last entry, `data[4]` last change |
 | 5 `CLOSE` | `data[0]` file id | – |
+| 6 `CREATE` | path in the buffer, `data[0]` its length, `data[1]` 1 for a directory | as `OPEN` (the new item is open); `EEXIST` if the name is taken |
+| 7 `WRITE` | `data[0]` file id, `data[1]` offset (at most the size), `data[2]` length, bytes in the buffer | `data[0]` bytes written, `data[1]` new size |
+| 8 `TRUNCATE` | `data[0]` file id, `data[1]` new size (at most the size) | – |
+| 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
+| 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 
-File ids belong to the client (badge) that opened them.
+File ids belong to the client (badge) that opened them. "Last change" is
+a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |
+day), time in bits 0–15 (hour << 11 | minute << 5 | second / 2); 0 when
+unknown. Read-only filesystems (`initfs`) answer requests 6–10 with
+`EROFS`.
+
+### fat
+
+Writes go straight to the disk (each FAT change is written to every copy
+of the table at once), so a crash loses at most the operation in
+progress. New names that do not fit 8.3 get long-name (VFAT) entries and a
+unique alias (`NUOVAC~1`); all-lower-case 8.3 names use the Windows NT
+case flags instead. Directories grow by a cleared cluster when full. The
+FSInfo free-cluster hints are marked unknown before the first change.
+Lookups ignore ASCII case; `RENAME` can move an item to another folder
+(not a folder into itself).
 
 ## Block drivers
 

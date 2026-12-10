@@ -13,6 +13,7 @@ members = [
     "apps/welcome",
     "apps/about",
     "apps/settings",
+    "apps/files",
     "drivers/virtio-blk",
     "drivers/virtio-net",
     "drivers/virtio-gpu",

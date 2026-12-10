@@ -31,8 +31,10 @@ holds its **event ring**, then `DISPLAY_EVENTS` with a notification.
 Single producer (server), single consumer (client): `head: u32` (next slot
 the server writes), `tail: u32` (next slot the client reads), 8 reserved
 bytes, then 120 events of 32 bytes: `kind, code: u32; x, y: i32;
-surface: u32`, 12 reserved bytes. The server signals the notification
-after queueing.
+surface, time: u32`, 8 reserved bytes. `time` is when the server queued
+the event, in milliseconds since boot (wrapping); programs use it for
+double clicks, since they may read events late. The server signals the
+notification after queueing.
 
 | Kind | Meaning | `code` | `x`, `y` |
 |------|---------|--------|----------|
@@ -45,10 +47,12 @@ after queueing.
 | 8 Dismissed | A popup was hidden by a click outside it | – | – |
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
+| 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
-Backspace, `0x1b` Escape, `0xE000`–`0xE006` for Left, Right, Up, Down, Home,
-End, Delete; `0x100000` is added for Shift+Tab.
+Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
+End, Delete, Page Up, Page Down, `0xE012` for F2; `0x100000` is added for
+Shift+Tab.
 
 ## Surfaces
 
@@ -93,7 +97,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
 | 32 | `INPUT_KEY` | `data[0]` key code | – |
-| 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons | – |
+| 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from
 the wrong badge), `ENOMEM` (no free slot).

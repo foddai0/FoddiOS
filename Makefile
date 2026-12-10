@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about settings fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
                  virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -69,7 +69,34 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   dump:build/screen-desktop-$$fw.ppm \
   move:-2000,-2000 move:415,169 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
   move:-2000,-2000 move:535,269 press release until:about_exited wait:1 \
-  move:-2000,-2000 move:524,754 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
+  move:-2000,-2000 move:524,754 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
+  $(FILES_SCRIPT)
+
+# Files (part of the desktop test): open it from the Dock, make a folder
+# and name it "Progetti", go in with a double click, make "nota.txt", go
+# back, open Vision.txt (the last item: End, Enter; under UEFI the
+# firmware adds its NvVars file to the disk) in the viewer and scroll it
+# with the wheel, then
+# make another folder and delete it with the Delete key and the dialog.
+# The window opens at 71,62 here (after About), so its content starts at
+# 72,100.
+FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
+  move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
+  shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
+  move:-2000,-2000 move:366,298 dclick until:files:_open_Disk:/Progetti wait:0.5 \
+  move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
+  n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
+  move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
+  end ret until:files:_viewing wait:1 \
+  move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
+  esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
+  move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.3 ret wait:0.3 \
+  delete wait:0.8 dump:build/screen-delete-$$fw.ppm ret until:files:_deleted wait:0.5
+
+# Second boot on the same disk: the folder made in Files is still there.
+PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
+  dump:build/screen-persist-$$fw.ppm
 
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
@@ -83,7 +110,7 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
   move:-2000,-2000 move:918,542 press release until:primary_at_1280 wait:1 dump@1:build/screen-main.ppm
 
-$(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
+$(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
 
 disk: $(DISK)
@@ -92,16 +119,28 @@ test: iso test-isos $(DISK)
 	cd libc/locale && cargo test --quiet --target-dir ../../build/host-target
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
-	  QEMU_IDLE_TIMEOUT=70 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M13: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
+	  cp $(DISK) build/disk-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M14: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
 	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
+	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
+	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
+	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
-	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
+	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
+	  fsck.fat -n build/disk-$$fw.img || exit 1; \
+	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "files: ready" || exit 1; \
+	  fsck.fat -n build/disk-$$fw.img || exit 1; \
+	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,256=242328 || exit 1; \
