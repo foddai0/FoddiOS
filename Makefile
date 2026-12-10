@@ -16,6 +16,8 @@ LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
+# Libraries also tested on the host (cargo test).
+HOST_CRATES := libc/locale libc/crypto libc/tls
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -116,7 +118,7 @@ $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 disk: $(DISK)
 
 test: iso test-isos $(DISK)
-	cd libc/locale && cargo test --quiet --target-dir ../../build/host-target
+	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-$$fw.img; \
@@ -171,6 +173,9 @@ test: iso test-isos $(DISK)
 lint:
 	@for ws in $(WORKSPACES); do \
 	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
+	done
+	@for c in $(HOST_CRATES); do \
+	  (cd $$c && cargo fmt --check && cargo clippy --release --all-targets --target-dir ../../build/host-target -- -D warnings) || exit 1; \
 	done
 
 clean:

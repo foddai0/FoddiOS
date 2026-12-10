@@ -22,6 +22,7 @@ pub const SLEEP_MS: u64 = 3;
 pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
+pub const RANDOM: u64 = 7;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -553,6 +554,17 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         UPTIME_MS => Ok((interrupts::ticks() * 1000 / interrupts::TICK_HZ as u64) as i64),
         TIME_NOW => {
             Ok(crate::rtc::now_ms(interrupts::ticks() * 1000 / interrupts::TICK_HZ as u64) as i64)
+        }
+        RANDOM => {
+            if a1 as usize > crate::random::MAX_REQUEST {
+                return Err(EINVAL);
+            }
+            let mut buf = [0u8; crate::random::MAX_REQUEST];
+            let out = &mut buf[..a1 as usize];
+            crate::random::fill(out);
+            let result = copy_to_user(a0, out);
+            foddi_crypto::wipe(&mut buf);
+            result.map(|_| a1 as i64)
         }
         _ => Err(ENOSYS),
     }

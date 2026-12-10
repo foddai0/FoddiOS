@@ -19,6 +19,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 4 | `getpid` | – | process id |
 | 5 | `uptime_ms` | – | milliseconds since boot |
 | 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot) |
+| 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |

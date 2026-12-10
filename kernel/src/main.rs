@@ -23,6 +23,7 @@ mod mm;
 mod panic;
 mod proc;
 mod qemu;
+mod random;
 mod rtc;
 mod sched;
 mod selftest;
@@ -101,6 +102,8 @@ extern "C" fn kmain() -> ! {
         now % 86_400 / 3600,
         now % 3600 / 60
     ));
+    let sources = random::init(now);
+    log::ok(format_args!("Random numbers seeded from {sources}"));
     sched::init();
     log::ok(format_args!(
         "Scheduler started ({} ms time slice)",

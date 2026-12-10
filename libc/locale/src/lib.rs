@@ -73,7 +73,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 }
 
 /// Like [`tr`] for keys built at run time (such as `month.3`).
-pub fn tr_dyn<'k>(lang: Lang, key: &'k str) -> &'k str {
+pub fn tr_dyn(lang: Lang, key: &str) -> &str {
     lookup(lang.catalog(), key).or_else(|| lookup(EN, key)).unwrap_or(key)
 }
 
