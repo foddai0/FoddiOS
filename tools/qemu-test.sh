@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -18,8 +18,11 @@ QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
-    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the image.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=on"
+    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
+    # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
+    SNAPSHOT=on
+    [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT"
         -device virtio-blk-pci,drive=disk0,disable-legacy=off)
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then

@@ -1,0 +1,297 @@
+//! The FAT32 volume: boot sector, allocation table and clusters.
+//!
+//! Every change goes straight to the disk (write-through): a FAT entry is
+//! written to every copy of the table as soon as it changes, so a crash
+//! can lose at most the operation in progress.
+
+use libfoddi::fs::{self, BUF_SIZE, SECTOR};
+use libfoddi::ipc::{self, Handle, Message};
+use libfoddi::syscall::{EIO, ENOSPC};
+
+/// Cluster numbers at or above this end a chain.
+const END_OF_CHAIN: u32 = 0x0fff_fff8;
+/// Value written to mark the last cluster of a chain.
+const CHAIN_END: u32 = 0x0fff_ffff;
+
+/// The block device, through the buffer shared with its driver.
+pub struct Disk {
+    pub buf: &'static mut [u8],
+    /// First sector of the volume (partition offset).
+    pub start: u64,
+    pub block: Handle,
+}
+
+impl Disk {
+    /// Reads `count` sectors of the volume starting at `sector` into the
+    /// shared buffer and returns them.
+    pub fn read(&mut self, sector: u64, count: usize) -> Result<&[u8], i64> {
+        let mut msg = Message::new(fs::BLK_READ);
+        msg.data[0] = self.start + sector;
+        msg.data[1] = count as u64;
+        ipc::call(self.block, &mut msg)?;
+        fs::check(&msg)?;
+        Ok(&self.buf[..count * SECTOR])
+    }
+
+    /// Writes whole sectors of the volume from `data` at `sector`.
+    pub fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), i64> {
+        let count = data.len() / SECTOR;
+        if count == 0 || data.len() % SECTOR != 0 || data.len() > self.buf.len() {
+            return Err(EIO);
+        }
+        self.buf[..data.len()].copy_from_slice(data);
+        let mut msg = Message::new(fs::BLK_WRITE);
+        msg.data[0] = self.start + sector;
+        msg.data[1] = count as u64;
+        ipc::call(self.block, &mut msg)?;
+        fs::check(&msg)
+    }
+}
+
+pub struct Volume {
+    disk: Disk,
+    pub sectors_per_cluster: u32,
+    fat_start: u32,
+    fat_size: u32,
+    fats: u32,
+    fsinfo: u32,
+    data_start: u32,
+    pub root_cluster: u32,
+    pub cluster_count: u32,
+    /// One cached FAT sector: (sector number, contents).
+    fat_cache: Option<(u32, [u8; SECTOR])>,
+    /// Where the search for a free cluster starts.
+    free_hint: u32,
+    /// The FSInfo counters were marked unknown (done before the first change).
+    fsinfo_cleared: bool,
+}
+
+pub fn le16(b: &[u8], at: usize) -> u32 {
+    u16::from_le_bytes([b[at], b[at + 1]]) as u32
+}
+
+pub fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// True if `b` looks like a FAT32 boot sector.
+fn is_fat32(b: &[u8]) -> bool {
+    b[510] == 0x55
+        && b[511] == 0xaa
+        && le16(b, 0x0b) == SECTOR as u32
+        && b[0x0d].is_power_of_two()
+        && le16(b, 0x16) == 0
+        && le32(b, 0x24) != 0
+}
+
+impl Volume {
+    pub fn mount(mut disk: Disk) -> Result<Volume, i64> {
+        let mut boot = [0u8; SECTOR];
+        boot.copy_from_slice(disk.read(0, 1)?);
+        if !is_fat32(&boot) {
+            // Maybe a partitioned disk: try the first MBR partition.
+            let lba = le32(&boot, 0x1be + 8) as u64;
+            if boot[510] != 0x55 || boot[511] != 0xaa || lba == 0 {
+                return Err(EIO);
+            }
+            disk.start = lba;
+            boot.copy_from_slice(disk.read(0, 1)?);
+            if !is_fat32(&boot) {
+                return Err(EIO);
+            }
+        }
+        let spc = boot[0x0d] as u32;
+        let reserved = le16(&boot, 0x0e);
+        let fats = boot[0x10] as u32;
+        let total = le32(&boot, 0x20);
+        let fat_size = le32(&boot, 0x24);
+        let data_start = reserved + fats * fat_size;
+        if spc as usize * SECTOR > BUF_SIZE || total <= data_start || fats == 0 {
+            return Err(EIO);
+        }
+        // The table must be able to hold every cluster.
+        let cluster_count = ((total - data_start) / spc).min(fat_size * (SECTOR as u32 / 4) - 2);
+        Ok(Volume {
+            disk,
+            sectors_per_cluster: spc,
+            fat_start: reserved,
+            fat_size,
+            fats,
+            fsinfo: le16(&boot, 0x30),
+            data_start,
+            root_cluster: le32(&boot, 0x2c),
+            cluster_count,
+            fat_cache: None,
+            free_hint: 2,
+            fsinfo_cleared: false,
+        })
+    }
+
+    pub fn cluster_bytes(&self) -> usize {
+        self.sectors_per_cluster as usize * SECTOR
+    }
+
+    pub fn valid(&self, cluster: u32) -> bool {
+        cluster >= 2 && cluster < self.cluster_count + 2
+    }
+
+    /// First sector of a cluster.
+    pub fn cluster_sector(&self, cluster: u32) -> u64 {
+        (self.data_start + (cluster - 2) * self.sectors_per_cluster) as u64
+    }
+
+    /// Loads the FAT sector holding `cluster` and returns its offset in it.
+    fn fat_load(&mut self, cluster: u32) -> Result<(u32, usize), i64> {
+        let sector = self.fat_start + cluster * 4 / SECTOR as u32;
+        let at = (cluster * 4) as usize % SECTOR;
+        if !matches!(self.fat_cache, Some((s, _)) if s == sector) {
+            let mut copy = [0u8; SECTOR];
+            copy.copy_from_slice(self.disk.read(sector as u64, 1)?);
+            self.fat_cache = Some((sector, copy));
+        }
+        Ok((sector, at))
+    }
+
+    /// The raw FAT entry of `cluster` (28 bits).
+    fn fat_get(&mut self, cluster: u32) -> Result<u32, i64> {
+        let (_, at) = self.fat_load(cluster)?;
+        let (_, data) = self.fat_cache.as_ref().unwrap();
+        Ok(le32(data, at) & 0x0fff_ffff)
+    }
+
+    /// Sets the FAT entry of `cluster` in every copy of the table. The top
+    /// four bits are reserved and kept.
+    fn fat_set(&mut self, cluster: u32, value: u32) -> Result<(), i64> {
+        self.clear_fsinfo()?;
+        let (sector, at) = self.fat_load(cluster)?;
+        let (_, data) = self.fat_cache.as_mut().unwrap();
+        let old = le32(data, at);
+        let new = (old & 0xf000_0000) | (value & 0x0fff_ffff);
+        data[at..at + 4].copy_from_slice(&new.to_le_bytes());
+        let copy = *data;
+        for i in 0..self.fats {
+            self.disk.write((sector + i * self.fat_size) as u64, &copy)?;
+        }
+        Ok(())
+    }
+
+    /// Marks the FSInfo free-cluster counters as unknown, once, before the
+    /// first change. They are only hints (Microsoft FAT specification).
+    fn clear_fsinfo(&mut self) -> Result<(), i64> {
+        if self.fsinfo_cleared {
+            return Ok(());
+        }
+        self.fsinfo_cleared = true;
+        if self.fsinfo == 0 || self.fsinfo == 0xffff {
+            return Ok(());
+        }
+        let mut s = [0u8; SECTOR];
+        s.copy_from_slice(self.disk.read(self.fsinfo as u64, 1)?);
+        if le32(&s, 0) != 0x4161_5252 || le32(&s, 484) != 0x6141_7272 {
+            return Ok(());
+        }
+        s[488..496].fill(0xff);
+        self.disk.write(self.fsinfo as u64, &s)
+    }
+
+    /// The cluster after `cluster` in its chain, or `None` at the end.
+    pub fn next(&mut self, cluster: u32) -> Result<Option<u32>, i64> {
+        let next = self.fat_get(cluster)?;
+        if next >= END_OF_CHAIN {
+            return Ok(None);
+        }
+        if !self.valid(next) {
+            return Err(EIO);
+        }
+        Ok(Some(next))
+    }
+
+    /// Takes a free cluster, marks it as the end of a chain and links it
+    /// after `prev` (if any). The cluster's contents are not cleared.
+    pub fn alloc(&mut self, prev: Option<u32>) -> Result<u32, i64> {
+        let total = self.cluster_count;
+        let mut c = self.free_hint;
+        for _ in 0..total {
+            if !self.valid(c) {
+                c = 2;
+            }
+            if self.fat_get(c)? == 0 {
+                self.fat_set(c, CHAIN_END)?;
+                if let Some(p) = prev {
+                    self.fat_set(p, c)?;
+                }
+                self.free_hint = c + 1;
+                return Ok(c);
+            }
+            c += 1;
+        }
+        Err(ENOSPC)
+    }
+
+    /// Takes a free cluster and fills it with zeros.
+    pub fn alloc_zeroed(&mut self, prev: Option<u32>) -> Result<u32, i64> {
+        let c = self.alloc(prev)?;
+        let zero = crate::cluster_buf();
+        let n = self.cluster_bytes();
+        zero[..n].fill(0);
+        self.write_cluster(c, &zero[..n])?;
+        Ok(c)
+    }
+
+    /// Frees the chain starting at `first`.
+    pub fn free_chain(&mut self, first: u32) -> Result<(), i64> {
+        let mut cluster = Some(first);
+        let mut guard = 0;
+        while let Some(c) = cluster {
+            if !self.valid(c) || guard > self.cluster_count {
+                return Err(EIO);
+            }
+            guard += 1;
+            cluster = self.next(c)?;
+            self.fat_set(c, 0)?;
+            self.free_hint = self.free_hint.min(c);
+        }
+        Ok(())
+    }
+
+    /// Ends the chain at `cluster`, freeing everything after it.
+    pub fn cut_after(&mut self, cluster: u32) -> Result<(), i64> {
+        if let Some(rest) = self.next(cluster)? {
+            self.fat_set(cluster, CHAIN_END)?;
+            self.free_chain(rest)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one whole cluster into `out`.
+    pub fn read_cluster(&mut self, cluster: u32, out: &mut [u8]) -> Result<(), i64> {
+        if !self.valid(cluster) {
+            return Err(EIO);
+        }
+        let sector = self.cluster_sector(cluster);
+        let n = self.cluster_bytes();
+        let spc = self.sectors_per_cluster as usize;
+        out[..n].copy_from_slice(self.disk.read(sector, spc)?);
+        Ok(())
+    }
+
+    /// Writes one whole cluster from `data` (exactly a cluster long).
+    pub fn write_cluster(&mut self, cluster: u32, data: &[u8]) -> Result<(), i64> {
+        if !self.valid(cluster) || data.len() != self.cluster_bytes() {
+            return Err(EIO);
+        }
+        let sector = self.cluster_sector(cluster);
+        self.disk.write(sector, data)
+    }
+
+    /// Reads one sector of the volume.
+    pub fn read_sector(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<(), i64> {
+        out.copy_from_slice(self.disk.read(sector, 1)?);
+        Ok(())
+    }
+
+    /// Writes one sector of the volume.
+    pub fn write_sector(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<(), i64> {
+        self.disk.write(sector, data)
+    }
+}

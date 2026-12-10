@@ -90,6 +90,157 @@ fn main() -> i32 {
         }
         Err(e) => println!("fs-check: cannot open /disk/big.bin: error {e}"),
     }
+    match write_checks(&mut disk) {
+        Ok(()) => println!("fs-check: write checks ok"),
+        Err((step, e)) => println!("fs-check: write check '{step}' failed: error {e}"),
+    }
     println!("fs-check: done");
     0
+}
+
+/// Byte `i` of the generated test file.
+fn pattern(i: u64) -> u8 {
+    (i * 7 % 253) as u8
+}
+
+/// Reads a whole small file into `out`; returns its length.
+fn slurp(disk: &mut Mount, path: &str, out: &mut [u8]) -> Result<usize, i64> {
+    let file = disk.open(path)?;
+    let n = disk.read(&file, 0, out);
+    disk.close(file);
+    n
+}
+
+/// Checks that a file holds `pattern` for its first `size` bytes.
+fn check_pattern(disk: &mut Mount, path: &str, size: u64) -> Result<bool, i64> {
+    let file = disk.open(path)?;
+    let mut chunk = [0u8; 4096];
+    let mut offset = 0u64;
+    let mut ok = file.size == size;
+    loop {
+        let n = disk.read(&file, offset, &mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        ok &= chunk[..n].iter().enumerate().all(|(i, &b)| b == pattern(offset + i as u64));
+        offset += n as u64;
+    }
+    disk.close(file);
+    Ok(ok && offset == size)
+}
+
+/// Number of entries in a directory.
+fn count(disk: &mut Mount, path: &str) -> Result<u64, i64> {
+    let dir = disk.open(path)?;
+    let mut n = 0;
+    while disk.read_dir(&dir, n)?.is_some() {
+        n += 1;
+    }
+    disk.close(dir);
+    Ok(n)
+}
+
+/// Formats "fs-check/file NN.txt".
+fn numbered(i: usize, out: &mut [u8; 32]) -> &str {
+    let prefix = b"fs-check/file ";
+    out[..prefix.len()].copy_from_slice(prefix);
+    let at = prefix.len();
+    out[at] = b'0' + (i / 10) as u8;
+    out[at + 1] = b'0' + (i % 10) as u8;
+    out[at + 2..at + 6].copy_from_slice(b".txt");
+    core::str::from_utf8(&out[..at + 6]).unwrap()
+}
+
+/// Creates, writes, reads back, renames and removes files and folders
+/// under /disk/fs-check. It leaves "fs-check/Renamed folder/nota con un
+/// nome lungo.txt" and "fs-check/big copy.bin" (5000 bytes) behind.
+fn write_checks(disk: &mut Mount) -> Result<(), (&'static str, i64)> {
+    use libfoddi::syscall::{EEXIST, ENOTEMPTY};
+    // Leftovers of an interrupted earlier run.
+    for path in [
+        "fs-check/Renamed folder/nota con un nome lungo.txt",
+        "fs-check/Renamed folder",
+        "fs-check/Una cartella nuova/nota con un nome lungo.txt",
+        "fs-check/Una cartella nuova",
+        "fs-check/big copy.bin",
+    ] {
+        let _ = disk.remove(path);
+    }
+    let mut name = [0u8; 32];
+    for i in 0..40 {
+        let _ = disk.remove(numbered(i, &mut name));
+    }
+    let _ = disk.remove("fs-check");
+
+    let step = |s: &'static str| move |e: i64| (s, e);
+    let dir = disk.create("fs-check", true).map_err(step("create folder"))?;
+    disk.close(dir);
+    let sub = disk.create("fs-check/Una cartella nuova", true).map_err(step("create subfolder"))?;
+    disk.close(sub);
+    match disk.create("FS-CHECK", true) {
+        Err(EEXIST) => {}
+        _ => return Err(("refuse a taken name", 0)),
+    }
+    let note = "fs-check/Una cartella nuova/nota con un nome lungo.txt";
+    let text = "Scritto da FoddiOS: è vero!".as_bytes();
+    let mut file = disk.create(note, false).map_err(step("create file"))?;
+    disk.write_all(&mut file, 0, text).map_err(step("write file"))?;
+    disk.close(file);
+    let mut back = [0u8; 64];
+    let n = slurp(disk, note, &mut back).map_err(step("read file"))?;
+    if &back[..n] != text {
+        return Err(("file contents", 0));
+    }
+
+    // A large file written in odd-sized pieces, then shortened.
+    let big = "fs-check/big copy.bin";
+    let mut file = disk.create(big, false).map_err(step("create big file"))?;
+    let mut piece = [0u8; 7000];
+    let mut offset = 0u64;
+    while offset < 200_000 {
+        let n = (200_000 - offset).min(piece.len() as u64) as usize;
+        for (i, b) in piece[..n].iter_mut().enumerate() {
+            *b = pattern(offset + i as u64);
+        }
+        disk.write_all(&mut file, offset, &piece[..n]).map_err(step("write big file"))?;
+        offset += n as u64;
+    }
+    disk.close(file);
+    if !check_pattern(disk, big, 200_000).map_err(step("read big file"))? {
+        return Err(("big file contents", 0));
+    }
+    let mut file = disk.open(big).map_err(step("reopen big file"))?;
+    disk.truncate(&mut file, 5000).map_err(step("truncate"))?;
+    disk.close(file);
+    if !check_pattern(disk, big, 5000).map_err(step("read truncated file"))? {
+        return Err(("truncated file contents", 0));
+    }
+
+    // Enough files to make the folder grow past one cluster.
+    for i in 0..40 {
+        let file = disk.create(numbered(i, &mut name), false).map_err(step("create many"))?;
+        disk.close(file);
+    }
+    if count(disk, "fs-check").map_err(step("list many"))? != 42 {
+        return Err(("folder entry count", 0));
+    }
+    for i in 0..40 {
+        disk.remove(numbered(i, &mut name)).map_err(step("remove many"))?;
+    }
+
+    // Rename a folder and find its file at the new place.
+    disk.rename("fs-check/Una cartella nuova", "fs-check/Renamed folder")
+        .map_err(step("rename folder"))?;
+    let moved = "fs-check/Renamed folder/nota con un nome lungo.txt";
+    let n = slurp(disk, moved, &mut back).map_err(step("read moved file"))?;
+    if &back[..n] != text {
+        return Err(("moved file contents", 0));
+    }
+    match disk.remove("fs-check/Renamed folder") {
+        Err(ENOTEMPTY) => {}
+        _ => return Err(("refuse removing a full folder", 0)),
+    }
+    // The rest stays on the disk so the host can check it (fsck, mdir);
+    // the next run starts by removing it.
+    Ok(())
 }

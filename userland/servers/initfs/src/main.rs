@@ -11,7 +11,7 @@
 use libfoddi::fs::{self, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
-use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR};
+use libfoddi::syscall::{EBADF, EINVAL, EROFS, EISDIR, ENOENT, ENOMEM, ENOTDIR};
 
 libfoddi::entry!(main);
 
@@ -165,6 +165,9 @@ fn main() -> i32 {
                     open.get(badge, msg.data[0]).ok_or(EBADF)?;
                     open.0[msg.data[0] as usize] = None;
                     Ok(())
+                }
+                fs::FS_CREATE | fs::FS_WRITE | fs::FS_TRUNCATE | fs::FS_RENAME | fs::FS_REMOVE => {
+                    Err(EROFS)
                 }
                 _ => Err(EINVAL),
             }

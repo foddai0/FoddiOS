@@ -30,6 +30,7 @@ dependencies = [
 name = "fat"
 version = "0.1.0"
 dependencies = [
+ "foddi-locale",
  "libfoddi",
 ]
 

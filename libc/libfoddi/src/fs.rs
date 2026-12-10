@@ -13,7 +13,7 @@
 //! is 0 on success or a negative error code.
 
 use crate::ipc::{self, Handle, Message, rights};
-use crate::syscall::{EINVAL, EIO};
+use crate::syscall::{EINVAL, EIO, ENOENT};
 
 /// Size of the shared buffer between a client and a server.
 pub const BUF_SIZE: usize = 64 * 1024;
@@ -38,6 +38,25 @@ pub const FS_READ: u64 = 3;
 pub const FS_READDIR: u64 = 4;
 /// FS: close file id `data[0]`.
 pub const FS_CLOSE: u64 = 5;
+/// FS: create the file (`data[1]` = 0) or directory (`data[1]` = 1) whose
+/// path is in the buffer (`data[0]` = length) and open it. Fails with
+/// `EEXIST` if the name is taken. Reply as for `FS_OPEN`.
+pub const FS_CREATE: u64 = 6;
+/// FS: write `data[2]` bytes from the buffer to file `data[0]` at offset
+/// `data[1]`, which must not be past the end. Reply: `data[0]` bytes
+/// written, `data[1]` new size.
+pub const FS_WRITE: u64 = 7;
+/// FS: shorten file `data[0]` to `data[1]` bytes.
+pub const FS_TRUNCATE: u64 = 8;
+/// FS: rename or move. The buffer holds the old path (`data[0]` bytes)
+/// followed by the new path (`data[1]` bytes).
+pub const FS_RENAME: u64 = 9;
+/// FS: remove the file or empty directory whose path is in the buffer
+/// (`data[0]` = length).
+pub const FS_REMOVE: u64 = 10;
+
+/// Longest name a directory entry reply carries, in bytes.
+pub const NAME_MAX: usize = 255;
 
 /// BLK: attach the shared buffer (`cap` = memory object).
 pub const BLK_ATTACH: u64 = 1;
@@ -87,15 +106,20 @@ pub struct FileInfo {
     pub id: u64,
     pub size: u64,
     pub is_dir: bool,
+    /// Last change as a FAT date and time (date in the high 16 bits);
+    /// 0 when the filesystem does not record it.
+    pub modified: u32,
 }
 
 /// One directory entry. The name is in the client's buffer copy.
 #[derive(Clone, Copy, Debug)]
 pub struct DirEntry {
-    pub name: [u8; 64],
+    pub name: [u8; NAME_MAX],
     pub name_len: usize,
     pub size: u64,
     pub is_dir: bool,
+    /// See [`FileInfo::modified`].
+    pub modified: u32,
 }
 
 impl DirEntry {
@@ -132,18 +156,114 @@ impl Mount {
         Ok(Mount { server, buf })
     }
 
-    /// Opens a path relative to the mount ("" or "/" is the root directory).
-    pub fn open(&mut self, path: &str) -> Result<FileInfo, i64> {
+    /// Copies a path into the shared buffer at `at`; returns its length.
+    fn put(&mut self, at: usize, path: &str) -> Result<u64, i64> {
         let path = path.as_bytes();
-        if path.len() > self.buf.len() {
+        let end = at.checked_add(path.len()).ok_or(EINVAL)?;
+        if end > self.buf.len() {
             return Err(EINVAL);
         }
-        self.buf[..path.len()].copy_from_slice(path);
-        let mut msg = Message::new(FS_OPEN);
-        msg.data[0] = path.len() as u64;
+        self.buf[at..end].copy_from_slice(path);
+        Ok(path.len() as u64)
+    }
+
+    /// Sends a request whose reply describes an opened file.
+    fn call_open(&mut self, mut msg: Message) -> Result<FileInfo, i64> {
         ipc::call(self.server, &mut msg)?;
         check(&msg)?;
-        Ok(FileInfo { id: msg.data[0], size: msg.data[1], is_dir: msg.data[2] != 0 })
+        Ok(FileInfo {
+            id: msg.data[0],
+            size: msg.data[1],
+            is_dir: msg.data[2] != 0,
+            modified: msg.data[3] as u32,
+        })
+    }
+
+    /// Sends a request that only reports success or failure.
+    fn call_plain(&mut self, mut msg: Message) -> Result<Message, i64> {
+        ipc::call(self.server, &mut msg)?;
+        check(&msg)?;
+        Ok(msg)
+    }
+
+    /// Opens a path relative to the mount ("" or "/" is the root directory).
+    pub fn open(&mut self, path: &str) -> Result<FileInfo, i64> {
+        let mut msg = Message::new(FS_OPEN);
+        msg.data[0] = self.put(0, path)?;
+        self.call_open(msg)
+    }
+
+    /// Creates and opens a new file or directory.
+    pub fn create(&mut self, path: &str, is_dir: bool) -> Result<FileInfo, i64> {
+        let mut msg = Message::new(FS_CREATE);
+        msg.data[0] = self.put(0, path)?;
+        msg.data[1] = is_dir as u64;
+        self.call_open(msg)
+    }
+
+    /// Writes `data` at `offset` (at most the file's size). Returns the
+    /// number of bytes written and updates `file.size`.
+    pub fn write(&mut self, file: &mut FileInfo, offset: u64, data: &[u8]) -> Result<usize, i64> {
+        let len = data.len().min(self.buf.len());
+        self.buf[..len].copy_from_slice(&data[..len]);
+        let mut msg = Message::new(FS_WRITE);
+        msg.data[0] = file.id;
+        msg.data[1] = offset;
+        msg.data[2] = len as u64;
+        let reply = self.call_plain(msg)?;
+        file.size = reply.data[1];
+        Ok(reply.data[0] as usize)
+    }
+
+    /// Writes all of `data` at `offset`, in as many requests as needed.
+    pub fn write_all(&mut self, file: &mut FileInfo, offset: u64, data: &[u8]) -> Result<(), i64> {
+        let mut done = 0;
+        while done < data.len() {
+            let n = self.write(file, offset + done as u64, &data[done..])?;
+            if n == 0 {
+                return Err(EIO);
+            }
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// Shortens a file to `size` bytes.
+    pub fn truncate(&mut self, file: &mut FileInfo, size: u64) -> Result<(), i64> {
+        let mut msg = Message::new(FS_TRUNCATE);
+        msg.data[0] = file.id;
+        msg.data[1] = size;
+        self.call_plain(msg)?;
+        file.size = size;
+        Ok(())
+    }
+
+    /// Renames or moves a file or directory.
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), i64> {
+        let mut msg = Message::new(FS_RENAME);
+        msg.data[0] = self.put(0, old)?;
+        msg.data[1] = self.put(old.len(), new)?;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// Removes a file or an empty directory.
+    pub fn remove(&mut self, path: &str) -> Result<(), i64> {
+        let mut msg = Message::new(FS_REMOVE);
+        msg.data[0] = self.put(0, path)?;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// Replaces the whole contents of the file at `path`, creating it if
+    /// needed.
+    pub fn save(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
+        let mut file = match self.open(path) {
+            Ok(f) => f,
+            Err(ENOENT) => self.create(path, false)?,
+            Err(e) => return Err(e),
+        };
+        let result = self.truncate(&mut file, 0).and_then(|_| self.write_all(&mut file, 0, data));
+        self.close(file);
+        result
     }
 
     /// Reads from `offset` into `out`. Returns the number of bytes read.
@@ -174,10 +294,11 @@ impl Mount {
             return Ok(None);
         }
         let mut entry = DirEntry {
-            name: [0; 64],
-            name_len: (msg.data[0] as usize).min(64),
+            name: [0; NAME_MAX],
+            name_len: (msg.data[0] as usize).min(NAME_MAX),
             size: msg.data[1],
             is_dir: msg.data[2] != 0,
+            modified: msg.data[4] as u32,
         };
         entry.name[..entry.name_len].copy_from_slice(&self.buf[..entry.name_len]);
         Ok(Some(entry))
