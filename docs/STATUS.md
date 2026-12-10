@@ -19,6 +19,8 @@ _Last updated: 2026-12-10_
 
 - **M7 — First userspace drivers**: ACPI MADT reader (`acpi.rs`); I/O APIC driver routing GSIs to vectors 64–127 (`arch/x86_64/ioapic.rs`); interrupt forwarding to notifications with mask-until-ack (`irq.rs`); new capability types for IRQ lines and I/O port ranges, and memory objects wrapping device memory; process start arguments. Userspace: `drivers/kbd` (PS/2, scancode set 1, US layout) and `servers/console` (draws on the framebuffer, line editing). The kernel hands the screen over to the console server after boot and then logs to serial only; the panic screen still works. Font moved to the shared crate `libc/font`.
 
+- **M8 — Supervision**: process capabilities with exit codes and exit watching (`proc_spawn`, `proc_watch`, `proc_status`, `proc_pid`); port I/O of 1, 2 and 4 bytes. The kernel no longer starts drivers: it starts `init` with the root capabilities (framebuffer, keyboard ports and IRQ, PCI configuration ports). `init` is now a supervisor: it starts `console`, `kbd` and `devmgr`, hands each only the capabilities it needs, and restarts a service that exits or crashes (up to 5 times). New `servers/devmgr` enumerates PCI devices. Tested by crashing the keyboard driver on purpose: it is restarted and typing works again.
+
 ## Testing
 `make test` boots the images below in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot must reach "boot complete"; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
@@ -29,12 +31,13 @@ _Last updated: 2026-12-10_
 - `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow;
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
+- `build/test/crashtest.iso` (cmdline `crashtest`) — the first keyboard driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the console server.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
 
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M8 — Supervision**: `init` receives the root capabilities and starts, monitors and restarts the servers and drivers (move `start_drivers` out of the kernel); a way to wait for a process exit; `devmgr` enumerating PCI.
+- **M9 — Filesystem**: `vfs` server, in-RAM initfs, a block driver (virtio-blk first, found through `devmgr`), FAT32 server; a program reads a file from the virtual disk. Needs: a way for `devmgr` to hand out device capabilities (BAR memory, IRQ via MSI or I/O APIC), DMA-able memory with known physical addresses, and a name service so clients can find `vfs`.
 
 ## Open problems / notes
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).

@@ -27,3 +27,15 @@ pub fn irq_ack(irq: Handle) -> Result<(), i64> {
     let r = syscall1(IRQ_ACK, irq as u64);
     if r < 0 { Err(r) } else { Ok(()) }
 }
+
+/// Reads a 32-bit value from an I/O port.
+pub fn port_in32(ports: Handle, port: u16) -> Result<u32, i64> {
+    let r = syscall2(PORT_IN, ports as u64, port as u64 | (4 << 16));
+    if r < 0 { Err(r) } else { Ok(r as u32) }
+}
+
+/// Writes a 32-bit value to an I/O port.
+pub fn port_out32(ports: Handle, port: u16, value: u32) -> Result<(), i64> {
+    let r = syscall3(PORT_OUT, ports as u64, port as u64 | (4 << 16), value as u64);
+    if r < 0 { Err(r) } else { Ok(()) }
+}

@@ -8,6 +8,7 @@
 
 pub mod device;
 pub mod ipc;
+pub mod process;
 pub mod syscall;
 
 static mut START_ARGS: [u64; 4] = [0; 4];

@@ -33,10 +33,6 @@ impl Rights {
     pub const fn intersect(self, other: Rights) -> Rights {
         Rights(self.0 & other.0)
     }
-
-    pub const fn union(self, other: Rights) -> Rights {
-        Rights(self.0 | other.0)
-    }
 }
 
 /// A kernel object a capability can refer to.
@@ -52,6 +48,8 @@ pub enum Object {
         base: u16,
         count: u16,
     },
+    /// A process started by the holder (to watch it or read its exit code).
+    Process(Arc<crate::proc::ProcessStatus>),
 }
 
 #[derive(Clone)]

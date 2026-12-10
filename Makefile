@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client
+USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client devmgr
 INITRD    := build/initrd.tar
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
@@ -45,6 +45,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 
 run: iso
 	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio
@@ -55,7 +56,9 @@ run-uefi: iso
 test: iso test-isos
 	@for fw in bios uefi; do \
 	  QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M7: boot complete" "[thread B] step 3" "console: ready" "kbd: ready" "Hello from userspace! I am init" "exited with code 0" "console: line 'Hello word1'" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M8: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" || exit 1; \
+	  QEMU_KEYS="h i ret" QEMU_KEYS_AFTER="init: restarted kbd" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "kbd: crash test" "init: kbd (pid" "exited with code -1" "init: restarted kbd" "console: line 'hi'" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \

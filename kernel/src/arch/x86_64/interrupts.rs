@@ -180,6 +180,7 @@ fn kill_user_process(frame: &InterruptFrame) -> ! {
     } else {
         crate::kprintln!("[kernel] process {pid} ({name}) killed: {what}, rip {:#x}", frame.rip);
     }
+    crate::proc::record_exit(crate::proc::KILLED);
     // Interrupts are re-enabled by the next thread's saved RFLAGS.
     crate::sched::exit();
 }

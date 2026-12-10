@@ -25,9 +25,67 @@ pub const USER_STACK_SIZE: u64 = 64 * 1024;
 
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
+/// Exit code reported for a process killed by the kernel (CPU exception).
+pub const KILLED: i64 = -1;
+
+/// The part of a process that outlives it: whether and how it ended, and
+/// who wants to know. Process capabilities point here.
+pub struct ProcessStatus {
+    pub pid: Pid,
+    state: SpinLock<StatusState>,
+}
+
+#[derive(Default)]
+struct StatusState {
+    exit_code: Option<i64>,
+    watch: Option<(Arc<crate::ipc::Notification>, u64)>,
+}
+
+impl ProcessStatus {
+    /// The exit code, or `None` while the process runs.
+    pub fn exit_code(&self) -> Option<i64> {
+        self.state.lock().exit_code
+    }
+
+    /// Signals `bits` on `n` when the process ends (immediately if it already has).
+    pub fn watch(&self, n: Arc<crate::ipc::Notification>, bits: u64) {
+        let ended = {
+            let mut st = self.state.lock();
+            st.watch = Some((n.clone(), bits));
+            st.exit_code.is_some()
+        };
+        if ended {
+            n.signal(bits);
+        }
+    }
+
+    fn ended(&self, code: i64) {
+        let watch = {
+            let mut st = self.state.lock();
+            if st.exit_code.is_some() {
+                return;
+            }
+            st.exit_code = Some(code);
+            st.watch.clone()
+        };
+        if let Some((n, bits)) = watch {
+            n.signal(bits);
+        }
+    }
+}
+
+/// Records that the current process ends with `code` and notifies its
+/// watcher. The caller then exits the thread.
+pub fn record_exit(code: i64) {
+    if let Some(p) = sched::current_process() {
+        p.status.ended(code);
+    }
+}
+
 pub struct Process {
     pub pid: Pid,
     pub name: String,
+    pub status: Arc<ProcessStatus>,
     /// Physical address of the PML4.
     pub root: u64,
     pub caps: SpinLock<CapTable>,
@@ -71,13 +129,25 @@ pub fn spawn(
     caps: Vec<Capability>,
     args: [u64; 4],
 ) -> Result<(Pid, ThreadId), SpawnError> {
+    spawn_with_status(name, image, caps, args).map(|(pid, tid, _)| (pid, tid))
+}
+
+/// Like [`spawn`], also returning the process status object.
+pub fn spawn_with_status(
+    name: &str,
+    image: &[u8],
+    caps: Vec<Capability>,
+    args: [u64; 4],
+) -> Result<(Pid, ThreadId, Arc<ProcessStatus>), SpawnError> {
     let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let mut table = CapTable::default();
     for cap in caps {
         table.insert(cap).ok_or(SpawnError::OutOfMemory)?;
     }
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let process = Arc::new(Process {
-        pid: NEXT_PID.fetch_add(1, Ordering::Relaxed),
+        pid,
+        status: Arc::new(ProcessStatus { pid, state: SpinLock::new(StatusState::default()) }),
         name: String::from(name),
         root,
         caps: SpinLock::new(table),
@@ -94,9 +164,9 @@ pub fn spawn(
         page += PAGE_SIZE;
     }
 
-    let pid = process.pid;
+    let status = process.status.clone();
     let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal);
-    Ok((pid, tid))
+    Ok((pid, tid, status))
 }
 
 /// Starts a program from the initrd.

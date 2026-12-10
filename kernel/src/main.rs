@@ -143,66 +143,51 @@ extern "C" fn kmain() -> ! {
     if has_flag("ipctest") {
         run_ipc_test();
     }
-    start_drivers();
-    match proc::spawn_from_initrd("init") {
-        Ok((pid, tid)) => {
-            log::ok(format_args!("Started init (pid {pid})"));
-            sched::join(tid);
-        }
-        Err(e) => log::warn(format_args!("Cannot start init: {e}")),
-    }
+    start_init(has_flag("crashtest"));
 
     kprintln!();
-    kprintln!("FoddiOS M7: boot complete. Idling.");
+    kprintln!("FoddiOS M8: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }
 
-/// Starts the userspace console server and keyboard driver (until `init`
-/// takes over this job in M8) and hands the screen over to them.
-fn start_drivers() {
+/// Starts `init` with the root capabilities: the devices it may hand out to
+/// drivers and servers. From here on userspace runs the system.
+///
+/// Capabilities given to init (see `userland/init`):
+/// 0 framebuffer memory, 1 keyboard I/O ports, 2 keyboard IRQ,
+/// 3 PCI configuration ports. Start arguments: framebuffer width, height,
+/// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
+/// last argument asks init to run the driver crash test.
+fn start_init(crash_test: bool) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
-    let Some(fb) = console::framebuffer_info() else {
-        log::warn(format_args!("No framebuffer: console server not started"));
-        return;
-    };
-    let console_ep = Arc::new(ipc::Endpoint::new());
-    let framebuffer = Arc::new(mm::memobj::MemoryObject::physical(fb.phys, fb.size));
-    let console_caps = alloc::vec![
-        Capability { object: Object::Endpoint(console_ep.clone()), rights: Rights::RECV },
-        Capability {
-            object: Object::Memory(framebuffer),
-            rights: Rights::READ.union(Rights::WRITE)
-        },
-    ];
-    let args = [fb.width, fb.height, fb.pitch, fb.shifts];
-    match proc::spawn_from_initrd_with("console", console_caps, args) {
-        Ok((pid, _)) => log::ok(format_args!("Started console server (pid {pid})")),
-        Err(e) => {
-            log::warn(format_args!("Cannot start the console server: {e}"));
-            return;
-        }
-    }
 
+    let fb = console::framebuffer_info();
+    let framebuffer = match &fb {
+        Some(fb) => Object::Memory(Arc::new(mm::memobj::MemoryObject::physical(fb.phys, fb.size))),
+        // A one-page placeholder keeps the handle numbers stable.
+        None => Object::Memory(Arc::new(mm::memobj::MemoryObject::new(4096).unwrap())),
+    };
     let (gsi, flags) = arch::ioapic::isa_to_gsi(1);
     arch::ioapic::route(gsi, flags, arch::apic::id());
-    let kbd_caps = alloc::vec![
-        Capability {
-            object: Object::IoPorts { base: 0x60, count: 5 },
-            rights: Rights::READ.union(Rights::WRITE)
-        },
+    let caps = alloc::vec![
+        Capability { object: framebuffer, rights: Rights::ALL },
+        Capability { object: Object::IoPorts { base: 0x60, count: 5 }, rights: Rights::ALL },
         Capability { object: Object::Irq(gsi), rights: Rights::ALL },
-        Capability { object: Object::Endpoint(console_ep), rights: Rights::SEND },
+        Capability { object: Object::IoPorts { base: 0xcf8, count: 8 }, rights: Rights::ALL },
     ];
-    match proc::spawn_from_initrd_with("kbd", kbd_caps, [0; 4]) {
-        Ok((pid, _)) => {
-            log::ok(format_args!("Started keyboard driver (pid {pid}, IRQ 1 -> GSI {gsi})"))
-        }
-        Err(e) => log::warn(format_args!("Cannot start the keyboard driver: {e}")),
+    let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
+    if crash_test {
+        args[3] |= 1 << 63;
     }
-    log::ok(format_args!("Handing the screen over to the console server"));
-    console::hand_off();
+    match proc::spawn_from_initrd_with("init", caps, args) {
+        Ok((pid, _)) => {
+            log::ok(format_args!("Started init (pid {pid}); handing the screen over to userspace"));
+            console::hand_off();
+        }
+        Err(e) => log::warn(format_args!("Cannot start init: {e}")),
+    }
 }
 
 /// Runs user programs that try to break isolation; each must be stopped

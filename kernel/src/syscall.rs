@@ -37,10 +37,15 @@ pub const IRQ_BIND: u64 = 30;
 pub const IRQ_ACK: u64 = 31;
 pub const PORT_IN: u64 = 32;
 pub const PORT_OUT: u64 = 33;
+pub const PROC_SPAWN: u64 = 40;
+pub const PROC_WATCH: u64 = 41;
+pub const PROC_STATUS: u64 = 42;
+pub const PROC_PID: u64 = 43;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
 pub const EBADF: i64 = -9;
+pub const EAGAIN: i64 = -11;
 pub const ENOMEM: i64 = -12;
 pub const EFAULT: i64 = -14;
 pub const EEXIST: i64 = -17;
@@ -180,17 +185,26 @@ pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
     frame.rax = result as u64;
 }
 
-/// Checks an I/O port capability for `port`.
-fn io_port(handle: u64, port: u64, need: Rights) -> Result<u16, i64> {
+/// Checks an I/O port capability. `arg` holds the port in bits 0-15 and the
+/// access width in bytes (1, 2 or 4; 0 means 1) in bits 16-23. The whole
+/// access must lie inside the capability's range.
+fn io_port(handle: u64, arg: u64, need: Rights) -> Result<(u16, u8), i64> {
     let cap = get_cap(handle)?;
     let Object::IoPorts { base, count } = cap.object else { return Err(EBADF) };
     if !cap.rights.contains(need) {
         return Err(EPERM);
     }
-    if port < base as u64 || port >= base as u64 + count as u64 {
+    let port = arg & 0xffff;
+    let width = match (arg >> 16) & 0xff {
+        0 | 1 => 1,
+        2 => 2,
+        4 => 4,
+        _ => return Err(EINVAL),
+    };
+    if port < base as u64 || port + width > base as u64 + count as u64 {
         return Err(EPERM);
     }
-    Ok(port as u16)
+    Ok((port as u16, width as u8))
 }
 
 fn irq_line(handle: u64) -> Result<u32, i64> {
@@ -200,8 +214,54 @@ fn irq_line(handle: u64) -> Result<u32, i64> {
     }
 }
 
+fn process_status(handle: u64) -> Result<Arc<crate::proc::ProcessStatus>, i64> {
+    match get_cap(handle)?.object {
+        Object::Process(p) => Ok(p),
+        _ => Err(EBADF),
+    }
+}
+
+/// `proc_spawn`: starts a program from the initrd. The request in user
+/// memory is 8 words: name pointer, name length, pointer to an array of
+/// capability entries, entry count, 4 start arguments. Each entry is a
+/// handle in the low 32 bits and a rights mask in the high 32 bits (0 keeps
+/// all rights); every capability passed must carry GRANT.
+fn proc_spawn(request: u64) -> Result<i64, i64> {
+    let req: Vec<u64> = words(&copy_from_user(request, 64)?).collect();
+    let (name_ptr, name_len, caps_ptr, caps_len) = (req[0], req[1], req[2], req[3]);
+    if name_len == 0 || name_len > 64 || caps_len > 16 {
+        return Err(EINVAL);
+    }
+    let name_bytes = copy_from_user(name_ptr, name_len)?;
+    let name = core::str::from_utf8(&name_bytes).map_err(|_| EINVAL)?;
+    let mut caps = Vec::new();
+    for entry in words(&copy_from_user(caps_ptr, caps_len * 8)?) {
+        let cap = get_cap(entry & 0xffff_ffff)?;
+        if !cap.rights.contains(Rights::GRANT) {
+            return Err(EPERM);
+        }
+        let mask = (entry >> 32) as u32;
+        let rights = if mask == 0 { cap.rights } else { cap.rights.intersect(Rights(mask)) };
+        caps.push(Capability { object: cap.object, rights });
+    }
+    let image = crate::initrd::find(name).ok_or(EINVAL)?;
+    let args = [req[4], req[5], req[6], req[7]];
+    let (_, _, status) =
+        crate::proc::spawn_with_status(name, image, caps, args).map_err(|_| ENOMEM)?;
+    install_cap(Capability { object: Object::Process(status), rights: Rights::ALL })
+        .map(|h| h as i64)
+}
+
 fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
     match number {
+        PROC_SPAWN => proc_spawn(a0),
+        PROC_WATCH => {
+            let status = process_status(a0)?;
+            status.watch(notification(a1, Rights::SEND)?, a2);
+            Ok(0)
+        }
+        PROC_STATUS => process_status(a0)?.exit_code().ok_or(EAGAIN),
+        PROC_PID => Ok(process_status(a0)?.pid as i64),
         IRQ_BIND => {
             let gsi = irq_line(a0)?;
             let n = notification(a1, Rights::SEND)?;
@@ -212,14 +272,28 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             Ok(0)
         }
         PORT_IN => {
-            let port = io_port(a0, a1, Rights::READ)?;
-            // SAFETY: the process holds a capability for this port.
-            Ok(unsafe { crate::arch::port::inb(port) } as i64)
+            use crate::arch::port::{inb, inl, inw};
+            let (port, width) = io_port(a0, a1, Rights::READ)?;
+            // SAFETY: the process holds a capability for these ports.
+            Ok(unsafe {
+                match width {
+                    1 => inb(port) as i64,
+                    2 => inw(port) as i64,
+                    _ => inl(port) as i64,
+                }
+            })
         }
         PORT_OUT => {
-            let port = io_port(a0, a1, Rights::WRITE)?;
-            // SAFETY: the process holds a capability for this port.
-            unsafe { crate::arch::port::outb(port, a2 as u8) };
+            use crate::arch::port::{outb, outl, outw};
+            let (port, width) = io_port(a0, a1, Rights::WRITE)?;
+            // SAFETY: the process holds a capability for these ports.
+            unsafe {
+                match width {
+                    1 => outb(port, a2 as u8),
+                    2 => outw(port, a2 as u16),
+                    _ => outl(port, a2 as u32),
+                }
+            }
             Ok(0)
         }
         CAP_CLOSE => {
@@ -318,7 +392,12 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         EXIT => {
             let pid = sched::current_pid().unwrap_or(0);
-            crate::serial_println!("[kernel] process {pid} exited with code {}", a0 as i32);
+            let name = sched::current_name();
+            crate::serial_println!(
+                "[kernel] process {pid} ({name}) exited with code {}",
+                a0 as i32
+            );
+            crate::proc::record_exit(a0 as i32 as i64);
             sched::exit();
         }
         YIELD => {

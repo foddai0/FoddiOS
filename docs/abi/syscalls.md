@@ -31,12 +31,17 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 28 | `mem_map` | `handle`, `addr` (page aligned) | 0; writable only with `WRITE` (needs `READ`) |
 | 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
 | 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
-| 32 | `port_in` | `ports`, `port` | the byte read (needs `READ`, port inside the capability's range) |
+| 32 | `port_in` | `ports`, `port` | the value read (needs `READ`, port inside the capability's range) |
 | 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
+| 40 | `proc_spawn` | `request_ptr` | process handle (see below) |
+| 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
+| 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
+| 43 | `proc_pid` | `process` | the process id |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
 | `EPERM` | -1 | The capability lacks the required right |
+| `EAGAIN` | -11 | Not ready yet (the process is still running) |
 | `EBADF` | -9 | Invalid handle, or a handle of the wrong object type |
 | `ENOMEM` | -12 | Out of memory or capability slots |
 | `EEXIST` | -17 | The mapping would overlap existing memory |
@@ -44,6 +49,21 @@ All other registers are preserved. Errors are returned as negative numbers.
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |
+
+## Port width
+
+For `port_in` and `port_out`, bits 0–15 of `port` are the port number and
+bits 16–23 the access width in bytes: 0 or 1 for a byte, 2 for a word, 4 for
+a double word. The whole access must lie inside the capability's range.
+
+## Spawning a process
+
+`proc_spawn` reads an 8-word request: program name pointer and length (a
+file in the initrd), capability list pointer and length (at most 8), and the
+four start arguments. Each capability entry is `handle | rights << 32`; the
+caller needs `GRANT` on each handle and the child receives a copy with
+`rights ∩ original`, at handles 0, 1, 2, ... in list order. The result is a
+process capability, used with calls 41–43.
 
 ## Messages
 

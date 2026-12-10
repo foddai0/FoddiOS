@@ -1,0 +1,9 @@
+[package]
+name = "devmgr"
+version = "0.1.0"
+edition = "2024"
+description = "Device manager: enumerates PCI devices"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
