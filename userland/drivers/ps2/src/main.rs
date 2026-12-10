@@ -215,27 +215,53 @@ fn main() -> i32 {
 
     let mut kbd = Keyboard { shift: false, caps: false, extended: false };
     let mut ms = Mouse { packet: [0; 3], len: 0 };
+    // Motion read but not sent yet: consecutive packets with the same
+    // buttons are merged, so a slow display server never falls behind.
+    let mut pending: Option<(i64, i64, u64)> = None;
+    let flush = |pending: &mut Option<(i64, i64, u64)>| {
+        if let Some((dx, dy, buttons)) = pending.take() {
+            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons]);
+        }
+    };
     loop {
         let Ok(bits) = ipc::notify_wait(notification) else { return 1 };
-        loop {
-            let st = status();
-            if st & OUTPUT_FULL == 0 {
-                break;
-            }
-            let b = port_in(PORTS, DATA).unwrap_or(0);
-            if st & FROM_MOUSE != 0 {
-                if let Some((dx, dy, buttons)) = ms.byte(b) {
-                    send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons]);
-                }
-            } else if let Some(k) = kbd.byte(b) {
-                send(INPUT_KEY, &[k as u64]);
-            }
-        }
+        // Acknowledge first: bytes that arrive while we read or while the
+        // display server is busy raise a new interrupt instead of being
+        // left in the controller unnoticed.
         if bits & 1 != 0 {
             let _ = irq_ack(KBD_IRQ);
         }
         if bits & 2 != 0 {
             let _ = irq_ack(MOUSE_IRQ);
+        }
+        loop {
+            let st = status();
+            if st & OUTPUT_FULL == 0 {
+                if pending.is_none() {
+                    break;
+                }
+                // Send the merged motion, then look again: more may have
+                // come in meanwhile.
+                flush(&mut pending);
+                continue;
+            }
+            let b = port_in(PORTS, DATA).unwrap_or(0);
+            if st & FROM_MOUSE != 0 {
+                if let Some((dx, dy, buttons)) = ms.byte(b) {
+                    match pending {
+                        Some((px, py, pb)) if pb == buttons => {
+                            pending = Some((px + dx, py + dy, pb))
+                        }
+                        _ => {
+                            flush(&mut pending);
+                            pending = Some((dx, dy, buttons));
+                        }
+                    }
+                }
+            } else if let Some(k) = kbd.byte(b) {
+                flush(&mut pending);
+                send(INPUT_KEY, &[k as u64]);
+            }
         }
     }
 }

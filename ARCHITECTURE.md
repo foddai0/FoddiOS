@@ -30,7 +30,7 @@ foddios/
 |---|-------|--------|-------------------------|--------|
 | 1 | CPU architecture | **x86_64** | i386, AArch64, RISC-V | Decided |
 | 2 | Firmware | **UEFI + BIOS** (hybrid ISO) | UEFI only, BIOS only | Decided |
-| 3 | Bootloader | **Limine now, our own bootloader later** (milestone M17) | GRUB + Multiboot2 | Decided (ADR-0002) |
+| 3 | Bootloader | **Limine now, our own bootloader later** (milestone M18) | GRUB + Multiboot2 | Decided (ADR-0002) |
 | 4 | Kernel language | **Rust** (`no_std`, target `x86_64-unknown-none`) + minimal assembly | C, Zig | Decided (ADR-0001) |
 | 5 | Kernel type | **Microkernel** | monolithic modular, hybrid | Decided (ADR-0003) |
 | 6 | Image format | **Hybrid ISO 9660** built with `xorriso` | raw disk image | Decided |
@@ -40,7 +40,7 @@ foddios/
 
 ### Rationale
 
-- **Limine**: loads the kernel in 64-bit long mode, hands us the memory map, framebuffer and ACPI tables, and supports UEFI and BIOS in a single ISO. It lets us reach our own kernel code in days instead of weeks. Writing our own UEFI bootloader is planned as milestone M17, after the GUI.
+- **Limine**: loads the kernel in 64-bit long mode, hands us the memory map, framebuffer and ACPI tables, and supports UEFI and BIOS in a single ISO. It lets us reach our own kernel code in days instead of weeks. Writing our own UEFI bootloader is planned as milestone M18, after the GUI.
 - **Rust**: most kernel bugs are memory errors (dangling pointers, overflows, use-after-free) that the Rust compiler rejects. `unsafe` code stays confined to low-level parts.
 - **Microkernel**: the kernel keeps only the minimum, i.e. address spaces, threads, scheduling, IPC, interrupt routing and capabilities. Drivers, filesystems, networking and the GUI are **userspace servers**: if a driver crashes, the system restarts it instead of panicking. The price is that **IPC** becomes the heart of the system and must be designed well (fast and simple) before drivers and filesystems can be written. This is why the roadmap puts IPC and userspace before the filesystem.
 
@@ -83,7 +83,7 @@ User-visible strings are never hard-coded in programs: they are looked up by key
 
 ## 5. Claude integration (future, not now)
 
-Talking to Claude requires: a network driver, a TCP/IP stack, DNS, **TLS** (HTTPS), an HTTP client and secure credential storage. TLS is the most delicate part: it will be written carefully or, only with Valerio's explicit approval, a single well-audited external crypto library may be allowed. The shape of the integration (a `claude-d` system server with an API for apps, and how the user's account is connected) will be decided in a dedicated ADR at milestone M18.
+Talking to Claude requires: a network driver, a TCP/IP stack, DNS, **TLS** (HTTPS), an HTTP client and secure credential storage. TLS is the most delicate part: it will be written carefully or, only with Valerio's explicit approval, a single well-audited external crypto library may be allowed. The shape of the integration (a `claude-d` system server with an API for apps, and how the user's account is connected) will be decided in a dedicated ADR at milestone M19.
 
 ## 6. Build and test
 

@@ -7,7 +7,8 @@ use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, Surface,
+    Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
+    Surface, TASKBAR_SPACE,
 };
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
@@ -17,7 +18,16 @@ use libfoddi::syscall;
 use crate::setup::Name;
 use crate::{APP_EXIT_SHIFT, TIMER_CLOCK};
 
-pub const TASKBAR_H: i32 = 48;
+/// The taskbar surface: a transparent strip at the bottom of the screen
+/// holding the floating bar and its shadow.
+const STRIP_H: i32 = TASKBAR_SPACE;
+const BAR_H: i32 = 52;
+const BAR_Y: i32 = 8;
+const BAR_RADIUS: i32 = 16;
+const TASK_W: i32 = 172;
+const CLOCK_W: i32 = 92;
+/// Shadow margin around the start menu inside its surface.
+const MENU_MARGIN: i32 = 16;
 const MENU_W: i32 = 300;
 const ROW_H: i32 = 40;
 const MAX_TASKS: usize = 8;
@@ -30,13 +40,40 @@ struct App {
     title: &'static str,
     glyph: &'static str,
     color: Color,
+    /// May change system-wide display settings.
+    system: bool,
 }
 
-const APPS: [App; 4] = [
-    App { program: "welcome", title: "app.welcome", glyph: "W", color: Color::hex(0x2453c4) },
-    App { program: "about", title: "app.about", glyph: "i", color: Color::hex(0x0e7490) },
-    App { program: "", title: "app.files", glyph: "F", color: Color::hex(0xb45309) },
-    App { program: "", title: "app.terminal", glyph: ">", color: Color::hex(0x334155) },
+const APPS: [App; 5] = [
+    App {
+        program: "welcome",
+        title: "app.welcome",
+        glyph: "W",
+        color: Color::hex(0x2453c4),
+        system: false,
+    },
+    App {
+        program: "settings",
+        title: "app.settings",
+        glyph: "S",
+        color: Color::hex(0x475569),
+        system: true,
+    },
+    App {
+        program: "about",
+        title: "app.about",
+        glyph: "i",
+        color: Color::hex(0x0e7490),
+        system: false,
+    },
+    App { program: "", title: "app.files", glyph: "F", color: Color::hex(0xb45309), system: false },
+    App {
+        program: "",
+        title: "app.terminal",
+        glyph: ">",
+        color: Color::hex(0x334155),
+        system: false,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,9 +110,12 @@ pub struct Desktop<'a> {
     fonts: &'a Fonts,
     lang: Lang,
     name: Name,
+    /// The primary screen: the taskbar and start menu live there.
+    origin: (i32, i32),
     width: i32,
     height: i32,
-    wallpaper: Surface,
+    /// One wallpaper per screen, with the screen's rectangle.
+    walls: [Option<(Surface, Rect)>; MAX_OUTPUTS],
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -94,19 +134,29 @@ impl<'a> Desktop<'a> {
         lang: Lang,
         name: &Name,
     ) -> Result<Desktop<'a>, i64> {
-        let (w, h) = (d.width as i32, d.height as i32);
-        let wallpaper = d.create(w, h, 0, 0, LAYER_BACKGROUND, "")?;
-        let bar = d.create(w, TASKBAR_H, 0, h - TASKBAR_H, LAYER_TOP, "")?;
+        let outputs = d.outputs();
+        let p =
+            outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
+        let (w, h) = (p.width, p.height);
+        let bar = d.create(w, STRIP_H, p.x, p.y + h - STRIP_H, LAYER_TOP | FLAG_ALPHA, "")?;
         let menu_h = 76 + APPS.len() as i32 * ROW_H + 16;
-        let menu =
-            d.create(MENU_W, menu_h, 8, h - TASKBAR_H - 8 - menu_h, LAYER_TOP | FLAG_POPUP, "")?;
+        let m = MENU_MARGIN;
+        let menu = d.create(
+            MENU_W + 2 * m,
+            menu_h + 2 * m,
+            0,
+            h - STRIP_H - menu_h - m,
+            LAYER_TOP | FLAG_POPUP | FLAG_ALPHA,
+            "",
+        )?;
         let mut desk = Desktop {
             fonts,
             lang,
             name: *name,
+            origin: (p.x, p.y),
             width: w,
             height: h,
-            wallpaper,
+            walls: [const { None }; MAX_OUTPUTS],
             bar,
             menu,
             menu_open: false,
@@ -116,8 +166,7 @@ impl<'a> Desktop<'a> {
             pressed: None,
             shown_minute: -1,
         };
-        desk.draw_wallpaper();
-        let _ = d.show(&desk.wallpaper, true);
+        desk.place_walls(d, &outputs);
         desk.draw_bar(d, None);
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
@@ -128,36 +177,98 @@ impl<'a> Desktop<'a> {
 
     // ---- drawing --------------------------------------------------------
 
-    fn draw_wallpaper(&mut self) {
-        let (w, h) = (self.width, self.height);
-        let mut c = Canvas::new(self.wallpaper.pixels(), w, h, w as usize);
-        c.fill_gradient(Rect::new(0, 0, w, h), Color::hex(0x3561cf), Color::hex(0x172f73));
-        // Soft light shapes.
-        c.fill_round_rect_alpha(
-            Rect::new(w * 3 / 4 - h / 2, h / 5 - h / 2, h, h),
-            h / 2,
-            Color::hex(0xffffff),
-            18,
-        );
-        c.fill_round_rect_alpha(Rect::new(-h / 3, h / 2, h, h), h / 2, Color::hex(0xffffff), 12);
-        c.fill_round_rect_alpha(
-            Rect::new(w / 3, h * 2 / 3, h / 2, h / 2),
-            h / 4,
-            Color::hex(0x9ab4f0),
-            22,
-        );
+    /// Gives every screen a wallpaper, reusing those whose size fits.
+    fn place_walls(
+        &mut self,
+        d: &mut Display,
+        outputs: &[Option<libfoddi::display::Output>; MAX_OUTPUTS],
+    ) {
+        for (slot, o) in self.walls.iter_mut().zip(outputs) {
+            let old = slot.take();
+            let Some(o) = o else {
+                if let Some((s, _)) = old {
+                    let _ = d.destroy(s);
+                }
+                continue;
+            };
+            let r = Rect::new(o.x, o.y, o.width, o.height);
+            match old {
+                Some((s, at)) if at.w == r.w && at.h == r.h => {
+                    if at != r {
+                        let _ = d.move_to(&s, r.x, r.y);
+                    }
+                    *slot = Some((s, r));
+                }
+                old => {
+                    if let Some((s, _)) = old {
+                        let _ = d.destroy(s);
+                    }
+                    let Ok(mut s) = d.create(r.w, r.h, r.x, r.y, LAYER_BACKGROUND, "") else {
+                        continue;
+                    };
+                    draw_wallpaper(&mut s);
+                    let _ = d.show(&s, true);
+                    *slot = Some((s, r));
+                }
+            }
+        }
+    }
+
+    /// Screens were added or rearranged: follow the primary one.
+    fn outputs_changed(&mut self, d: &mut Display) {
+        let outputs = d.outputs();
+        let Some(p) = outputs.iter().flatten().find(|o| o.primary).copied() else { return };
+        self.set_menu(d, false);
+        self.place_walls(d, &outputs);
+        self.origin = (p.x, p.y);
+        (self.width, self.height) = (p.width, p.height);
+        let y = p.y + p.height - STRIP_H;
+        if self.bar.width != p.width {
+            match d.create(p.width, STRIP_H, p.x, y, LAYER_TOP | FLAG_ALPHA, "") {
+                Ok(bar) => {
+                    let old = core::mem::replace(&mut self.bar, bar);
+                    let _ = d.destroy(old);
+                    self.draw_bar(d, None);
+                    let _ = d.show(&self.bar, true);
+                }
+                Err(e) => println!("shell: cannot resize the taskbar: error {e}"),
+            }
+        } else {
+            let _ = d.move_to(&self.bar, p.x, y);
+            self.draw_bar(d, None);
+        }
+        let n = outputs.iter().flatten().count();
+        println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
+        self.log_bar();
+    }
+
+    fn task_count(&self) -> i32 {
+        self.tasks.iter().flatten().count() as i32
+    }
+
+    /// The floating bar inside the taskbar strip, sized to its content and
+    /// centred.
+    fn bar_rect(&self) -> Rect {
+        let n = self.task_count();
+        let w = 6 + 40 + 8 + n * (TASK_W + 4) + 8 + 1 + 8 + CLOCK_W + 10;
+        Rect::new((self.width - w) / 2, BAR_Y, w, BAR_H)
     }
 
     fn task_rects(&self) -> [Rect; MAX_TASKS] {
-        core::array::from_fn(|i| Rect::new(60 + i as i32 * 184, 6, 180, TASKBAR_H - 12))
+        let bar = self.bar_rect();
+        core::array::from_fn(|i| {
+            Rect::new(bar.x + 54 + i as i32 * (TASK_W + 4), bar.y + 6, TASK_W, BAR_H - 12)
+        })
     }
 
-    fn start_rect() -> Rect {
-        Rect::new(8, 4, 40, 40)
+    fn start_rect(&self) -> Rect {
+        let bar = self.bar_rect();
+        Rect::new(bar.x + 6, bar.y + 6, 40, 40)
     }
 
     fn clock_rect(&self) -> Rect {
-        Rect::new(self.width - 120, 0, 112, TASKBAR_H)
+        let bar = self.bar_rect();
+        Rect::new(bar.right() - 10 - CLOCK_W, bar.y, CLOCK_W, BAR_H)
     }
 
     fn state(&self, t: Target) -> State {
@@ -173,45 +284,55 @@ impl<'a> Desktop<'a> {
     /// Redraws the taskbar (all of it, or `region`).
     fn draw_bar(&mut self, d: &Display, region: Option<Rect>) {
         let f = self.fonts;
-        let (w, h) = (self.width, TASKBAR_H);
+        let (w, h) = (self.width, STRIP_H);
         let region = region.unwrap_or(Rect::new(0, 0, w, h));
         let start_state = self.state(Target::Start);
         let menu_open = self.menu_open;
         let task_states: [State; MAX_TASKS] = core::array::from_fn(|i| self.state(Target::Task(i)));
         let tasks = self.tasks;
         let rects = self.task_rects();
+        let bar = self.bar_rect();
+        let start = self.start_rect();
         let clock = self.clock_rect();
         let now = time::local(syscall::time_now_ms());
         let lang = self.lang;
-        let mut c = Canvas::new(self.bar.pixels(), w, h, w as usize);
+        let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.set_clip(region);
-        c.fill_rect(Rect::new(0, 0, w, h), Color::hex(0xf7f8fc));
-        c.fill_rect(Rect::new(0, 0, w, 1), Color::hex(0xd9dde5));
-        let start = Self::start_rect();
+        c.clear();
+        // Floating, slightly translucent bar with a soft shadow.
+        c.drop_shadow(bar, BAR_RADIUS, 10, 3, Color::hex(0x0a1430), 70);
+        c.fill_round_rect_alpha(bar, BAR_RADIUS, Color::hex(0xf8f9fd), 236);
+        c.stroke_round_rect(bar, BAR_RADIUS, 1, Color::hex(0xffffff));
         if menu_open || start_state == State::Pressed {
-            c.fill_round_rect(start, 8, color::NAV_ACTIVE);
+            c.fill_round_rect(start, 10, color::NAV_ACTIVE);
         } else if start_state == State::Hover {
-            c.fill_round_rect(start, 8, color::NAV_HOVER);
+            c.fill_round_rect(start, 10, color::NAV_HOVER);
         }
         ui::logo(&mut c, &f.semibold16, start.inset(6));
         for (i, task) in tasks.iter().enumerate() {
             let Some(t) = task else { continue };
             let r = rects[i];
             if t.focused && t.visible {
-                c.fill_round_rect(r, 6, color::NAV_ACTIVE);
+                c.fill_round_rect(r, 8, color::NAV_ACTIVE);
                 c.fill_round_rect(
                     Rect::new(r.x + r.w / 2 - 12, r.bottom() - 3, 24, 3),
                     1,
                     color::PRIMARY,
                 );
             } else if matches!(task_states[i], State::Hover | State::Pressed) {
-                c.fill_round_rect(r, 6, color::NAV_HOVER);
+                c.fill_round_rect(r, 8, color::NAV_HOVER);
+            } else if t.visible {
+                c.fill_round_rect(
+                    Rect::new(r.x + r.w / 2 - 4, r.bottom() - 3, 8, 3),
+                    1,
+                    color::MUTED,
+                );
             }
             let (glyph, tile) = APPS
                 .iter()
                 .find(|a| tr(lang, a.title) == t.title())
                 .map_or(("•", color::MUTED), |a| (a.glyph, a.color));
-            let icon = Rect::new(r.x + 8, r.y + (r.h - 22) / 2, 22, 22);
+            let icon = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
             c.fill_round_rect(icon, 6, tile);
             let gx = icon.x + (icon.w - f.medium14.width(glyph)) / 2;
             f.medium14.draw_centered_v(&mut c, gx, icon.y, icon.h, glyph, color::ON_PRIMARY);
@@ -220,7 +341,8 @@ impl<'a> Desktop<'a> {
             f.medium14.draw_centered_v(&mut c, icon.right() + 8, r.y, r.h, t.title(), text);
             c.set_clip(old);
         }
-        // Clock: time and date, right aligned.
+        // Separator, then the clock: time over date, centred.
+        c.fill_rect(Rect::new(clock.x - 9, bar.y + 12, 1, BAR_H - 24), color::SEPARATOR);
         let mut hm = Text::<8>::new();
         let _ = write!(hm, "{:02}:{:02}", now.hour, now.minute);
         let mut month_key = Text::<12>::new();
@@ -228,19 +350,34 @@ impl<'a> Desktop<'a> {
         let mut date = Text::<24>::new();
         let _ = write!(date, "{} {}", now.day, tr_dyn(lang, month_key.as_str()));
         let tw = f.medium14.width(hm.as_str());
-        f.medium14.draw(&mut c, clock.right() - tw, 21, hm.as_str(), color::FOREGROUND);
+        f.medium14.draw(
+            &mut c,
+            clock.x + (clock.w - tw) / 2,
+            bar.y + 23,
+            hm.as_str(),
+            color::FOREGROUND,
+        );
         let dw = f.regular14.width(date.as_str());
-        f.regular14.draw(&mut c, clock.right() - dw, 39, date.as_str(), color::MUTED);
+        f.regular14.draw(
+            &mut c,
+            clock.x + (clock.w - dw) / 2,
+            bar.y + 41,
+            date.as_str(),
+            color::MUTED,
+        );
         let r = region.intersect(&c.bounds());
         let _ = d.present(&self.bar, r.x, r.y, r.w, r.h);
     }
 
+    /// Menu rows in menu-surface coordinates.
     fn menu_rows(&self) -> [Rect; APPS.len()] {
-        core::array::from_fn(|i| Rect::new(8, 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
+        let m = MENU_MARGIN;
+        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
     }
 
     fn draw_menu(&mut self, d: &Display) {
         let f = self.fonts;
+        let m = MENU_MARGIN;
         let (w, h) = (self.menu.width, self.menu.height);
         let states: [State; APPS.len()] = core::array::from_fn(|i| {
             if APPS[i].program.is_empty() {
@@ -252,11 +389,14 @@ impl<'a> Desktop<'a> {
         let rows = self.menu_rows();
         let name = self.name;
         let lang = self.lang;
-        let mut c = Canvas::new(self.menu.pixels(), w, h, w as usize);
-        c.fill_rect(Rect::new(0, 0, w, h), Color::hex(0x1c357d));
-        ui::menu_background(&mut c, Rect::new(0, 0, w, h));
+        let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
+        c.clear();
+        let panel = Rect::new(m, m, MENU_W, h - 2 * m);
+        c.drop_shadow(panel, 12, 14, 4, Color::hex(0x0a1430), 80);
+        c.fill_round_rect(panel, 12, color::CONTROL_BORDER);
+        c.fill_round_rect(panel.inset(1), 11, color::SURFACE);
         // Header: avatar with the initial, name, system name.
-        let avatar = Rect::new(16, 16, 40, 40);
+        let avatar = Rect::new(m + 16, m + 16, 40, 40);
         c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::NAV_ACTIVE);
         let initial = name.as_str().chars().next().unwrap_or('?');
         let mut buf = [0u8; 4];
@@ -270,20 +410,21 @@ impl<'a> Desktop<'a> {
             initial,
             color::NAV_ACTIVE_TEXT,
         );
-        f.semibold16.draw(&mut c, 68, 33, name.as_str(), color::FOREGROUND);
-        f.regular14.draw(&mut c, 68, 52, "FoddiOS", color::MUTED);
-        c.fill_rect(Rect::new(12, 68, w - 24, 1), color::SEPARATOR);
+        f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::FOREGROUND);
+        f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::MUTED);
+        c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::SEPARATOR);
         for (i, app) in APPS.iter().enumerate() {
             let label = tr(lang, app.title);
             ui::menu_item(&mut c, &f.medium14, rows[i], app.color, app.glyph, label, states[i]);
             if app.program.is_empty() {
                 let soon = tr(lang, "menu.soon");
                 let sw = f.regular14.width(soon);
+                let r = rows[i];
                 f.regular14.draw_centered_v(
                     &mut c,
-                    rows[i].right() - 10 - sw,
-                    rows[i].y,
-                    rows[i].h,
+                    r.right() - 10 - sw,
+                    r.y,
+                    r.h,
                     soon,
                     color::MUTED,
                 );
@@ -294,7 +435,7 @@ impl<'a> Desktop<'a> {
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
-            Some(Target::Start) => self.draw_bar(d, Some(Self::start_rect().inset(-1))),
+            Some(Target::Start) => self.draw_bar(d, Some(self.start_rect().inset(-1))),
             Some(Target::Task(i)) => self.draw_bar(d, Some(self.task_rects()[i].inset(-1))),
             Some(Target::MenuItem(_)) => self.draw_menu(d),
             None => {}
@@ -327,7 +468,14 @@ impl<'a> Desktop<'a> {
             });
         }
         self.tasks = tasks;
+        self.log_bar();
         self.draw_bar(d, None);
+    }
+
+    fn log_bar(&self) {
+        let bar = self.bar_rect();
+        let (x, y) = (self.origin.0 + bar.x, self.origin.1 + self.height - STRIP_H + bar.y);
+        println!("shell: taskbar at {x},{y} width {}", bar.w);
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
@@ -336,7 +484,7 @@ impl<'a> Desktop<'a> {
             return;
         }
         let Some(slot) = self.running.iter().position(|r| r.is_none()) else { return };
-        let Ok((cap, client)) = d.new_client() else {
+        let Ok((cap, client)) = d.new_client(app.system) else {
             println!("shell: no display capability for {}", app.program);
             return;
         };
@@ -375,14 +523,20 @@ impl<'a> Desktop<'a> {
         }
         self.menu_open = open;
         if open {
+            // Open above the start button.
+            let x = self.bar_rect().x - MENU_MARGIN;
+            let x = x + self.origin.0;
+            let y =
+                self.origin.1 + self.height - STRIP_H + BAR_Y - 8 - self.menu.height + MENU_MARGIN;
+            let _ = d.move_to(&self.menu, x, y);
             self.draw_menu(d);
         }
         let _ = d.show(&self.menu, open);
-        self.draw_bar(d, Some(Self::start_rect().inset(-1)));
+        self.draw_bar(d, Some(self.start_rect().inset(-1)));
     }
 
     fn bar_target(&self, x: i32, y: i32) -> Option<Target> {
-        if Self::start_rect().contains(x, y) {
+        if self.start_rect().contains(x, y) {
             return Some(Target::Start);
         }
         let rects = self.task_rects();
@@ -416,13 +570,16 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    fn event(&mut self, d: &Display, e: Event) {
+    fn event(&mut self, d: &mut Display, e: Event) {
         if e.is(EventKind::WindowsChanged) {
             return self.refresh_tasks(d);
         }
+        if e.is(EventKind::OutputsChanged) {
+            return self.outputs_changed(d);
+        }
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
             self.menu_open = false;
-            self.draw_bar(d, Some(Self::start_rect().inset(-1)));
+            self.draw_bar(d, Some(self.start_rect().inset(-1)));
             return;
         }
         let target = if e.surface == self.bar.id {
@@ -474,4 +631,25 @@ impl<'a> Desktop<'a> {
             }
         }
     }
+}
+
+/// The default wallpaper: a blue gradient with soft light shapes.
+fn draw_wallpaper(s: &mut Surface) {
+    let (w, h) = (s.width, s.height);
+    let mut c = Canvas::new(s.pixels(), w, h, w as usize);
+    c.fill_gradient(Rect::new(0, 0, w, h), Color::hex(0x3561cf), Color::hex(0x172f73));
+    // Soft light shapes.
+    c.fill_round_rect_alpha(
+        Rect::new(w * 3 / 4 - h / 2, h / 5 - h / 2, h, h),
+        h / 2,
+        Color::hex(0xffffff),
+        18,
+    );
+    c.fill_round_rect_alpha(Rect::new(-h / 3, h / 2, h, h), h / 2, Color::hex(0xffffff), 12);
+    c.fill_round_rect_alpha(
+        Rect::new(w / 3, h * 2 / 3, h / 2, h / 2),
+        h / 4,
+        Color::hex(0x9ab4f0),
+        22,
+    );
 }

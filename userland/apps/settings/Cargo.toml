@@ -1,0 +1,11 @@
+[package]
+name = "settings"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS app: system settings"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }

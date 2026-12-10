@@ -6,7 +6,8 @@
 //! Capabilities: 0 = I/O ports 0xCF8-0xCFF, 1 = all I/O ports (to hand out
 //! device ranges), 2 = the block endpoint for the disk driver, 3 = MSI
 //! allocation, 4 = device memory, 5 = the NIC endpoint for the network
-//! driver, 6 = netd's event notification (passed to the network driver).
+//! driver, 6 = netd's event notification (passed to the network driver),
+//! 7 = the display server endpoint with the GPU badge (for the GPU driver).
 
 #![no_std]
 #![no_main]
@@ -27,6 +28,7 @@ const IRQ_CONTROL: Handle = 3;
 const DEVICE_MEMORY: Handle = 4;
 const NIC_ENDPOINT: Handle = 5;
 const NETD_EVENTS: Handle = 6;
+const DISPLAY_GPU: Handle = 7;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -36,6 +38,8 @@ const VIRTIO_VENDOR: u32 = 0x1af4;
 const VIRTIO_BLK_LEGACY: u32 = 0x1001;
 /// Transitional virtio network card.
 const VIRTIO_NET_LEGACY: u32 = 0x1000;
+/// Modern (virtio 1.x) GPU: 0x1040 + device type 16.
+const VIRTIO_GPU: u32 = 0x1050;
 const CONFIG_ADDRESS: u16 = 0xcf8;
 const CONFIG_DATA: u16 = 0xcfc;
 
@@ -189,6 +193,70 @@ fn start_virtio_blk(bus: u8, dev: u8, func: u8) {
     }
 }
 
+/// Starts the virtio GPU driver. The modern virtio interface describes its
+/// register blocks with vendor capabilities (type 1 common, 2 notify,
+/// 3 ISR, 4 device); QEMU puts them all in one memory BAR.
+fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
+    let mut offsets = [None::<(u8, u32, u32)>; 5];
+    let mut multiplier = 0;
+    if read(bus, dev, func, 0x04) >> 16 & 0x10 != 0 {
+        let mut at = (read(bus, dev, func, 0x34) & 0xfc) as u8;
+        for _ in 0..48 {
+            if at == 0 {
+                break;
+            }
+            let header = read(bus, dev, func, at);
+            if header as u8 == 0x09 {
+                let kind = (header >> 24) as u8;
+                let bar = read(bus, dev, func, at + 4) as u8;
+                let offset = read(bus, dev, func, at + 8);
+                let length = read(bus, dev, func, at + 12);
+                if (1..=4).contains(&kind) && offsets[kind as usize].is_none() {
+                    offsets[kind as usize] = Some((bar, offset, length));
+                    if kind == 2 {
+                        multiplier = read(bus, dev, func, at + 16);
+                    }
+                }
+            }
+            at = (header >> 8) as u8 & 0xfc;
+        }
+    }
+    let [_, Some(common), Some(notify), Some(isr), Some(device)] = offsets else {
+        println!("devmgr: virtio-gpu has no modern interface, skipped");
+        return;
+    };
+    let bar = common.0;
+    if [notify.0, isr.0, device.0].iter().any(|b| *b != bar) {
+        println!("devmgr: virtio-gpu registers span several BARs, skipped");
+        return;
+    }
+    let Some(base) = memory_bar(bus, dev, func, bar) else { return };
+    let end =
+        [common, notify, isr, device].iter().map(|c| c.1 as u64 + c.2 as u64).max().unwrap_or(0);
+    let size = end.div_ceil(4096) * 4096;
+    // Memory decoding and bus mastering on.
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map virtio-gpu registers: error {e}");
+            return;
+        }
+    };
+    let grants = [Grant::all(mem), Grant::only(DISPLAY_GPU, rights::SEND)];
+    let args = [
+        common.1 as u64 | (notify.1 as u64) << 32,
+        isr.1 as u64 | (device.1 as u64) << 32,
+        multiplier as u64,
+        size,
+    ];
+    match process::spawn("virtio-gpu", &grants, args) {
+        Ok(p) => println!("devmgr: started virtio-gpu (pid {})", process::pid(p)),
+        Err(e) => println!("devmgr: cannot start virtio-gpu: error {e}"),
+    }
+}
+
 fn class_name(class: u8, subclass: u8) -> &'static str {
     match (class, subclass) {
         (0x01, 0x01) => "IDE controller",
@@ -238,6 +306,9 @@ fn main() -> i32 {
                 }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
+                }
+                if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_GPU {
+                    start_virtio_gpu(bus, dev, func);
                 }
             }
         }

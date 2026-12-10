@@ -27,6 +27,10 @@ _Last updated: 2026-12-10_
 
 - **M11 — Graphics foundation**: new `servers/display` owns the framebuffer, shows a program's shared surface (dirty rectangles), draws the mouse pointer and routes input through an event ring (`docs/abi/display.md`). `drivers/ps2` replaces `kbd` and drives keyboard and mouse (IRQ 12, now given to init). New `libc/gfx`: anti-aliased rounded shapes, Geist text (FFNT fonts rasterized at build time), word wrap, and Maestrale widgets (pill buttons, chips, text fields, panels). New `libc/locale` with the `locale/en.txt` and `locale/it.txt` catalogs. New `apps/setup`: welcome screen with language choice, name field and Continue, then a greeting. The text console server is retired. Design in ADR-0008.
 
+- **M12 — Desktop**: real-time clock (`time_now`, local time for Central Europe in `foddi-locale`); the display server composes surfaces in layers (background, windows, top) with server-side window decorations (title bar, close button, shadow), focus, stacking and dragging, a window list and per-app client capabilities. `apps/shell` replaces `apps/setup`: welcome screen, then wallpaper, taskbar (start menu, open windows, clock) and app processes. Apps `welcome` and `about`. Desktop-style widgets in the Maestrale palette.
+
+- **M13 — Multiple screens and Settings** (branch `m13-displays`): floating translucent taskbar (alpha surfaces); `drivers/virtio-gpu` (modern virtio PCI, 2D) started by `devmgr`; the display server drives up to 5 outputs in one desktop coordinate space, moves the pointer across touching edges (optionally eased), and lets the shell and system clients arrange screens and pick the main one (ADR-0009, `docs/abi/display.md`); the shell gives each screen a wallpaper and keeps the taskbar on the main one. New `apps/settings` in the style of desktop settings: user card, sidebar, System page, **Displays** page (drag screens to arrange them with snapping, main screen switch, eased pointer switch), About page; other sections are placeholders. The PS/2 driver now acknowledges interrupts before reading and merges motion (a busy display server could freeze the mouse).
+
 `make test` boots the images below in both BIOS and UEFI:
 - `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the start menu, drags it by the title bar, closes it and minimizes the welcome window from the taskbar, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
@@ -36,6 +40,7 @@ _Last updated: 2026-12-10_
 - `build/test/stacktest.iso` (cmdline `stacktest`) — unbounded recursion in a thread must be reported as a kernel stack overflow;
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
+- `build/foddios.iso` again, BIOS only, with a three-screen virtio GPU (`QEMU_GPU=3`; screens 2 and 3 are turned on through VNC by `tools/vnc-screen.py`): script `SCREENS_SCRIPT` opens Settings > Displays, drags screen 3 below screen 1, moves the pointer down onto screen 3 and makes screen 2 the main one; screenshots of single screens (`dump@N:`) check the pointer and the taskbar.
 - `build/test/nettest.iso` (cmdline `nettest`) — `net-check` resolves `foddios.test` through `tools/nethelper.py` (DNS on the host, port 5353) and fetches a page from its HTTP server over TCP. The normal boot also requires a DHCP lease and a ping reply from the gateway; it then tries `example.com` on the real internet (informative, it depends on the host).
 - `build/test/crashtest.iso` (cmdline `crashtest`) — the first PS/2 driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the setup screen.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
@@ -43,19 +48,23 @@ _Last updated: 2026-12-10_
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M13 — Files** (branch `m13-files`): FAT32 writing (create, write, rename, delete), a file manager app (browse, new folder, rename, delete), text viewer. Done when a folder created in the file manager is still there after a reboot.
-- Then M14 setup and installation (full-screen steps in the style of an appliance installer), M15 TLS and HTTP.
+- **M14 — Files** (branch `m14-files`): FAT32 writing (create, write, rename, delete), a detailed file manager in the style of desktop explorers (sidebar with disks and folders, list/details view, new folder, rename, delete), text viewer; settings saved to disk (screen arrangement, language). Done when a folder created in the file manager is still there after a reboot.
+- Then M15 setup and installation (full-screen steps in the style of an appliance installer), M16 TLS and HTTP.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
-- `fat` is read-only; writing is needed for the installer (M10b).
-- `fs-check` and `net-check` run at every boot as demos; the terminal (M16) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M14).
+- `fat` is read-only; writing comes in M14 (files) and is needed for the installer (M15).
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M17) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M15).
 - No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
-- The time zone is fixed to Central Europe; a setting comes with the setup (M14).
+- The time zone is fixed to Central Europe; a setting comes with the setup (M15).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
+- Screen arrangement and pointer options are lost at reboot (no writable settings store before M14).
+- QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
+- Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
+- virtio-gpu polls for command completion; no hardware cursor yet.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.
 - The Docker image has not been built in a real Docker environment yet.

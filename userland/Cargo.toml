@@ -12,8 +12,10 @@ members = [
     "apps/shell",
     "apps/welcome",
     "apps/about",
+    "apps/settings",
     "drivers/virtio-blk",
     "drivers/virtio-net",
+    "drivers/virtio-gpu",
     "servers/netd",
 ]
 

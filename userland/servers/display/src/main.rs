@@ -16,7 +16,10 @@
 #![no_std]
 #![no_main]
 
+mod output;
 mod pointer;
+
+use output::Output;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::{Canvas, Color, Rect, round_rect_coverage};
@@ -30,7 +33,6 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
 const FB_ADDR: u64 = 0x1_0000_0000;
-const BACK_ADDR: u64 = 0x1_8000_0000;
 /// Client rings and surfaces are mapped one after another from here.
 /// Mappings are never removed (no unmap call yet); the space is large.
 const MAP_BASE: u64 = 0x2_0000_0000;
@@ -71,6 +73,7 @@ struct Surface {
     layer: u64,
     decorated: bool,
     popup: bool,
+    alpha: bool,
     visible: bool,
     /// Stacking order within the layer (higher is on top).
     z: u32,
@@ -118,11 +121,11 @@ enum Hit {
 }
 
 struct Server {
-    width: i32,
-    height: i32,
-    stride: usize,
-    shifts: (u32, u32, u32),
-    native: bool,
+    outputs: [Option<Output>; MAX_OUTPUTS],
+    /// The GPU driver's endpoint, once it registered.
+    gpu: Option<Handle>,
+    /// Eased pointer movement between screens.
+    ease: bool,
     fonts: Fonts,
     clients: [Option<Client>; MAX_CLIENTS],
     surfaces: [Option<Surface>; MAX_SURFACES],
@@ -152,74 +155,158 @@ fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
 }
 
 impl Server {
-    // ---- pixels -------------------------------------------------------
+    // ---- outputs ------------------------------------------------------
 
-    fn fb(&mut self) -> &mut [u32] {
-        // SAFETY: the framebuffer is mapped at FB_ADDR and holds `height`
-        // rows of `stride` pixels; `&mut self` makes the borrow unique.
-        unsafe {
-            core::slice::from_raw_parts_mut(FB_ADDR as *mut u32, self.stride * self.height as usize)
-        }
+    fn outputs(&self) -> impl Iterator<Item = &Output> + Clone {
+        self.outputs.iter().flatten()
     }
 
-    fn to_fb(&self, rgb: u32) -> u32 {
-        if self.native {
-            return rgb;
-        }
-        let (r, g, b) = ((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
-        r << self.shifts.0 | g << self.shifts.1 | b << self.shifts.2
+    fn primary(&self) -> Rect {
+        self.outputs()
+            .find(|o| o.primary)
+            .or(self.outputs().next())
+            .map_or(Rect::default(), |o| o.rect)
     }
 
-    /// Copies a rectangle of the back buffer to the screen.
-    fn flush(&mut self, r: Rect) {
-        let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
-        if r.is_empty() {
-            return;
-        }
-        let (w, stride, native) = (self.width as usize, self.stride, self.native);
-        // SAFETY: as in `back`; read-only here.
-        let back = unsafe {
-            core::slice::from_raw_parts(BACK_ADDR as *const u32, w * self.height as usize)
-        };
-        let shifts = self.shifts;
-        let fb = self.fb();
-        for y in r.y as usize..r.bottom() as usize {
-            let (a, b) = (r.x as usize, r.right() as usize);
-            let src = &back[y * w + a..y * w + b];
-            let dst = &mut fb[y * stride + a..y * stride + b];
-            if native {
-                dst.copy_from_slice(src);
-            } else {
-                for (d, s) in dst.iter_mut().zip(src) {
-                    let (r, g, b) = ((s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff);
-                    *d = r << shifts.0 | g << shifts.1 | b << shifts.2;
-                }
-            }
-        }
+    /// The bounding box of all screens.
+    fn bounds(&self) -> Rect {
+        self.outputs().fold(Rect::default(), |acc, o| acc.union(&o.rect))
     }
 
-    fn draw_pointer(&mut self) {
-        let (px, py) = (self.x, self.y);
-        // SAFETY: as in `flush`; read-only here.
-        let n = self.width as usize * self.height as usize;
-        let back = unsafe { core::slice::from_raw_parts(BACK_ADDR as *const u32, n) };
-        for (dy, row) in pointer::SHAPE.iter().enumerate() {
-            for (dx, &a) in row.iter().enumerate() {
-                let (x, y) = (px + dx as i32, py + dy as i32);
-                if a == b' ' || x >= self.width || y >= self.height {
-                    continue;
-                }
-                let under = Color(back[y as usize * self.width as usize + x as usize]);
-                let c = pointer::color(a, under);
-                let v = self.to_fb(c.0);
-                let stride = self.stride;
-                self.fb()[y as usize * stride + x as usize] = v;
+    fn on_screen(&self, x: i32, y: i32) -> bool {
+        self.outputs().any(|o| o.rect.contains(x, y))
+    }
+
+    /// Shows `r` (desktop coordinates) from the back buffers.
+    fn flush(&self, r: Rect) {
+        for o in self.outputs() {
+            if !o.rect.intersect(&r).is_empty() {
+                o.flush(r, self.x, self.y);
             }
         }
     }
 
     fn pointer_rect(&self) -> Rect {
         Rect::new(self.x, self.y, pointer::WIDTH, pointer::HEIGHT)
+    }
+
+    /// Replaces the bootloader framebuffer by the GPU's outputs, placed
+    /// left to right with the first one primary.
+    fn attach_gpu(&mut self) {
+        let Some(g) = self.gpu else { return };
+        let mut msg = Message::new(gpu::GPU_OUTPUTS);
+        if ipc::call(g, &mut msg).is_err() || msg.label != 0 {
+            println!("display: the GPU did not list its outputs");
+            return;
+        }
+        let mut new = [None; MAX_OUTPUTS];
+        let mut x = 0;
+        let count = (msg.data[0] as usize).min(MAX_OUTPUTS);
+        for (i, &d) in msg.data[1..1 + count].iter().enumerate() {
+            let (w, h) = (((d >> 16) & 0xffff) as i32, ((d >> 32) & 0xffff) as i32);
+            if d & 1 == 0 || w <= 0 || h <= 0 {
+                continue;
+            }
+            match self.gpu_output(g, i, Rect::new(x, 0, w, h)) {
+                Ok(o) => {
+                    new[i] = Some(o);
+                    x += w;
+                }
+                Err(e) => println!("display: output {i} failed ({e})"),
+            }
+        }
+        let Some(first) = new.iter_mut().flatten().next() else { return };
+        first.primary = true;
+        self.outputs = new;
+        let p = self.primary();
+        (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
+        for o in self.outputs.iter().flatten() {
+            let r = o.rect;
+            println!("display: output {} at {},{} size {}x{}", o.index, r.x, r.y, r.w, r.h);
+        }
+        self.outputs_changed();
+    }
+
+    /// Buffers for GPU scanout `index`, handed to the driver.
+    fn gpu_output(&mut self, g: Handle, index: usize, rect: Rect) -> Result<Output, i64> {
+        let size = rect.w as u64 * rect.h as u64 * 4;
+        let back = ipc::mem_create(size)?;
+        let mapped = map(&mut self.next_map, back);
+        let _ = ipc::cap_close(back);
+        let (back, _) = mapped?;
+        let mem = ipc::mem_create(size)?;
+        let (scan, _) = map(&mut self.next_map, mem)?;
+        let shared = ipc::cap_dup(mem, rights::READ | rights::WRITE | rights::GRANT)?;
+        let _ = ipc::cap_close(mem);
+        let mut msg = Message::new(gpu::GPU_SETUP);
+        msg.cap = shared as u64;
+        msg.data[..3].copy_from_slice(&[index as u64, rect.w as u64, rect.h as u64]);
+        let sent = ipc::call(g, &mut msg);
+        let _ = ipc::cap_close(shared);
+        sent?;
+        if msg.label != 0 {
+            return Err(msg.label as i64);
+        }
+        Ok(Output {
+            index,
+            rect,
+            primary: false,
+            back,
+            scan,
+            stride: rect.w as usize,
+            shifts: (16, 8, 0),
+            gpu: Some(g),
+        })
+    }
+
+    /// Moves the `n`-th output to (x, y) and optionally makes it primary.
+    /// Screens may not overlap and must all be connected by touching edges.
+    fn configure(&mut self, n: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
+        let slot =
+            self.outputs.iter().enumerate().filter(|(_, o)| o.is_some()).nth(n).ok_or(EINVAL)?.0;
+        let mut new = self.outputs;
+        let o = new[slot].as_mut().unwrap();
+        o.rect = Rect::new(x, y, o.rect.w, o.rect.h);
+        if primary {
+            for o in new.iter_mut().flatten() {
+                o.primary = false;
+            }
+            new[slot].as_mut().unwrap().primary = true;
+        }
+        if !valid_layout(&new) {
+            return Err(EINVAL);
+        }
+        self.outputs = new;
+        if !self.on_screen(self.x, self.y) {
+            let p = self.primary();
+            (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
+        }
+        // Windows left on no screen come back to the primary one.
+        let p = self.primary();
+        for s in self.surfaces.iter_mut().flatten() {
+            if s.layer == LAYER_NORMAL
+                && !self.outputs.iter().flatten().any(|o| !o.rect.intersect(&s.frame()).is_empty())
+            {
+                s.rect.x = p.x + (p.w - s.rect.w).max(0) / 2;
+                s.rect.y = p.y + TITLE_HEIGHT + 40;
+            }
+        }
+        self.outputs_changed();
+        Ok(())
+    }
+
+    /// Redraws every screen and tells the shell.
+    fn outputs_changed(&mut self) {
+        for i in 0..MAX_OUTPUTS {
+            if let Some(o) = self.outputs[i] {
+                self.compose(o.rect);
+            }
+        }
+        for i in 0..MAX_CLIENTS {
+            if let Some(c) = self.clients[i] {
+                self.send(c.badge, Event::new(EventKind::OutputsChanged, 0, 0, 0, 0));
+            }
+        }
     }
 
     // ---- composition --------------------------------------------------
@@ -249,39 +336,36 @@ impl Server {
         (order, n)
     }
 
-    /// Recomposes `r` and shows it.
+    /// Recomposes `r` (desktop coordinates) on every screen it touches
+    /// and shows it.
     fn compose(&mut self, r: Rect) {
-        let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
-        if r.is_empty() {
-            return;
-        }
         let (order, n) = self.order();
-        let focus = self.focus;
-        let hover = self.hover;
-        let pressed_close = self.pressed_close;
-        let n_px = self.width as usize * self.height as usize;
-        // SAFETY: the back buffer is mapped at BACK_ADDR with n_px pixels;
-        // nothing else touches it while this canvas lives.
-        let px = unsafe { core::slice::from_raw_parts_mut(BACK_ADDR as *mut u32, n_px) };
-        let mut c = Canvas::new(px, self.width, self.height, self.width as usize);
-        let font = &self.fonts.medium14;
-        c.set_clip(r);
-        c.fill_rect(r, BACKGROUND);
-        for &i in &order[..n] {
-            let s = self.surfaces[i].as_ref().unwrap();
-            if !s.visible || s.footprint().intersect(&r).is_empty() {
+        for o in self.outputs.iter().flatten() {
+            let area = r.intersect(&o.rect);
+            if area.is_empty() {
                 continue;
             }
-            if s.decorated {
-                let focused = focus == Some(i);
-                let close = if pressed_close == Some(i) || hover == Hit::Close(i) { 2 } else { 0 };
-                draw_frame(&mut c, s, focused, close, font);
+            let (ox, oy) = (o.rect.x, o.rect.y);
+            let local = Rect::new(area.x - ox, area.y - oy, area.w, area.h);
+            let mut c = Canvas::new(o.back(), o.rect.w, o.rect.h, o.rect.w as usize);
+            c.set_clip(local);
+            c.fill_rect(local, BACKGROUND);
+            for &i in &order[..n] {
+                let s = self.surfaces[i].as_ref().unwrap();
+                if !s.visible || s.footprint().intersect(&area).is_empty() {
+                    continue;
+                }
+                // Draw in this screen's coordinates.
+                let mut t = *s;
+                t.rect = Rect::new(s.rect.x - ox, s.rect.y - oy, s.rect.w, s.rect.h);
+                if s.decorated {
+                    let focused = self.focus == Some(i);
+                    let pressed = self.pressed_close == Some(i) || self.hover == Hit::Close(i);
+                    draw_frame(&mut c, &t, focused, pressed as u8 * 2, &self.fonts.medium14);
+                }
+                copy_content(&mut c, &t, local);
             }
-            copy_content(&mut c, s, r);
-        }
-        self.flush(r);
-        if !self.pointer_rect().intersect(&r).is_empty() {
-            self.draw_pointer();
+            o.flush(area, self.x, self.y);
         }
     }
 
@@ -448,14 +532,14 @@ impl Server {
         let old = self.pointer_rect();
         self.x = nx;
         self.y = ny;
-        self.flush(old);
-        self.draw_pointer();
+        self.flush(old.union(&self.pointer_rect()));
 
         if let Some((i, ox, oy)) = self.drag {
             let Some(s) = self.surfaces[i] else { return };
             let before = s.footprint();
-            let x = (nx - ox).clamp(80 - s.rect.w, self.width - 80);
-            let y = (ny - oy).clamp(TITLE_HEIGHT, self.height - 48);
+            let b = self.bounds();
+            let x = (nx - ox).clamp(b.x + 80 - s.rect.w, b.right() - 80);
+            let y = (ny - oy).clamp(b.y + TITLE_HEIGHT, b.bottom() - TASKBAR_SPACE - 8);
             self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
             let after = self.surfaces[i].unwrap().footprint();
             self.compose(before.union(&after));
@@ -555,8 +639,25 @@ impl Server {
     }
 
     fn mouse(&mut self, dx: i64, dy: i64, buttons: u64) {
-        let nx = (self.x as i64 + dx).clamp(0, self.width as i64 - 1) as i32;
-        let ny = (self.y as i64 + dy).clamp(0, self.height as i64 - 1) as i32;
+        let (mut nx, mut ny) = ((self.x as i64 + dx) as i32, (self.y as i64 + dy) as i32);
+        if !self.on_screen(nx, ny) {
+            // Crossing only where screens touch: otherwise stay on the
+            // current screen, sliding along its edge.
+            let cur = self
+                .outputs()
+                .find(|o| o.rect.contains(self.x, self.y))
+                .map_or(self.primary(), |o| o.rect);
+            let (cx, cy) = (nx.clamp(cur.x, cur.right() - 1), ny.clamp(cur.y, cur.bottom() - 1));
+            if self.on_screen(nx, cy) {
+                ny = cy;
+            } else if self.on_screen(cx, ny) {
+                nx = cx;
+            } else if let Some(p) = self.ease.then(|| self.eased(cur, nx, ny)).flatten() {
+                (nx, ny) = p;
+            } else {
+                (nx, ny) = (cx, cy);
+            }
+        }
         if (nx, ny) != (self.x, self.y) {
             self.move_pointer(nx, ny);
         }
@@ -567,6 +668,28 @@ impl Server {
                 self.button(b, buttons & (1 << b) != 0);
             }
         }
+    }
+
+    /// Where the pointer lands when it leaves `cur` towards (x, y) but no
+    /// screen is there: the nearest point of a screen sharing the edge it
+    /// crossed, if any.
+    fn eased(&self, cur: Rect, x: i32, y: i32) -> Option<(i32, i32)> {
+        let across = |o: &Rect| {
+            (x >= cur.right() && o.x == cur.right())
+                || (x < cur.x && o.right() == cur.x)
+                || (y >= cur.bottom() && o.y == cur.bottom())
+                || (y < cur.y && o.bottom() == cur.y)
+        };
+        let distance = |o: &Rect| {
+            let dx = (o.x - x).max(x - (o.right() - 1)).max(0) as i64;
+            let dy = (o.y - y).max(y - (o.bottom() - 1)).max(0) as i64;
+            dx * dx + dy * dy
+        };
+        self.outputs()
+            .map(|o| o.rect)
+            .filter(across)
+            .min_by_key(distance)
+            .map(|o| (x.clamp(o.x, o.right() - 1), y.clamp(o.y, o.bottom() - 1)))
     }
 
     fn key(&mut self, code: u32) {
@@ -596,10 +719,14 @@ impl Server {
         if x == PLACE_AUTO || y == PLACE_AUTO {
             let k = self.placed % 6;
             self.placed += 1;
-            x = (self.width - w) / 2 - 150 + k * 36;
-            y = (self.height - 48 - h) / 2 - 60 + k * 30;
-            x = x.clamp(16, (self.width - w - 16).max(16));
-            y = y.clamp(TITLE_HEIGHT + 12, (self.height - 60 - h).max(TITLE_HEIGHT + 12));
+            let p = self.primary();
+            x = p.x + (p.w - w) / 2 - 150 + k * 36;
+            y = p.y + (p.h - TASKBAR_SPACE - h) / 2 - 40 + k * 30;
+            x = x.clamp(p.x + 16, (p.right() - w - 16).max(p.x + 16));
+            y = y.clamp(
+                p.y + TITLE_HEIGHT + 12,
+                (p.bottom() - TASKBAR_SPACE - 8 - h).max(p.y + TITLE_HEIGHT + 12),
+            );
         }
         self.next_id += 1;
         self.surfaces[slot] = Some(Surface {
@@ -610,6 +737,7 @@ impl Server {
             layer,
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
+            alpha: msg.data[2] & FLAG_ALPHA != 0,
             visible: false,
             z: 0,
             title: [0; 32],
@@ -620,6 +748,7 @@ impl Server {
 
     fn handle(&mut self, badge: u64, msg: &Message, reply: &mut Message) -> Result<(), i64> {
         let shell = badge == BADGE_SHELL;
+        let system = shell || badge & BADGE_SYSTEM != 0;
         let surface = |s: &Server| s.find(badge, msg.data[0]).ok_or(EINVAL);
         match msg.label {
             DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
@@ -636,8 +765,9 @@ impl Server {
                         None => self.clients.iter().position(|c| c.is_none()).ok_or(ENOMEM)?,
                     };
                 self.clients[slot] = Some(Client { badge, ring, notify: None });
-                reply.data[0] = self.width as u64;
-                reply.data[1] = self.height as u64;
+                let p = self.primary();
+                reply.data[0] = p.w as u64;
+                reply.data[1] = p.h as u64;
             }
             DISPLAY_EVENTS if msg.cap != ipc::NO_CAP => {
                 let n = msg.cap as Handle;
@@ -723,7 +853,7 @@ impl Server {
                 }
             }
             CLIENT_NEW if shell => {
-                let badge = self.next_badge;
+                let badge = self.next_badge | ((msg.data[0] & 1) * BADGE_SYSTEM);
                 self.next_badge += 1;
                 let cap = ipc::cap_mint(ENDPOINT, rights::SEND | rights::GRANT, badge)?;
                 reply.cap = cap as u64;
@@ -745,17 +875,82 @@ impl Server {
                     self.clients[slot] = None;
                 }
             }
+            OUTPUT_LIST => {
+                if let Some(o) = self.outputs().nth(msg.data[0] as usize) {
+                    reply.data[0] = 1;
+                    reply.data[1] = pack(o.rect.x, o.rect.y);
+                    reply.data[2] = pack(o.rect.w, o.rect.h);
+                    reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
+                }
+            }
+            OUTPUT_CONFIGURE if system => {
+                let (x, y) = unpack(msg.data[1]);
+                self.configure(msg.data[0] as usize, x, y, msg.data[2] & 1 != 0)?;
+            }
+            POINTER_EASE if system => {
+                self.ease = msg.data[0] & 1 != 0;
+                println!(
+                    "display: eased pointer movement {}",
+                    if self.ease { "on" } else { "off" }
+                );
+                self.outputs_changed();
+            }
+            GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
+                self.gpu = Some(msg.cap as Handle);
+            }
             INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
             INPUT_MOUSE if badge == BADGE_INPUT => {
                 self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2])
             }
-            WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | INPUT_KEY | INPUT_MOUSE => {
+            WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
+            | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE => {
                 return Err(EPERM);
             }
             _ => return Err(EINVAL),
         }
         Ok(())
     }
+}
+
+/// True if no two outputs overlap and all are connected through shared
+/// edges, so the pointer can reach every screen.
+fn valid_layout(outputs: &[Option<Output>; MAX_OUTPUTS]) -> bool {
+    let rects = outputs.iter().flatten().map(|o| o.rect);
+    let touch = |a: &Rect, b: &Rect| {
+        let side = (a.right() == b.x || b.right() == a.x) && a.y < b.bottom() && b.y < a.bottom();
+        let stacked =
+            (a.bottom() == b.y || b.bottom() == a.y) && a.x < b.right() && b.x < a.right();
+        side || stacked
+    };
+    let mut list = [Rect::default(); MAX_OUTPUTS];
+    let mut n = 0;
+    for r in rects {
+        list[n] = r;
+        n += 1;
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            if !list[i].intersect(&list[j]).is_empty() {
+                return false;
+            }
+        }
+    }
+    // Flood fill from the first screen.
+    let mut reached = [false; MAX_OUTPUTS];
+    reached[0] = n > 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..n {
+            for j in 0..n {
+                if reached[i] && !reached[j] && touch(&list[i], &list[j]) {
+                    reached[j] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+    reached[..n].iter().all(|&r| r)
 }
 
 /// Draws a window's shadow, frame, title and close button.
@@ -799,7 +994,11 @@ fn copy_content(c: &mut Canvas, s: &Surface, clip: Rect) {
     for y in r.y..r.bottom() {
         let row = (y - s.rect.y) as usize * w;
         let (a, b) = ((r.x - s.rect.x) as usize, (r.right() - s.rect.x) as usize);
-        if s.decorated && y >= corner_top {
+        if s.alpha {
+            for (k, &px) in src[row + a..row + b].iter().enumerate() {
+                c.blend(r.x + k as i32, y, Color(px), px >> 24);
+            }
+        } else if s.decorated && y >= corner_top {
             for (k, &px) in src[row + a..row + b].iter().enumerate() {
                 let x = r.x + k as i32;
                 let cov = round_rect_coverage(&rounded, RADIUS - 1, x, y);
@@ -817,26 +1016,36 @@ fn main() -> i32 {
         println!("display: cannot map the framebuffer");
         return 1;
     }
-    let back = ipc::mem_create(width * height * 4).and_then(|m| ipc::mem_map(m, BACK_ADDR));
-    if back.is_err() {
+    let mut next_map = MAP_BASE;
+    let back = ipc::mem_create(width * height * 4).and_then(|m| map(&mut next_map, m));
+    let Ok((back, _)) = back else {
         println!("display: cannot allocate the back buffer");
         return 1;
-    }
+    };
     let shifts =
         ((shifts & 0xff) as u32, ((shifts >> 8) & 0xff) as u32, ((shifts >> 16) & 0xff) as u32);
-    let mut s = Server {
-        width: width as i32,
-        height: height as i32,
+    let mut outputs = [None; MAX_OUTPUTS];
+    outputs[0] = Some(Output {
+        index: 0,
+        rect: Rect::new(0, 0, width as i32, height as i32),
+        primary: true,
+        back,
+        scan: FB_ADDR,
         stride: pitch as usize / 4,
         shifts,
-        native: shifts == (16, 8, 0),
+        gpu: None,
+    });
+    let mut s = Server {
+        outputs,
+        gpu: None,
+        ease: true,
         fonts: Fonts::load(),
         clients: [None; MAX_CLIENTS],
         surfaces: [None; MAX_SURFACES],
         next_id: 0,
         next_z: 0,
         next_badge: FIRST_CLIENT_BADGE,
-        next_map: MAP_BASE,
+        next_map,
         x: width as i32 / 2,
         y: height as i32 / 2,
         buttons: 0,
@@ -847,7 +1056,7 @@ fn main() -> i32 {
         hover: Hit::None,
         placed: 0,
     };
-    s.compose(Rect::new(0, 0, s.width, s.height));
+    s.compose(s.bounds());
     println!("display: ready ({width}x{height})");
 
     let mut msg = Message::new(0);
@@ -862,6 +1071,11 @@ fn main() -> i32 {
         if let Some(cap) = minted {
             // The program got its copy with the reply.
             let _ = ipc::cap_close(cap as Handle);
+        }
+        if msg.label == GPU_REGISTER && reply.label == 0 {
+            // Only now: the driver is waiting for this reply before it
+            // serves requests.
+            s.attach_gpu();
         }
     }
 }

@@ -74,6 +74,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "shell"
 version = "0.1.0"
 dependencies = [
@@ -98,6 +107,13 @@ dependencies = [
 
 [[package]]
 name = "virtio-blk"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "virtio-gpu"
 version = "0.1.0"
 dependencies = [
  "libfoddi",

@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_KEYS
+# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -28,6 +28,22 @@ if [[ -n "${QEMU_NET:-}" ]]; then
 else
     QEMU_ARGS+=(-nic none)
 fi
+SCREEN_PIDS=()
+if [[ -n "${QEMU_GPU:-}" ]]; then
+    # A virtio GPU with that many screens instead of the standard VGA card.
+    # Screens after the first are turned on through a VNC server each
+    # (tools/vnc-screen.py): 1280x800, then 1024x768.
+    QEMU_ARGS+=(-vga none -device "virtio-vga,max_outputs=$QEMU_GPU,id=gpu0")
+    for ((head = 1; head < QEMU_GPU; head++)); do
+        SOCK="$(dirname "$ISO")/$NAME.vnc$head"
+        rm -f "$SOCK"
+        QEMU_ARGS+=(-vnc "unix:$SOCK,display=gpu0,head=$head")
+        if ((head == 1)); then SIZE="1280 800"; else SIZE="1024 768"; fi
+        # shellcheck disable=SC2086
+        python3 "$(dirname "$0")/vnc-screen.py" "$SOCK" $SIZE &
+        SCREEN_PIDS+=($!)
+    done
+fi
 if [[ "$FIRMWARE" == "uefi" ]]; then
     QEMU_ARGS+=(-bios "${OVMF:-/usr/share/ovmf/OVMF.fd}")
 fi
@@ -46,6 +62,7 @@ fi
 timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}"
 STATUS=$?
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
+for pid in "${SCREEN_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 
 case "$EXPECT" in
     pass) WANT=33 ;;     # (0x10 << 1) | 1
