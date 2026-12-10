@@ -1,0 +1,145 @@
+//! Physical frame allocator.
+//!
+//! A bitmap with one bit per 4 KiB frame (1 = used) covering physical memory
+//! up to the end of the highest usable region. The bitmap itself lives in
+//! the first usable region large enough to hold it.
+//!
+//! Only `Usable` memory is handed out. Bootloader-reclaimable memory still
+//! holds Limine's page tables and data and can be reclaimed once the kernel
+//! runs on its own page tables (later milestone).
+
+use super::{PAGE_SIZE, align_down, align_up, phys_to_virt};
+use crate::boot::{MemoryKind, MemoryMapEntry};
+use crate::sync::SpinLock;
+
+struct Bitmap {
+    bits: &'static mut [u64],
+    frames: usize,
+    free: usize,
+    /// Search hint: index of a word that may contain a free bit.
+    next: usize,
+}
+
+static ALLOCATOR: SpinLock<Option<Bitmap>> = SpinLock::new(None);
+
+impl Bitmap {
+    fn set_used(&mut self, frame: usize) {
+        let (w, b) = (frame / 64, frame % 64);
+        if self.bits[w] & (1 << b) == 0 {
+            self.bits[w] |= 1 << b;
+            self.free -= 1;
+        }
+    }
+
+    fn set_free(&mut self, frame: usize) {
+        let (w, b) = (frame / 64, frame % 64);
+        if self.bits[w] & (1 << b) != 0 {
+            self.bits[w] &= !(1 << b);
+            self.free += 1;
+            self.next = self.next.min(w);
+        }
+    }
+
+    fn alloc(&mut self) -> Option<usize> {
+        let words = self.bits.len();
+        for i in 0..words {
+            let w = (self.next + i) % words;
+            if self.bits[w] != u64::MAX {
+                let b = (!self.bits[w]).trailing_zeros() as usize;
+                let frame = w * 64 + b;
+                if frame >= self.frames {
+                    continue;
+                }
+                self.set_used(frame);
+                self.next = w;
+                return Some(frame);
+            }
+        }
+        None
+    }
+}
+
+/// Builds the bitmap from the memory map. Returns the usable memory in bytes.
+pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u64 {
+    let usable = entries.clone().filter(|e| e.kind == MemoryKind::Usable);
+    let top = usable
+        .clone()
+        .map(|e| e.base + e.length)
+        .max()
+        .expect("no usable memory");
+    let usable_bytes: u64 = usable.clone().map(|e| e.length).sum();
+
+    let frames = (top / PAGE_SIZE) as usize;
+    let words = frames.div_ceil(64);
+    let bitmap_bytes = align_up((words * 8) as u64, PAGE_SIZE);
+
+    let home = usable
+        .clone()
+        .find(|e| {
+            align_down(e.base + e.length, PAGE_SIZE) >= align_up(e.base, PAGE_SIZE) + bitmap_bytes
+        })
+        .expect("no usable region can hold the frame bitmap");
+    let bitmap_phys = align_up(home.base, PAGE_SIZE);
+
+    // SAFETY: the region is usable RAM reported by the bootloader, mapped in
+    // the direct map, and from now on owned exclusively by the allocator.
+    let bits =
+        unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, words) };
+    bits.fill(u64::MAX);
+    let mut bitmap = Bitmap {
+        bits,
+        frames,
+        free: 0,
+        next: 0,
+    };
+
+    for e in usable {
+        let start = align_up(e.base, PAGE_SIZE) / PAGE_SIZE;
+        let end = align_down(e.base + e.length, PAGE_SIZE) / PAGE_SIZE;
+        for f in start..end {
+            bitmap.set_free(f as usize);
+        }
+    }
+    for f in 0..bitmap_bytes / PAGE_SIZE {
+        bitmap.set_used((bitmap_phys / PAGE_SIZE + f) as usize);
+    }
+    // Never hand out physical page 0: a null physical address is too useful
+    // as a sentinel.
+    bitmap.set_used(0);
+    bitmap.next = 0;
+
+    *ALLOCATOR.lock() = Some(bitmap);
+    usable_bytes
+}
+
+/// Allocates one 4 KiB physical frame. The contents are not cleared.
+pub fn alloc() -> Option<u64> {
+    ALLOCATOR
+        .lock()
+        .as_mut()?
+        .alloc()
+        .map(|f| f as u64 * PAGE_SIZE)
+}
+
+/// Allocates one 4 KiB physical frame filled with zeros.
+pub fn alloc_zeroed() -> Option<u64> {
+    let phys = alloc()?;
+    // SAFETY: the frame was just allocated and is mapped in the direct map.
+    unsafe { core::ptr::write_bytes(phys_to_virt(phys) as *mut u8, 0, PAGE_SIZE as usize) };
+    Some(phys)
+}
+
+/// Returns a frame to the allocator.
+///
+/// # Safety
+/// `phys` must come from [`alloc`] and must no longer be used or mapped.
+pub unsafe fn free(phys: u64) {
+    if let Some(bitmap) = ALLOCATOR.lock().as_mut() {
+        bitmap.set_free((phys / PAGE_SIZE) as usize);
+    }
+}
+
+/// Number of free frames.
+pub fn free_count() -> usize {
+    ALLOCATOR.lock().as_ref().map_or(0, |b| b.free)
+}

@@ -8,10 +8,13 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod arch;
 mod boot;
 mod console;
 mod log;
+mod mm;
 mod panic;
 mod qemu;
 mod selftest;
@@ -43,7 +46,7 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        ["selftest", "panictest", "divtest"]
+        ["selftest", "panictest", "divtest", "pftest"]
             .iter()
             .any(|f| has_flag(f)),
         Ordering::Relaxed,
@@ -68,6 +71,21 @@ extern "C" fn kmain() -> ! {
         "Exceptions handled, legacy PIC remapped and masked"
     ));
 
+    let mem = mm::init();
+    log::ok(format_args!(
+        "Memory: {} MiB usable, {} free frames, heap {} KiB",
+        mem.usable_bytes / (1024 * 1024),
+        mem.free_frames,
+        mm::heap::mapped_bytes() / 1024
+    ));
+    let apic_hz = arch::interrupts::start_timer();
+    log::ok(format_args!(
+        "Local APIC {} timer at {} Hz (bus {} MHz)",
+        arch::apic::id(),
+        arch::interrupts::TICK_HZ,
+        apic_hz / 1_000_000
+    ));
+
     if has_flag("panictest") {
         panic!("panic test requested on the command line");
     }
@@ -76,12 +94,17 @@ extern "C" fn kmain() -> ! {
         let zero = core::hint::black_box(0u64);
         let _ = core::hint::black_box(divide(1, zero));
     }
+    if has_flag("pftest") {
+        // Read from an address that is guaranteed to be unmapped.
+        // SAFETY: deliberately invalid; the page-fault handler panics.
+        let _ = unsafe { core::ptr::read_volatile(0xffff_e000_dead_0000 as *const u64) };
+    }
     if has_flag("selftest") {
         selftest::run_all();
     }
 
     kprintln!();
-    kprintln!("FoddiOS M2: boot complete. Idling.");
+    kprintln!("FoddiOS M3: boot complete. Idling.");
     loop {
         arch::interrupts::wait();
     }
