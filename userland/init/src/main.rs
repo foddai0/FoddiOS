@@ -1,15 +1,16 @@
 //! `init`: the first user program and the system supervisor.
 //!
 //! The kernel gives init the root capabilities (see `start_init` in the
-//! kernel): 0 framebuffer, 1 keyboard I/O ports, 2 keyboard IRQ, 3 PCI
+//! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory. Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ. Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
 #![no_std]
 #![no_main]
 
+use libfoddi::display;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
@@ -24,6 +25,7 @@ const ALL_PORTS: Handle = 4;
 const INITRD: Handle = 5;
 const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
+const MOUSE_IRQ: Handle = 8;
 
 /// Give up on a service after this many restarts.
 const MAX_RESTARTS: u32 = 5;
@@ -75,7 +77,14 @@ fn main() -> i32 {
     let shifts = shifts & !(3 << 62);
     println!("init: starting system services");
 
-    let console_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Graphics: the PS/2 driver and the setup program both talk to the
+    // display server, told apart by badge.
+    let display_ep = ipc::endpoint_create().expect("init: endpoint");
+    let display_input =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
+            .expect("init: mint");
+    let display_app = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_APP)
+        .expect("init: mint");
     let events = ipc::notify_create().expect("init: notification");
     // Storage: devmgr -> block driver <- fat <- vfs <- clients.
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -92,20 +101,21 @@ fn main() -> i32 {
 
     let mut services = [
         Service::new(
-            "console",
+            "display",
             &[
-                Grant::only(console_ep, rights::RECV),
+                Grant::only(display_ep, rights::RECV),
                 Grant::only(FRAMEBUFFER, rights::READ | rights::WRITE),
             ],
             [width, height, pitch, shifts],
             true,
         ),
         Service::new(
-            "kbd",
+            "ps2",
             &[
                 Grant::only(KBD_PORTS, rights::READ | rights::WRITE),
                 Grant::all(KBD_IRQ),
-                Grant::only(console_ep, rights::SEND),
+                Grant::all(MOUSE_IRQ),
+                Grant::only(display_input, rights::SEND),
             ],
             // In the crash test the first keyboard driver crashes on purpose.
             [u64::from(crash_test), 0, 0, 0],
@@ -155,23 +165,22 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        Service::new("setup", &[Grant::only(display_app, rights::SEND)], [0; 4], true),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
     ];
-    if width == 0 {
-        // No framebuffer: no console server.
-        services[0].keep_alive = false;
-    }
-
+    // Without a framebuffer there is nothing to draw on.
+    let graphical = |name: &str| name == "display" || name == "setup";
     for (i, s) in services.iter_mut().enumerate() {
-        if s.name == "console" && width == 0 {
+        if width == 0 && graphical(s.name) {
+            s.keep_alive = false;
             continue;
         }
         if s.start(events, 1 << i) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
     }
-    // Later starts of the keyboard driver are normal ones.
+    // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
 

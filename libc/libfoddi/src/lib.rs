@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod device;
+pub mod display;
 pub mod fs;
 pub mod ipc;
 pub mod net;
@@ -39,11 +40,52 @@ impl fmt::Write for DebugOut {
     }
 }
 
+/// Collects formatted text and writes it with as few system calls as
+/// possible, so lines from different processes do not interleave.
+pub struct LineOut {
+    buf: [u8; 256],
+    len: usize,
+}
+
+impl LineOut {
+    pub const fn new() -> LineOut {
+        LineOut { buf: [0; 256], len: 0 }
+    }
+
+    pub fn flush(&mut self) {
+        if self.len > 0 {
+            syscall::debug_write(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+}
+
+impl Default for LineOut {
+    fn default() -> LineOut {
+        LineOut::new()
+    }
+}
+
+impl fmt::Write for LineOut {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for chunk in s.as_bytes().chunks(self.buf.len()) {
+            if self.len + chunk.len() > self.buf.len() {
+                self.flush();
+            }
+            self.buf[self.len..self.len + chunk.len()].copy_from_slice(chunk);
+            self.len += chunk.len();
+        }
+        Ok(())
+    }
+}
+
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => {{
         use core::fmt::Write;
-        let _ = write!($crate::DebugOut, $($arg)*);
+        let mut out = $crate::LineOut::new();
+        let _ = write!(out, $($arg)*);
+        out.flush();
     }};
 }
 
@@ -52,7 +94,9 @@ macro_rules! println {
     () => { $crate::print!("\n") };
     ($($arg:tt)*) => {{
         use core::fmt::Write;
-        let _ = writeln!($crate::DebugOut, $($arg)*);
+        let mut out = $crate::LineOut::new();
+        let _ = writeln!(out, $($arg)*);
+        out.flush();
     }};
 }
 

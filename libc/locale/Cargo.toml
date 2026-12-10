@@ -1,0 +1,8 @@
+[package]
+name = "foddi-locale"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS localization: the bundled English and Italian string catalogs"
+publish = false
+
+[dependencies]

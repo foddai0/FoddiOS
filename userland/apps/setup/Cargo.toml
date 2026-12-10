@@ -1,0 +1,11 @@
+[package]
+name = "setup"
+version = "0.1.0"
+edition = "2024"
+description = "First-boot setup: language, name and (later) installation"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }

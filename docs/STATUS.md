@@ -25,9 +25,10 @@ _Last updated: 2026-12-10_
 
 - **M10 — Networking**: MSI/MSI-X support (vectors 128–191, `msi_alloc`, `msi_info`), uncached device-memory objects (`mem_device`), one-shot kernel timers (`notify_timer`) and notifications bound to endpoints (`notify_bind`). `devmgr` enables MSI-X and starts `drivers/virtio-net` (interrupt driven). New `servers/netd`: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client, DNS, TCP client. Protocols in `docs/abi/net.md`, design in ADR-0007. `net-check` waits for DHCP, pings the gateway, resolves a name and fetches a web page over TCP. Roadmap reordered at Valerio's request: internet first, then graphics, setup and desktop.
 
-## Testing
+- **M11 — Graphics foundation**: new `servers/display` owns the framebuffer, shows a program's shared surface (dirty rectangles), draws the mouse pointer and routes input through an event ring (`docs/abi/display.md`). `drivers/ps2` replaces `kbd` and drives keyboard and mouse (IRQ 12, now given to init). New `libc/gfx`: anti-aliased rounded shapes, Geist text (FFNT fonts rasterized at build time), word wrap, and Maestrale widgets (pill buttons, chips, text fields, panels). New `libc/locale` with the `locale/en.txt` and `locale/it.txt` catalogs. New `apps/setup`: welcome screen with language choice, name field and Continue, then a greeting. The text console server is retired. Design in ADR-0008.
+
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks; keys typed through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) must come back as a line from the console server;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`) the test clicks "Italiano" with the mouse, types a name and presses Enter in the setup screen, and takes screenshots that `tools/check-screen.py` checks (background colour, pointer, primary colour); PNG copies are left in `build/screen-*.png`;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -36,20 +37,22 @@ _Last updated: 2026-12-10_
 - `build/test/usertest.iso` (cmdline `usertest`) — user programs that read address 0, read kernel memory and pass bad syscall arguments must be stopped while the kernel keeps running.
 
 - `build/test/nettest.iso` (cmdline `nettest`) — `net-check` resolves `foddios.test` through `tools/nethelper.py` (DNS on the host, port 5353) and fetches a page from its HTTP server over TCP. The normal boot also requires a DHCP lease and a ping reply from the gateway; it then tries `example.com` on the real internet (informative, it depends on the host).
-- `build/test/crashtest.iso` (cmdline `crashtest`) — the first keyboard driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the console server.
+- `build/test/crashtest.iso` (cmdline `crashtest`) — the first PS/2 driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the setup screen.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
 
 `make lint` runs rustfmt and clippy on both workspaces.
 
 ## Next
-- **M11 — Graphics foundation** (branch `m11-graphics`, fonts already on `m11-graphics-wip`): display server owning the framebuffer, PS/2 mouse with a visible pointer, Geist fonts, a small Maestrale-style toolkit (buttons, fields, panels), EN/IT strings.
-- Then M12 graphical setup (try or install, disk choice, onboarding), M13 desktop, M14 TLS and HTTP.
+- **M12 — Setup and first boot** (branch `m12-setup`): animated splash, "Try FoddiOS" or "Install on disk" (disk choice, partitioning, FAT32 writing, copy, bootloader), keyboard layout (Italian), onboarding by name.
+- Then M13 desktop, M14 TLS and HTTP.
 
 ## Open problems / notes
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` is read-only; writing is needed for the installer (M10b).
-- `fs-check` runs at every boot as a demo; the shell (M10) replaces it.
+- `fs-check` and `net-check` run at every boot as demos; the shell (M15) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M12).
+- No `mem_unmap`: the display server cannot release a surface.
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.

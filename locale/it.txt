@@ -1,0 +1,12 @@
+# FoddiOS - Italiano
+
+setup.welcome.title = Benvenuto in FoddiOS
+setup.welcome.subtitle = Prepariamo il tuo computer. Ci vuole solo un minuto.
+setup.language = Lingua
+setup.name.label = Come ti chiami?
+setup.name.placeholder = Il tuo nome
+setup.continue = Continua
+setup.hello = Ciao, {}!
+setup.hello.subtitle = Piacere di conoscerti. Il resto della configurazione arriva presto.
+setup.back = Indietro
+footer.version = Anteprima di FoddiOS M11
