@@ -147,7 +147,7 @@ extern "C" fn kmain() -> ! {
     start_init(has_flag("crashtest"), has_flag("nettest"));
 
     kprintln!();
-    kprintln!("FoddiOS M10: kernel boot complete.");
+    kprintln!("FoddiOS M11: kernel boot complete.");
     // Nothing left for the boot thread: the idle thread takes over.
     sched::exit();
 }
@@ -175,6 +175,8 @@ fn start_init(crash_test: bool, net_test: bool) {
     };
     let (gsi, flags) = arch::ioapic::isa_to_gsi(1);
     arch::ioapic::route(gsi, flags, arch::apic::id());
+    let (mouse_gsi, mouse_flags) = arch::ioapic::isa_to_gsi(12);
+    arch::ioapic::route(mouse_gsi, mouse_flags, arch::apic::id());
     let caps = alloc::vec![
         Capability { object: framebuffer, rights: Rights::ALL },
         Capability { object: Object::IoPorts { base: 0x60, count: 5 }, rights: Rights::ALL },
@@ -184,6 +186,7 @@ fn start_init(crash_test: bool, net_test: bool) {
         Capability { object: initrd_memory(), rights: Rights::READ.union(Rights::GRANT) },
         Capability { object: Object::IrqControl, rights: Rights::ALL },
         Capability { object: Object::DeviceMemory, rights: Rights::ALL },
+        Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
     ];
     let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
     if crash_test {

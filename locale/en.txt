@@ -1,0 +1,12 @@
+# FoddiOS - English (default)
+
+setup.welcome.title = Welcome to FoddiOS
+setup.welcome.subtitle = Let's get your computer ready. It only takes a minute.
+setup.language = Language
+setup.name.label = What's your name?
+setup.name.placeholder = Your name
+setup.continue = Continue
+setup.hello = Hello, {}!
+setup.hello.subtitle = Nice to meet you. The rest of the setup is coming soon.
+setup.back = Back
+footer.version = FoddiOS M11 preview

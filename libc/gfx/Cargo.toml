@@ -1,0 +1,8 @@
+[package]
+name = "foddi-gfx"
+version = "0.1.0"
+edition = "2024"
+description = "2D drawing for FoddiOS: canvas, anti-aliased shapes, Geist text and Maestrale-style widgets"
+publish = false
+
+[dependencies]

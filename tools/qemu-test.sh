@@ -4,7 +4,7 @@
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
 # Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk; QEMU_KEYS
-#   types keys after QEMU_KEYS_AFTER appears on the serial port.
+#   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -39,7 +39,7 @@ if [[ -n "${QEMU_KEYS:-}" ]]; then
     rm -f "$MON" "$LOG"
     QEMU_ARGS+=(-monitor "unix:$MON,server,nowait")
     # shellcheck disable=SC2086
-    python3 "$(dirname "$0")/qemu-keys.py" "$MON" "$LOG" "${QEMU_KEYS_AFTER:-kbd: ready}" $QEMU_KEYS &
+    python3 "$(dirname "$0")/qemu-keys.py" "$MON" "$LOG" "${QEMU_KEYS_AFTER:-ps2: keyboard ready}" $QEMU_KEYS &
     KEYS_PID=$!
 fi
 

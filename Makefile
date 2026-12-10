@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init console kbd fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+USER_PROGRAMS := init display ps2 setup fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
                  virtio-blk initfs fat vfs fs-check virtio-net netd net-check
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -66,19 +66,24 @@ $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 disk: $(DISK)
 
 test: iso test-isos $(DISK)
+	cd libc/locale && cargo test --quiet --target-dir ../../build/host-target
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
-	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS="shift-h e l l o spc w o r l d backspace backspace d 1 ret" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M10: kernel boot complete" "[thread B] step 3" "init: starting system services" "console: ready" "kbd: ready" "PCI devices found" "init: devmgr (pid" "init: all services running" "console: line 'Hello word1'" \
+	  QEMU_IDLE_TIMEOUT=40 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="setup: ready" \
+	  QEMU_KEYS="wait:1 dump:build/screen-welcome-$$fw.ppm move:-2000,-2000 move:574,399 press release until:setup:_language_it shift-v a l e r i o ret until:setup:_name wait:1 dump:build/screen-hello-$$fw.ppm" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M11: kernel boot complete" "[thread B] step 3" "init: starting system services" "PCI devices found" "init: devmgr (pid" "init: all services running" \
+	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "setup: ready" "setup: click at 574,399" "setup: language it" "setup: name 'Valerio' language it" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
+	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 5,5=f5f6fd 640,400=0f1115 has=2453c4 || exit 1; \
+	  python3 tools/check-screen.py build/screen-hello-$$fw.ppm 5,5=f5f6fd 574,399=0f1115 has=2453c4 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
-	  QEMU_KEYS="h i ret" QEMU_KEYS_AFTER="init: restarted kbd" \
-	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "kbd: crash test" "init: kbd (pid" "exited with code -1" "init: restarted kbd" "console: line 'hi'" || exit 1; \
+	  QEMU_KEYS="until:setup:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "setup: name 'hi' language en" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
@@ -96,7 +101,7 @@ lint:
 
 clean:
 	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done
-	rm -rf $(ISO) $(INITRD) $(DISK) build/initrd build/test build/*.log
+	rm -rf $(ISO) $(INITRD) $(DISK) build/initrd build/test build/*.log build/screen-*
 
 distclean: clean
 	rm -rf build

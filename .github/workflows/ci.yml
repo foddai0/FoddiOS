@@ -39,3 +39,12 @@ jobs:
         with:
           name: foddios-iso
           path: build/foddios.iso
+
+      - name: Upload screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: build/screen-*.p?m
+          if-no-files-found: ignore

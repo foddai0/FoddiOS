@@ -1,8 +1,8 @@
 [package]
-name = "kbd"
+name = "ps2"
 version = "0.1.0"
 edition = "2024"
-description = "PS/2 keyboard driver"
+description = "PS/2 keyboard and mouse driver"
 publish = false
 
 [dependencies]

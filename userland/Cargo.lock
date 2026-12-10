@@ -3,15 +3,14 @@
 version = 4
 
 [[package]]
-name = "console"
+name = "devmgr"
 version = "0.1.0"
 dependencies = [
- "foddi-font",
  "libfoddi",
 ]
 
 [[package]]
-name = "devmgr"
+name = "display"
 version = "0.1.0"
 dependencies = [
  "libfoddi",
@@ -25,7 +24,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "foddi-font"
+name = "foddi-gfx"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-locale"
 version = "0.1.0"
 
 [[package]]
@@ -43,13 +46,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kbd"
-version = "0.1.0"
-dependencies = [
- "libfoddi",
-]
-
-[[package]]
 name = "libfoddi"
 version = "0.1.0"
 
@@ -57,6 +53,22 @@ version = "0.1.0"
 name = "netd"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "ps2"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "setup"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 
