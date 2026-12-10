@@ -71,6 +71,7 @@ struct Surface {
     layer: u64,
     decorated: bool,
     popup: bool,
+    alpha: bool,
     visible: bool,
     /// Stacking order within the layer (higher is on top).
     z: u32,
@@ -455,7 +456,7 @@ impl Server {
             let Some(s) = self.surfaces[i] else { return };
             let before = s.footprint();
             let x = (nx - ox).clamp(80 - s.rect.w, self.width - 80);
-            let y = (ny - oy).clamp(TITLE_HEIGHT, self.height - 48);
+            let y = (ny - oy).clamp(TITLE_HEIGHT, self.height - TASKBAR_SPACE - 8);
             self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
             let after = self.surfaces[i].unwrap().footprint();
             self.compose(before.union(&after));
@@ -597,9 +598,12 @@ impl Server {
             let k = self.placed % 6;
             self.placed += 1;
             x = (self.width - w) / 2 - 150 + k * 36;
-            y = (self.height - 48 - h) / 2 - 60 + k * 30;
+            y = (self.height - TASKBAR_SPACE - h) / 2 - 40 + k * 30;
             x = x.clamp(16, (self.width - w - 16).max(16));
-            y = y.clamp(TITLE_HEIGHT + 12, (self.height - 60 - h).max(TITLE_HEIGHT + 12));
+            y = y.clamp(
+                TITLE_HEIGHT + 12,
+                (self.height - TASKBAR_SPACE - 8 - h).max(TITLE_HEIGHT + 12),
+            );
         }
         self.next_id += 1;
         self.surfaces[slot] = Some(Surface {
@@ -610,6 +614,7 @@ impl Server {
             layer,
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
+            alpha: msg.data[2] & FLAG_ALPHA != 0,
             visible: false,
             z: 0,
             title: [0; 32],
@@ -799,7 +804,11 @@ fn copy_content(c: &mut Canvas, s: &Surface, clip: Rect) {
     for y in r.y..r.bottom() {
         let row = (y - s.rect.y) as usize * w;
         let (a, b) = ((r.x - s.rect.x) as usize, (r.right() - s.rect.x) as usize);
-        if s.decorated && y >= corner_top {
+        if s.alpha {
+            for (k, &px) in src[row + a..row + b].iter().enumerate() {
+                c.blend(r.x + k as i32, y, Color(px), px >> 24);
+            }
+        } else if s.decorated && y >= corner_top {
             for (k, &px) in src[row + a..row + b].iter().enumerate() {
                 let x = r.x + k as i32;
                 let cov = round_rect_coverage(&rounded, RADIUS - 1, x, y);

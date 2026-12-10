@@ -124,13 +124,34 @@ pub struct Canvas<'a> {
     /// Pixels per row.
     stride: usize,
     clip: Rect,
+    /// Pixels carry alpha in the top byte (`0xAARRGGBB`, straight alpha):
+    /// drawing composes over what is there, including transparent pixels.
+    argb: bool,
 }
 
 impl<'a> Canvas<'a> {
+    /// A canvas whose pixels have an alpha channel (for surfaces created
+    /// with the display's alpha flag). Starts as it is: clear it with
+    /// [`Canvas::clear`] for full transparency.
+    pub fn new_argb(pixels: &'a mut [u32], width: i32, height: i32, stride: usize) -> Canvas<'a> {
+        let mut c = Canvas::new(pixels, width, height, stride);
+        c.argb = true;
+        c
+    }
+
+    /// Makes the clip area fully transparent (or black on an opaque canvas).
+    pub fn clear(&mut self) {
+        let r = self.clip;
+        for y in r.y..r.bottom() {
+            let row = y as usize * self.stride;
+            self.pixels[row + r.x as usize..row + r.right() as usize].fill(0);
+        }
+    }
+
     /// `pixels` must hold at least `stride * height` values.
     pub fn new(pixels: &'a mut [u32], width: i32, height: i32, stride: usize) -> Canvas<'a> {
         assert!(pixels.len() >= stride * height as usize);
-        Canvas { pixels, width, height, stride, clip: Rect::new(0, 0, width, height) }
+        Canvas { pixels, width, height, stride, clip: Rect::new(0, 0, width, height), argb: false }
     }
 
     pub fn width(&self) -> i32 {
@@ -182,14 +203,27 @@ impl<'a> Canvas<'a> {
             return;
         }
         let p = &mut self.pixels[y as usize * self.stride + x as usize];
-        *p = c.over(Color(*p), alpha).0;
+        if !self.argb {
+            *p = c.over(Color(*p), alpha).0;
+            return;
+        }
+        // Porter-Duff "over" with straight alpha.
+        let da = *p >> 24;
+        let oa = alpha + da * (255 - alpha) / 255;
+        if oa == 0 {
+            return;
+        }
+        let mix = |s: u32, d: u32| (s * alpha + d * da * (255 - alpha) / 255) / oa;
+        let d = Color(*p);
+        *p = oa << 24 | mix(c.r(), d.r()) << 16 | mix(c.g(), d.g()) << 8 | mix(c.b(), d.b());
     }
 
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
         let r = r.intersect(&self.clip);
+        let v = if self.argb { c.0 | 0xff00_0000 } else { c.0 };
         for y in r.y..r.bottom() {
             let row = y as usize * self.stride;
-            self.pixels[row + r.x as usize..row + r.right() as usize].fill(c.0);
+            self.pixels[row + r.x as usize..row + r.right() as usize].fill(v);
         }
     }
 

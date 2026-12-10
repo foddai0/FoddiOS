@@ -67,6 +67,15 @@ pub const FLAG_DECORATED: u64 = 1 << 8;
 /// [`EventKind::Dismissed`].
 pub const FLAG_POPUP: u64 = 1 << 9;
 
+/// Flag: the pixels carry straight alpha in the top byte (`0xAARRGGBB`);
+/// the server blends them over what is below (floating bars, menus with
+/// rounded corners, shadows).
+pub const FLAG_ALPHA: u64 = 1 << 10;
+
+/// Space at the bottom of the screen kept free for the taskbar: windows
+/// are not placed or dragged below it.
+pub const TASKBAR_SPACE: i32 = 72;
+
 /// Lets the server choose a window's position.
 pub const PLACE_AUTO: i32 = i32::MIN;
 

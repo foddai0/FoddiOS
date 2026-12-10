@@ -65,11 +65,11 @@ run-uefi: iso $(DISK)
 # title bar, close it, minimize the welcome window from the taskbar.
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:28,776 press release wait:1 \
-  move:-2000,-2000 move:108,628 press release until:about:_ready wait:1 dump:build/screen-desktop-$$fw.ppm \
-  move:-2000,-2000 move:415,145 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:911,245 press release until:about_exited wait:1 \
-  move:-2000,-2000 move:150,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:491,762 press release wait:1 \
+  move:-2000,-2000 move:573,612 press release until:about:_ready wait:1 dump:build/screen-desktop-$$fw.ppm \
+  move:-2000,-2000 move:415,153 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:911,253 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:605,762 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*)
 	tools/mkdisk.sh $(DISK)
@@ -83,7 +83,7 @@ test: iso test-isos $(DISK)
 	  QEMU_IDLE_TIMEOUT=70 QEMU_NET=1 QEMU_DISK=$(DISK) QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M12: kernel boot complete" "Real-time clock: day" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
-	      "shell: desktop ready" "welcome: ready" "on Start" "on MenuItem(1)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,126" \
+	      "shell: desktop ready" "welcome: ready" "on Start" "on MenuItem(1)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,134" \
 	      "about: closed" "shell: about exited with code 0" "on Task(0)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
@@ -91,9 +91,9 @@ test: iso test-isos $(DISK)
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 640,400=0f1115 has=2453c4 || exit 1; \
-	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=2453c4 has=f7f8fc || exit 1; \
-	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,232=f3f5fa || exit 1; \
-	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm has=f7f8fc || exit 1; \
+	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=2453c4 has=cee0fd || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,240=f3f5fa || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm has=2453c4 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=30 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.0 200 OK" "net-check: local: body: Ciao dall'host!" "net-check: done" || exit 1; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
