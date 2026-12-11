@@ -5,7 +5,9 @@
 //! endpoint (SEND and GRANT, passed on to the Claude app), 3 = claude-d
 //! endpoint with the Settings badge (passed on to Settings), 4 = the
 //! shell's own endpoint (RECV): claude-d calls it to open apps and bring
-//! windows to the front for Claude.
+//! windows to the front for Claude, 5 = a capability to call the shell's
+//! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
+//! asks the shell to run Windows programs).
 //!
 //! At first boot it shows the welcome screen (language and name). Then it
 //! draws the desktop: wallpaper, taskbar at the bottom with the start menu,
@@ -34,6 +36,8 @@ pub const CLAUDE: ipc::Handle = 2;
 pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 /// The shell's endpoint for claude-d's requests.
 pub const SHELL_EP: ipc::Handle = 4;
+/// The shell's endpoint with the apps badge, passed on to Files.
+pub const SHELL_APPS: ipc::Handle = 5;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

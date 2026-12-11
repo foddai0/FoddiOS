@@ -98,6 +98,7 @@ files.col.type = Type
 files.col.size = Size
 files.type.folder = File folder
 files.type.file = File
+files.type.exe = Windows program
 files.empty = This folder is empty.
 files.status.one = item
 files.status.many = items
@@ -108,6 +109,7 @@ files.confirm.folder = The folder and everything in it will be deleted for good.
 files.confirm.file = The file will be deleted for good.
 files.err.open = Cannot open the folder
 files.err.view = Cannot open the file
+files.err.run = Cannot start the program
 files.err.create = Cannot create the item
 files.err.rename = Cannot rename
 files.err.delete = Cannot delete
@@ -118,6 +120,9 @@ files.err.full = the disk is full
 files.err.code = error
 files.viewer.binary = This file is not text, so it cannot be shown here.
 files.viewer.cut = (The file is longer: only the first 64 KB are shown.)
+
+# Windows programs (console window of winrun)
+winrun.ended = Program ended with exit code
 
 # Claude app
 app.claude = Claude

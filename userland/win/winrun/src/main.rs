@@ -8,8 +8,11 @@
 //! PE format and the Win32 API; see ADR-0013.
 //!
 //! Capabilities: 0 = the vfs endpoint; 1 (optional) = a memory object
-//! holding the program path (UTF-8), whose length is start argument 0.
-//! Without a path, winrun runs the demo program `/boot/hello.exe`.
+//! holding the program path (UTF-8), whose length is start argument 0;
+//! 2 (optional) = a display server endpoint: console programs then get a
+//! console window (the shell starts programs this way). Start argument 1
+//! is the interface language, argument 2 is 1 when capability 2 is given. Without a path, winrun runs the demo
+//! program `/boot/hello.exe`.
 
 #![no_std]
 #![no_main]
@@ -23,6 +26,7 @@ mod layout;
 mod loader;
 mod memory;
 mod process;
+mod window;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -34,6 +38,7 @@ libfoddi::entry!(main);
 
 pub const VFS: Handle = 0;
 const PATH_MEMORY: Handle = 1;
+const DISPLAY: Handle = 2;
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
 const DEFAULT_PATH: &str = "/boot/hello.exe";
@@ -111,6 +116,13 @@ fn main() -> i32 {
     {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
+    }
+    let args = libfoddi::start_args();
+    if !loaded.gui && args[2] == 1 {
+        let lang = foddi_locale::Lang::from_index(args[1] & 0xff);
+        if let Err(e) = window::open(DISPLAY, lang, name) {
+            println!("winrun: no console window: error {e}");
+        }
     }
     let p = process::get();
     p.entry = loaded.entry;

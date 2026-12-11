@@ -68,6 +68,9 @@ enum Service {
     ClaudeSettings,
 }
 
+/// `Running::app` of a Windows program (winrun), which is not in `APPS`.
+const WINDOWS_PROGRAM: usize = usize::MAX;
+
 /// The Claude app, opened by the Ctrl+Space shortcut too.
 const CLAUDE_APP: usize = 3;
 
@@ -583,7 +586,11 @@ impl<'a> Desktop<'a> {
         let args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         let grants = match app.service {
             Service::None => &[Grant::all(cap)][..],
-            Service::Files => &[Grant::all(cap), Grant::only(crate::VFS, rights::SEND)],
+            Service::Files => &[
+                Grant::all(cap),
+                Grant::only(crate::VFS, rights::SEND),
+                Grant::only(crate::SHELL_APPS, rights::SEND),
+            ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
             Service::ClaudeSettings => {
                 &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
@@ -603,12 +610,36 @@ impl<'a> Desktop<'a> {
         let _ = ipc::cap_close(cap);
     }
 
+    /// Runs a Windows program in its own console window: winrun gets the
+    /// vfs, the path object `path` (`len` bytes) and a display capability.
+    fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
+        let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
+        let (cap, client) = d.new_client(false)?;
+        let grants = [Grant::only(crate::VFS, rights::SEND), Grant::all(path), Grant::all(cap)];
+        let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 0]);
+        let _ = ipc::cap_close(cap);
+        match result {
+            Ok(p) => {
+                let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
+                println!("shell: started winrun (pid {})", process::pid(p));
+                self.running[slot] = Some(Running { process: p, client, app: WINDOWS_PROGRAM });
+                Ok(())
+            }
+            Err(e) => {
+                println!("shell: cannot start winrun: error {e}");
+                let _ = d.client_gone(client);
+                Err(e)
+            }
+        }
+    }
+
     fn app_exited(&mut self, d: &Display, slot: usize) {
         let Some(r) = self.running[slot].take() else { return };
         let code = process::exit_code(r.process).unwrap_or(0);
         let _ = ipc::cap_close(r.process);
         let _ = d.client_gone(r.client);
-        println!("shell: {} exited with code {code}", APPS[r.app].program);
+        let program = APPS.get(r.app).map_or("winrun", |a| a.program);
+        println!("shell: {program} exited with code {code}");
     }
 
     // ---- input ----------------------------------------------------------
@@ -723,10 +754,17 @@ impl<'a> Desktop<'a> {
     }
 
     /// Answers a request from claude-d.
-    fn request(&mut self, d: &Display, msg: &ipc::Message) -> ipc::Message {
+    fn request(&mut self, d: &Display, msg: &ipc::Message, badge: u64) -> ipc::Message {
         use libfoddi::shell::*;
         let mut reply = ipc::Message::new(0);
         let result: Result<(), i64> = match msg.label {
+            SHELL_RUN_WINDOWS if badge == BADGE_APPS && msg.cap != ipc::NO_CAP => {
+                let path = msg.cap as Handle;
+                let result = self.run_windows(d, path, msg.data[0]);
+                let _ = ipc::cap_close(path);
+                result
+            }
+            _ if badge != 0 => Err(syscall::EPERM),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];
                 let n = unpack(&msg.data[0..2], &mut name);
@@ -769,9 +807,9 @@ impl<'a> Desktop<'a> {
             let bits = match ep {
                 Some(ep) => {
                     let mut msg = ipc::Message::new(0);
-                    let Ok((token, _)) = ipc::recv_badged(ep, &mut msg) else { return 1 };
+                    let Ok((token, badge)) = ipc::recv_badged(ep, &mut msg) else { return 1 };
                     if msg.label != ipc::NOTIFICATION {
-                        let reply = self.request(d, &msg);
+                        let reply = self.request(d, &msg, badge);
                         let _ = ipc::reply(token, &reply);
                         // Its effects (new windows) arrive as display events.
                         while let Some(e) = d.next_event() {

@@ -167,5 +167,8 @@ pub fn exit(code: u32) -> ! {
     let p = get();
     p.console.finish();
     println!("winrun: {} exited with code {}", p.name, code);
+    if let Some(w) = crate::window::get() {
+        w.ended(code);
+    }
     syscall::exit(code as i32)
 }

@@ -1,10 +1,15 @@
 //! Console output of the Windows program.
 //!
-//! For now the standard output and error handles lead to the FoddiOS debug
-//! output (the serial log), one line at a time, each prefixed with the
-//! program name. A console window comes later.
+//! The standard output and error handles lead to the FoddiOS debug output
+//! (the serial log), one line at a time, each prefixed with the program
+//! name, and to the console window when there is one (`window.rs`).
+//! Standard input reads lines typed into the console window; without a
+//! window it is at its end.
 
+use alloc::vec::Vec;
 use libfoddi::syscall;
+
+use crate::window;
 
 const LINE: usize = 400;
 
@@ -13,11 +18,24 @@ pub struct Console {
     prefix_len: usize,
     line: [u8; LINE],
     len: usize,
+    /// The rest of the last line read from the window.
+    input: Vec<u8>,
+    input_pos: usize,
+    /// Standard input reached its end (no window, or Ctrl+Z).
+    input_end: bool,
 }
 
 impl Console {
     pub const fn new() -> Console {
-        Console { prefix: [0; 48], prefix_len: 0, line: [0; LINE], len: 0 }
+        Console {
+            prefix: [0; 48],
+            prefix_len: 0,
+            line: [0; LINE],
+            len: 0,
+            input: Vec::new(),
+            input_pos: 0,
+            input_end: false,
+        }
     }
 
     pub fn set_prefix(&mut self, name: &str) {
@@ -31,6 +49,9 @@ impl Console {
     /// valid UTF-8 are shown as Windows-1252/Latin-1 when the line is
     /// flushed).
     pub fn write(&mut self, bytes: &[u8]) {
+        if let Some(w) = window::get() {
+            w.write(bytes);
+        }
         for &b in bytes {
             match b {
                 b'\n' => self.flush(),
@@ -49,11 +70,77 @@ impl Console {
 
     /// Writes UTF-16 text.
     pub fn write_utf16(&mut self, units: &[u16]) {
+        let mut out = Vec::with_capacity(units.len());
         for c in core::char::decode_utf16(units.iter().copied()) {
             let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
             let mut buf = [0u8; 4];
-            self.write(c.encode_utf8(&mut buf).as_bytes());
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
         }
+        self.write(&out);
+    }
+
+    /// Makes sure there is unread input: what is left of the last line,
+    /// or a new line typed into the window. False at the end of input.
+    fn fill(&mut self) -> bool {
+        if self.input_pos < self.input.len() {
+            return true;
+        }
+        if self.input_end {
+            return false;
+        }
+        self.finish();
+        match window::get().and_then(|w| w.read_line()) {
+            Some(line) => {
+                self.input = line;
+                self.input_pos = 0;
+                true
+            }
+            None => {
+                self.input_end = true;
+                false
+            }
+        }
+    }
+
+    /// Reads standard input (UTF-8, lines end with "\r\n"). Returns 0 at
+    /// the end of input.
+    pub fn read(&mut self, out: &mut [u8]) -> usize {
+        if out.is_empty() || !self.fill() {
+            return 0;
+        }
+        let n = out.len().min(self.input.len() - self.input_pos);
+        out[..n].copy_from_slice(&self.input[self.input_pos..self.input_pos + n]);
+        self.input_pos += n;
+        n
+    }
+
+    /// Reads standard input as UTF-16 (for `ReadConsoleW`). Returns the
+    /// number of units, 0 at the end of input.
+    pub fn read_utf16(&mut self, out: &mut [u16]) -> usize {
+        if out.is_empty() || !self.fill() {
+            return 0;
+        }
+        let rest = &self.input[self.input_pos..];
+        let text = match core::str::from_utf8(rest) {
+            Ok(t) => t,
+            Err(e) => core::str::from_utf8(&rest[..e.valid_up_to()]).unwrap_or(""),
+        };
+        let (mut n, mut used) = (0, 0);
+        for c in text.chars() {
+            if n + c.len_utf16() > out.len() {
+                break;
+            }
+            n += c.encode_utf16(&mut out[n..]).len();
+            used += c.len_utf8();
+        }
+        if used == 0 && text.is_empty() {
+            // A byte that is not UTF-8: pass it on as Latin-1.
+            out[0] = rest[0] as u16;
+            used = 1;
+            n = 1;
+        }
+        self.input_pos += used;
+        n
     }
 
     pub fn flush(&mut self) {

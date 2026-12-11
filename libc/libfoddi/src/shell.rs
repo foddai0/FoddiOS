@@ -14,6 +14,14 @@ pub const SHELL_OPEN_APP: u64 = 1;
 pub const SHELL_WINDOW: u64 = 2;
 /// Brings window `data[0]` to the front.
 pub const SHELL_FOCUS: u64 = 3;
+/// Runs a Windows program in a console window. `cap`: a memory object
+/// holding the program path (UTF-8, such as `/disk/Apps/x.exe`);
+/// `data[0]`: the path length. Only apps may ask (badge [`BADGE_APPS`]).
+pub const SHELL_RUN_WINDOWS: u64 = 4;
+
+/// The badge of the capability apps (Files) use to call the shell;
+/// claude-d's capability has none.
+pub const BADGE_APPS: u64 = 1;
 
 /// Packs a short name into message words.
 pub fn pack(name: &str, words: &mut [u64]) {
@@ -74,6 +82,28 @@ pub fn window(shell: Handle, index: usize) -> Result<Option<Window>, i64> {
     let mut title = [0u8; 32];
     let title_len = unpack(&msg.data[2..6], &mut title);
     Ok(Some(Window { id: msg.data[1], focused: msg.data[0] & 2 != 0, title, title_len }))
+}
+
+/// Asks the shell to run the Windows program at `path`. The path travels
+/// in a fresh memory object mapped at `scratch` (a free page-aligned
+/// address of the caller; it stays mapped).
+pub fn run_windows(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
+    if path.is_empty() || path.len() > 4096 {
+        return Err(crate::syscall::EINVAL);
+    }
+    let mem = ipc::mem_create(4096)?;
+    let result = (|| {
+        ipc::mem_map(mem, scratch)?;
+        // SAFETY: the page was just mapped writable at `scratch` and is
+        // ours alone; the path fits in it.
+        unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), scratch as *mut u8, path.len()) };
+        let mut msg = Message::new(SHELL_RUN_WINDOWS);
+        msg.data[0] = path.len() as u64;
+        msg.cap = mem as u64;
+        call(shell, &mut msg)
+    })();
+    let _ = ipc::cap_close(mem);
+    result
 }
 
 pub fn focus(shell: Handle, id: u64) -> Result<(), i64> {
