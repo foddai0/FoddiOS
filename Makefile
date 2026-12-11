@@ -145,14 +145,14 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # screen, a click the sign-in screen and Enter the desktop; the folder made
 # in Files is still there. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), double click ask.exe
-# (second row), answer its two questions in its console window and close
+# (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
-  move:-2000,-2000 move:366,250 dclick until:console_window_open wait:1 \
+  move:-2000,-2000 move:366,278 dclick until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited
 
