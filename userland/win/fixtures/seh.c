@@ -2,7 +2,8 @@
  * Test program for structured exception handling in the FoddiOS Windows
  * subsystem: __try/__except and __try/__finally (compiled by clang the way
  * Visual C++ does it: .pdata unwind tables and __C_specific_handler), with
- * RaiseException. It needs no C runtime and runs unmodified on Windows.
+ * RaiseException, and processor exceptions (access violation, division by
+ * zero, breakpoint). It needs no C runtime and runs unmodified on Windows.
  * The boot test checks its output and its exit code (51).
  */
 
@@ -79,6 +80,22 @@ static int filter(DWORD code, struct _EXCEPTION_POINTERS *p) {
     return code == 0xE0000042 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
 }
 
+static volatile int *volatile null_pointer;
+static volatile int zero;
+
+/* Clang (like MSVC without /EHa) only expects calls to raise inside a
+ * __try, so each faulting instruction lives in a function of its own. */
+__declspec(noinline) static void write_null(void) { *null_pointer = 1; }
+__declspec(noinline) static int divide(int a) { return a / zero; }
+__declspec(noinline) static void breakpoint(void) { __debugbreak(); }
+
+/* Access violation information: [0] is 1 for a write, [1] the address. */
+static int av_filter(struct _EXCEPTION_POINTERS *p) {
+    ULONG_PTR *info = (ULONG_PTR *)(((char **)p)[0] + 0x20);
+    seen_arg = (info[0] == 1 && info[1] == 0) ? 1 : 0;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static int continue_filter(DWORD code) {
     return code == 0xE0000001 ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -120,6 +137,36 @@ void start(void) {
         print_hex("outer handler caught ", GetExceptionCode());
     }
     if (inner_ran) ok = 0;
+
+    /* Processor exceptions: a write through a null pointer, an integer
+     * division by zero and a breakpoint instruction. */
+    __try {
+        write_null();
+        print("FAILED: null write did not fault\n");
+        ok = 0;
+    } __except (GetExceptionCode() == 0xC0000005 ? av_filter(GetExceptionInformation())
+                                                 : EXCEPTION_CONTINUE_SEARCH) {
+        print_hex("caught access violation ", GetExceptionCode());
+    }
+    if (seen_arg != 1) ok = 0;
+
+    __try {
+        seen_code = (DWORD)divide(7);
+        print("FAILED: division by zero did not fault\n");
+        ok = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        print_hex("caught division by zero ", GetExceptionCode());
+        if (GetExceptionCode() != 0xC0000094) ok = 0;
+    }
+
+    __try {
+        breakpoint();
+        print("FAILED: breakpoint did not fault\n");
+        ok = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        print_hex("caught breakpoint ", GetExceptionCode());
+        if (GetExceptionCode() != 0x80000003) ok = 0;
+    }
 
     print(ok ? "All exception checks passed\n" : "FAILED\n");
     ExitProcess(ok ? 51 : 1);

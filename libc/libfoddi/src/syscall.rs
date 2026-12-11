@@ -15,6 +15,7 @@ pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
+pub const SET_FAULT_HANDLER: u64 = 9;
 
 /// Generic error returned in `rax` (as a negative number).
 pub const EINVAL: i64 = -22;
@@ -109,6 +110,14 @@ pub fn random(out: &mut [u8]) {
 /// switches. Used by the Windows subsystem for the TEB.
 pub fn set_gs_base(base: u64) -> i64 {
     syscall1(SET_GS_BASE, base)
+}
+
+/// Asks for this thread's CPU exceptions to go to `handler` instead of
+/// ending the process (0 removes it). The kernel writes a fault record
+/// below the interrupted stack pointer (see `docs/abi/syscalls.md`) and
+/// resumes the thread in `handler` with RCX and RDI pointing at it.
+pub fn set_fault_handler(handler: u64) -> i64 {
+    syscall1(SET_FAULT_HANDLER, handler)
 }
 
 pub const CAP_CLOSE: u64 = 16;

@@ -244,6 +244,8 @@ test: iso test-isos $(DISK)
 	      "files.exe: All file checks passed" "winrun: files.exe exited with code 0" \
 	      "seh.exe: finally block ran during the unwind" "seh.exe: caught exception 0xE0000042" \
 	      "seh.exe: execution continued after RaiseException" "seh.exe: outer handler caught 0xE0000002" \
+	      "seh.exe: caught access violation 0xC0000005" "seh.exe: caught division by zero 0xC0000094" \
+	      "seh.exe: caught breakpoint 0x80000003" \
 	      "seh.exe: All exception checks passed" "winrun: seh.exe exited with code 51" \
 	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
 	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \

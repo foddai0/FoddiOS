@@ -21,6 +21,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot) |
 | 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
 | 8 | `set_gs_base` | `addr` (a user address) | 0; sets the running thread's GS base, kept across thread switches (the Windows subsystem points it at the TEB). `EINVAL` for kernel addresses |
+| 9 | `set_fault_handler` | `handler` (a user address, or 0) | 0; makes the process's processor exceptions run `handler` in the faulting thread instead of ending the process (see "Processor exceptions"); 0 restores the default. `EINVAL` for kernel addresses |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |
@@ -106,6 +107,25 @@ Every thread has its own x87/SSE registers (saved with FXSAVE on each
 switch; new threads start with all registers zero, x87 control word 0x037f
 and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
 without SSE; Windows programs run by `winrun` use it.
+
+## Processor exceptions
+
+When a user thread causes a processor exception (vector below 32, other
+than NMI, double fault and machine check) and its thread has a fault
+handler (call 9), the kernel does not end the process. It writes a fault
+record of 22 words below the thread's stack pointer (past a 128-byte red
+zone, 16-byte aligned), pushes a zero return address and enters `handler`
+with `rsp` pointing at that return address and both `rdi` and `rcx`
+holding the record's address, so it works with the System V and the
+Windows calling conventions. TF, DF and AC are cleared; every other
+register, including the x87/SSE state, keeps the value it had at the
+fault. The record holds, in order: the vector, the error code, CR2 for a
+page fault (0 otherwise), RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
+RDI, RBP, R8–R15 and a zero word. The handler never returns; to resume it
+loads the registers itself. A fault while the handler cannot be entered
+(the stack is not writable) ends the process as before. The Windows
+subsystem uses this to deliver access violations, divisions by zero and
+breakpoints to structured exception handlers.
 
 ## Program layout
 

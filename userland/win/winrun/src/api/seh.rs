@@ -20,7 +20,8 @@
 //! starts from the program frame that raised the exception, and ends at
 //! the first address outside the program image (the call from winrun into
 //! the program's entry point). Processor exceptions (access violations,
-//! division by zero) are not delivered yet: they still end the program.
+//! division by zero, breakpoints...) come from the kernel's fault handler
+//! interface (`fault_entry`) and are dispatched the same way.
 
 #![allow(non_snake_case)]
 
@@ -357,6 +358,19 @@ core::arch::global_asm!(
     "call {unwind}",
     "ud2",
     //
+    // `winrun_fault_entry(record)`: the kernel resumes the thread here after
+    // a CPU exception, with RCX pointing at its fault record and the x87/SSE
+    // state untouched. Saves that state into a CONTEXT on the stack and calls
+    // `fault_exception` (winrun's code uses no SSE registers before this).
+    ".global winrun_fault_entry",
+    "winrun_fault_entry:",
+    "sub rsp, 0x518",
+    "fxsave64 [rsp + 0x140]",
+    "stmxcsr [rsp + 0x74]",
+    "lea rdx, [rsp + 0x40]",
+    "call {fault}",
+    "ud2",
+    //
     ".global winrun_RtlRestoreContext",
     "winrun_RtlRestoreContext:",
     "mov rax, rcx",
@@ -381,6 +395,7 @@ core::arch::global_asm!(
     "ret",
     raise = sym raise_exception,
     unwind = sym unwind,
+    fault = sym fault_exception,
 );
 
 unsafe extern "win64" {
@@ -394,6 +409,13 @@ unsafe extern "win64" {
     fn RtlUnwind();
     #[link_name = "winrun_RtlRestoreContext"]
     fn restore_context(ctx: *const Context, record: u64) -> !;
+    #[link_name = "winrun_fault_entry"]
+    fn fault_entry();
+}
+
+/// Asks the kernel to pass the program's CPU exceptions to winrun.
+pub fn catch_cpu_exceptions() {
+    libfoddi::syscall::set_fault_handler(fault_entry as *const () as u64);
 }
 
 /// `RtlRestoreContext`: continues with the registers of `ctx`.
@@ -651,6 +673,107 @@ extern "win64" fn raise_exception(
     }
     dispatch(&mut record, ctx);
     // A handler or the unhandled-exception filter asked to continue.
+    restore(ctx)
+}
+
+// CPU exception vectors and the exception codes Windows reports for them.
+const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005;
+const STATUS_BREAKPOINT: u32 = 0x8000_0003;
+const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
+const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002;
+const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xc000_0094;
+const STATUS_INTEGER_OVERFLOW: u32 = 0xc000_0095;
+const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xc000_001d;
+const STATUS_ARRAY_BOUNDS_EXCEEDED: u32 = 0xc000_008c;
+const STATUS_FLOAT_DIVIDE_BY_ZERO: u32 = 0xc000_008e;
+const STATUS_FLOAT_INEXACT_RESULT: u32 = 0xc000_008f;
+const STATUS_FLOAT_INVALID_OPERATION: u32 = 0xc000_0090;
+const STATUS_FLOAT_OVERFLOW: u32 = 0xc000_0091;
+const STATUS_FLOAT_UNDERFLOW: u32 = 0xc000_0093;
+
+/// The kernel's fault record (see `docs/abi/syscalls.md`): vector, error
+/// code, fault address, RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
+/// RDI, RBP, R8..R15.
+const FAULT_REGS: [u8; 15] = [0, 3, 1, 2, 6, 7, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// A CPU exception in the program: builds its context and exception
+/// record as Windows does and dispatches it like `RaiseException`.
+extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
+    // SAFETY: the kernel wrote 22 words there; the context is the entry
+    // stub's, whose FPU part it filled.
+    let (f, ctx) = unsafe { (core::slice::from_raw_parts(fault, 22), &mut *ctx) };
+    let (vector, error, address, rip) = (f[0], f[1], f[2], f[3]);
+    ctx.0[CTX_RIP / 8] = rip;
+    ctx.set_rsp(f[5]);
+    for (i, &reg) in FAULT_REGS.iter().enumerate() {
+        ctx.set_gpr(reg, f[6 + i]);
+    }
+    // EFlags (32 bits at 0x44) next to SegSs (0x42); ContextFlags at 0x30.
+    let w = &mut ctx.0[0x40 / 8];
+    *w = (*w & 0xffff_ffff) | (f[4] & 0xffff_ffff) << 32;
+    let w = &mut ctx.0[0x30 / 8];
+    *w = (*w & !0xffff_ffff) | 0x10_000f;
+    let mut record = ExceptionRecord {
+        code: 0,
+        flags: 0,
+        record: 0,
+        address: rip,
+        count: 0,
+        _pad: 0,
+        info: [0; 15],
+    };
+    record.code = match vector {
+        0 => STATUS_INTEGER_DIVIDE_BY_ZERO,
+        1 => STATUS_SINGLE_STEP,
+        3 => {
+            // RIP is past the int3; Windows reports the instruction itself.
+            let at = rip.wrapping_sub(1);
+            record.address = at;
+            ctx.set_rip(at);
+            STATUS_BREAKPOINT
+        }
+        4 => STATUS_INTEGER_OVERFLOW,
+        5 => STATUS_ARRAY_BOUNDS_EXCEEDED,
+        6 => STATUS_ILLEGAL_INSTRUCTION,
+        14 => {
+            // Read (0), write (1) or execute (8), and the address.
+            record.count = 2;
+            record.info[0] = if error & 0x10 != 0 { 8 } else { (error >> 1) & 1 };
+            record.info[1] = address;
+            STATUS_ACCESS_VIOLATION
+        }
+        12 | 13 => {
+            // A general protection fault: a non-canonical address, as
+            // Windows reports it.
+            record.count = 2;
+            record.info[1] = u64::MAX;
+            STATUS_ACCESS_VIOLATION
+        }
+        17 => STATUS_DATATYPE_MISALIGNMENT,
+        16 | 19 => {
+            let mxcsr = ctx.0[0x30 / 8] >> 32;
+            match mxcsr & 0x3f {
+                m if m & 0x4 != 0 => STATUS_FLOAT_DIVIDE_BY_ZERO,
+                m if m & 0x8 != 0 => STATUS_FLOAT_OVERFLOW,
+                m if m & 0x10 != 0 => STATUS_FLOAT_UNDERFLOW,
+                m if m & 0x20 != 0 => STATUS_FLOAT_INEXACT_RESULT,
+                _ => STATUS_FLOAT_INVALID_OPERATION,
+            }
+        }
+        _ => STATUS_ILLEGAL_INSTRUCTION,
+    };
+    if !in_image(rip) {
+        // A fault in winrun itself (for example a bad pointer passed to a
+        // function it provides): its frames cannot be walked.
+        let p = process::get();
+        libfoddi::println!(
+            "winrun: {}: exception {:#010x} inside winrun at {rip:#x} (address {address:#x})",
+            p.name,
+            record.code
+        );
+        process::exit(record.code)
+    }
+    dispatch(&mut record, ctx);
     restore(ctx)
 }
 
