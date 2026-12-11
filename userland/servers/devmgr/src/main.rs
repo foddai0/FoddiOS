@@ -12,12 +12,13 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use libfoddi::device::ports_narrow;
 use libfoddi::device::{port_in32, port_out32};
-use libfoddi::ipc::{Handle, rights};
+use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
+use libfoddi::syscall::ENODEV;
 
 libfoddi::entry!(main);
 
@@ -32,6 +33,10 @@ const DISPLAY_GPU: Handle = 7;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
+/// Set once a block driver serves the block endpoint.
+static DISK_STARTED: AtomicBool = AtomicBool::new(false);
+/// Set once a network driver serves the NIC endpoint.
+static NIC_STARTED: AtomicBool = AtomicBool::new(false);
 
 const VIRTIO_VENDOR: u32 = 0x1af4;
 /// Transitional virtio block device (legacy interface available).
@@ -162,6 +167,7 @@ fn start_virtio_net(bus: u8, dev: u8, func: u8) {
     ];
     match process::spawn("virtio-net", &grants, [base as u64, size as u64, 0, 0]) {
         Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
             println!("devmgr: started virtio-net (pid {}) for ports {base:#x}", process::pid(p))
         }
         Err(e) => println!("devmgr: cannot start virtio-net: error {e}"),
@@ -187,9 +193,55 @@ fn start_virtio_blk(bus: u8, dev: u8, func: u8) {
     let grants = [Grant::all(ports), Grant::only(BLOCK_ENDPOINT, rights::RECV)];
     match process::spawn("virtio-blk", &grants, [base as u64, size as u64, 0, 0]) {
         Ok(p) => {
+            DISK_STARTED.store(true, Ordering::Relaxed);
             println!("devmgr: started virtio-blk (pid {}) for ports {base:#x}", process::pid(p))
         }
         Err(e) => println!("devmgr: cannot start virtio-blk: error {e}"),
+    }
+}
+
+/// The size of memory BAR `index`, found by writing all ones and reading
+/// back the mask (memory decoding should be off meanwhile; it is, before
+/// the driver starts).
+fn memory_bar_size(bus: u8, dev: u8, func: u8, index: u8) -> u64 {
+    let off = 0x10 + 4 * index;
+    let bar = read(bus, dev, func, off);
+    write(bus, dev, func, off, u32::MAX);
+    let mask = read(bus, dev, func, off) & !0xf;
+    write(bus, dev, func, off, bar);
+    (!mask).wrapping_add(1) as u64
+}
+
+/// Starts the AHCI driver for the SATA controller at bus/dev/func. Its
+/// registers are in BAR5 (ABAR).
+fn start_ahci(bus: u8, dev: u8, func: u8) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let size = memory_bar_size(bus, dev, func, 5).clamp(0x1000, 0x10000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, 5) else {
+        println!("devmgr: SATA controller without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    // Memory decoding and bus mastering on (the controller does DMA).
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map AHCI registers: error {e}");
+            return;
+        }
+    };
+    let grants = [Grant::all(mem), Grant::only(BLOCK_ENDPOINT, rights::RECV)];
+    match process::spawn("ahci", &grants, [size, 0, 0, 0]) {
+        Ok(p) => {
+            DISK_STARTED.store(true, Ordering::Relaxed);
+            println!(
+                "devmgr: started ahci (pid {}) for {bus:02x}:{dev:02x}.{func}",
+                process::pid(p)
+            )
+        }
+        Err(e) => println!("devmgr: cannot start ahci: error {e}"),
     }
 }
 
@@ -279,7 +331,11 @@ fn class_name(class: u8, subclass: u8) -> &'static str {
 }
 
 fn main() -> i32 {
+    if libfoddi::start_args()[0] == NO_DEVICE {
+        return serve_no_device();
+    }
     let mut count = 0;
+    let mut ahci = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -304,6 +360,10 @@ fn main() -> i32 {
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_BLK_LEGACY {
                     start_virtio_blk(bus, dev, func);
                 }
+                // AHCI: mass storage, SATA, programming interface 1.
+                if (c, sc, (class >> 8) as u8) == (0x01, 0x06, 0x01) && ahci.is_none() {
+                    ahci = Some((bus, dev, func));
+                }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
                 }
@@ -314,5 +374,46 @@ fn main() -> i32 {
         }
     }
     println!("devmgr: {count} PCI devices found");
+    // One driver serves the block endpoint: a virtio disk if there is one
+    // (QEMU), otherwise the SATA controller (VirtualBox and real PCs).
+    if !DISK_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func)) = ahci
+    {
+        start_ahci(bus, dev, func);
+    }
+    if !DISK_STARTED.load(Ordering::Relaxed) {
+        answer_no_device(BLOCK_ENDPOINT, "disk");
+    }
+    if !NIC_STARTED.load(Ordering::Relaxed) {
+        answer_no_device(NIC_ENDPOINT, "network card");
+    }
     0
+}
+
+/// Start argument that makes devmgr a "no device" responder instead.
+const NO_DEVICE: u64 = 0x6e6f_6465_7669_6365;
+
+/// Starts a copy of devmgr that answers every request on `endpoint` with
+/// "no device". Without a disk (or a network card) nobody else receives on
+/// that endpoint, and the first call of the filesystem server (or netd)
+/// would wait forever, and with it every program that uses it.
+fn answer_no_device(endpoint: Handle, what: &str) {
+    let grants = [Grant::only(endpoint, rights::RECV)];
+    match process::spawn("devmgr", &grants, [NO_DEVICE, 0, 0, 0]) {
+        Ok(_) => println!("devmgr: no {what} found; its endpoint answers 'no device'"),
+        Err(e) => println!("devmgr: cannot start the 'no device' responder: error {e}"),
+    }
+}
+
+/// The responder: capability 0 is the endpoint to answer.
+fn serve_no_device() -> i32 {
+    let mut msg = Message::new(0);
+    let Ok(mut token) = ipc::recv(0, &mut msg) else { return 1 };
+    loop {
+        let _ = ipc::reply(token, &Message::new(ENODEV as u64));
+        match ipc::recv(0, &mut msg) {
+            Ok(t) => token = t,
+            Err(_) => return 1,
+        }
+    }
 }

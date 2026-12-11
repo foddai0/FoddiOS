@@ -1,0 +1,9 @@
+[package]
+name = "ahci"
+version = "0.1.0"
+edition = "2024"
+description = "AHCI (SATA) disk driver"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

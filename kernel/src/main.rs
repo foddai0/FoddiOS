@@ -181,7 +181,9 @@ fn start_init(crash_test: bool, net_test: bool) {
 
     let fb = console::framebuffer_info();
     let framebuffer = match &fb {
-        Some(fb) => Object::Memory(Arc::new(mm::memobj::MemoryObject::physical(fb.phys, fb.size))),
+        Some(fb) => {
+            Object::Memory(Arc::new(mm::memobj::MemoryObject::framebuffer(fb.phys, fb.size)))
+        }
         // A one-page placeholder keeps the handle numbers stable.
         None => Object::Memory(Arc::new(mm::memobj::MemoryObject::new(4096).unwrap())),
     };

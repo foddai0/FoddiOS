@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -145,6 +145,13 @@ PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm
 
+# Without a disk or a network card (VirtualBox's default hardware): the
+# services that wait for them answer "no device", so Claude and Files
+# still open; connecting Claude says there is no network card.
+BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
+  move:-2000,-2000 move:582,754 press release until:files:_ready wait:1
+
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the Dock moves).
@@ -230,6 +237,16 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,256=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 736,745=14b8a6 || exit 1; \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
+	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
+	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
+	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
+	  cp $(DISK) build/disk-sata-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
+	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
+	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \

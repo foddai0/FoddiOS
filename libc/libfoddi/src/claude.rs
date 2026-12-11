@@ -129,8 +129,9 @@ impl Claude {
         call(self.server, &mut msg)
     }
 
-    /// Checks and saves a key.
-    pub fn set_key(&mut self, key: &str) -> Result<(), i64> {
+    /// Checks and saves a key. Returns false when the key works but could
+    /// not be saved (no disk): it then lasts until the next start.
+    pub fn set_key(&mut self, key: &str) -> Result<bool, i64> {
         let k = key.trim().as_bytes();
         if k.is_empty() || k.len() > 512 {
             return Err(EINVAL);
@@ -138,7 +139,8 @@ impl Claude {
         self.buf[..k.len()].copy_from_slice(k);
         let mut msg = Message::new(CLAUDE_SET_KEY);
         msg.data[0] = k.len() as u64;
-        call(self.server, &mut msg)
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0] == 0)
     }
 
     pub fn forget(&mut self) -> Result<(), i64> {

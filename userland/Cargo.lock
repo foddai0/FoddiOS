@@ -12,6 +12,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahci"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "claude"
 version = "0.1.0"
 dependencies = [

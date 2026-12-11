@@ -25,7 +25,7 @@ use libfoddi::fs::{BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::net::{self as proto, ENETDOWN, ETIMEDOUT};
 use libfoddi::println;
-use libfoddi::syscall::{EINVAL, ENOMEM, uptime_ms};
+use libfoddi::syscall::{EINVAL, ENODEV, ENOMEM, uptime_ms};
 use wire::*;
 
 libfoddi::entry!(main);
@@ -647,7 +647,16 @@ fn main() -> i32 {
         Ok(m) => m,
         Err(e) => {
             println!("netd: no network card: error {e}");
-            return 1;
+            // Stay and answer "no device": clients must not wait forever.
+            let mut msg = Message::new(0);
+            let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+            loop {
+                let _ = ipc::reply(token, &Message::new(ENODEV as u64));
+                match ipc::recv(ENDPOINT, &mut msg) {
+                    Ok(t) => token = t,
+                    Err(_) => return 1,
+                }
+            }
         }
     };
     let mut mac = [0u8; 6];

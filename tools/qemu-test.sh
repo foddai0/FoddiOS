@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -24,8 +24,13 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
     # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
     SNAPSHOT=on
     [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT"
-        -device virtio-blk-pci,drive=disk0,disable-legacy=off)
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT")
+    if [[ -n "${QEMU_SATA:-}" ]]; then
+        # On the q35 chipset's own AHCI controller, as in VirtualBox.
+        QEMU_ARGS+=(-device ide-hd,drive=disk0,bus=ide.1)
+    else
+        QEMU_ARGS+=(-device virtio-blk-pci,drive=disk0,disable-legacy=off)
+    fi
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
