@@ -99,13 +99,27 @@ FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wa
 # Claude (part of the desktop test, against the stand-in API of
 # tools/nethelper.py): open it with Ctrl+Space, try a wrong key, connect
 # with the test key, ask a question that makes the stand-in search the
-# web, then a second one (three turns go to the API).
+# web, then a second one (three turns go to the API). Then the agent: the
+# stand-in lists the disk, makes a folder, writes and moves a file in it
+# and asks to delete it; the test refuses. It turns on full control in
+# Settings (Claude page) and asks again: this time the delete runs
+# without asking. Last, asked to open something, the stand-in opens
+# About, lists the windows and brings Claude's back to the front.
+# Window positions: Claude at 314,84, Settings at 173,44.
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
   s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
   dump:build/screen-claude-empty-$$fw.ppm \
   c e r c a spc s u l spc w e b spc l e spc n o t i z i e spc d i spc o g g i ret until:claude:_answer_done wait:0.5 \
-  g r a z i e shift-1 ret until:claude:_answer_done wait:1 dump:build/screen-claude-chat-$$fw.ppm
+  g r a z i e shift-1 ret until:claude:_answer_done wait:1 dump:build/screen-claude-chat-$$fw.ppm \
+  m e t t i spc i n spc o r d i n e spc l a spc c a r t e l l a ret until:claude:_asking_to_confirm wait:1 \
+  dump:build/screen-claude-confirm-$$fw.ppm move:-2000,-2000 move:767,674 press release until:claude:_answer_done wait:0.5 \
+  move:-2000,-2000 move:640,754 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,435 press release until:settings:_page_claude wait:0.5 \
+  move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
+  ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
+  dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
+  dump:build/screen-claude-apps-$$fw.ppm
 
 # Second boot on the same disk: the folder made in Files is still there.
 PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -136,7 +150,7 @@ test: iso test-isos $(DISK)
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M16: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
 	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
@@ -145,8 +159,14 @@ test: iso test-isos $(DISK)
 	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
-	      "claude: key accepted" "claude-d: asking (1 turns, web search on)" "claude: searching the web" "claude: answer done" \
-	      "claude-d: asking (3 turns, web search on)" \
+	      "claude: key accepted" "claude-d: asking (1 turns, web search on, round 0)" "claude: searching the web" "claude: answer done" \
+	      "claude-d: asking (3 turns, web search on, round 0)" \
+	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
+	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
+	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
+	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
+	      "claude-d: answer finished (0, 3 tool rounds)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -157,10 +177,14 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
+	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved" "files: ready" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \

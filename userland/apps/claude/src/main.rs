@@ -20,9 +20,9 @@ mod text;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect};
-use foddi_locale::{Lang, tr};
+use foddi_locale::{Lang, Text, tr};
 use foddi_qr::QrCode;
-use libfoddi::claude::{Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL};
+use libfoddi::claude::*;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
 };
@@ -69,6 +69,8 @@ enum Target {
     WebSearch,
     NewChat,
     Disconnect,
+    Allow,
+    Deny,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +163,40 @@ struct App<'f> {
     /// Pixels scrolled up from the end of the conversation.
     scroll: i32,
     qr: Option<QrCode>,
+    /// The question of a pending confirmation, and the user's answer.
+    confirm: Option<Text<600>>,
+    decision: Option<bool>,
+}
+
+/// `template` with its first `{}` replaced by `a` and the second by `b`.
+fn fill(template: &str, a: &str, b: &str) -> Text<600> {
+    use core::fmt::Write;
+    let mut t = Text::new();
+    let mut parts = template.splitn(3, "{}");
+    let _ = t.write_str(parts.next().unwrap_or(""));
+    for (i, part) in parts.enumerate() {
+        let _ = t.write_str(if i == 0 { a } else { b });
+        let _ = t.write_str(part);
+    }
+    t
+}
+
+/// The catalog key of the line for an action, done or refused.
+fn action_key(code: u64, ok: bool) -> &'static str {
+    match (code, ok) {
+        (_, false) => "claude.action.failed",
+        (ACTION_LIST, _) => "claude.action.list",
+        (ACTION_READ, _) => "claude.action.read",
+        (ACTION_CREATE_FOLDER, _) => "claude.action.create_folder",
+        (ACTION_WRITE, _) => "claude.action.write",
+        (ACTION_OVERWRITE, _) => "claude.action.overwrite",
+        (ACTION_MOVE, _) => "claude.action.move",
+        (ACTION_DELETE, _) => "claude.action.delete",
+        (ACTION_OPEN_APP, _) => "claude.action.open_app",
+        (ACTION_LIST_WINDOWS, _) => "claude.action.list_windows",
+        (ACTION_FOCUS, _) => "claude.action.focus",
+        _ => "claude.action.other",
+    }
 }
 
 // ---- layout -------------------------------------------------------------
@@ -202,6 +238,16 @@ mod chat_layout {
     pub const TEXT_W: i32 = W - TEXT_X - PAD;
     pub const BUBBLE_MAX_W: i32 = W * 2 / 3;
 
+    /// The Allow and Don't allow buttons of a confirmation.
+    pub fn confirm_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
+        let y = H - BOTTOM_H + 22;
+        let aw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.allow"));
+        let dw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.deny"));
+        let allow = Rect::new(W - PAD + 8 - aw, y, aw, size::CONTROL_HEIGHT);
+        let deny = Rect::new(allow.x - 8 - dw, y, dw, size::CONTROL_HEIGHT);
+        (allow, deny)
+    }
+
     pub fn top_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
         let h = 28;
         let y = (TOP_H - h) / 2;
@@ -219,6 +265,10 @@ impl<'f> App<'f> {
         match self.screen {
             Screen::Connect => hit(connect_layout::FIELD, Target::Field)
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
+            Screen::Chat if self.confirm.is_some() => {
+                let (allow, deny) = chat_layout::confirm_buttons(self.f, self.lang);
+                hit(allow, Target::Allow).or_else(|| hit(deny, Target::Deny))
+            }
             Screen::Chat => {
                 let (new, disconnect) = chat_layout::top_buttons(self.f, self.lang);
                 hit(chat_layout::FIELD, Target::Field)
@@ -359,6 +409,54 @@ impl<'f> App<'f> {
                     println!("claude: answer done ({} bytes)", self.chat.last_len());
                     true
                 }
+                Ok(Piece::Action(code, a, b, ok)) => {
+                    let a = if code == ACTION_OPEN_APP { app_title(self.lang, a) } else { a };
+                    let key = if a.is_empty() && code == ACTION_LIST && ok {
+                        "claude.action.list_root"
+                    } else {
+                        action_key(code, ok)
+                    };
+                    let a = if a.is_empty() { tr(self.lang, "claude.disk") } else { a };
+                    let line = fill(tr_key(self.lang, key), a, b);
+                    println!(
+                        "claude: action {code} {a} ({})",
+                        if ok { "done" } else { "not done" }
+                    );
+                    self.chat.push_action(line.as_str());
+                    self.busy = Busy::Thinking;
+                    false
+                }
+                Ok(Piece::Confirm(code, a, b)) => {
+                    let key = if code == ACTION_OVERWRITE {
+                        "claude.confirm.overwrite"
+                    } else {
+                        "claude.confirm.delete"
+                    };
+                    self.confirm = Some(fill(tr_key(self.lang, key), a, b));
+                    self.decision = None;
+                    self.hover = None;
+                    println!("claude: asking to confirm {a}");
+                    self.present(d);
+                    // Wait for the user's answer.
+                    while self.decision.is_none() {
+                        let Ok(_) = d.wait() else { syscall::exit(1) };
+                        while let Some(e) = d.next_event() {
+                            if self.event(d, e) {
+                                syscall::exit(0);
+                            }
+                        }
+                    }
+                    let allow = self.decision.take() == Some(true);
+                    self.confirm = None;
+                    self.hover = None;
+                    println!(
+                        "claude: the user {}",
+                        if allow { "allowed it" } else { "did not allow it" }
+                    );
+                    let _ = self.claude.confirm(allow);
+                    self.present(d);
+                    false
+                }
                 Ok(Piece::Error(t)) => {
                     println!("claude: the API reported an error: {t}");
                     self.chat.fail(tr(self.lang, "claude.error.api"));
@@ -400,6 +498,11 @@ impl<'f> App<'f> {
                 }
             }
             Target::Disconnect => self.disconnect(d),
+            Target::Allow | Target::Deny => {
+                if self.confirm.is_some() {
+                    self.decision = Some(t == Target::Allow);
+                }
+            }
         }
     }
 
@@ -612,9 +715,28 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     ui::button(c, &f.medium14, disconnect, tr(lang, "claude.disconnect"), ButtonKind::Secondary, s);
     c.fill_rect(Rect::new(0, TOP_H - 1, W, 1), color::SEPARATOR);
 
-    // Input row.
+    // Input row, or the confirmation question.
     c.fill_rect(Rect::new(0, H - BOTTOM_H, W, BOTTOM_H), color::CANVAS);
     c.fill_rect(Rect::new(0, H - BOTTOM_H, W, 1), color::SEPARATOR);
+    if let Some(q) = &app.confirm {
+        c.fill_rect(Rect::new(0, H - BOTTOM_H + 1, W, BOTTOM_H - 1), color::SURFACE);
+        let (allow, deny) = confirm_buttons(f, lang);
+        let text_w = deny.x - 16 - (PAD - 8);
+        f.medium14.draw_wrapped(
+            c,
+            PAD - 8,
+            H - BOTTOM_H + 32,
+            text_w,
+            19,
+            q.as_str(),
+            color::FOREGROUND,
+        );
+        let s = app.state(Target::Deny, true);
+        ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), ButtonKind::Secondary, s);
+        let s = app.state(Target::Allow, true);
+        ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), ButtonKind::Primary, s);
+        return;
+    }
     let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), FIELD.w - 24);
     let placeholder = tr(lang, "claude.input.placeholder");
     ui::text_field(c, &f.regular14, FIELD, shown, placeholder, true, app.caret);
@@ -639,7 +761,10 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
     let lh = 21;
     let body = &f.regular14;
     let mut y = top;
+    let mut after_action = false;
     for m in app.chat.messages() {
+        let continued =
+            core::mem::replace(&mut after_action, m.action) && !m.from_user && !m.action;
         if m.from_user {
             // A bubble on the right, as wide as its longest line.
             let max = BUBBLE_MAX_W - 28;
@@ -661,11 +786,30 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                 });
             }
             y += bh + 18;
+        } else if m.action {
+            // A line about an action: small, muted, after a dot.
+            let mut ly = y + 10;
+            text::wrap(&f.regular14, m.text, TEXT_W - 16, |l: Line| {
+                if let Some(c) = c.as_deref_mut() {
+                    if ly == y + 10 {
+                        c.fill_circle(
+                            TEXT_X + 4,
+                            ly - 5,
+                            3,
+                            if m.failed { color::DANGER } else { CLAUDE },
+                        );
+                    }
+                    text::draw(&f.regular14, c, TEXT_X + 16, ly, l.text, color::MUTED);
+                }
+                ly += lh;
+            });
+            y = ly - 10 + 10;
         } else {
             // Claude: its mark, then the text.
             let mut ly = y + 15;
             let col = if m.failed { color::DANGER } else { color::FOREGROUND };
-            if let Some(c) = c.as_deref_mut() {
+            // An answer that goes on after an action keeps the mark above.
+            if let Some(c) = c.as_deref_mut().filter(|_| !continued) {
                 mark(c, f, PAD, y - 3, 24);
             }
             let text = if m.text.is_empty() { "" } else { m.text };
@@ -700,6 +844,22 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
         }
     }
     y - top
+}
+
+/// The name the user knows an app by.
+fn app_title(lang: Lang, program: &str) -> &'static str {
+    match program {
+        "files" => tr(lang, "app.files"),
+        "settings" => tr(lang, "app.settings"),
+        "about" => tr(lang, "app.about"),
+        "welcome" => tr(lang, "app.welcome"),
+        _ => "",
+    }
+}
+
+/// A catalog string for a key chosen at run time.
+fn tr_key(lang: Lang, key: &'static str) -> &'static str {
+    tr(lang, key)
 }
 
 static mut CHAT: Chat = Chat::new();
@@ -743,6 +903,8 @@ fn main() -> i32 {
         chat: unsafe { &mut *core::ptr::addr_of_mut!(CHAT) },
         scroll: 0,
         qr: QrCode::encode(KEYS_URL.as_bytes()),
+        confirm: None,
+        decision: None,
     };
     let connected = app.claude.connected().unwrap_or(false);
     if connected {

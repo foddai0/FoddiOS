@@ -20,7 +20,8 @@ impl<'a> Writer<'a> {
         self.bytes(s.as_bytes());
     }
 
-    fn bytes(&mut self, b: &[u8]) {
+    /// Raw JSON bytes (for values copied from another document).
+    pub fn bytes(&mut self, b: &[u8]) {
         if self.len + b.len() > self.buf.len() {
             self.overflow = true;
             return;
@@ -151,6 +152,67 @@ pub fn field<'a>(obj: &'a [u8], key: &str) -> Option<&'a [u8]> {
     }
 }
 
+/// Calls `f` with the key (its name, without quotes or unescaping) and
+/// raw value of each member of the object `obj`. Returns false if `obj`
+/// is not a well-formed object.
+pub fn members<'a>(obj: &'a [u8], mut f: impl FnMut(&'a [u8], &'a [u8])) -> bool {
+    let mut i = skip_ws(obj, 0);
+    if obj.get(i) != Some(&b'{') {
+        return false;
+    }
+    i += 1;
+    loop {
+        i = skip_ws(obj, i);
+        match obj.get(i) {
+            Some(b'}') => return true,
+            Some(b'"') => {}
+            _ => return false,
+        }
+        let Some(kend) = value_end(obj, i) else { return false };
+        let k = &obj[i + 1..kend - 1];
+        i = skip_ws(obj, kend);
+        if obj.get(i) != Some(&b':') {
+            return false;
+        }
+        let vstart = skip_ws(obj, i + 1);
+        let Some(vend) = value_end(obj, vstart) else { return false };
+        f(k, &obj[vstart..vend]);
+        i = skip_ws(obj, vend);
+        match obj.get(i) {
+            Some(b',') => i += 1,
+            Some(b'}') => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Calls `f` with each raw item of the array `arr`. Returns false if
+/// `arr` is not a well-formed array.
+pub fn items<'a>(arr: &'a [u8], mut f: impl FnMut(&'a [u8])) -> bool {
+    let mut i = skip_ws(arr, 0);
+    if arr.get(i) != Some(&b'[') {
+        return false;
+    }
+    i = skip_ws(arr, i + 1);
+    if arr.get(i) == Some(&b']') {
+        return true;
+    }
+    loop {
+        let vstart = skip_ws(arr, i);
+        let Some(vend) = value_end(arr, vstart) else { return false };
+        if vend == vstart {
+            return false;
+        }
+        f(&arr[vstart..vend]);
+        i = skip_ws(arr, vend);
+        match arr.get(i) {
+            Some(b',') => i += 1,
+            Some(b']') => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Follows a path of object keys.
 pub fn path<'a>(mut v: &'a [u8], keys: &[&str]) -> Option<&'a [u8]> {
     for k in keys {
@@ -255,6 +317,27 @@ mod tests {
         let n = string(path(doc, &["delta", "text"]).unwrap(), &mut out).unwrap();
         assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), "Ciao \"Valerio\"\nè 😀 ok");
         assert!(field(doc, "missing").is_none());
+    }
+
+    #[test]
+    fn walk_objects_and_arrays() {
+        let doc = br#"{"a":1, "b":{"c":"}"},"d":[1,"x",{"e":[]}]}"#;
+        let mut keys = [&b""[..]; 3];
+        let mut n = 0;
+        assert!(members(doc, |k, _| {
+            keys[n] = k;
+            n += 1;
+        }));
+        assert_eq!(keys, [&b"a"[..], b"b", b"d"]);
+        let mut got = [&b""[..]; 3];
+        let mut n = 0;
+        assert!(items(field(doc, "d").unwrap(), |v| {
+            got[n] = v;
+            n += 1;
+        }));
+        assert_eq!(got, [&b"1"[..], b"\"x\"", br#"{"e":[]}"#]);
+        assert!(items(b"[ ]", |_| panic!()));
+        assert!(!members(b"[1]", |_, _| {}));
     }
 
     #[test]

@@ -12,7 +12,8 @@ use crate::syscall::EINVAL;
 
 /// Attach the shared buffer (`cap` = memory object).
 pub const CLAUDE_ATTACH: u64 = 1;
-/// Status. Reply: `data[0]` = 1 when a key is saved.
+/// Status. Reply: `data[0]` = 1 when a key is saved, `data[1]` = 1 when
+/// Claude has full control (no confirmations).
 pub const CLAUDE_STATUS: u64 = 2;
 /// Check the key in the buffer (`data[0]` bytes) with the API and save it.
 /// Fails with `EACCES` when the API refuses it.
@@ -26,11 +27,39 @@ pub const CLAUDE_ASK: u64 = 5;
 /// Wait for the next piece of the answer. Reply: `data[0]` = kind
 /// (`PIECE_*`), `data[1]` = text length in the buffer or stop code.
 pub const CLAUDE_NEXT: u64 = 6;
+/// Answers the confirmation of the last `PIECE_CONFIRM`: `data[0]` = 1 to
+/// allow the action, 0 to refuse it.
+pub const CLAUDE_CONFIRM: u64 = 7;
+/// Turns full control on (`data[0]` = 1) or off. Only for Settings (the
+/// client with badge 2; others get `EPERM`).
+pub const CLAUDE_SET_FULL_CONTROL: u64 = 8;
 
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;
 pub const PIECE_DONE: u64 = 3;
 pub const PIECE_ERROR: u64 = 4;
+/// Claude did something: `data[2]` = `ACTION_*`, `data[3]` = 1 if it
+/// worked; the buffer holds its paths ("a" or "a\0b", `data[1]` bytes).
+pub const PIECE_ACTION: u64 = 5;
+/// Claude wants to do something destructive and waits for `CONFIRM`;
+/// same layout as `PIECE_ACTION`.
+pub const PIECE_CONFIRM: u64 = 6;
+
+/// What a tool call does (paths are relative to the disk root).
+pub const ACTION_LIST: u64 = 1;
+pub const ACTION_READ: u64 = 2;
+pub const ACTION_CREATE_FOLDER: u64 = 3;
+/// Writes a new file.
+pub const ACTION_WRITE: u64 = 4;
+/// Replaces an existing file.
+pub const ACTION_OVERWRITE: u64 = 5;
+pub const ACTION_MOVE: u64 = 6;
+pub const ACTION_DELETE: u64 = 7;
+/// Opened an app (first path: its program name).
+pub const ACTION_OPEN_APP: u64 = 8;
+pub const ACTION_LIST_WINDOWS: u64 = 9;
+/// Brought a window to the front (first path: its title).
+pub const ACTION_FOCUS: u64 = 10;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;
@@ -44,6 +73,10 @@ pub enum Piece<'a> {
     Searching,
     Done(u64),
     Error(&'a str),
+    /// An action Claude took: code, first path, second path, success.
+    Action(u64, &'a str, &'a str, bool),
+    /// An action waiting for the user's answer (`confirm`).
+    Confirm(u64, &'a str, &'a str),
 }
 
 /// A connection to `claude-d`.
@@ -73,9 +106,27 @@ impl Claude {
 
     /// Whether a key is saved.
     pub fn connected(&mut self) -> Result<bool, i64> {
+        Ok(self.status()?.0)
+    }
+
+    /// (key saved, full control).
+    pub fn status(&mut self) -> Result<(bool, bool), i64> {
         let mut msg = Message::new(CLAUDE_STATUS);
         call(self.server, &mut msg)?;
-        Ok(msg.data[0] == 1)
+        Ok((msg.data[0] == 1, msg.data[1] == 1))
+    }
+
+    /// Answers the pending confirmation.
+    pub fn confirm(&mut self, allow: bool) -> Result<(), i64> {
+        let mut msg = Message::new(CLAUDE_CONFIRM);
+        msg.data[0] = allow as u64;
+        call(self.server, &mut msg)
+    }
+
+    pub fn set_full_control(&mut self, on: bool) -> Result<(), i64> {
+        let mut msg = Message::new(CLAUDE_SET_FULL_CONTROL);
+        msg.data[0] = on as u64;
+        call(self.server, &mut msg)
     }
 
     /// Checks and saves a key.
@@ -119,7 +170,19 @@ impl Claude {
         call(self.server, &mut msg)?;
         let len = (msg.data[1] as usize).min(self.buf.len());
         let text = || core::str::from_utf8(&self.buf[..len]).unwrap_or("");
+        let paths = || {
+            let t = text();
+            t.split_once('\0').unwrap_or((t, ""))
+        };
         Ok(match msg.data[0] {
+            PIECE_ACTION => {
+                let (a, b) = paths();
+                Piece::Action(msg.data[2], a, b, msg.data[3] == 1)
+            }
+            PIECE_CONFIRM => {
+                let (a, b) = paths();
+                Piece::Confirm(msg.data[2], a, b)
+            }
             PIECE_TEXT => Piece::Text(text()),
             PIECE_SEARCHING => Piece::Searching,
             PIECE_ERROR => Piece::Error(text()),

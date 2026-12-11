@@ -2,11 +2,12 @@
 //! navigation sidebar on the left, pages of setting cards on the right).
 //!
 //! Capabilities: 0 = display server endpoint (SEND, system client badge,
-//! so it may arrange the screens).
+//! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
+//! badge, so it may turn on full control).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3).
 //!
-//! Pages: System (with Displays), About, and placeholders for sections
+//! Pages: System (with Displays), Claude, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
 //! between them.
@@ -20,6 +21,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
+use libfoddi::claude::Claude;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, MAX_OUTPUTS, Output, PLACE_AUTO,
     Surface,
@@ -42,17 +44,21 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key, icon glyph and colour.
-const NAV: [(&str, &str, Color); 7] = [
+const NAV: [(&str, &str, Color); 8] = [
     ("settings.nav.system", "S", Color::hex(0xec7a32)),
     ("settings.nav.personalization", "P", Color::hex(0xf97316)),
     ("settings.nav.network", "N", Color::hex(0x14b8a6)),
     ("settings.nav.apps", "A", Color::hex(0x8b5cf6)),
     ("settings.nav.accounts", "U", Color::hex(0x22c55e)),
     ("settings.nav.time", "L", Color::hex(0xf59e0b)),
+    ("settings.nav.claude", "C", Color::hex(0xd97757)),
     ("settings.nav.about", "i", Color::hex(0x6b7280)),
 ];
 const NAV_SYSTEM: usize = 0;
-const NAV_ABOUT: usize = 6;
+const NAV_CLAUDE: usize = 6;
+const NAV_ABOUT: usize = 7;
+/// Where the buffer shared with claude-d is mapped.
+const CLAUDE_BUF: u64 = 0x1000_0000;
 
 /// Rows of the System page: title and description keys, glyph, colour.
 /// Only the first one (Displays) exists so far.
@@ -81,6 +87,7 @@ enum Target {
     Monitor(usize),
     Main,
     Ease,
+    FullControl,
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -150,6 +157,9 @@ struct Settings<'a> {
     hover: Option<Target>,
     pressed: Option<Target>,
     drag: Option<Drag>,
+    claude: Option<Claude>,
+    /// (key saved, full control), or `None` without claude-d.
+    claude_status: Option<(bool, bool)>,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -229,8 +239,15 @@ impl Settings<'_> {
                 }
                 None
             }
+            Page::Section(NAV_CLAUDE) => {
+                self.full_control_row().contains(x, y).then_some(Target::FullControl)
+            }
             Page::Section(_) => None,
         }
+    }
+
+    fn full_control_row(&self) -> Rect {
+        Rect::new(CONTENT_X, 172, CONTENT_W, 92)
     }
 
     fn state(&self, t: Target) -> State {
@@ -249,6 +266,7 @@ impl Settings<'_> {
         match self.page {
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
+            Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
         }
@@ -353,6 +371,47 @@ impl Settings<'_> {
         f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::MUTED);
     }
 
+    fn draw_claude(&self, c: &mut Canvas) {
+        let f = self.f;
+        self.title(c, tr(self.lang, "settings.nav.claude"));
+        // Connection.
+        let head = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
+        Self::card(c, head, State::Normal);
+        self.icon(c, head.x + 20, head.y + 18, "C", Color::hex(0xd97757));
+        let (title, desc) = match self.claude_status {
+            Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),
+            Some((false, _)) => {
+                ("settings.claude.disconnected", "settings.claude.disconnected.desc")
+            }
+            None => ("settings.claude.unavailable", "settings.claude.unavailable.desc"),
+        };
+        f.medium14.draw(c, head.x + 68, head.y + 32, tr(self.lang, title), color::FOREGROUND);
+        f.regular14.draw(c, head.x + 68, head.y + 52, tr(self.lang, desc), color::MUTED);
+        // Full control.
+        let row = self.full_control_row();
+        Self::card(c, row, State::Normal);
+        let on = self.claude_status.is_some_and(|s| s.1);
+        self.toggle_row(
+            c,
+            row,
+            "settings.claude.full",
+            "settings.claude.full.desc",
+            on,
+            Target::FullControl,
+            true,
+        );
+        let note = tr(self.lang, "settings.claude.log");
+        f.regular14.draw_wrapped(
+            c,
+            CONTENT_X + 4,
+            row.bottom() + 28,
+            CONTENT_W - 8,
+            20,
+            note,
+            color::MUTED,
+        );
+    }
+
     fn draw_about(&self, c: &mut Canvas) {
         let f = self.f;
         self.title(c, tr(self.lang, "settings.nav.about"));
@@ -360,7 +419,7 @@ impl Settings<'_> {
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
         f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(c, head.x + 84, head.y + 64, "0.1.0 \u{2022} M16", color::MUTED);
+        f.regular14.draw(c, head.x + 84, head.y + 64, "0.1.0 \u{2022} M17", color::MUTED);
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -368,7 +427,7 @@ impl Settings<'_> {
             let _ = write!(screens, "{sep}{} \u{d7} {}", o.width, o.height);
         }
         let rows = [
-            (tr(self.lang, "about.version"), "0.1.0 (M16)"),
+            (tr(self.lang, "about.version"), "0.1.0 (M17)"),
             (tr(self.lang, "about.kernel"), tr(self.lang, "about.kernel.value")),
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),
@@ -543,6 +602,15 @@ impl Settings<'_> {
             Page::Displays => "displays",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
+            Page::Section(NAV_CLAUDE) => {
+                // Reach claude-d only when needed: it waits for the disk,
+                // which a machine may not have.
+                if self.claude.is_none() {
+                    self.claude = Claude::connect(1, CLAUDE_BUF).ok();
+                }
+                self.claude_status = self.claude.as_mut().and_then(|c| c.status().ok());
+                "claude"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -562,6 +630,18 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the main display: error {e}"),
                     }
                     self.reload(d);
+                }
+            }
+            Target::FullControl => {
+                if let (Some(cl), Some((_, on))) = (self.claude.as_mut(), self.claude_status) {
+                    match cl.set_full_control(!on) {
+                        Ok(()) => println!(
+                            "settings: Claude full control {}",
+                            if on { "off" } else { "on" }
+                        ),
+                        Err(e) => println!("settings: cannot change full control: error {e}"),
+                    }
+                    self.claude_status = cl.status().ok();
                 }
             }
             Target::Ease => {
@@ -711,6 +791,8 @@ fn main() -> i32 {
         hover: None,
         pressed: None,
         drag: None,
+        claude: None,
+        claude_status: None,
     };
     s.reload(&mut d);
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {

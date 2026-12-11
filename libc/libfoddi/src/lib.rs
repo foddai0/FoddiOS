@@ -13,6 +13,7 @@ pub mod fs;
 pub mod ipc;
 pub mod net;
 pub mod process;
+pub mod shell;
 pub mod syscall;
 
 static mut START_ARGS: [u64; 4] = [0; 4];

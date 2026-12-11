@@ -64,6 +64,8 @@ enum Service {
     Files,
     /// claude-d (talks to Claude).
     Claude,
+    /// claude-d with the Settings badge.
+    ClaudeSettings,
 }
 
 /// The Claude app, opened by the Ctrl+Space shortcut too.
@@ -92,7 +94,7 @@ const APPS: [App; 5] = [
         glyph: "S",
         color: Color::hex(0x6b7280),
         system: true,
-        service: Service::None,
+        service: Service::ClaudeSettings,
     },
     App {
         program: "claude",
@@ -583,6 +585,9 @@ impl<'a> Desktop<'a> {
             Service::None => &[Grant::all(cap)][..],
             Service::Files => &[Grant::all(cap), Grant::only(crate::VFS, rights::SEND)],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+            Service::ClaudeSettings => {
+                &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
+            }
         };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {
@@ -704,9 +709,83 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Binds the display notification to the shell's endpoint, so the
+    /// desktop waits in one place for display events, timers and claude-d's
+    /// requests.
+    fn listen(d: &Display) -> Option<Handle> {
+        match ipc::notify_bind(crate::SHELL_EP, d.notification) {
+            Ok(()) => Some(crate::SHELL_EP),
+            Err(e) => {
+                println!("shell: no endpoint for Claude's requests: error {e}");
+                None
+            }
+        }
+    }
+
+    /// Answers a request from claude-d.
+    fn request(&mut self, d: &Display, msg: &ipc::Message) -> ipc::Message {
+        use libfoddi::shell::*;
+        let mut reply = ipc::Message::new(0);
+        let result: Result<(), i64> = match msg.label {
+            SHELL_OPEN_APP => {
+                let mut name = [0u8; 32];
+                let n = unpack(&msg.data[0..2], &mut name);
+                let name = core::str::from_utf8(&name[..n]).unwrap_or("");
+                match APPS.iter().position(|a| !a.program.is_empty() && a.program == name) {
+                    Some(i) => {
+                        println!("shell: Claude opens {name}");
+                        self.set_menu(d, false);
+                        self.open_app(d, i);
+                        Ok(())
+                    }
+                    None => Err(syscall::ENOENT),
+                }
+            }
+            SHELL_WINDOW => match d.window(msg.data[0] as usize) {
+                Ok(Some(w)) => {
+                    reply.data[0] = 1 | (w.focused as u64) << 1;
+                    reply.data[1] = w.id as u64;
+                    pack(w.title(), &mut reply.data[2..6]);
+                    Ok(())
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            },
+            SHELL_FOCUS => {
+                println!("shell: Claude brings window {} to the front", msg.data[0]);
+                d.activate(msg.data[0] as u32)
+            }
+            _ => Err(syscall::EINVAL),
+        };
+        if let Err(e) = result {
+            reply.label = e as u64;
+        }
+        reply
+    }
+
     pub fn run(&mut self, d: &mut Display) -> i32 {
+        let ep = Self::listen(d);
         loop {
-            let Ok(bits) = d.wait() else { return 1 };
+            let bits = match ep {
+                Some(ep) => {
+                    let mut msg = ipc::Message::new(0);
+                    let Ok((token, _)) = ipc::recv_badged(ep, &mut msg) else { return 1 };
+                    if msg.label != ipc::NOTIFICATION {
+                        let reply = self.request(d, &msg);
+                        let _ = ipc::reply(token, &reply);
+                        // Its effects (new windows) arrive as display events.
+                        while let Some(e) = d.next_event() {
+                            self.event(d, e);
+                        }
+                        continue;
+                    }
+                    msg.data[0]
+                }
+                None => {
+                    let Ok(bits) = d.wait() else { return 1 };
+                    bits
+                }
+            };
             while let Some(e) = d.next_event() {
                 self.event(d, e);
             }

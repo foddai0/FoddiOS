@@ -26,6 +26,8 @@ name = "claude-d"
 version = "0.1.0"
 dependencies = [
  "foddi-claude",
+ "foddi-json",
+ "foddi-locale",
  "foddi-tls",
  "libfoddi",
 ]
