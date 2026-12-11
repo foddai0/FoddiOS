@@ -24,12 +24,12 @@ exports! {
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
     GetTickCount64, HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HeapSize,
-    InitializeCriticalSection, InitializeCriticalSectionAndSpinCount, IsDebuggerPresent,
+    InitializeCriticalSection, InitializeCriticalSectionAndSpinCount, IsDBCSLeadByte, IsDBCSLeadByteEx, IsDebuggerPresent,
     IsProcessorFeaturePresent, LeaveCriticalSection, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
     QueryPerformanceCounter, QueryPerformanceFrequency, ReadFile, SetConsoleCP, SetConsoleMode,
     SetConsoleOutputCP, SetLastError, SetUnhandledExceptionFilter, Sleep, TlsAlloc, TlsFree,
-    TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, WideCharToMultiByte,
+    TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
     WriteConsoleA, WriteConsoleW, WriteFile, lstrlenA, lstrlenW,
 }
 
@@ -473,6 +473,62 @@ extern "win64" fn VirtualProtect(_addr: u64, _size: usize, protect: u32, old: *m
     if protect == 0x04 { TRUE } else { fail(error::CALL_NOT_IMPLEMENTED, FALSE) }
 }
 
+/// Describes the memory at `addr` (`MEMORY_BASIC_INFORMATION`, 48 bytes).
+extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
+    if info.is_null() || len < 48 {
+        return fail(error::INSUFFICIENT_BUFFER, 0);
+    }
+    let page = addr & !(PAGE - 1);
+    let p = process::get();
+    // (allocation base, region size, state, protection, type)
+    let (alloc_base, size, state, protect, kind): (u64, u64, u32, u32, u32) =
+        if addr >= p.image_base && addr < p.image_base + p.image_size {
+            let rva = (addr - p.image_base) as u32;
+            // SAFETY: the image range is mapped and readable.
+            let image = unsafe {
+                core::slice::from_raw_parts(p.image_base as *const u8, p.image_size as usize)
+            };
+            let section = foddi_pe::Image::parse(image).ok().and_then(|img| {
+                img.sections()
+                    .find(|s| rva >= s.virtual_address && rva < s.virtual_address + s.memory_size())
+            });
+            let (end, protect) = match section {
+                Some(s) => {
+                    let end = p.image_base
+                        + crate::layout::page_up((s.virtual_address + s.memory_size()) as u64);
+                    let protect = if s.executable() {
+                        0x20 // PAGE_EXECUTE_READ
+                    } else if s.writable() {
+                        0x04 // PAGE_READWRITE
+                    } else {
+                        0x02 // PAGE_READONLY
+                    };
+                    (end, protect)
+                }
+                None => (page + PAGE, 0x02),
+            };
+            (p.image_base, end - page, 0x1000, protect, 0x100_0000) // MEM_COMMIT, MEM_IMAGE
+        } else if let Some(c) = p.virt.committed(addr) {
+            let r = p.virt.region(addr).unwrap();
+            let granule_end = (addr & !(crate::memory::GRANULE - 1)) + crate::memory::GRANULE;
+            let (state, protect) = if c { (0x1000, 0x04) } else { (0x2000, 0) }; // MEM_COMMIT / MEM_RESERVE
+            (r.base, granule_end - page, state, protect, 0x2_0000) // MEM_PRIVATE
+        } else {
+            (0, PAGE, 0x1_0000, 0x01, 0) // MEM_FREE, PAGE_NOACCESS
+        };
+    let mut b = [0u8; 48];
+    b[0..8].copy_from_slice(&page.to_le_bytes());
+    b[8..16].copy_from_slice(&alloc_base.to_le_bytes());
+    b[16..20].copy_from_slice(&(if alloc_base == 0 { 0u32 } else { protect }).to_le_bytes());
+    b[24..32].copy_from_slice(&size.to_le_bytes());
+    b[32..36].copy_from_slice(&state.to_le_bytes());
+    b[36..40].copy_from_slice(&protect.to_le_bytes());
+    b[40..44].copy_from_slice(&kind.to_le_bytes());
+    // SAFETY: the program passed at least 48 bytes.
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), info, 48) };
+    48
+}
+
 // ---- Thread-local storage --------------------------------------------------
 
 const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
@@ -574,6 +630,15 @@ extern "win64" fn GetACP() -> u32 {
 
 extern "win64" fn GetOEMCP() -> u32 {
     CP_UTF8
+}
+
+/// UTF-8 has no double-byte lead bytes.
+extern "win64" fn IsDBCSLeadByte(_c: u8) -> BOOL {
+    FALSE
+}
+
+extern "win64" fn IsDBCSLeadByteEx(_cp: u32, _c: u8) -> BOOL {
+    FALSE
 }
 
 extern "win64" fn lstrlenA(text: *const u8) -> i32 {

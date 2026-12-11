@@ -1,0 +1,875 @@
+//! MSVCRT.dll: the C runtime of Windows programs built with MinGW-w64 and
+//! of older Visual C++ programs. Written from the C standard and Microsoft's
+//! C runtime reference.
+//!
+//! Standard output and error lead to the console (see `console.rs`);
+//! files come with the file stage.
+
+#![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
+
+use super::printf::{self, VaList, variadic};
+use super::{cstr, exports, wstr};
+use crate::memory::HEAP;
+use crate::process;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use libfoddi::syscall;
+
+exports! {
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
+}
+
+/// A static the program may write to (a C global it imports).
+#[repr(transparent)]
+pub struct Global<T>(UnsafeCell<T>);
+
+// SAFETY: winrun has a single thread.
+unsafe impl<T> Sync for Global<T> {}
+
+impl<T> Global<T> {
+    const fn new(v: T) -> Global<T> {
+        Global(UnsafeCell::new(v))
+    }
+    fn ptr(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
+// Imported data: the import address table holds the address of each.
+static _fmode: Global<i32> = Global::new(0);
+static _commode: Global<i32> = Global::new(0);
+static __mb_cur_max: Global<i32> = Global::new(1);
+static __initenv: Global<u64> = Global::new(0);
+static __winitenv: Global<u64> = Global::new(0);
+static ERRNO: Global<i32> = Global::new(0);
+static RAND: Global<u32> = Global::new(1);
+static EXIT_FUNCTIONS: Global<Vec<u64>> = Global::new(Vec::new());
+
+/// `FILE` as the Microsoft runtime lays it out (48 bytes); only its
+/// address matters to us: entries 0, 1, 2 are stdin, stdout, stderr.
+#[repr(C)]
+pub struct IoBuf([u64; 6]);
+
+static _iob: Global<[IoBuf; 3]> = Global::new([IoBuf([0; 6]), IoBuf([0; 6]), IoBuf([0; 6])]);
+
+fn stream(file: *const IoBuf) -> Option<usize> {
+    let base = _iob.ptr() as u64;
+    let f = file as u64;
+    (f >= base && f < base + 3 * 48 && (f - base).is_multiple_of(48))
+        .then(|| ((f - base) / 48) as usize)
+}
+
+fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
+    match stream(file) {
+        Some(1) | Some(2) => {
+            process::get().console.write(bytes);
+            true
+        }
+        _ => {
+            set_errno(9); // EBADF
+            false
+        }
+    }
+}
+
+fn set_errno(e: i32) {
+    // SAFETY: single-threaded.
+    unsafe { *ERRNO.ptr() = e };
+}
+
+const EOF: i32 = -1;
+
+// ---- Start-up and exit ----------------------------------------------------
+
+type Callback = extern "win64" fn();
+
+/// Builds `argv` from the command line (split at spaces, with quotes).
+fn arguments() -> Vec<Vec<u8>> {
+    let line = &process::get().command_line;
+    let line = &line[..line.len().saturating_sub(1)];
+    let mut args = Vec::new();
+    let mut cur = Vec::new();
+    let (mut quoted, mut any) = (false, false);
+    for &c in line {
+        match c {
+            b'"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            b' ' | b'\t' if !quoted => {
+                if any {
+                    args.push(core::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        args.push(cur);
+    }
+    args
+}
+
+/// Leaks a NUL-terminated pointer array (lives as long as the program).
+fn leak_array<T: Copy + Default>(items: Vec<Vec<T>>) -> (usize, u64) {
+    let n = items.len();
+    let mut ptrs: Vec<u64> = items
+        .into_iter()
+        .map(|mut s| {
+            s.push(T::default());
+            s.leak().as_ptr() as u64
+        })
+        .collect();
+    ptrs.push(0);
+    (n, ptrs.leak().as_ptr() as u64)
+}
+
+unsafe fn put<T>(p: *mut T, v: T) {
+    if !p.is_null() {
+        // SAFETY: the program passed a valid pointer.
+        unsafe { p.write_unaligned(v) };
+    }
+}
+
+extern "win64" fn __getmainargs(
+    argc: *mut i32,
+    argv: *mut u64,
+    env: *mut u64,
+    _wild: i32,
+    _info: u64,
+) -> i32 {
+    let (n, list) = leak_array(arguments());
+    let (_, envp) = leak_array::<u8>(Vec::new());
+    // SAFETY: the start-up code passes pointers to its variables.
+    unsafe {
+        put(argc, n as i32);
+        put(argv, list);
+        put(env, envp);
+        *__initenv.ptr() = envp;
+    }
+    0
+}
+
+extern "win64" fn __wgetmainargs(
+    argc: *mut i32,
+    argv: *mut u64,
+    env: *mut u64,
+    _wild: i32,
+    _info: u64,
+) -> i32 {
+    let args: Vec<Vec<u16>> = arguments()
+        .into_iter()
+        .map(|a| alloc::string::String::from_utf8_lossy(&a).encode_utf16().collect())
+        .collect();
+    let (n, list) = leak_array(args);
+    let (_, envp) = leak_array::<u16>(Vec::new());
+    // SAFETY: as above.
+    unsafe {
+        put(argc, n as i32);
+        put(argv, list);
+        put(env, envp);
+        *__winitenv.ptr() = envp;
+    }
+    0
+}
+
+extern "win64" fn __set_app_type(_kind: i32) {}
+
+extern "win64" fn __setusermatherr(_handler: u64) {}
+
+extern "win64" fn __p__fmode() -> *mut i32 {
+    _fmode.ptr()
+}
+
+extern "win64" fn __p__commode() -> *mut i32 {
+    _commode.ptr()
+}
+
+extern "win64" fn _initterm(start: *const u64, end: *const u64) {
+    let mut p = start;
+    while p < end {
+        // SAFETY: a table of function pointers (or zeros) in the image.
+        let f = unsafe { p.read() };
+        if f != 0 {
+            // SAFETY: the program's own initializer.
+            let f: Callback = unsafe { core::mem::transmute(f) };
+            f();
+        }
+        // SAFETY: stays within [start, end].
+        p = unsafe { p.add(1) };
+    }
+}
+
+extern "win64" fn _initterm_e(start: *const u64, end: *const u64) -> i32 {
+    let mut p = start;
+    while p < end {
+        // SAFETY: as in `_initterm`, with functions returning int.
+        let f = unsafe { p.read() };
+        if f != 0 {
+            // SAFETY: the program's own initializer.
+            let f: extern "win64" fn() -> i32 = unsafe { core::mem::transmute(f) };
+            let r = f();
+            if r != 0 {
+                return r;
+            }
+        }
+        // SAFETY: stays within [start, end].
+        p = unsafe { p.add(1) };
+    }
+    0
+}
+
+extern "win64" fn _onexit(f: u64) -> u64 {
+    // SAFETY: single-threaded.
+    unsafe { (*EXIT_FUNCTIONS.ptr()).push(f) };
+    f
+}
+
+extern "win64" fn atexit(f: u64) -> i32 {
+    _onexit(f);
+    0
+}
+
+/// Runs the functions registered with `atexit`, newest first.
+fn run_exit_functions() {
+    // SAFETY: single-threaded; the borrow ends before the call.
+    while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
+        // SAFETY: registered by the program.
+        let f: Callback = unsafe { core::mem::transmute(f) };
+        f();
+    }
+}
+
+extern "win64" fn exit(code: i32) -> ! {
+    run_exit_functions();
+    process::exit(code as u32)
+}
+
+extern "win64" fn _exit(code: i32) -> ! {
+    process::exit(code as u32)
+}
+
+extern "win64" fn _cexit() {
+    run_exit_functions();
+}
+
+extern "win64" fn _c_exit() {}
+
+extern "win64" fn _amsg_exit(code: i32) -> ! {
+    libfoddi::println!("winrun: runtime error R60{code:02}");
+    process::exit(255)
+}
+
+extern "win64" fn abort() -> ! {
+    process::get()
+        .console
+        .write(b"\nThis application has requested the Runtime to terminate it.\n");
+    process::exit(3)
+}
+
+/// No exceptions are raised yet, so this handler never has work to do; it
+/// lets the search continue (ExceptionContinueSearch).
+extern "win64" fn __C_specific_handler(_rec: u64, _frame: u64, _ctx: u64, _disp: u64) -> i32 {
+    1
+}
+
+extern "win64" fn _XcptFilter(_code: u32, _info: u64) -> i32 {
+    0
+}
+
+extern "win64" fn _lock(_n: i32) {}
+
+extern "win64" fn _unlock(_n: i32) {}
+
+/// SIG_DFL: signals are not delivered yet.
+extern "win64" fn signal(_sig: i32, _handler: u64) -> u64 {
+    0
+}
+
+extern "win64" fn _errno() -> *mut i32 {
+    ERRNO.ptr()
+}
+
+// ---- Locale ---------------------------------------------------------------
+
+extern "win64" fn ___lc_codepage_func() -> u32 {
+    0
+}
+
+extern "win64" fn ___mb_cur_max_func() -> i32 {
+    1
+}
+
+static C_LOCALE: &[u8] = b"C\0";
+
+extern "win64" fn setlocale(_category: i32, _locale: *const u8) -> *const u8 {
+    C_LOCALE.as_ptr()
+}
+
+/// `struct lconv` of the "C" locale: a decimal point and empty strings.
+#[repr(C)]
+struct Lconv {
+    strings: [*const u8; 10],
+    chars: [u8; 8],
+}
+
+static DOT: &[u8] = b".\0";
+static EMPTY: &[u8] = b"\0";
+static LCONV: Global<Option<Lconv>> = Global::new(None);
+
+extern "win64" fn localeconv() -> *const u8 {
+    let mut strings = [EMPTY.as_ptr(); 10];
+    strings[0] = DOT.as_ptr();
+    // SAFETY: single-threaded.
+    unsafe {
+        *LCONV.ptr() = Some(Lconv { strings, chars: [127; 8] });
+        (*LCONV.ptr()).as_ref().unwrap() as *const Lconv as *const u8
+    }
+}
+
+// Character classes: _UPPER 1, _LOWER 2, _DIGIT 4, _SPACE 8, _PUNCT 0x10,
+// _CONTROL 0x20, _BLANK 0x40, _HEX 0x80, _ALPHA 0x100.
+const fn class(c: u8) -> u16 {
+    let mut f = 0;
+    if c.is_ascii_uppercase() {
+        f |= 0x101;
+    }
+    if c.is_ascii_lowercase() {
+        f |= 0x102;
+    }
+    if c.is_ascii_digit() {
+        f |= 4;
+    }
+    if matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        f |= 8;
+    }
+    if c.is_ascii_punctuation() {
+        f |= 0x10;
+    }
+    if c < 0x20 || c == 0x7f {
+        f |= 0x20;
+    }
+    if c == b' ' {
+        f |= 0x40;
+    }
+    if c.is_ascii_hexdigit() {
+        f |= 0x80;
+    }
+    f
+}
+
+/// The class table: entry 0 is EOF, then characters 0–255.
+static CTYPE: [u16; 257] = {
+    let mut t = [0u16; 257];
+    let mut i = 0;
+    while i < 256 {
+        t[i + 1] = class(i as u8);
+        i += 1;
+    }
+    t
+};
+
+/// `_pctype` points at the entry of character 0.
+static _pctype: Global<*const u16> = Global::new(core::ptr::null());
+
+extern "win64" fn __pctype_func() -> *const u16 {
+    // SAFETY: single-threaded; the table is static.
+    unsafe {
+        *_pctype.ptr() = CTYPE.as_ptr().add(1);
+        *_pctype.ptr()
+    }
+}
+
+/// Sets `_pctype` before the program starts (it may read it directly).
+pub fn init() {
+    __pctype_func();
+}
+
+fn ctype(c: i32, mask: u16) -> i32 {
+    if (-1..=255).contains(&c) { (CTYPE[(c + 1) as usize] & mask) as i32 } else { 0 }
+}
+
+extern "win64" fn isalpha(c: i32) -> i32 {
+    ctype(c, 0x103)
+}
+extern "win64" fn isupper(c: i32) -> i32 {
+    ctype(c, 1)
+}
+extern "win64" fn islower(c: i32) -> i32 {
+    ctype(c, 2)
+}
+extern "win64" fn isdigit(c: i32) -> i32 {
+    ctype(c, 4)
+}
+extern "win64" fn isxdigit(c: i32) -> i32 {
+    ctype(c, 0x80)
+}
+extern "win64" fn isspace(c: i32) -> i32 {
+    ctype(c, 8)
+}
+extern "win64" fn isalnum(c: i32) -> i32 {
+    ctype(c, 0x107)
+}
+extern "win64" fn isprint(c: i32) -> i32 {
+    ((0x20..0x7f).contains(&c)) as i32
+}
+extern "win64" fn tolower(c: i32) -> i32 {
+    if (b'A' as i32..=b'Z' as i32).contains(&c) { c + 32 } else { c }
+}
+extern "win64" fn toupper(c: i32) -> i32 {
+    if (b'a' as i32..=b'z' as i32).contains(&c) { c - 32 } else { c }
+}
+
+// ---- Memory ---------------------------------------------------------------
+
+extern "win64" fn malloc(size: usize) -> *mut u8 {
+    let p = HEAP.alloc(size.max(1) as u64);
+    if p.is_null() {
+        set_errno(12); // ENOMEM
+    }
+    p
+}
+
+extern "win64" fn calloc(n: usize, size: usize) -> *mut u8 {
+    let Some(total) = n.checked_mul(size) else {
+        set_errno(12);
+        return core::ptr::null_mut();
+    };
+    let p = malloc(total);
+    if !p.is_null() {
+        // SAFETY: the block holds `total` bytes.
+        unsafe { core::ptr::write_bytes(p, 0, total) };
+    }
+    p
+}
+
+extern "win64" fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+    if p.is_null() {
+        return malloc(size);
+    }
+    if size == 0 {
+        free(p);
+        return core::ptr::null_mut();
+    }
+    HEAP.realloc(p, size as u64)
+}
+
+extern "win64" fn free(p: *mut u8) {
+    if !p.is_null() {
+        HEAP.free(p);
+    }
+}
+
+extern "win64" fn _msize(p: *mut u8) -> usize {
+    HEAP.size(p).map_or(usize::MAX, |s| s as usize)
+}
+
+// ---- Memory and string functions ------------------------------------------
+//
+// Safety for all of these: the program passes valid pointers, as C requires.
+
+extern "win64" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: see above; C forbids overlap here, `copy` tolerates it anyway.
+    unsafe { core::ptr::copy(src, dst, n) };
+    dst
+}
+
+extern "win64" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: see above.
+    unsafe { core::ptr::copy(src, dst, n) };
+    dst
+}
+
+extern "win64" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+    // SAFETY: see above.
+    unsafe { core::ptr::write_bytes(dst, c as u8, n) };
+    dst
+}
+
+extern "win64" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    // SAFETY: see above.
+    let (a, b) = unsafe { (core::slice::from_raw_parts(a, n), core::slice::from_raw_parts(b, n)) };
+    a.iter().zip(b).find(|(x, y)| x != y).map_or(0, |(x, y)| *x as i32 - *y as i32)
+}
+
+extern "win64" fn memchr(p: *const u8, c: i32, n: usize) -> *const u8 {
+    // SAFETY: see above.
+    let s = unsafe { core::slice::from_raw_parts(p, n) };
+    s.iter().position(|&b| b == c as u8).map_or(core::ptr::null(), |i| p.wrapping_add(i))
+}
+
+extern "win64" fn strlen(s: *const u8) -> usize {
+    // SAFETY: see above.
+    unsafe { cstr(s) }.len()
+}
+
+extern "win64" fn wcslen(s: *const u16) -> usize {
+    // SAFETY: see above.
+    unsafe { wstr(s) }.len()
+}
+
+fn compare(a: &[u8], b: &[u8]) -> i32 {
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+    }
+    0
+}
+
+extern "win64" fn strcmp(a: *const u8, b: *const u8) -> i32 {
+    // SAFETY: see above.
+    unsafe { compare(cstr(a), cstr(b)) }
+}
+
+extern "win64" fn strncmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    // SAFETY: see above.
+    let (a, b) = unsafe { (cstr(a), cstr(b)) };
+    compare(&a[..a.len().min(n)], &b[..b.len().min(n)])
+}
+
+extern "win64" fn wcscmp(a: *const u16, b: *const u16) -> i32 {
+    // SAFETY: see above.
+    let (a, b) = unsafe { (wstr(a), wstr(b)) };
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+    }
+    0
+}
+
+extern "win64" fn strcpy(dst: *mut u8, src: *const u8) -> *mut u8 {
+    // SAFETY: see above; the NUL is copied too.
+    unsafe { core::ptr::copy(src, dst, cstr(src).len() + 1) };
+    dst
+}
+
+extern "win64" fn wcscpy(dst: *mut u16, src: *const u16) -> *mut u16 {
+    // SAFETY: see above.
+    unsafe { core::ptr::copy(src, dst, wstr(src).len() + 1) };
+    dst
+}
+
+extern "win64" fn strncpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: see above; C pads with NULs up to `n`.
+    unsafe {
+        let s = cstr(src);
+        let k = s.len().min(n);
+        core::ptr::copy(src, dst, k);
+        core::ptr::write_bytes(dst.add(k), 0, n - k);
+    }
+    dst
+}
+
+extern "win64" fn strcat(dst: *mut u8, src: *const u8) -> *mut u8 {
+    // SAFETY: see above.
+    unsafe { strcpy(dst.add(cstr(dst).len()), src) };
+    dst
+}
+
+extern "win64" fn strncat(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    // SAFETY: see above.
+    unsafe {
+        let end = dst.add(cstr(dst).len());
+        let k = cstr(src).len().min(n);
+        core::ptr::copy(src, end, k);
+        end.add(k).write(0);
+    }
+    dst
+}
+
+extern "win64" fn strchr(s: *const u8, c: i32) -> *const u8 {
+    // SAFETY: see above; the terminating NUL can be found too.
+    let t = unsafe { core::slice::from_raw_parts(s, cstr(s).len() + 1) };
+    t.iter().position(|&b| b == c as u8).map_or(core::ptr::null(), |i| s.wrapping_add(i))
+}
+
+extern "win64" fn strrchr(s: *const u8, c: i32) -> *const u8 {
+    // SAFETY: see above.
+    let t = unsafe { core::slice::from_raw_parts(s, cstr(s).len() + 1) };
+    t.iter().rposition(|&b| b == c as u8).map_or(core::ptr::null(), |i| s.wrapping_add(i))
+}
+
+extern "win64" fn strstr(h: *const u8, n: *const u8) -> *const u8 {
+    // SAFETY: see above.
+    let (hs, ns) = unsafe { (cstr(h), cstr(n)) };
+    if ns.is_empty() {
+        return h;
+    }
+    hs.windows(ns.len()).position(|w| w == ns).map_or(core::ptr::null(), |i| h.wrapping_add(i))
+}
+
+extern "win64" fn strdup(s: *const u8) -> *mut u8 {
+    // SAFETY: see above.
+    let n = unsafe { cstr(s) }.len() + 1;
+    let p = malloc(n);
+    if !p.is_null() {
+        // SAFETY: both hold `n` bytes.
+        unsafe { core::ptr::copy_nonoverlapping(s, p, n) };
+    }
+    p
+}
+
+extern "win64" fn _strdup(s: *const u8) -> *mut u8 {
+    strdup(s)
+}
+
+/// Parses an integer as `strtol` does; returns (value, bytes used, overflow).
+fn parse_integer(s: &[u8], mut base: u32) -> (u64, bool, usize, bool) {
+    let mut i = 0;
+    while i < s.len() && class(s[i]) & 8 != 0 {
+        i += 1;
+    }
+    let mut neg = false;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg = s[i] == b'-';
+        i += 1;
+    }
+    if (base == 0 || base == 16) && s[i..].len() >= 2 && s[i] == b'0' && (s[i + 1] | 0x20) == b'x' {
+        base = 16;
+        i += 2;
+    } else if base == 0 && s.get(i) == Some(&b'0') {
+        base = 8;
+    } else if base == 0 {
+        base = 10;
+    }
+    let start = i;
+    let mut v: u64 = 0;
+    let mut overflow = false;
+    while let Some(d) = s.get(i).and_then(|&c| (c as char).to_digit(base)) {
+        match v.checked_mul(base as u64).and_then(|x| x.checked_add(d as u64)) {
+            Some(x) => v = x,
+            None => overflow = true,
+        }
+        i += 1;
+    }
+    if i == start {
+        return (0, false, 0, false);
+    }
+    (v, neg, i, overflow)
+}
+
+extern "win64" fn strtol(s: *const u8, end: *mut *const u8, base: i32) -> i32 {
+    // SAFETY: see above.
+    let (v, neg, used, overflow) = parse_integer(unsafe { cstr(s) }, base as u32);
+    // SAFETY: optional out pointer.
+    unsafe { put(end, s.wrapping_add(used)) };
+    let limit = if neg { 1u64 << 31 } else { (1u64 << 31) - 1 };
+    if overflow || v > limit {
+        set_errno(34); // ERANGE
+        return if neg { i32::MIN } else { i32::MAX };
+    }
+    if neg { (v as i64).wrapping_neg() as i32 } else { v as i32 }
+}
+
+extern "win64" fn strtoul(s: *const u8, end: *mut *const u8, base: i32) -> u32 {
+    // SAFETY: see above.
+    let (v, neg, used, overflow) = parse_integer(unsafe { cstr(s) }, base as u32);
+    // SAFETY: optional out pointer.
+    unsafe { put(end, s.wrapping_add(used)) };
+    if overflow || v > u32::MAX as u64 {
+        set_errno(34);
+        return u32::MAX;
+    }
+    if neg { (v as u32).wrapping_neg() } else { v as u32 }
+}
+
+extern "win64" fn atoi(s: *const u8) -> i32 {
+    strtol(s, core::ptr::null_mut(), 10)
+}
+
+extern "win64" fn atol(s: *const u8) -> i32 {
+    strtol(s, core::ptr::null_mut(), 10)
+}
+
+static ERROR_TEXTS: &[(i32, &[u8])] = &[
+    (0, b"No error\0"),
+    (2, b"No such file or directory\0"),
+    (9, b"Bad file descriptor\0"),
+    (12, b"Not enough space\0"),
+    (13, b"Permission denied\0"),
+    (22, b"Invalid argument\0"),
+    (34, b"Result too large\0"),
+];
+
+extern "win64" fn strerror(e: i32) -> *const u8 {
+    ERROR_TEXTS
+        .iter()
+        .find(|(n, _)| *n == e)
+        .map_or(c"Unknown error".as_ptr() as *const u8, |(_, t)| t.as_ptr())
+}
+
+/// Sorts with the program's comparison function (insertion sort into a
+/// copy, stable and simple; fine for the sizes console programs sort).
+extern "win64" fn qsort(
+    base: *mut u8,
+    n: usize,
+    size: usize,
+    cmp: extern "win64" fn(*const u8, *const u8) -> i32,
+) {
+    if n < 2 || size == 0 {
+        return;
+    }
+    let mut tmp = alloc::vec![0u8; size];
+    for i in 1..n {
+        // SAFETY: elements i and j are inside the array of `n` elements.
+        unsafe {
+            core::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size);
+            let mut j = i;
+            while j > 0 && cmp(base.add((j - 1) * size), tmp.as_ptr()) > 0 {
+                core::ptr::copy_nonoverlapping(base.add((j - 1) * size), base.add(j * size), size);
+                j -= 1;
+            }
+            core::ptr::copy_nonoverlapping(tmp.as_ptr(), base.add(j * size), size);
+        }
+    }
+}
+
+/// The linear congruential generator the C standard gives as an example.
+extern "win64" fn rand() -> i32 {
+    // SAFETY: single-threaded.
+    unsafe {
+        let s = RAND.ptr();
+        *s = (*s).wrapping_mul(1_103_515_245).wrapping_add(12345);
+        ((*s >> 16) & 0x7fff) as i32
+    }
+}
+
+extern "win64" fn srand(seed: u32) {
+    // SAFETY: single-threaded.
+    unsafe { *RAND.ptr() = seed };
+}
+
+extern "win64" fn time(out: *mut i64) -> i64 {
+    let t = (syscall::time_now_ms() / 1000) as i64;
+    // SAFETY: optional out pointer.
+    unsafe { put(out, t) };
+    t
+}
+
+/// CLOCKS_PER_SEC is 1000.
+extern "win64" fn clock() -> i32 {
+    syscall::uptime_ms() as i32
+}
+
+// ---- Standard input and output --------------------------------------------
+
+extern "win64" fn __iob_func() -> *mut IoBuf {
+    _iob.ptr() as *mut IoBuf
+}
+
+fn stdout() -> *const IoBuf {
+    // SAFETY: entry 1 of the static array.
+    unsafe { (_iob.ptr() as *const IoBuf).add(1) }
+}
+
+extern "win64" fn fwrite(data: *const u8, size: usize, n: usize, file: *const IoBuf) -> usize {
+    let Some(total) = size.checked_mul(n) else { return 0 };
+    if total == 0 {
+        return 0;
+    }
+    // SAFETY: the program passes `size * n` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(data, total) };
+    if write_stream(file, bytes) { n } else { 0 }
+}
+
+extern "win64" fn fputc(c: i32, file: *const IoBuf) -> i32 {
+    if write_stream(file, &[c as u8]) { c & 0xff } else { EOF }
+}
+
+extern "win64" fn putc(c: i32, file: *const IoBuf) -> i32 {
+    fputc(c, file)
+}
+
+extern "win64" fn putchar(c: i32) -> i32 {
+    fputc(c, stdout())
+}
+
+extern "win64" fn fputs(s: *const u8, file: *const IoBuf) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    if write_stream(file, unsafe { cstr(s) }) { 0 } else { EOF }
+}
+
+extern "win64" fn puts(s: *const u8) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    let ok = write_stream(stdout(), unsafe { cstr(s) }) && write_stream(stdout(), b"\n");
+    if ok { 0 } else { EOF }
+}
+
+extern "win64" fn fflush(_file: *const IoBuf) -> i32 {
+    0
+}
+
+/// Standard input has no keyboard behind it yet.
+extern "win64" fn getchar() -> i32 {
+    EOF
+}
+
+extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: *const u64) -> i32 {
+    if stream(file).is_none_or(|s| s == 0) {
+        set_errno(9);
+        return -1;
+    }
+    let mut va = VaList::new(args);
+    // SAFETY: the program's format and arguments.
+    unsafe { printf::format(fmt, &mut va, &mut |b| process::get().console.write(b)) as i32 }
+}
+
+extern "win64" fn vprintf(fmt: *const u8, args: *const u64) -> i32 {
+    vfprintf(stdout(), fmt, args)
+}
+
+/// Formats into `dst` of `cap` bytes. Returns the full length, or -1 when
+/// it did not fit (Microsoft's `_vsnprintf`) when `c99` is false.
+fn print_to(dst: *mut u8, cap: usize, fmt: *const u8, args: *const u64, c99: bool) -> i32 {
+    let mut va = VaList::new(args);
+    let mut n = 0usize;
+    // SAFETY: the program's format and arguments; writes stay below `cap`.
+    let total = unsafe {
+        printf::format(fmt, &mut va, &mut |b| {
+            for &c in b {
+                if n < cap {
+                    dst.add(n).write(c);
+                }
+                n += 1;
+            }
+        })
+    };
+    if cap > 0 {
+        let end = if c99 { total.min(cap - 1) } else { total.min(cap) };
+        if end < cap {
+            // SAFETY: inside the buffer.
+            unsafe { dst.add(end).write(0) };
+        } else if c99 {
+            // SAFETY: inside the buffer.
+            unsafe { dst.add(cap - 1).write(0) };
+        }
+    }
+    if !c99 && total > cap { -1 } else { total as i32 }
+}
+
+extern "win64" fn vsprintf(dst: *mut u8, fmt: *const u8, args: *const u64) -> i32 {
+    print_to(dst, usize::MAX / 2, fmt, args, true)
+}
+
+extern "win64" fn vsnprintf(dst: *mut u8, cap: usize, fmt: *const u8, args: *const u64) -> i32 {
+    print_to(dst, cap, fmt, args, true)
+}
+
+extern "win64" fn _vsnprintf(dst: *mut u8, cap: usize, fmt: *const u8, args: *const u64) -> i32 {
+    print_to(dst, cap, fmt, args, false)
+}
+
+variadic!(printf, 1, vprintf);
+variadic!(fprintf, 2, vfprintf);
+variadic!(sprintf, 2, vsprintf);
+variadic!(snprintf, 3, vsnprintf);
+variadic!(_snprintf, 3, _vsnprintf);

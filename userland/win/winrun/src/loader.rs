@@ -51,6 +51,8 @@ pub struct Loaded {
     pub entry: u64,
     pub stack_size: u64,
     pub gui: bool,
+    /// TLS callbacks to call before the entry point.
+    pub tls_callbacks: alloc::vec::Vec<u64>,
 }
 
 const MAX_IMAGE: u64 = 1 << 30;
@@ -163,18 +165,72 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     p.image_size = end;
 
     resolve_imports(image, &img)?;
-    if img.directory(pe::DIR_TLS).size > 0 {
-        println!(
-            "winrun: {} uses static thread-local storage (not supported yet)",
-            process::get().name
-        );
-    }
+    let tls_callbacks = static_tls(image, &img, base)?;
     let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
     Ok(Loaded {
         entry: base + img.entry_point as u64,
         stack_size,
         gui: img.subsystem == pe::SUBSYSTEM_WINDOWS_GUI,
+        tls_callbacks,
     })
+}
+
+fn read_u64(image: &[u8], at: u64) -> Result<u64, LoadError> {
+    let at = at as usize;
+    let b = image.get(at..at + 8).ok_or(LoadError::Format(pe::Error::Truncated))?;
+    Ok(u64::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// Static thread-local storage (the TLS directory): copies the template
+/// into a block for the one thread, writes the module's TLS index (0) and
+/// returns the callbacks. The TEB's TLS pointer is set with the TEB.
+fn static_tls(image: &mut [u8], img: &Image, base: u64) -> Result<alloc::vec::Vec<u64>, LoadError> {
+    let dir = img.directory(pe::DIR_TLS);
+    let mut callbacks = alloc::vec::Vec::new();
+    if dir.size == 0 {
+        return Ok(callbacks);
+    }
+    let bad = LoadError::Format(pe::Error::Malformed);
+    let len = image.len() as u64;
+    let rva = |va: u64| va.checked_sub(base).filter(|&r| r < len);
+    let d = dir.rva as u64;
+    let (start, end) = (read_u64(image, d)?, read_u64(image, d + 8)?);
+    let (index, list) = (read_u64(image, d + 16)?, read_u64(image, d + 24)?);
+    let zero_fill = read_u64(image, d + 32)? as u32 as u64;
+    let template = match (rva(start), end.checked_sub(start)) {
+        (Some(r), Some(n)) if start != 0 && r + n <= image.len() as u64 => {
+            &image[r as usize..(r + n) as usize]
+        }
+        _ if start == 0 && end == 0 => &[][..],
+        _ => return Err(bad),
+    };
+    let size = template.len() + zero_fill as usize;
+    let block = alloc::vec![0u8; size.max(16)].leak();
+    block[..template.len()].copy_from_slice(template);
+    let array = alloc::vec![block.as_ptr() as u64; 4].leak();
+    process::get().tls_array = array.as_ptr() as u64;
+    if index != 0 {
+        let r = rva(index).ok_or(LoadError::Format(pe::Error::Malformed))? as usize;
+        image.get_mut(r..r + 4).ok_or(LoadError::Format(pe::Error::Truncated))?.fill(0);
+    }
+    if list != 0 {
+        let mut at = rva(list).ok_or(LoadError::Format(pe::Error::Malformed))?;
+        loop {
+            let f = read_u64(image, at)?;
+            if f == 0 || callbacks.len() >= 64 {
+                break;
+            }
+            callbacks.push(f);
+            at += 8;
+        }
+    }
+    println!(
+        "winrun: {}: {} bytes of thread-local storage, {} callbacks",
+        process::get().name,
+        size,
+        callbacks.len()
+    );
+    Ok(callbacks)
 }
 
 fn resolve_imports(image: &mut [u8], img: &Image) -> Result<(), LoadError> {

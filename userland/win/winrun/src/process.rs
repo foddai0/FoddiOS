@@ -17,6 +17,7 @@ pub mod teb {
     pub const SELF: u64 = 0x30;
     pub const PROCESS_ID: u64 = 0x40;
     pub const THREAD_ID: u64 = 0x48;
+    pub const TLS_POINTER: u64 = 0x58;
     pub const PEB: u64 = 0x60;
     pub const LAST_ERROR: u64 = 0x68;
     pub const TLS_SLOTS: u64 = 0x1480;
@@ -54,6 +55,11 @@ pub struct Process {
     pub command_line_w: Vec<u16>,
     /// Imports FoddiOS does not provide: (DLL, function), by stub index.
     pub missing: Vec<(String, String)>,
+    /// The array of static TLS blocks (`ThreadLocalStoragePointer`), or 0.
+    pub tls_array: u64,
+    /// TLS callbacks, called before the entry point.
+    pub tls_callbacks: Vec<u64>,
+    pub entry: u64,
 }
 
 struct Global(UnsafeCell<Option<Process>>);
@@ -89,6 +95,9 @@ pub fn init(name: &str, path: &str) {
         command_line,
         command_line_w,
         missing: Vec::new(),
+        tls_array: 0,
+        tls_callbacks: Vec::new(),
+        entry: 0,
     };
     // SAFETY: called once, before anything reads it.
     unsafe { *PROCESS.0.get() = Some(p) };
@@ -115,6 +124,7 @@ pub fn setup_environment(stack_size: u64) -> Result<(), i64> {
     write64(TEB + teb::PROCESS_ID, pid);
     write64(TEB + teb::THREAD_ID, pid + 1);
     write64(TEB + teb::PEB, PEB);
+    write64(TEB + teb::TLS_POINTER, get().tls_array);
     write64(PEB + peb::IMAGE_BASE, get().image_base);
     write64(PEB + peb::PROCESS_HEAP, PROCESS_HEAP);
     let r = syscall::set_gs_base(TEB);
