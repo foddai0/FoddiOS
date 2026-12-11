@@ -47,6 +47,8 @@ pub struct Process {
     pub path: String,
     pub image_base: u64,
     pub image_size: u64,
+    /// The image's exception table (`.pdata`): offset and size.
+    pub exception_table: (u32, u32),
     pub console: Console,
     pub virt: Virtual,
     pub tls_used: [bool; teb::TLS_SLOT_COUNT],
@@ -95,6 +97,7 @@ pub fn init(name: &str, path: &str, cwd: &str) {
         path: path.into(),
         image_base: 0,
         image_size: 0,
+        exception_table: (0, 0),
         console,
         virt: Virtual::new(),
         tls_used: [false; teb::TLS_SLOT_COUNT],

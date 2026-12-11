@@ -18,10 +18,12 @@ IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
 HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
-# Windows test programs for winrun, built with clang and lld-link (no
-# Windows SDK: the import library comes from a list of names).
+# Windows test programs for winrun: plain Win32 ones built with clang and
+# lld-link (no Windows SDK: the import libraries come from lists of names),
+# C and C++ ones built with MinGW-w64.
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe $(MINGW_FIXTURES)
+MINGW_CXX_FIXTURES := build/win/cxx.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -39,7 +41,7 @@ initrd: userland $(WIN_FIXTURES)
 	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES))
 
-WIN_LIBS := build/win/kernel32.lib build/win/user32.lib
+WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
 
 build/win/%.lib: userland/win/fixtures/%.def
 	mkdir -p build/win
@@ -50,8 +52,13 @@ $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
+# C++ with exceptions (MinGW-w64 G++, its runtime linked in).
+$(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@
+
 build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
-	clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -Wall -Werror -c $< -o build/win/$*.obj
+	clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -funwind-tables -Wall -Werror -c $< -o build/win/$*.obj
 	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS)
 
 limine:
@@ -142,14 +149,14 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 
 # Second boot on the same disk: the folder made in Files is still there.
 # Then a Windows program from Files: go to System (below the five disk
-# folders in the navigation pane), double click ask.exe
-# (second row), answer its two questions in its console window and close
+# folders in the navigation pane), select ask.exe and press Enter
+# (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends.
 PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
-  move:-2000,-2000 move:366,250 dclick until:console_window_open wait:1 \
+  move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited
 
@@ -221,7 +228,15 @@ test: iso test-isos $(DISK)
 	      "files.exe: Current directory: C:\\WinTest" "files.exe: Read back: WriteFile" \
 	      "files.exe: nota.txt: Ciao da un programma Windows!" "files.exe: nota.txt: Riga 2" \
 	      "files.exe: Found: nota.txt (37 bytes)" "files.exe: Found: copia.txt (37 bytes)" \
-	      "files.exe: All file checks passed" "winrun: files.exe exited with code 0" || exit 1; \
+	      "files.exe: All file checks passed" "winrun: files.exe exited with code 0" \
+	      "seh.exe: finally block ran during the unwind" "seh.exe: caught exception 0xE0000042" \
+	      "seh.exe: execution continued after RaiseException" "seh.exe: outer handler caught 0xE0000002" \
+	      "seh.exe: All exception checks passed" "winrun: seh.exe exited with code 51" \
+	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
+	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \
+	      "cxx.exe: vector::at threw out_of_range" "cxx.exe: caught int 17" \
+	      "cxx.exe: All C++ exception checks passed" "winrun: cxx.exe exited with code 9" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|cxx.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
