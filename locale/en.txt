@@ -15,7 +15,7 @@ app.terminal = Terminal
 menu.soon = coming soon
 
 welcome.hello = Hello, {}!
-welcome.text = This is your desktop. Open apps from the Dock at the bottom or from the F menu at the top left, drag windows by their title bar and close them with the red dot.
+welcome.text = This is your desktop. Open apps from the taskbar at the bottom or from the Start menu (the F button), drag windows by their title bar and close them with the red dot.
 welcome.start = Get started
 
 about.version = Version
@@ -54,7 +54,7 @@ settings.display.n = Display {}
 settings.resolution = Resolution
 settings.position = Position
 settings.main = Make this my main display
-settings.main.desc = The Dock, the menu bar and new windows appear here.
+settings.main.desc = The taskbar and new windows appear here.
 settings.pointer = Pointer
 settings.ease = Ease cursor movement between displays
 settings.ease.desc = Where edges only partly meet, the pointer jumps to the nearest display instead of stopping.
@@ -104,6 +104,8 @@ lock.sign_in = Sign in
 lock.other = Back to the clock
 lock.date.sep = ,
 menu.lock = Lock
+taskbar.start = Start
+taskbar.lang = ENG
 
 # Files (file explorer)
 files.place.disk = Local disk

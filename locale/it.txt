@@ -15,7 +15,7 @@ app.terminal = Terminale
 menu.soon = in arrivo
 
 welcome.hello = Ciao, {}!
-welcome.text = Questo è il tuo desktop. Apri le app dal Dock in basso o dal menu F in alto a sinistra, trascina le finestre dalla barra del titolo e chiudile con il pallino rosso.
+welcome.text = Questo è il tuo desktop. Apri le app dalla barra delle applicazioni in basso o dal menu Start (il pulsante F), trascina le finestre dalla barra del titolo e chiudile con il pallino rosso.
 welcome.start = Iniziamo
 
 about.version = Versione
@@ -54,7 +54,7 @@ settings.display.n = Schermo {}
 settings.resolution = Risoluzione
 settings.position = Posizione
 settings.main = Rendi questo lo schermo principale
-settings.main.desc = Qui compaiono il Dock, la barra dei menu e le nuove finestre.
+settings.main.desc = Qui compaiono la barra delle applicazioni e le nuove finestre.
 settings.pointer = Puntatore
 settings.ease = Facilita il passaggio del puntatore tra gli schermi
 settings.ease.desc = Dove i bordi combaciano solo in parte, il puntatore salta allo schermo più vicino invece di fermarsi.
@@ -104,6 +104,8 @@ lock.sign_in = Accedi
 lock.other = Torna all'orologio
 lock.date.sep =
 menu.lock = Blocca
+taskbar.start = Start
+taskbar.lang = ITA
 
 # File (esplora file)
 files.place.disk = Disco locale
