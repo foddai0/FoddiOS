@@ -19,3 +19,5 @@ EXPORTS
   WriteConsoleW
   WriteFile
   lstrlenA
+  RaiseException
+  WriteConsoleA

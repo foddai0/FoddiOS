@@ -8,6 +8,7 @@ pub mod fileapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
+pub mod seh;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -31,10 +32,11 @@ pub struct Dll {
 pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
+    Dll { name: "ntdll.dll", lookup: seh::lookup },
 ];
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
-    kernel32::lookup(name).or_else(|| fileapi::lookup(name))
+    kernel32::lookup(name).or_else(|| fileapi::lookup(name)).or_else(|| seh::lookup(name))
 }
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.
