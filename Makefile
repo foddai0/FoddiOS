@@ -150,7 +150,7 @@ test: iso test-isos $(DISK)
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M16: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
 	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
@@ -165,7 +165,7 @@ test: iso test-isos $(DISK)
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
-	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "shell: Claude brings window" \
+	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \

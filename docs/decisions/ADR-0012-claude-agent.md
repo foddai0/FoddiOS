@@ -14,7 +14,7 @@ The Messages API runs client tools as a loop. The answer stops with `stop_reason
   - read (run freely): `list_folder` and `read_file` (text, at most 32 KiB);
   - change (run and logged): `create_folder`, `write_file` (new files only), `move` (rename or move);
   - destructive (confirmation unless "full control"): `delete`, and `write_file` over an existing file.
-- **Apps, windows and settings come next,** through the shell and the display server: `open_app`, `list_windows`, `focus_window`, and a few settings such as the language. `claude-d` gets a capability to the shell for these; the shell checks each request.
+- **Apps and windows** go through the shell: `open_app`, `list_windows`, `focus_window`. init creates an endpoint that the shell receives on (with its display notification bound to it) and gives `claude-d` a capability to call it, so neither has to wait for the other at start. Settings such as the language come later.
 - **Confirmations.** For a destructive call, `NEXT` returns a confirmation piece that describes the action ("Delete the folder Progetti and its 3 items?"). The app shows it in the chat with "Allow" and "Don't allow" buttons and answers with a new `CONFIRM` request. A refusal goes back to Claude as the tool result "The user did not allow this action", so Claude can explain or choose another way.
 - **"Full control"** is a switch in Settings, off by default. It is stored in `/disk/FoddiOS/claude-settings` and read by `claude-d`. When it is on, destructive calls run without asking, but they are still logged.
 - **Activity log.** Every call that changes something is shown in the chat, as a line under the answer, and appended to `/disk/FoddiOS/claude-activity.log` with the time.

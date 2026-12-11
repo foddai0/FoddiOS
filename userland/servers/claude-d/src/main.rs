@@ -349,8 +349,19 @@ fn put_paths(buf: &mut [u8], plan: &Plan) -> usize {
     n
 }
 
-const ACTION_NAMES: [&str; 8] =
-    ["?", "list", "read", "create folder", "write", "replace", "move", "delete"];
+const ACTION_NAMES: [&str; 11] = [
+    "?",
+    "list",
+    "read",
+    "create folder",
+    "write",
+    "replace",
+    "move",
+    "delete",
+    "open app",
+    "list windows",
+    "focus window",
+];
 
 /// Appends a line to the activity log on the disk.
 fn log_action(disk: &mut Mount, plan: &Plan, ok: bool, allowed: bool) {

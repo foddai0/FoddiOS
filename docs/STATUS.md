@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (M16 done, M17 started)_
+_Last updated: 2026-12-11 (M17)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -39,8 +39,10 @@ _Last updated: 2026-12-11 (M16 done, M17 started)_
 
 - **M16 — Claude connection and "Ask Claude"** (branch `m16-claude`): Valerio chose the Anthropic API key over subscription sign-in (the bridge through the Claude Agent SDK on another computer stays a future option, ADR-0011). New `servers/claude-d` holds the key (`/disk/FoddiOS/claude-key`), checks it against the API, and streams answers to programs (`docs/abi/claude.md`). New crates: `libc/json` (JSON writer and field lookup), `libc/qr` (QR code encoder, checked against `zbarimg`), `libc/claude` (Messages API requests with web search and server-side fallbacks, server-sent events); `libc/tls` gained a streaming HTTP response reader. New `apps/claude` in the Dock (in place of the Terminal placeholder): the "Connect Claude" screen (QR code to the API keys page of the Console, steps, key field, clear errors) and the chat (bubbles, streamed answers, "searching the web" note, web search switch, new chat, disconnect). Ctrl+Space opens Claude from anywhere: the PS/2 driver now reports Ctrl, and the display server hands that shortcut to the shell. The boot test drives it all against a stand-in API in `tools/nethelper.py`.
 
+- **M17 — Claude agent** (branch `m17-agent`, ADR-0012): Claude can act on FoddiOS. `claude-d` runs the client tool loop: `list_folder`, `read_file`, `create_folder`, `write_file`, `move`, `delete` on the disk (never the `FoddiOS` folder), and `open_app`, `list_windows`, `focus_window` through a new shell endpoint (`libfoddi::shell`). `libc/claude` rebuilds every streamed content block (thinking with signature, text with citations, tool calls) so each round goes back to the API exactly. Deleting or replacing asks in the Claude app (Allow / Don't allow) unless "Full control" is on in the new Claude page of Settings (only Settings' badge may change it). The chat shows a line for each action, and every change is logged in `FoddiOS/claude-activity.log`. The stand-in API runs scripted agents and refuses any round not sent back exactly; the desktop test refuses a delete, turns on full control, lets the delete run, then has Claude open About and bring its window back.
+
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. Then (`CLAUDE_SCRIPT`) it presses Ctrl+Space, tries a wrong key, connects with the stand-in's key and has two exchanges with the stand-in Claude API (the first with a web search); the host checks the saved key. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" and the saved key again;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. Then (`CLAUDE_SCRIPT`) it presses Ctrl+Space, tries a wrong key, connects with the stand-in's key and has two exchanges with the stand-in Claude API (the first with a web search); then the stand-in agent works on the disk, the test refuses its delete, turns on full control in Settings and asks again, and finally has Claude open About; the host checks the saved key, the activity log and that the agent's folder is gone. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" and the saved key again;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -56,13 +58,7 @@ _Last updated: 2026-12-11 (M16 done, M17 started)_
 `make test` also runs the host tests of `libc/locale`, `libc/crypto`, `libc/tls`, `libc/qr`, `libc/json` and `libc/claude` (the TLS and Claude ones talk to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
 
 ## Next
-- **M17 — Claude agent** (branch `m17-agent`, design in ADR-0012). Steps:
-  1. `libc/claude`: rebuild content blocks from the stream (thinking, text, tool_use) and replay them; tool results in requests. Stand-in API that calls tools.
-  2. `claude-d`: tool loop with the file tools (list, read, create folder, write, move, delete) inside `/disk`; new pieces for actions and confirmations, `CONFIRM` request.
-  3. Claude app: action lines and confirmation buttons in the chat.
-  4. "Full control" switch in Settings, activity log file.
-  5. App and window tools through the shell (`open_app`, `list_windows`, `focus_window`).
-  6. Boot test of a full loop, docs, PR.
+- **M18 — Claude search**: a search box in the menu bar and in Files that asks Claude over file names and contents (ADR-0011).
 
 ## Open problems / notes
 - TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
@@ -84,6 +80,8 @@ _Last updated: 2026-12-11 (M16 done, M17 started)_
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.
 - Typing a whole API key by hand is tedious: there is no clipboard yet, and no way for a phone to send the key over the local network (netd has no listening sockets). Both are planned; meanwhile the key can also be put in `FoddiOS/claude-key` on the disk from another computer.
+- Claude's tools cover files, apps and windows; settings (language, screens) are not tools yet. Earlier answers go back to the API as text only, so Claude does not remember the tool calls of earlier questions.
+- On a machine without a disk, `claude-d` waits forever for it, so the Claude app hangs when opened there (Settings only reaches it on its Claude page).
 - The Claude chat is not saved: it is lost when the app closes. Answers are shown as plain text (headings, bullets and bold marks are simplified).
 - `claude-d` serves one answer at a time and blocks while it waits for the network; the Claude app keeps reading input between pieces of an answer. It connects to netd at the first request that needs the network; without a network card netd never answers, so connecting a key or asking then hangs (status requests still work).
 - Each restart of the Claude app maps a new 64 KiB buffer in `claude-d` (no `mem_unmap`); after 256 restarts it refuses new ones until it is restarted.

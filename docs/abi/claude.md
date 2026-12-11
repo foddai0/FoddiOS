@@ -21,6 +21,10 @@ success or a negative error code.
 | 4 | `CLAUDE_FORGET` | – | – (the key is wiped from memory and from the disk) |
 | 5 | `CLAUDE_ASK` | conversation in the buffer, `data[0]` length, `data[1]` bit 0 = allow web search | – (`ENOENT` without a key) |
 | 6 | `CLAUDE_NEXT` | – | `data[0]` piece kind, `data[1]` text length in the buffer or stop code |
+| 7 | `CLAUDE_CONFIRM` | `data[0]` = 1 to allow the pending action, 0 to refuse it | – (`EINVAL` when nothing is pending) |
+| 8 | `CLAUDE_SET_FULL_CONTROL` | `data[0]` = 1 on, 0 off | – (`EPERM` except from Settings' badge 2) |
+
+`CLAUDE_STATUS` also replies `data[1]` = 1 when full control is on.
 
 The conversation of `ASK` is a list of turns, oldest first. Each turn is
 one byte for the author (0 the user, 1 Claude), the text length as 4 bytes
@@ -35,6 +39,16 @@ After `ASK`, each `NEXT` waits for the next piece of the answer:
 | 2 | `PIECE_SEARCHING` | Claude started a web search |
 | 3 | `PIECE_DONE` | the answer is complete; `data[1]`: 0 end of turn, 1 cut at the token limit, 2 refused, 3 other |
 | 4 | `PIECE_ERROR` | the API reported an error, message in the buffer |
+| 5 | `PIECE_ACTION` | Claude used a tool: `data[2]` = `ACTION_*`, `data[3]` = 1 if it worked; the buffer holds the path or name (`"a"`, or `"a\0b"` for a move) |
+| 6 | `PIECE_CONFIRM` | Claude wants to delete or replace something; same layout as `PIECE_ACTION`. The app asks the user and answers with `CONFIRM`; the next `NEXT` goes on |
+
+Action codes: 1 list a folder, 2 read a file, 3 create a folder, 4 write a new file, 5 replace a file, 6 move, 7 delete, 8 open an app, 9 list windows, 10 bring a window to the front.
+
+## Tools (ADR-0012)
+
+Every request offers Claude the client tools of `userland/servers/claude-d/src/tools.rs`: `list_folder`, `read_file`, `create_folder`, `write_file`, `move` and `delete` on the disk (paths relative to its root, never inside `FoddiOS`), and `open_app`, `list_windows` and `focus_window` through the shell. When an answer stops for tools, `claude-d` runs the calls one `NEXT` at a time, then sends the next request with the assistant turn exactly as it came (thinking blocks and signatures included) and one `tool_result` per call; at most 20 rounds per question. Deleting and replacing need a `CONFIRM` unless full control is on (`/disk/FoddiOS/claude-settings`). Every change is appended to `/disk/FoddiOS/claude-activity.log`.
+
+The shell side is `libfoddi::shell`: init gives the shell an endpoint to receive on (its handle 4) and `claude-d` a capability to call it (handle 3). Requests: `SHELL_OPEN_APP` (program name packed in `data[0..2]`), `SHELL_WINDOW` (the `data[0]`-th window: id, focus and a 32-byte title), `SHELL_FOCUS` (window id).
 
 One answer streams at a time; a new `ASK` (from any client) abandons the
 previous one, and `NEXT` from another client than the one that asked fails
