@@ -263,7 +263,7 @@ impl Setup<'_> {
 }
 
 /// The primary screen's rectangle.
-fn primary(d: &mut Display) -> Rect {
+pub fn primary(d: &mut Display) -> Rect {
     let outputs = d.outputs();
     let p = outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
     Rect::new(p.x, p.y, p.width, p.height)

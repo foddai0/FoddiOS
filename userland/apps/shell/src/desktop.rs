@@ -1,20 +1,23 @@
-//! The desktop: wallpaper, menu bar at the top, dock at the bottom, the
-//! app menu and app processes.
+//! The desktop: wallpaper, the taskbar at the bottom, the Start menu and
+//! app processes.
 //!
-//! The menu bar shows the FoddiOS mark (it opens the app menu), the name of
-//! the app in front and the date and time. The dock floats above the bottom
-//! edge with one icon per app: a dot marks the running ones, a click opens
-//! the app or brings its window to the front. Both live on the main screen.
+//! The taskbar spans the bottom of the main screen. In the middle sit the
+//! Start button (the FoddiOS mark, it opens the Start menu above it) and one
+//! icon per app: a short bar under an icon marks a running app, a longer
+//! orange bar the app in front, and a click opens the app or brings its
+//! window to the front. At the right are the system icons (Claude, the
+//! language) and the time and date.
 
 use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
+use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
-    MENU_BAR_SPACE, Surface, TASKBAR_SPACE, key,
+    Surface, TASKBAR_SPACE, key,
 };
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
@@ -24,19 +27,25 @@ use libfoddi::syscall;
 use crate::setup::Name;
 use crate::{APP_EXIT_SHIFT, TIMER_CLOCK};
 
-/// Menu bar height.
-const BAR_H: i32 = MENU_BAR_SPACE;
-/// The dock surface: a transparent strip at the bottom of the main screen
-/// holding the dock, its shadow and the name of the icon under the pointer.
+/// The taskbar surface: a strip at the bottom of the main screen holding
+/// the taskbar and, above it, the name of the button under the pointer.
 /// Fully transparent pixels let clicks through to the windows below.
 const STRIP_H: i32 = TASKBAR_SPACE + 34;
-const ICON: i32 = 48;
-const ICON_GAP: i32 = 10;
-const DOCK_PAD: i32 = 10;
-const DOCK_H: i32 = ICON + 2 * DOCK_PAD + 4;
-const DOCK_RADIUS: i32 = 20;
-/// The dock's top inside the strip (room above it for the label).
-const DOCK_Y: i32 = STRIP_H - DOCK_H - 8;
+/// Taskbar height.
+const BAR_H: i32 = 48;
+/// The taskbar's top inside the strip.
+const BAR_Y: i32 = STRIP_H - BAR_H;
+/// Centre buttons (Start and the apps): size and gap.
+const BUTTON: i32 = 40;
+const BUTTON_GAP: i32 = 4;
+/// The coloured app tile inside a button.
+const TILE: i32 = 28;
+/// Tray buttons (Claude, language) at the right.
+const TRAY_W: i32 = 36;
+const LANG_W: i32 = 44;
+const CLOCK_W: i32 = 96;
+/// Gap between the Start menu and the taskbar.
+const MENU_GAP: i32 = 10;
 /// Shadow margin around the app menu inside its surface.
 const MENU_MARGIN: i32 = 16;
 const MENU_W: i32 = 300;
@@ -44,12 +53,12 @@ const ROW_H: i32 = 40;
 const MAX_TASKS: usize = 8;
 const MAX_RUNNING: usize = 8;
 
-/// An app of the dock and the app menu.
+/// An app of the taskbar and the Start menu.
 struct App {
     /// Program name in the initrd; empty for apps not written yet.
     program: &'static str,
     title: &'static str,
-    glyph: &'static str,
+    glyph: Icon,
     color: Color,
     /// May change system-wide display settings.
     system: bool,
@@ -78,7 +87,7 @@ const APPS: [App; 5] = [
     App {
         program: "welcome",
         title: "app.welcome",
-        glyph: "W",
+        glyph: icons::HAND,
         color: Color::hex(0xec7a32),
         system: false,
         service: Service::None,
@@ -86,7 +95,7 @@ const APPS: [App; 5] = [
     App {
         program: "files",
         title: "app.files",
-        glyph: "F",
+        glyph: icons::FOLDER,
         color: Color::hex(0x3b82f6),
         system: false,
         service: Service::Files,
@@ -94,7 +103,7 @@ const APPS: [App; 5] = [
     App {
         program: "settings",
         title: "app.settings",
-        glyph: "S",
+        glyph: icons::SETTINGS,
         color: Color::hex(0x6b7280),
         system: true,
         service: Service::ClaudeSettings,
@@ -102,7 +111,7 @@ const APPS: [App; 5] = [
     App {
         program: "claude",
         title: "app.claude",
-        glyph: "C",
+        glyph: icons::SPARKLES,
         color: Color::hex(0xd97757),
         system: false,
         service: Service::Claude,
@@ -110,7 +119,7 @@ const APPS: [App; 5] = [
     App {
         program: "about",
         title: "app.about",
-        glyph: "i",
+        glyph: icons::INFO,
         color: Color::hex(0x14b8a6),
         system: false,
         service: Service::None,
@@ -119,9 +128,12 @@ const APPS: [App; 5] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
-    /// The FoddiOS mark at the left of the menu bar.
-    Brand,
-    Dock(usize),
+    /// The Start button (the FoddiOS mark) in the middle of the taskbar.
+    Start,
+    /// An app button on the taskbar.
+    App(usize),
+    /// The Claude icon among the system icons.
+    TrayClaude,
     MenuItem(usize),
 }
 
@@ -152,14 +164,13 @@ pub struct Desktop<'a> {
     fonts: &'a Fonts,
     lang: Lang,
     name: Name,
-    /// The main screen: the menu bar, dock and app menu live there.
+    /// The main screen: the taskbar and the Start menu live there.
     origin: (i32, i32),
     width: i32,
     height: i32,
     /// One wallpaper per screen, with the screen's rectangle.
     walls: [Option<(Surface, Rect)>; MAX_OUTPUTS],
     bar: Surface,
-    dock: Surface,
     menu: Surface,
     menu_open: bool,
     tasks: [Option<Task>; MAX_TASKS],
@@ -181,15 +192,15 @@ impl<'a> Desktop<'a> {
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
-        let bar = d.create(w, BAR_H, p.x, p.y, LAYER_TOP | FLAG_ALPHA, "")?;
-        let dock = d.create(w, STRIP_H, p.x, p.y + h - STRIP_H, LAYER_TOP | FLAG_ALPHA, "")?;
+        let bar = d.create(w, STRIP_H, p.x, p.y + h - STRIP_H, LAYER_TOP | FLAG_ALPHA, "")?;
         let menu_h = 76 + APPS.len() as i32 * ROW_H + 16;
         let m = MENU_MARGIN;
+        let (mx, my) = menu_origin(p.x, p.y, w, h, menu_h + 2 * m);
         let menu = d.create(
             MENU_W + 2 * m,
             menu_h + 2 * m,
-            p.x,
-            p.y + BAR_H,
+            mx,
+            my,
             LAYER_TOP | FLAG_POPUP | FLAG_ALPHA,
             "",
         )?;
@@ -202,7 +213,6 @@ impl<'a> Desktop<'a> {
             height: h,
             walls: [const { None }; MAX_OUTPUTS],
             bar,
-            dock,
             menu,
             menu_open: false,
             tasks: [None; MAX_TASKS],
@@ -212,13 +222,11 @@ impl<'a> Desktop<'a> {
             shown_minute: -1,
         };
         desk.place_walls(d, &outputs);
-        desk.draw_bar(d, None);
+        desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
-        desk.draw_dock(d);
-        let _ = d.show(&desk.dock, true);
         desk.draw_menu(d);
         desk.arm_clock(d);
-        desk.log_dock();
+        desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
     }
@@ -290,41 +298,49 @@ impl<'a> Desktop<'a> {
         self.place_walls(d, &outputs);
         self.origin = (p.x, p.y);
         (self.width, self.height) = (p.width, p.height);
-        let new_bar = Self::refit(d, &mut self.bar, p.x, p.y, p.width);
-        self.draw_bar(d, None);
+        let new_bar = Self::refit(d, &mut self.bar, p.x, p.y + p.height - STRIP_H, p.width);
+        self.draw_bar(d);
         if new_bar {
             let _ = d.show(&self.bar, true);
         }
-        let new_dock = Self::refit(d, &mut self.dock, p.x, p.y + p.height - STRIP_H, p.width);
-        self.draw_dock(d);
-        if new_dock {
-            let _ = d.show(&self.dock, true);
-        }
-        let _ = d.move_to(&self.menu, p.x, p.y + BAR_H);
+        let (mx, my) = menu_origin(p.x, p.y, p.width, p.height, self.menu.height);
+        let _ = d.move_to(&self.menu, mx, my);
         let n = outputs.iter().flatten().count();
         println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
-        self.log_dock();
+        self.log_bar();
     }
 
     // ---- layout -------------------------------------------------------------
 
-    fn brand_rect(&self) -> Rect {
-        Rect::new(6, 2, 34, BAR_H - 4)
+    /// The Start button, then one button per app, centred on the taskbar
+    /// (taskbar-surface coordinates).
+    fn button_rect(&self, k: usize) -> Rect {
+        let n = APPS.len() as i32 + 1;
+        let w = n * BUTTON + (n - 1) * BUTTON_GAP;
+        let x = (self.width - w) / 2 + k as i32 * (BUTTON + BUTTON_GAP);
+        Rect::new(x, BAR_Y + (BAR_H - BUTTON) / 2, BUTTON, BUTTON)
     }
 
-    fn clock_rect(&self) -> Rect {
-        Rect::new(self.width - 220, 0, 220, BAR_H)
-    }
-
-    fn dock_rect(&self) -> Rect {
-        let n = APPS.len() as i32;
-        let w = 2 * DOCK_PAD + n * ICON + (n - 1) * ICON_GAP;
-        Rect::new((self.width - w) / 2, DOCK_Y, w, DOCK_H)
+    fn start_rect(&self) -> Rect {
+        self.button_rect(0)
     }
 
     fn icon_rect(&self, i: usize) -> Rect {
-        let dock = self.dock_rect();
-        Rect::new(dock.x + DOCK_PAD + i as i32 * (ICON + ICON_GAP), dock.y + DOCK_PAD, ICON, ICON)
+        self.button_rect(i + 1)
+    }
+
+    fn clock_rect(&self) -> Rect {
+        Rect::new(self.width - 8 - CLOCK_W, BAR_Y + 4, CLOCK_W, BAR_H - 8)
+    }
+
+    fn lang_rect(&self) -> Rect {
+        let clock = self.clock_rect();
+        Rect::new(clock.x - 4 - LANG_W, clock.y, LANG_W, clock.h)
+    }
+
+    fn claude_rect(&self) -> Rect {
+        let lang = self.lang_rect();
+        Rect::new(lang.x - 4 - TRAY_W, lang.y, TRAY_W, lang.h)
     }
 
     fn state(&self, t: Target) -> State {
@@ -345,117 +361,129 @@ impl<'a> Desktop<'a> {
 
     // ---- drawing ------------------------------------------------------------
 
-    /// Redraws the menu bar (all of it, or `region`).
-    fn draw_bar(&mut self, d: &Display, region: Option<Rect>) {
+    /// Redraws the taskbar, its tooltip and the clock.
+    fn draw_bar(&mut self, d: &Display) {
         let f = self.fonts;
-        let w = self.width;
-        let region = region.unwrap_or(Rect::new(0, 0, w, BAR_H));
-        let brand = self.brand_rect();
-        let brand_state = self.state(Target::Brand);
-        let menu_open = self.menu_open;
-        let clock = self.clock_rect();
+        let (w, h) = (self.width, STRIP_H);
         let lang = self.lang;
-        // The app in front: the focused window's app, else the desktop.
-        let front = self.tasks.iter().flatten().find(|t| t.focused && t.visible).copied();
+        let start = self.start_rect();
+        let start_state = self.state(Target::Start);
+        let menu_open = self.menu_open;
+        let buttons: [Rect; APPS.len()] = core::array::from_fn(|i| self.icon_rect(i));
+        let states: [State; APPS.len()] = core::array::from_fn(|i| self.state(Target::App(i)));
+        let open: [bool; APPS.len()] =
+            core::array::from_fn(|i| self.windows_of(i).next().is_some());
+        let front: [bool; APPS.len()] =
+            core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
+        let claude = self.claude_rect();
+        let claude_state = self.state(Target::TrayClaude);
+        let lang_r = self.lang_rect();
+        let clock = self.clock_rect();
         let now = time::local(syscall::time_now_ms());
-        let mut c = Canvas::new_argb(self.bar.pixels(), w, BAR_H, w as usize);
-        c.set_clip(region);
+        let tip = match self.hover {
+            Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
+            Some(Target::App(i)) => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
+            _ => None,
+        };
+        let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
-        c.fill_rect_alpha(Rect::new(0, 0, w, BAR_H), Color::hex(0x121114), 214);
-        c.fill_rect_alpha(Rect::new(0, BAR_H - 1, w, 1), Color::hex(0xffffff), 20);
-        if menu_open || brand_state != State::Normal {
-            c.fill_round_rect_alpha(brand, 6, Color::hex(0xffffff), 34);
-        }
+        // The bar: translucent graphite with a hairline on top.
+        let bar = Rect::new(0, BAR_Y, w, BAR_H);
+        c.fill_rect_alpha(bar, Color::hex(0x1a181c), 228);
+        c.fill_rect_alpha(Rect::new(0, BAR_Y, w, 1), Color::hex(0xffffff), 26);
+
+        // Start: the FoddiOS mark on an orange tile.
+        hover_pill(&mut c, start, if menu_open { State::Hover } else { start_state });
+        let tile = centred(start, TILE);
+        c.fill_round_rect(tile, 8, color::PRIMARY);
         let mark = "F";
         let mw = f.semibold18.width(mark);
         f.semibold18.draw_centered_v(
             &mut c,
-            brand.x + (brand.w - mw) / 2,
-            0,
-            BAR_H,
+            tile.x + (tile.w - mw) / 2,
+            tile.y,
+            tile.h,
             mark,
-            color::PRIMARY,
+            color::ON_PRIMARY,
         );
-        let name = front.as_ref().map_or("FoddiOS", |t| t.title());
-        f.semibold16.draw_centered_v(&mut c, brand.right() + 12, 0, BAR_H, name, color::FOREGROUND);
 
-        // Date and time at the right: "Thu 10 Dec  22:40".
+        // The apps: a coloured tile with a white line icon, and a bar under
+        // it while the app runs (long and orange for the app in front).
+        for (i, app) in APPS.iter().enumerate() {
+            let r = buttons[i];
+            let ready = !app.program.is_empty();
+            hover_pill(
+                &mut c,
+                r,
+                if open[i] && states[i] == State::Normal { State::Disabled } else { states[i] },
+            );
+            let lift = if states[i] == State::Pressed { 1 } else { 0 };
+            let t = centred(r, TILE);
+            let t = Rect::new(t.x, t.y + lift, t.w, t.h);
+            c.fill_round_rect(t, 8, if ready { app.color } else { color::TILE_DISABLED });
+            let s = 18;
+            let glyph = if ready { color::ON_PRIMARY } else { color::MUTED };
+            icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, glyph);
+            if open[i] {
+                let (iw, col) = if front[i] { (16, color::PRIMARY) } else { (6, color::MUTED) };
+                let line = Rect::new(r.x + (r.w - iw) / 2, r.bottom() - 3, iw, 3);
+                c.fill_round_rect(line, 1, col);
+            }
+        }
+
+        // System icons: Claude and the language, then the time and date.
+        hover_pill(&mut c, claude, claude_state);
+        let s = 18;
+        icon::draw(
+            &mut c,
+            icons::SPARKLES,
+            claude.x + (claude.w - s) / 2,
+            claude.y + (claude.h - s) / 2,
+            s,
+            Color::hex(0xd97757),
+        );
+        let code = tr(lang, "taskbar.lang");
+        let cw = f.medium14.width(code);
+        f.medium14.draw_centered_v(
+            &mut c,
+            lang_r.x + (lang_r.w - cw) / 2,
+            lang_r.y,
+            lang_r.h,
+            code,
+            color::FOREGROUND,
+        );
+        let mut time_text = Text::<8>::new();
+        let _ = write!(time_text, "{:02}:{:02}", now.hour, now.minute);
         let days = time::days_from_civil(now.year, now.month, now.day);
         let mut day_key = Text::<8>::new();
         let _ = write!(day_key, "day.{}", (days + 4).rem_euclid(7));
         let mut month_key = Text::<12>::new();
         let _ = write!(month_key, "month.{}", now.month);
-        let mut text = Text::<40>::new();
+        let mut date_text = Text::<24>::new();
         let _ = write!(
-            text,
-            "{} {} {}   {:02}:{:02}",
+            date_text,
+            "{} {} {}",
             tr_dyn(lang, day_key.as_str()),
             now.day,
-            tr_dyn(lang, month_key.as_str()),
-            now.hour,
-            now.minute
+            tr_dyn(lang, month_key.as_str())
         );
-        let tw = f.medium14.width(text.as_str());
-        f.medium14.draw_centered_v(
-            &mut c,
-            clock.right() - 16 - tw,
-            0,
-            BAR_H,
-            text.as_str(),
-            color::FOREGROUND,
-        );
-        let r = region.intersect(&c.bounds());
-        let _ = d.present(&self.bar, r.x, r.y, r.w, r.h);
-    }
+        let right = clock.right() - 8;
+        let tw = f.medium14.width(time_text.as_str());
+        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::FOREGROUND);
+        let dw = f.regular14.width(date_text.as_str());
+        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::MUTED);
 
-    fn draw_dock(&mut self, d: &Display) {
-        let f = self.fonts;
-        let (w, h) = (self.width, STRIP_H);
-        let dock = self.dock_rect();
-        let icons: [Rect; APPS.len()] = core::array::from_fn(|i| self.icon_rect(i));
-        let states: [State; APPS.len()] = core::array::from_fn(|i| self.state(Target::Dock(i)));
-        let open: [bool; APPS.len()] =
-            core::array::from_fn(|i| self.windows_of(i).next().is_some());
-        let hovered = match self.hover {
-            Some(Target::Dock(i)) => Some(i),
-            _ => None,
-        };
-        let lang = self.lang;
-        let mut c = Canvas::new_argb(self.dock.pixels(), w, h, w as usize);
-        c.clear();
-        // Floating, translucent dock with a soft shadow and a thin edge.
-        c.drop_shadow(dock, DOCK_RADIUS, 14, 4, Color::hex(0x000000), 110);
-        c.fill_round_rect_alpha(dock, DOCK_RADIUS, Color::hex(0x2a2427), 200);
-        c.stroke_round_rect(dock, DOCK_RADIUS, 1, Color::hex(0x55494a));
-        for (i, app) in APPS.iter().enumerate() {
-            let r = icons[i];
-            let ready = !app.program.is_empty();
-            let lift = if states[i] == State::Pressed { 1 } else { 0 };
-            let r = Rect::new(r.x, r.y + lift, r.w, r.h);
-            let tile = if ready { app.color } else { color::TILE_DISABLED };
-            // Icon: a rounded tile with a slightly lighter top half.
-            c.fill_round_rect(r, 12, tile);
-            if states[i] == State::Hover && ready {
-                c.fill_round_rect_alpha(r, 12, Color::hex(0xffffff), 28);
-            }
-            let gw = f.semibold18.width(app.glyph);
-            let text = if ready { color::ON_PRIMARY } else { color::MUTED };
-            f.semibold18.draw_centered_v(&mut c, r.x + (r.w - gw) / 2, r.y, r.h, app.glyph, text);
-            if open[i] {
-                c.fill_circle(r.x + r.w / 2, dock.bottom() - 5, 2, color::FOREGROUND);
-            }
-        }
-        // The name of the app under the pointer, above its icon.
-        if let Some(i) = hovered {
-            let label = tr(lang, APPS[i].title);
+        // The name of the button under the pointer, above it.
+        if let Some((r, label)) = tip {
             let lw = f.medium14.width(label) + 20;
-            let r = icons[i];
-            let tip = Rect::new(r.x + r.w / 2 - lw / 2, dock.y - 34, lw, 26);
+            let x = (r.x + r.w / 2 - lw / 2).clamp(4, w - 4 - lw);
+            let tip = Rect::new(x, BAR_Y - 34, lw, 26);
             c.fill_round_rect_alpha(tip, 7, Color::hex(0x2a2427), 236);
             c.stroke_round_rect(tip, 7, 1, Color::hex(0x55494a));
             f.medium14.draw_centered_v(&mut c, tip.x + 10, tip.y, tip.h, label, color::FOREGROUND);
         }
-        let _ = d.present_all(&self.dock);
+        let _ = d.present_all(&self.bar);
     }
 
     /// Menu rows in menu-surface coordinates.
@@ -524,8 +552,7 @@ impl<'a> Desktop<'a> {
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
-            Some(Target::Brand) => self.draw_bar(d, Some(self.brand_rect().inset(-1))),
-            Some(Target::Dock(_)) => self.draw_dock(d),
+            Some(Target::Start | Target::App(_) | Target::TrayClaude) => self.draw_bar(d),
             Some(Target::MenuItem(_)) => self.draw_menu(d),
             None => {}
         }
@@ -557,16 +584,15 @@ impl<'a> Desktop<'a> {
             });
         }
         self.tasks = tasks;
-        self.draw_bar(d, None);
-        self.draw_dock(d);
+        self.draw_bar(d);
         let open = self.tasks.iter().flatten().count();
         println!("shell: {open} window(s) open");
     }
 
-    fn log_dock(&self) {
-        let dock = self.dock_rect();
-        let (x, y) = (self.origin.0 + dock.x, self.origin.1 + self.height - STRIP_H + dock.y);
-        println!("shell: dock at {x},{y} width {}", dock.w);
+    fn log_bar(&self) {
+        let first = self.start_rect();
+        let (x, y) = (self.origin.0 + first.x, self.origin.1 + self.height - STRIP_H + first.y);
+        println!("shell: taskbar buttons at {x},{y}, Start menu above");
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
@@ -653,14 +679,18 @@ impl<'a> Desktop<'a> {
             self.draw_menu(d);
         }
         let _ = d.show(&self.menu, open);
-        self.draw_bar(d, Some(self.brand_rect().inset(-1)));
+        self.draw_bar(d);
     }
 
     fn target(&self, e: &Event) -> Option<Target> {
         if e.surface == self.bar.id {
-            self.brand_rect().contains(e.x, e.y).then_some(Target::Brand)
-        } else if e.surface == self.dock.id {
-            (0..APPS.len()).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::Dock)
+            if self.start_rect().contains(e.x, e.y) {
+                Some(Target::Start)
+            } else if self.claude_rect().contains(e.x, e.y) {
+                Some(Target::TrayClaude)
+            } else {
+                (0..APPS.len()).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
+            }
         } else if e.surface == self.menu.id {
             self.menu_rows().iter().position(|r| r.contains(e.x, e.y)).map(Target::MenuItem)
         } else {
@@ -684,11 +714,15 @@ impl<'a> Desktop<'a> {
 
     fn activate(&mut self, d: &Display, t: Target) {
         match t {
-            Target::Brand => {
+            Target::Start => {
                 let open = !self.menu_open;
                 self.set_menu(d, open);
             }
-            Target::Dock(i) => self.open_app(d, i),
+            Target::App(i) => self.open_app(d, i),
+            Target::TrayClaude => {
+                self.set_menu(d, false);
+                self.open_app(d, CLAUDE_APP);
+            }
             Target::MenuItem(i) => {
                 if !APPS[i].program.is_empty() {
                     self.set_menu(d, false);
@@ -712,7 +746,7 @@ impl<'a> Desktop<'a> {
         }
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
             self.menu_open = false;
-            self.draw_bar(d, Some(self.brand_rect().inset(-1)));
+            self.draw_bar(d);
             return;
         }
         let target = self.target(&e);
@@ -721,7 +755,10 @@ impl<'a> Desktop<'a> {
             if target != self.hover {
                 let old = core::mem::replace(&mut self.hover, target);
                 self.redraw_target(d, old);
-                if !matches!((old, target), (Some(Target::Dock(_)), Some(Target::Dock(_)))) {
+                let on_bar = |t: Option<Target>| {
+                    matches!(t, Some(Target::Start | Target::App(_) | Target::TrayClaude))
+                };
+                if !(on_bar(old) && on_bar(target)) {
                     self.redraw_target(d, target);
                 }
             }
@@ -829,8 +866,7 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
-                    let clock = self.clock_rect();
-                    self.draw_bar(d, Some(clock));
+                    self.draw_bar(d);
                 }
                 self.arm_clock(d);
             }
@@ -841,6 +877,30 @@ impl<'a> Desktop<'a> {
             }
         }
     }
+}
+
+/// Where the Start menu surface goes: centred above the taskbar of the
+/// screen at (x, y) sized `w` x `h`, for a menu surface `menu_h` high.
+fn menu_origin(x: i32, y: i32, w: i32, h: i32, menu_h: i32) -> (i32, i32) {
+    let mw = MENU_W + 2 * MENU_MARGIN;
+    (x + (w - mw) / 2, y + h - BAR_H - MENU_GAP - menu_h + MENU_MARGIN)
+}
+
+/// A square of side `s` centred in `r`.
+fn centred(r: Rect, s: i32) -> Rect {
+    Rect::new(r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s)
+}
+
+/// The rounded highlight behind a taskbar button. `Disabled` stands for an
+/// app that runs but is not under the pointer: a faint fill.
+fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
+    let alpha = match state {
+        State::Normal => return,
+        State::Disabled => 12,
+        State::Hover => 26,
+        State::Pressed => 18,
+    };
+    c.fill_round_rect_alpha(r, 6, Color::hex(0xffffff), alpha);
 }
 
 /// The default wallpaper: a dark warm gradient lit by a soft orange glow.

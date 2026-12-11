@@ -18,15 +18,18 @@
 use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
-use foddi_gfx::ui::{self, State, color};
+use foddi_gfx::icon::{self, Icon};
+use foddi_gfx::icons;
+use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, MAX_OUTPUTS, Output, PLACE_AUTO,
-    Surface,
+    Surface, key,
 };
 use libfoddi::println;
+use libfoddi::syscall::{EACCES, EINVAL, ENODEV};
 
 libfoddi::entry!(main);
 
@@ -43,33 +46,54 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 /// Screens dropped this close (desktop pixels) to lining up are aligned.
 const SNAP: i32 = 64;
 
-/// Sidebar sections: catalog key, icon glyph and colour.
-const NAV: [(&str, &str, Color); 8] = [
-    ("settings.nav.system", "S", Color::hex(0xec7a32)),
-    ("settings.nav.personalization", "P", Color::hex(0xf97316)),
-    ("settings.nav.network", "N", Color::hex(0x14b8a6)),
-    ("settings.nav.apps", "A", Color::hex(0x8b5cf6)),
-    ("settings.nav.accounts", "U", Color::hex(0x22c55e)),
-    ("settings.nav.time", "L", Color::hex(0xf59e0b)),
-    ("settings.nav.claude", "C", Color::hex(0xd97757)),
-    ("settings.nav.about", "i", Color::hex(0x6b7280)),
+/// Sidebar sections: catalog key and icon.
+const NAV: [(&str, Icon); 9] = [
+    ("settings.nav.home", icons::HOUSE),
+    ("settings.nav.system", icons::MONITOR),
+    ("settings.nav.personalization", icons::PAINTBRUSH),
+    ("settings.nav.network", icons::WIFI),
+    ("settings.nav.apps", icons::LAYOUT_GRID),
+    ("settings.nav.accounts", icons::USER),
+    ("settings.nav.time", icons::GLOBE),
+    ("settings.nav.claude", icons::SPARKLES),
+    ("settings.nav.about", icons::INFO),
 ];
-const NAV_SYSTEM: usize = 0;
-const NAV_CLAUDE: usize = 6;
-const NAV_ABOUT: usize = 7;
+const NAV_HOME: usize = 0;
+const NAV_SYSTEM: usize = 1;
+const NAV_CLAUDE: usize = 7;
+const NAV_ABOUT: usize = 8;
+/// Rows of the "Recommended settings" card on Home: title key, icon and
+/// the page they open.
+const HOME_ROWS: [(&str, Icon, Page); 3] = [
+    ("settings.displays", icons::MONITOR, Page::Displays),
+    ("settings.nav.claude", icons::SPARKLES, Page::Section(NAV_CLAUDE)),
+    ("settings.nav.about", icons::INFO, Page::Section(NAV_ABOUT)),
+];
+/// The Home page's cards.
+const HOME_LEFT: Rect = Rect::new(CONTENT_X, 168, 300, 228);
+const HOME_RIGHT: Rect = Rect::new(CONTENT_X + 312, 168, CONTENT_W - 312, 228);
+const HOME_ROW_H: i32 = 48;
+/// The Claude page: connection card and the key field in it.
+const CLAUDE_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
+const KEY_CARD: Rect = Rect::new(CONTENT_X, 172, CONTENT_W, 150);
+const KEY_FIELD: Rect = Rect::new(CONTENT_X + 20, 172 + 44, CONTENT_W - 40 - 112, 34);
+const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 100, 34);
+const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
 
-/// Rows of the System page: title and description keys, glyph, colour.
-/// Only the first one (Displays) exists so far.
-const SYSTEM_ROWS: [(&str, &str, &str, Color); 5] = [
-    ("settings.displays", "settings.displays.desc", "D", Color::hex(0x3b82f6)),
-    ("settings.sound", "settings.sound.desc", "A", Color::hex(0x14b8a6)),
-    ("settings.notifications", "settings.notifications.desc", "N", Color::hex(0xf97316)),
-    ("settings.power", "settings.power.desc", "P", Color::hex(0x22c55e)),
-    ("settings.storage", "settings.storage.desc", "M", Color::hex(0x6b7280)),
+/// Rows of the System page: title and description keys and icon. Only
+/// the first one (Displays) exists so far.
+const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
+    ("settings.displays", "settings.displays.desc", icons::MONITOR),
+    ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
+    ("settings.notifications", "settings.notifications.desc", icons::BELL),
+    ("settings.power", "settings.power.desc", icons::POWER),
+    ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
-const ROW_H: i32 = 68;
+const ROW_H: i32 = 64;
+/// Where the System page's rows start (below the device header).
+const ROWS_Y: i32 = 168;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -82,6 +106,13 @@ enum Page {
 enum Target {
     Nav(usize),
     Row(usize),
+    /// A row of the "Recommended settings" card on Home.
+    HomeRow(usize),
+    /// The button of the Claude card on Home.
+    HomeClaude,
+    KeyField,
+    Connect,
+    Disconnect,
     /// The "System" part of the Displays page title.
     Crumb,
     Monitor(usize),
@@ -160,6 +191,11 @@ struct Settings<'a> {
     claude: Option<Claude>,
     /// (key saved, full control), or `None` without claude-d.
     claude_status: Option<(bool, bool)>,
+    /// The API key being typed on the Claude page.
+    key: [u8; KEY_MAX],
+    key_len: usize,
+    /// What happened to the last key (catalog key, is an error).
+    key_note: Option<(&'static str, bool)>,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -187,7 +223,32 @@ impl Settings<'_> {
     }
 
     fn row_rect(i: usize) -> Rect {
-        Rect::new(CONTENT_X, 80 + i as i32 * (ROW_H + 4), CONTENT_W, ROW_H)
+        Rect::new(CONTENT_X, ROWS_Y + i as i32 * (ROW_H + 4), CONTENT_W, ROW_H)
+    }
+
+    fn home_row(i: usize) -> Rect {
+        Rect::new(
+            HOME_LEFT.x + 8,
+            HOME_LEFT.y + 76 + i as i32 * HOME_ROW_H,
+            HOME_LEFT.w - 16,
+            HOME_ROW_H,
+        )
+    }
+
+    fn home_button(&self) -> Rect {
+        let label = tr(self.lang, "settings.home.claude.open");
+        let w = ui::button_width(&self.f.medium14, label);
+        Rect::new(HOME_RIGHT.x + 20, HOME_RIGHT.bottom() - 20 - 32, w, 32)
+    }
+
+    fn disconnect_button(&self) -> Rect {
+        let label = tr(self.lang, "claude.disconnect");
+        let w = ui::button_width(&self.f.medium14, label);
+        Rect::new(CLAUDE_HEAD.right() - 20 - w, CLAUDE_HEAD.y + 22, w, 32)
+    }
+
+    fn connected(&self) -> bool {
+        self.claude_status.is_some_and(|s| s.0)
     }
 
     /// The display card and its rows (resolution, position, main).
@@ -218,6 +279,14 @@ impl Settings<'_> {
             return Some(Target::Nav(i));
         }
         match self.page {
+            Page::Section(NAV_HOME) => {
+                if self.home_button().contains(x, y) {
+                    return Some(Target::HomeClaude);
+                }
+                (0..HOME_ROWS.len())
+                    .find(|&i| Self::home_row(i).contains(x, y))
+                    .map(Target::HomeRow)
+            }
             Page::Section(NAV_SYSTEM) => {
                 (0..SYSTEM_ROWS.len()).find(|&i| Self::row_rect(i).contains(x, y)).map(Target::Row)
             }
@@ -240,6 +309,17 @@ impl Settings<'_> {
                 None
             }
             Page::Section(NAV_CLAUDE) => {
+                if self.connected() && self.disconnect_button().contains(x, y) {
+                    return Some(Target::Disconnect);
+                }
+                if !self.connected() && self.claude_status.is_some() {
+                    if KEY_FIELD.contains(x, y) {
+                        return Some(Target::KeyField);
+                    }
+                    if KEY_BUTTON.contains(x, y) {
+                        return Some(Target::Connect);
+                    }
+                }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Section(_) => None,
@@ -247,7 +327,9 @@ impl Settings<'_> {
     }
 
     fn full_control_row(&self) -> Rect {
-        Rect::new(CONTENT_X, 172, CONTENT_W, 92)
+        // Below the key card while Claude is not connected.
+        let y = if self.connected() || self.claude_status.is_none() { 172 } else { 338 };
+        Rect::new(CONTENT_X, y, CONTENT_W, 92)
     }
 
     fn state(&self, t: Target) -> State {
@@ -264,6 +346,7 @@ impl Settings<'_> {
         c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
         self.draw_sidebar(c);
         match self.page {
+            Page::Section(NAV_HOME) => self.draw_home(c),
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
@@ -286,22 +369,19 @@ impl Settings<'_> {
             Page::Section(i) => i,
             Page::Displays => NAV_SYSTEM,
         };
-        for (i, (key, glyph, tile)) in NAV.iter().enumerate() {
+        // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
+        for (i, (key, glyph)) in NAV.iter().enumerate() {
             let r = Self::nav_rect(i);
             let state = self.state(Target::Nav(i));
             if i == current {
-                c.fill_round_rect(r, 6, color::NAV_ACTIVE);
-                c.fill_round_rect(Rect::new(r.x, r.y + 9, 3, r.h - 18), 1, color::PRIMARY);
+                c.fill_round_rect(r, r.h / 2, color::NAV_ACTIVE);
             } else if state != State::Normal {
-                c.fill_round_rect(r, 6, color::NAV_HOVER);
+                c.fill_round_rect(r, r.h / 2, color::NAV_HOVER);
             }
-            let t = Rect::new(r.x + 14, r.y + 7, 22, 22);
-            c.fill_round_rect(t, 6, *tile);
-            let gw = f.medium14.width(glyph);
-            f.medium14.draw_centered_v(c, t.x + (t.w - gw) / 2, t.y, t.h, glyph, color::ON_PRIMARY);
             let text = if i == current { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+            icon::draw(c, *glyph, r.x + 14, r.y + (r.h - 18) / 2, 18, text);
             let font = if i == current { &f.medium14 } else { &f.regular14 };
-            font.draw_centered_v(c, t.right() + 12, r.y, r.h, tr(self.lang, key), text);
+            font.draw_centered_v(c, r.x + 44, r.y, r.h, tr(self.lang, key), text);
         }
     }
 
@@ -319,39 +399,153 @@ impl Settings<'_> {
         c.fill_round_rect(r.inset(1), CARD_RADIUS - 1, fill);
     }
 
-    fn icon(&self, c: &mut Canvas, x: i32, y: i32, glyph: &str, tile: Color) {
+    /// A row icon: the Lucide glyph on a soft rounded tile.
+    fn icon(&self, c: &mut Canvas, x: i32, y: i32, glyph: Icon, ready: bool) {
         let t = Rect::new(x, y, 32, 32);
-        c.fill_round_rect(t, 8, tile);
-        let gw = self.f.medium16.width(glyph);
-        self.f.medium16.draw_centered_v(
+        c.fill_round_rect(t, 8, if ready { color::NAV_FILL } else { color::CANVAS });
+        let tint = if ready { color::FOREGROUND } else { color::MUTED };
+        icon::draw(c, glyph, t.x + 7, t.y + 7, 18, tint);
+    }
+
+    /// The device header at the top of Home and System: a small picture
+    /// of the desktop, the system name and version.
+    fn device_header(&self, c: &mut Canvas) {
+        let f = self.f;
+        let pic = Rect::new(CONTENT_X, 80, 112, 68);
+        c.fill_round_rect(pic, 8, color::CONTROL_BORDER);
+        let inner = pic.inset(2);
+        c.fill_gradient(inner, Color::hex(0x6b3a1c), Color::hex(0x24140e));
+        c.fill_circle(
+            inner.x + inner.w * 3 / 4,
+            inner.y + inner.h * 3 / 4,
+            14,
+            Color::hex(0xb8602a),
+        );
+        c.fill_rect(Rect::new(inner.x, inner.y, inner.w, 5), Color::hex(0x141317));
+        c.fill_round_rect(
+            Rect::new(inner.x + inner.w / 2 - 18, inner.bottom() - 9, 36, 6),
+            3,
+            Color::hex(0x3a3034),
+        );
+        f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::FOREGROUND);
+        f.regular14.draw(
             c,
-            t.x + (t.w - gw) / 2,
-            t.y,
-            t.h,
-            glyph,
-            color::ON_PRIMARY,
+            pic.right() + 16,
+            pic.y + 48,
+            tr(self.lang, "settings.device.version"),
+            color::MUTED,
+        );
+        // Quick status on the right: screens and Claude.
+        let mut n = Text::<4>::new();
+        let _ = write!(n, "{}", self.count());
+        let mut buf = [0u8; 48];
+        let screens = tr_fmt(self.lang, "settings.home.screens", n.as_str(), &mut buf);
+        let claude = match self.claude_status {
+            Some((true, _)) => tr(self.lang, "settings.home.connected"),
+            Some((false, _)) => tr(self.lang, "settings.home.not_connected"),
+            None => tr(self.lang, "settings.home.unavailable"),
+        };
+        let items = [
+            (icons::MONITOR, tr(self.lang, "settings.displays"), screens),
+            (icons::SPARKLES, "Claude", claude),
+        ];
+        let mut x = CONTENT_X + CONTENT_W;
+        for (glyph, title, value) in items.iter().rev() {
+            let w = f.medium14.width(title).max(f.regular14.width(value)) + 30;
+            x -= w + 12;
+            icon::draw(c, *glyph, x, pic.y + 16, 20, color::PRIMARY);
+            f.medium14.draw(c, x + 30, pic.y + 28, title, color::FOREGROUND);
+            f.regular14.draw(c, x + 30, pic.y + 48, value, color::MUTED);
+        }
+    }
+
+    fn draw_home(&self, c: &mut Canvas) {
+        let f = self.f;
+        self.title(c, tr(self.lang, "settings.nav.home"));
+        self.device_header(c);
+        // Recommended settings.
+        Self::card(c, HOME_LEFT, State::Normal);
+        f.semibold16.draw(
+            c,
+            HOME_LEFT.x + 20,
+            HOME_LEFT.y + 34,
+            tr(self.lang, "settings.home.recommended"),
+            color::FOREGROUND,
+        );
+        f.regular14.draw(
+            c,
+            HOME_LEFT.x + 20,
+            HOME_LEFT.y + 56,
+            tr(self.lang, "settings.home.recommended.desc"),
+            color::MUTED,
+        );
+        for (i, (key, glyph, _)) in HOME_ROWS.iter().enumerate() {
+            let r = Self::home_row(i);
+            if self.state(Target::HomeRow(i)) != State::Normal {
+                c.fill_round_rect(r, 8, color::CONTROL_HOVER);
+            }
+            c.fill_rect(Rect::new(r.x + 12, r.y, r.w - 24, 1), color::SEPARATOR);
+            icon::draw(c, *glyph, r.x + 12, r.y + (r.h - 18) / 2, 18, color::FOREGROUND);
+            f.regular14.draw_centered_v(
+                c,
+                r.x + 42,
+                r.y,
+                r.h,
+                tr(self.lang, key),
+                color::FOREGROUND,
+            );
+            ui::chevron(c, r.right() - 20, r.y + r.h / 2 - 5, color::MUTED);
+        }
+        // Claude.
+        let r = HOME_RIGHT;
+        Self::card(c, r, State::Normal);
+        let t = Rect::new(r.x + 20, r.y + 20, 40, 40);
+        c.fill_round_rect(t, 10, color::BRAND_SOFT);
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        f.semibold16.draw(
+            c,
+            r.x + 20,
+            r.y + 90,
+            tr(self.lang, "settings.home.claude"),
+            color::FOREGROUND,
+        );
+        let text =
+            if self.connected() { "settings.home.claude.on" } else { "settings.home.claude.off" };
+        f.regular14.draw_wrapped(
+            c,
+            r.x + 20,
+            r.y + 114,
+            r.w - 40,
+            20,
+            tr(self.lang, text),
+            color::MUTED,
+        );
+        let b = self.home_button();
+        let kind = if self.connected() { ButtonKind::Secondary } else { ButtonKind::Primary };
+        ui::button(
+            c,
+            &f.medium14,
+            b,
+            tr(self.lang, "settings.home.claude.open"),
+            kind,
+            self.state(Target::HomeClaude),
         );
     }
 
     fn draw_system(&self, c: &mut Canvas) {
         let f = self.f;
         self.title(c, tr(self.lang, "settings.nav.system"));
-        for (i, (title, desc, glyph, tile)) in SYSTEM_ROWS.iter().enumerate() {
+        self.device_header(c);
+        for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
             let ready = i == 0;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
-            self.icon(
-                c,
-                r.x + 20,
-                r.y + 18,
-                glyph,
-                if ready { *tile } else { color::TILE_DISABLED },
-            );
-            f.medium14.draw(c, r.x + 68, r.y + 30, tr(self.lang, title), color::FOREGROUND);
-            f.regular14.draw(c, r.x + 68, r.y + 50, tr(self.lang, desc), color::MUTED);
+            self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
+            f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, title), color::FOREGROUND);
+            f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, desc), color::MUTED);
             if ready {
-                ui::chevron(c, r.right() - 28, r.y + 29, color::MUTED);
+                ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
             } else {
                 let soon = tr(self.lang, "settings.soon");
                 let w = f.regular14.width(soon);
@@ -364,7 +558,7 @@ impl Settings<'_> {
         self.title(c, tr(self.lang, NAV[section].0));
         let r = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
         Self::card(c, r, State::Normal);
-        self.icon(c, r.x + 20, r.y + 20, NAV[section].1, color::TILE_DISABLED);
+        self.icon(c, r.x + 20, r.y + 20, NAV[section].1, false);
         let f = self.f;
         f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
         let text = tr(self.lang, "settings.soon.text");
@@ -375,9 +569,11 @@ impl Settings<'_> {
         let f = self.f;
         self.title(c, tr(self.lang, "settings.nav.claude"));
         // Connection.
-        let head = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
+        let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
-        self.icon(c, head.x + 20, head.y + 18, "C", Color::hex(0xd97757));
+        let t = Rect::new(head.x + 20, head.y + 18, 40, 40);
+        c.fill_round_rect(t, 10, color::BRAND_SOFT);
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
         let (title, desc) = match self.claude_status {
             Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),
             Some((false, _)) => {
@@ -385,8 +581,61 @@ impl Settings<'_> {
             }
             None => ("settings.claude.unavailable", "settings.claude.unavailable.desc"),
         };
-        f.medium14.draw(c, head.x + 68, head.y + 32, tr(self.lang, title), color::FOREGROUND);
-        f.regular14.draw(c, head.x + 68, head.y + 52, tr(self.lang, desc), color::MUTED);
+        f.medium14.draw(c, head.x + 76, head.y + 32, tr(self.lang, title), color::FOREGROUND);
+        f.regular14.draw(c, head.x + 76, head.y + 52, tr(self.lang, desc), color::MUTED);
+        if self.connected() {
+            let label = tr(self.lang, "claude.disconnect");
+            let state = self.state(Target::Disconnect);
+            ui::button(
+                c,
+                &f.medium14,
+                self.disconnect_button(),
+                label,
+                ButtonKind::Secondary,
+                state,
+            );
+        } else if self.claude_status.is_some() {
+            // The key can be entered here as well as in the Claude app.
+            let r = KEY_CARD;
+            Self::card(c, r, State::Normal);
+            f.medium14.draw(
+                c,
+                r.x + 20,
+                r.y + 30,
+                tr(self.lang, "claude.key.label"),
+                color::FOREGROUND,
+            );
+            let mut shown = [0u8; KEY_MAX];
+            let n = self.key_len.min(48);
+            // Show the start of the key, then dots: it is a secret.
+            shown[..n].copy_from_slice(&self.key[..n]);
+            let shown = core::str::from_utf8(&shown[..n]).unwrap_or("");
+            ui::text_field(
+                c,
+                &f.regular14,
+                KEY_FIELD,
+                shown,
+                tr(self.lang, "claude.key.placeholder"),
+                true,
+                true,
+            );
+            let enabled = self.key_len > 0;
+            let state = if enabled { self.state(Target::Connect) } else { State::Disabled };
+            ui::button(
+                c,
+                &f.medium14,
+                KEY_BUTTON,
+                tr(self.lang, "claude.connect"),
+                ButtonKind::Primary,
+                state,
+            );
+            let (note, col) = match self.key_note {
+                Some((k, true)) => (tr(self.lang, k), color::DANGER),
+                Some((k, false)) => (tr(self.lang, k), color::MUTED),
+                None => (tr(self.lang, "settings.claude.key.where"), color::MUTED),
+            };
+            f.regular14.draw_wrapped(c, r.x + 20, r.y + 104, r.w - 40, 19, note, col);
+        }
         // Full control.
         let row = self.full_control_row();
         Self::card(c, row, State::Normal);
@@ -600,6 +849,7 @@ impl Settings<'_> {
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
+            Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
             Page::Section(NAV_CLAUDE) => {
@@ -616,9 +866,77 @@ impl Settings<'_> {
         println!("settings: page {name}");
     }
 
+    /// Checks and saves the typed key through claude-d.
+    fn connect(&mut self) {
+        let Some(cl) = self.claude.as_mut() else { return };
+        if self.key_len == 0 {
+            return;
+        }
+        // Copy the key out: `cl` borrows self.
+        let mut key = [0u8; KEY_MAX];
+        key[..self.key_len].copy_from_slice(&self.key[..self.key_len]);
+        let text = core::str::from_utf8(&key[..self.key_len]).unwrap_or("");
+        self.key_note = match cl.set_key(text) {
+            Ok(saved) => {
+                println!("settings: Claude key accepted");
+                self.key.fill(0);
+                self.key_len = 0;
+                (!saved).then_some(("claude.key.unsaved", false))
+            }
+            Err(EACCES) => Some(("claude.key.refused", true)),
+            Err(EINVAL) => Some(("claude.key.malformed", true)),
+            Err(ENODEV) => Some(("claude.key.no_network", true)),
+            Err(_) => Some(("claude.key.unreachable", true)),
+        };
+        if let Some((k, true)) = self.key_note {
+            println!("settings: Claude key not accepted ({k})");
+        }
+        self.claude_status = cl.status().ok();
+    }
+
+    /// A key typed on the Claude page goes into the key field.
+    fn key_event(&mut self, k: u32) -> bool {
+        if self.page != Page::Section(NAV_CLAUDE)
+            || self.connected()
+            || self.claude_status.is_none()
+        {
+            return false;
+        }
+        if k == key::ENTER {
+            self.connect();
+            return true;
+        }
+        if k == key::BACKSPACE {
+            if self.key_len == 0 {
+                return false;
+            }
+            self.key_len -= 1;
+            self.key[self.key_len] = 0;
+        } else if (0x21..0x7f).contains(&k) && self.key_len < KEY_MAX {
+            // API keys are printable ASCII without spaces.
+            self.key[self.key_len] = k as u8;
+            self.key_len += 1;
+        } else {
+            return false;
+        }
+        self.key_note = None;
+        true
+    }
+
     fn activate(&mut self, d: &mut Display, t: Target) {
         match t {
             Target::Nav(i) => self.open(Page::Section(i)),
+            Target::HomeRow(i) => self.open(HOME_ROWS[i].2),
+            Target::HomeClaude => self.open(Page::Section(NAV_CLAUDE)),
+            Target::KeyField => {}
+            Target::Connect => self.connect(),
+            Target::Disconnect => {
+                if let Some(cl) = self.claude.as_mut() {
+                    let _ = cl.forget();
+                    println!("settings: Claude disconnected");
+                    self.claude_status = cl.status().ok();
+                }
+            }
             Target::Row(0) => self.open(Page::Displays),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(NAV_SYSTEM)),
@@ -695,6 +1013,9 @@ impl Settings<'_> {
         if e.is(EventKind::OutputsChanged) {
             self.reload(d);
             return true;
+        }
+        if e.is(EventKind::Key) {
+            return self.key_event(e.code);
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -785,7 +1106,7 @@ fn main() -> i32 {
         f: &f,
         lang,
         name,
-        page: Page::Section(NAV_SYSTEM),
+        page: Page::Section(NAV_HOME),
         outputs: [None; MAX_OUTPUTS],
         selected: 0,
         hover: None,
@@ -793,7 +1114,13 @@ fn main() -> i32 {
         drag: None,
         claude: None,
         claude_status: None,
+        key: [0; KEY_MAX],
+        key_len: 0,
+        key_note: None,
     };
+    // Home shows whether Claude is connected.
+    s.claude = Claude::connect(1, CLAUDE_BUF).ok();
+    s.claude_status = s.claude.as_mut().and_then(|c| c.status().ok());
     s.reload(&mut d);
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);

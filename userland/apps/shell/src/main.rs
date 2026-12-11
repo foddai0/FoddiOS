@@ -9,7 +9,8 @@
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
 //! asks the shell to run Windows programs).
 //!
-//! At first boot it shows the welcome screen (language and name). Then it
+//! At first boot it shows the welcome screen (language and name) and saves
+//! them; later boots start on the lock screen (see `lock`). Then it
 //! draws the desktop: wallpaper, taskbar at the bottom with the start menu,
 //! the open windows and a clock, and starts apps (each a separate process
 //! with its own display capability) from the start menu.
@@ -18,6 +19,8 @@
 #![no_main]
 
 mod desktop;
+mod lock;
+mod profile;
 mod setup;
 
 use foddi_gfx::fonts::Fonts;
@@ -54,7 +57,23 @@ fn main() -> i32 {
         }
     };
     let fonts = Fonts::load();
-    let Some((lang, name)) = setup::run(&mut display, &fonts) else { return 1 };
+    // With a saved profile, start on the lock screen; otherwise run the
+    // first-boot setup and save what the user chose.
+    let mut disk = profile::open();
+    let (lang, name) = match profile::load(&mut disk) {
+        Some((lang, name)) => {
+            println!("shell: ready");
+            if lock::run(&mut display, &fonts, lang, name).is_none() {
+                return 1;
+            }
+            (lang, name)
+        }
+        None => {
+            let Some((lang, name)) = setup::run(&mut display, &fonts) else { return 1 };
+            profile::save(&mut disk, lang, &name);
+            (lang, name)
+        }
+    };
     let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name) {
         Ok(d) => d,
         Err(e) => {

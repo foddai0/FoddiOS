@@ -6,6 +6,7 @@
 //! (text, focus, hover) and redraws a widget when that state changes. Hit
 //! testing is just `Rect::contains`.
 
+use crate::icon::{self, Icon};
 use crate::{Canvas, Color, Font, Rect};
 
 /// Colour tokens of the FoddiOS theme: dark graphite surfaces with a warm
@@ -193,8 +194,8 @@ pub fn menu_item(
     c: &mut Canvas,
     font: &Font,
     r: Rect,
-    icon: Color,
-    glyph: &str,
+    tile_color: Color,
+    glyph: Icon,
     label: &str,
     state: State,
 ) {
@@ -202,9 +203,9 @@ pub fn menu_item(
         c.fill_round_rect(r, size::CONTROL_RADIUS, color::NAV_HOVER);
     }
     let tile = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
-    let tile_color = if state == State::Disabled { color::TILE_DISABLED } else { icon };
+    let tile_color = if state == State::Disabled { color::TILE_DISABLED } else { tile_color };
     c.fill_round_rect(tile, 6, tile_color);
-    centered_label(c, font, tile, glyph, color::ON_PRIMARY);
+    icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::ON_PRIMARY);
     let text = if state == State::Disabled { color::MUTED } else { color::FOREGROUND };
     font.draw_centered_v(c, tile.right() + 10, r.y, r.h, label, text);
 }
