@@ -32,7 +32,7 @@ Chromium is one of the most demanding Windows programs. Besides the basics it ne
 
 1. **Console programs** (M18, step 1 done): loader, kernel32 core, demo programs.
 2. **C runtime programs** (M18, `msvcrt` part done): `msvcrt.dll` and the Universal CRT API sets (printf, malloc, files, arguments), static TLS and TLS callbacks, protection changes for start-up code, exceptions and unwinding (`.pdata`, `RtlUnwindEx`, `__C_specific_handler`). Test: programs built by MinGW-w64 GCC.
-3. **Files and the console window** (M18): `CreateFile` and friends on `C:` through the vfs, a console window on the desktop with keyboard input, `.exe` files opened from Files.
+3. **Files and the console window** (M18, files done): `CreateFile` and friends on `C:` through the vfs, a console window on the desktop with keyboard input, `.exe` files opened from Files.
 4. **Processes, threads and memory** (M19): several threads per process and SMP in the kernel, `mem_unmap` and `mem_protect`; `CreateThread`, events, mutexes, semaphores, waits, `CreateProcess`, pipes; DLL files loaded from disk; the registry.
 5. **Windows and drawing** (M20): `user32` (windows, messages, keyboard, mouse, clipboard) and `gdi32` over the display server, common controls and dialogs. Test: a notepad-like program.
 6. **Network** (M21): Winsock over netd (TCP, UDP, DNS, IPv6 later), `iphlpapi`, the certificate store APIs.

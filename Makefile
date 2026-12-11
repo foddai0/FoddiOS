@@ -20,7 +20,8 @@ WORKSPACES := kernel userland
 HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
 # Windows test programs for winrun, built with clang and lld-link (no
 # Windows SDK: the import library comes from a list of names).
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/crt.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe $(MINGW_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -44,8 +45,8 @@ build/win/%.lib: userland/win/fixtures/%.def
 	mkdir -p build/win
 	llvm-dlltool -m i386:x86-64 -d $< -l $@
 
-# A program built the usual way with MinGW-w64 GCC (C runtime, TLS).
-build/win/crt.exe: userland/win/fixtures/mingw/crt.c
+# Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
+$(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
@@ -201,7 +202,13 @@ test: iso test-isos $(DISK)
 	      "crt.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
 	      "crt.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt.exe: Sorted: 1 3 5 7 9" "crt.exe: snprintf: build-0018 (10)" \
 	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: This line goes to stderr" \
-	      "crt.exe: atexit handler ran" "winrun: crt.exe exited with code 7" || exit 1; \
+	      "crt.exe: atexit handler ran" "winrun: crt.exe exited with code 7" \
+	      "files.exe: Current directory: C:\\WinTest" "files.exe: Read back: WriteFile" \
+	      "files.exe: nota.txt: Ciao da un programma Windows!" "files.exe: nota.txt: Riga 2" \
+	      "files.exe: Found: nota.txt (37 bytes)" "files.exe: Found: copia.txt (37 bytes)" \
+	      "files.exe: All file checks passed" "winrun: files.exe exited with code 0" || exit 1; \
+	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \

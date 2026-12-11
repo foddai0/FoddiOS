@@ -16,7 +16,7 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
     data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
 }
 
@@ -60,17 +60,48 @@ fn stream(file: *const IoBuf) -> Option<usize> {
         .then(|| ((f - base) / 48) as usize)
 }
 
+/// A `FILE` opened with `fopen`: lives in the heap, 48 bytes like the
+/// runtime's own, marked so it can be told from other pointers.
+#[repr(C)]
+struct FileStream {
+    magic: u64,
+    handle: u64,
+    /// Bit 0: end of file seen; bit 1: error.
+    flags: u64,
+    rest: [u64; 3],
+}
+
+const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
+
+fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
+    let p = file as *mut u8;
+    if HEAP.size(p) != Some(48) {
+        return None;
+    }
+    // SAFETY: a 48-byte heap block; checked by its marker below.
+    let s = unsafe { &mut *(p as *mut FileStream) };
+    (s.magic == STREAM_MAGIC).then_some(s)
+}
+
 fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
     match stream(file) {
         Some(1) | Some(2) => {
             process::get().console.write(bytes);
-            true
+            return true;
         }
-        _ => {
-            set_errno(9); // EBADF
-            false
+        Some(_) => {}
+        None => {
+            if let Some(s) = file_stream(file) {
+                let ok = crate::files::file(s.handle).is_some_and(|f| f.write(bytes).is_ok());
+                if !ok {
+                    s.flags |= 2;
+                }
+                return ok;
+            }
         }
     }
+    set_errno(9); // EBADF
+    false
 }
 
 fn set_errno(e: i32) {
@@ -814,13 +845,201 @@ extern "win64" fn getchar() -> i32 {
 }
 
 extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: *const u64) -> i32 {
-    if stream(file).is_none_or(|s| s == 0) {
+    if stream(file) == Some(0) || (stream(file).is_none() && file_stream(file).is_none()) {
         set_errno(9);
         return -1;
     }
     let mut va = VaList::new(args);
+    let mut ok = true;
     // SAFETY: the program's format and arguments.
-    unsafe { printf::format(fmt, &mut va, &mut |b| process::get().console.write(b)) as i32 }
+    let n = unsafe {
+        printf::format(fmt, &mut va, &mut |b| {
+            ok &= write_stream(file, b);
+        })
+    };
+    if ok { n as i32 } else { -1 }
+}
+
+// ---- Files ----------------------------------------------------------------
+
+/// Opens a file: modes "r", "w", "a", with "+" and "b"/"t" (text and binary
+/// are the same: no line-ending translation).
+extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
+    // SAFETY: NUL-terminated strings.
+    let (path, mode) = unsafe { (cstr(path), cstr(mode)) };
+    let path = alloc::string::String::from_utf8_lossy(path);
+    let plus = mode.contains(&b'+');
+    let (read, write, disposition, append) = match mode.first() {
+        Some(b'r') => (true, plus, crate::files::OPEN_EXISTING, false),
+        Some(b'w') => (plus, true, crate::files::CREATE_ALWAYS, false),
+        Some(b'a') => (plus, true, crate::files::OPEN_ALWAYS, true),
+        _ => {
+            set_errno(22);
+            return core::ptr::null_mut();
+        }
+    };
+    let handle = match crate::files::open(&path, read, write, disposition) {
+        Ok((h, _)) => h,
+        Err(e) => {
+            set_errno(match e {
+                2 | 3 => 2,   // ENOENT
+                5 | 19 => 13, // EACCES
+                _ => 22,
+            });
+            return core::ptr::null_mut();
+        }
+    };
+    if let Some(f) = crate::files::file(handle) {
+        f.append = append;
+    }
+    let p = HEAP.alloc(48) as *mut FileStream;
+    if p.is_null() {
+        crate::files::close(handle);
+        set_errno(12);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: a fresh 48-byte block.
+    unsafe { p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] }) };
+    p as *mut IoBuf
+}
+
+extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
+    match file_stream(file) {
+        Some(s) => {
+            crate::files::close(s.handle);
+            s.magic = 0;
+            HEAP.free(file as *mut u8);
+            0
+        }
+        None if stream(file).is_some() => 0,
+        None => EOF,
+    }
+}
+
+fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
+    let Some(s) = file_stream(file) else {
+        if stream(file) != Some(0) {
+            set_errno(9);
+        }
+        return 0;
+    };
+    match crate::files::file(s.handle).map(|f| f.read(out)) {
+        Some(Ok(n)) => {
+            if n < out.len() {
+                s.flags |= 1;
+            }
+            n
+        }
+        _ => {
+            s.flags |= 2;
+            0
+        }
+    }
+}
+
+extern "win64" fn fread(buf: *mut u8, size: usize, n: usize, file: *const IoBuf) -> usize {
+    let Some(total) = size.checked_mul(n) else { return 0 };
+    if total == 0 {
+        return 0;
+    }
+    // SAFETY: the program passed room for `size * n` bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, total) };
+    read_stream(file, out) / size
+}
+
+extern "win64" fn fgetc(file: *const IoBuf) -> i32 {
+    let mut b = [0u8];
+    if read_stream(file, &mut b) == 1 { b[0] as i32 } else { EOF }
+}
+
+extern "win64" fn getc(file: *const IoBuf) -> i32 {
+    fgetc(file)
+}
+
+/// Reads a line (with its newline) of at most `n - 1` bytes.
+extern "win64" fn fgets(buf: *mut u8, n: i32, file: *const IoBuf) -> *mut u8 {
+    if n <= 0 || buf.is_null() {
+        return core::ptr::null_mut();
+    }
+    let mut i = 0usize;
+    while i + 1 < n as usize {
+        let c = fgetc(file);
+        if c == EOF {
+            break;
+        }
+        // SAFETY: below `n` bytes.
+        unsafe { buf.add(i).write(c as u8) };
+        i += 1;
+        if c == b'\n' as i32 {
+            break;
+        }
+    }
+    if i == 0 {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `i < n`.
+    unsafe { buf.add(i).write(0) };
+    buf
+}
+
+extern "win64" fn fseek(file: *const IoBuf, offset: i32, origin: i32) -> i32 {
+    let Some(s) = file_stream(file) else { return -1 };
+    match crate::files::file(s.handle).map(|f| f.seek(offset as i64, origin as u32)) {
+        Some(Ok(_)) => {
+            s.flags &= !1;
+            0
+        }
+        _ => {
+            set_errno(22);
+            -1
+        }
+    }
+}
+
+extern "win64" fn ftell(file: *const IoBuf) -> i32 {
+    let Some(s) = file_stream(file) else { return -1 };
+    crate::files::file(s.handle).map_or(-1, |f| f.pos.min(i32::MAX as u64) as i32)
+}
+
+extern "win64" fn rewind(file: *const IoBuf) {
+    fseek(file, 0, 0);
+    if let Some(s) = file_stream(file) {
+        s.flags = 0;
+    }
+}
+
+extern "win64" fn feof(file: *const IoBuf) -> i32 {
+    file_stream(file).map_or(0, |s| (s.flags & 1) as i32)
+}
+
+extern "win64" fn ferror(file: *const IoBuf) -> i32 {
+    file_stream(file).map_or(0, |s| ((s.flags >> 1) & 1) as i32)
+}
+
+extern "win64" fn remove(path: *const u8) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    let path = alloc::string::String::from_utf8_lossy(unsafe { cstr(path) });
+    match crate::files::remove(&path, false) {
+        Ok(()) => 0,
+        Err(_) => {
+            set_errno(2);
+            -1
+        }
+    }
+}
+
+extern "win64" fn rename(from: *const u8, to: *const u8) -> i32 {
+    // SAFETY: NUL-terminated strings.
+    let (from, to) = unsafe { (cstr(from), cstr(to)) };
+    let (from, to) =
+        (alloc::string::String::from_utf8_lossy(from), alloc::string::String::from_utf8_lossy(to));
+    match crate::files::rename(&from, &to, false) {
+        Ok(()) => 0,
+        Err(_) => {
+            set_errno(13);
+            -1
+        }
+    }
 }
 
 extern "win64" fn vprintf(fmt: *const u8, args: *const u64) -> i32 {

@@ -17,23 +17,23 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    CloseHandle, DeleteCriticalSection, EnterCriticalSection, ExitProcess, FreeLibrary,
+    DeleteCriticalSection, EnterCriticalSection, ExitProcess, FreeLibrary,
     GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
-    GetEnvironmentVariableA, GetEnvironmentVariableW, GetFileType, GetLastError,
+    GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
     GetTickCount64, HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HeapSize,
     InitializeCriticalSection, InitializeCriticalSectionAndSpinCount, IsDBCSLeadByte, IsDBCSLeadByteEx, IsDebuggerPresent,
     IsProcessorFeaturePresent, LeaveCriticalSection, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
-    QueryPerformanceCounter, QueryPerformanceFrequency, ReadFile, SetConsoleCP, SetConsoleMode,
+    QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
     SetConsoleOutputCP, SetLastError, SetUnhandledExceptionFilter, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
-    WriteConsoleA, WriteConsoleW, WriteFile, lstrlenA, lstrlenW,
+    WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW,
 }
 
-fn fail<T>(code: u32, value: T) -> T {
+pub(super) fn fail<T>(code: u32, value: T) -> T {
     set_last_error(code);
     value
 }
@@ -127,46 +127,11 @@ extern "win64" fn GetStdHandle(which: u32) -> u64 {
     }
 }
 
-extern "win64" fn CloseHandle(handle: u64) -> BOOL {
-    match handle {
-        STDIN | STDOUT | STDERR => TRUE,
-        _ => fail(error::INVALID_HANDLE, FALSE),
-    }
-}
-
-/// FILE_TYPE_CHAR for the console handles.
-extern "win64" fn GetFileType(handle: u64) -> u32 {
-    match handle {
-        STDIN | STDOUT | STDERR => 2,
-        _ => fail(error::INVALID_HANDLE, 0),
-    }
-}
-
-fn store(out: *mut u32, value: u32) {
+pub(super) fn store(out: *mut u32, value: u32) {
     if !out.is_null() {
         // SAFETY: the program passed a pointer to a DWORD.
         unsafe { out.write_unaligned(value) };
     }
-}
-
-extern "win64" fn WriteFile(
-    handle: u64,
-    data: *const u8,
-    size: u32,
-    written: *mut u32,
-    _overlapped: u64,
-) -> BOOL {
-    if handle != STDOUT && handle != STDERR {
-        store(written, 0);
-        return fail(error::INVALID_HANDLE, FALSE);
-    }
-    if !data.is_null() {
-        // SAFETY: the program passed `size` readable bytes.
-        let bytes = unsafe { core::slice::from_raw_parts(data, size as usize) };
-        process::get().console.write(bytes);
-    }
-    store(written, size);
-    TRUE
 }
 
 extern "win64" fn WriteConsoleA(
@@ -176,7 +141,7 @@ extern "win64" fn WriteConsoleA(
     written: *mut u32,
     _r: u64,
 ) -> BOOL {
-    WriteFile(handle, data, count, written, 0)
+    super::fileapi::WriteFile(handle, data, count, written, 0)
 }
 
 extern "win64" fn WriteConsoleW(
@@ -196,18 +161,6 @@ extern "win64" fn WriteConsoleW(
     }
     store(written, count);
     TRUE
-}
-
-/// Standard input has no keyboard behind it yet: reads report the end.
-extern "win64" fn ReadFile(
-    handle: u64,
-    _buf: *mut u8,
-    _size: u32,
-    read: *mut u32,
-    _overlapped: u64,
-) -> BOOL {
-    store(read, 0);
-    if handle == STDIN { TRUE } else { fail(error::INVALID_HANDLE, FALSE) }
 }
 
 extern "win64" fn GetConsoleMode(handle: u64, mode: *mut u32) -> BOOL {
@@ -331,7 +284,7 @@ extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
 
 /// Copies `text` into a buffer of `size` characters with a terminating NUL;
 /// returns the length copied, or `size` (truncated) as Windows does.
-fn copy_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) -> u32 {
+pub(super) fn copy_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) -> u32 {
     if buf.is_null() || size == 0 {
         return fail(error::INSUFFICIENT_BUFFER, 0);
     }

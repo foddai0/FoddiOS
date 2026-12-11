@@ -4,6 +4,7 @@
 
 use foddi_pe::ImportName;
 
+pub mod fileapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
@@ -28,9 +29,13 @@ pub struct Dll {
 }
 
 pub static DLLS: &[Dll] = &[
-    Dll { name: "kernel32.dll", lookup: kernel32::lookup },
+    Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
 ];
+
+fn kernel32_lookup(name: &[u8]) -> Option<usize> {
+    kernel32::lookup(name).or_else(|| fileapi::lookup(name))
+}
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.
 const MODULE_BASE: u64 = 0x7900_0000_0000;
