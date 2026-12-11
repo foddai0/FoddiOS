@@ -23,7 +23,8 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # C and C++ ones built with MinGW-w64.
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES)
+MINGW_UCRT_FIXTURES := build/win/ucrt.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -51,6 +52,15 @@ build/win/%.lib: userland/win/fixtures/%.def
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+
+# Programs against the Universal C Runtime (as Visual C++ builds them):
+# MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
+build/win/ucrt.specs:
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -dumpspecs | sed 's/-lmsvcrt/-lucrt/g' > $@
+
+$(MINGW_UCRT_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c build/win/ucrt.specs
+	x86_64-w64-mingw32-gcc -specs=build/win/ucrt.specs -D_UCRT -D__MSVCRT_VERSION__=0xE00 -O2 -s -Wall -Werror $< -o $@
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -238,8 +248,13 @@ test: iso test-isos $(DISK)
 	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
 	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \
 	      "cxx.exe: vector::at threw out_of_range" "cxx.exe: caught int 17" \
-	      "cxx.exe: All C++ exception checks passed" "winrun: cxx.exe exited with code 9" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|cxx.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "cxx.exe: All C++ exception checks passed" "winrun: cxx.exe exited with code 9" \
+	      "ucrt.exe: Hello from the UCRT: 1 argument(s), argv[0] = ucrt.exe" \
+	      "ucrt.exe: snprintf: \"build-00042-bee\" wanted 16" "ucrt.exe: sprintf: 0.667|1.234568e+04|ab    |+7" \
+	      "ucrt.exe: sorted: banana mela pera uva" "ucrt.exe: wide: città and narrow, 100%" \
+	      "ucrt.exe: to stderr through __acrt_iob_func" "ucrt.exe: All UCRT checks passed" \
+	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \

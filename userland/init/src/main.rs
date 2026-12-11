@@ -127,6 +127,8 @@ fn main() -> i32 {
     let seh_exe = text_object(SEH_EXE, 0x5000_3000);
     const CXX_EXE: &[u8] = b"/boot/cxx.exe";
     let cxx_exe = text_object(CXX_EXE, 0x5000_4000);
+    const UCRT_EXE: &[u8] = b"/boot/ucrt.exe";
+    let ucrt_exe = text_object(UCRT_EXE, 0x5000_5000);
 
     let mut services = [
         Service::new(
@@ -262,6 +264,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(cxx_exe, rights::READ)],
             [CXX_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // A program on the Universal C Runtime (as Visual C++ builds them).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(ucrt_exe, rights::READ)],
+            [UCRT_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

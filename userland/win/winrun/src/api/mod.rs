@@ -9,6 +9,7 @@ pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
 pub mod seh;
+pub mod ucrt;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -33,6 +34,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
     Dll { name: "ntdll.dll", lookup: seh::lookup },
+    Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
+    // The C parts of the Visual C++ runtime (memcpy, __C_specific_handler...).
+    Dll { name: "vcruntime140.dll", lookup: msvcrt::lookup },
 ];
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
@@ -43,7 +47,8 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
 const MODULE_BASE: u64 = 0x7900_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
-/// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32.
+/// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
+/// "api-ms-win-crt-*" to ucrtbase and "vcruntime140_1" to vcruntime140.
 pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = [0u8; 64];
     if name.len() > lower.len() {
@@ -55,6 +60,10 @@ pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = &lower[..name.len()];
     if lower.starts_with(b"api-ms-win-core-") {
         lower = b"kernel32.dll";
+    } else if lower.starts_with(b"api-ms-win-crt-") {
+        lower = b"ucrtbase.dll";
+    } else if lower.starts_with(b"vcruntime140") {
+        lower = b"vcruntime140.dll";
     }
     DLLS.iter().position(|d| {
         let full = d.name.as_bytes();
