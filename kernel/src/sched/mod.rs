@@ -67,6 +67,9 @@ struct Thread {
     /// User GS base (the Windows subsystem points it at the thread's TEB).
     /// The kernel itself never uses GS.
     gs_base: u64,
+    /// User function that receives this thread's CPU exceptions instead of
+    /// the process being killed (0: none). See `set_fault_handler`.
+    fault_handler: u64,
 }
 
 impl Thread {
@@ -139,6 +142,7 @@ pub fn init() {
         process: None,
         fpu: FpuState::new(),
         gs_base: 0,
+        fault_handler: 0,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -219,6 +223,7 @@ where
             process,
             fpu: FpuState::new(),
             gs_base: 0,
+            fault_handler: 0,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
@@ -361,6 +366,26 @@ pub fn set_current_gs_base(base: u64) {
         let current = sched.current;
         sched.thread_mut(current).gs_base = base;
         crate::arch::syscall::set_user_gs_base(base);
+    })
+}
+
+/// Sets the running thread's user fault handler (0 removes it).
+pub fn set_current_fault_handler(handler: u64) {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let current = sched.current;
+        sched.thread_mut(current).fault_handler = handler;
+    })
+}
+
+/// The running thread's user fault handler, or 0.
+pub fn current_fault_handler() -> u64 {
+    without_interrupts(|| {
+        let guard = SCHED.lock();
+        guard.as_ref().map_or(0, |s| {
+            s.threads.iter().find(|t| t.id == s.current).map_or(0, |t| t.fault_handler)
+        })
     })
 }
 

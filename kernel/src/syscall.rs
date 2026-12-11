@@ -24,6 +24,7 @@ pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
+pub const SET_FAULT_HANDLER: u64 = 9;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -108,7 +109,7 @@ fn check_user(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
 }
 
 /// Copies `bytes` to user memory at `ptr`.
-fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
+pub(crate) fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
     check_user(ptr, bytes.len() as u64, true)?;
     // SAFETY: the range is mapped, user-accessible and writable in the
     // active address space (single-threaded processes).
@@ -568,6 +569,13 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             sched::set_current_gs_base(a0);
+            Ok(0)
+        }
+        SET_FAULT_HANDLER => {
+            if a0 >= USER_END {
+                return Err(EINVAL);
+            }
+            sched::set_current_fault_handler(a0);
             Ok(0)
         }
         GETPID => Ok(sched::current_pid().unwrap_or(0) as i64),

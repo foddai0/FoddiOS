@@ -113,9 +113,15 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
-    // An exception raised by user code kills the process, not the kernel.
-    if frame.vector < 32 && frame.vector != BREAKPOINT && frame.cs & 3 == 3 {
-        kill_user_process(frame);
+    // An exception raised by user code goes to the thread's fault handler
+    // if it has one; otherwise it kills the process, not the kernel.
+    if frame.vector < 32 && frame.cs & 3 == 3 {
+        if deliver_user_fault(frame) {
+            return;
+        }
+        if frame.vector != BREAKPOINT {
+            kill_user_process(frame);
+        }
     }
     match frame.vector {
         BREAKPOINT => {
@@ -177,6 +183,75 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         }
         v => crate::serial_println!("unexpected interrupt vector {v}"),
     }
+}
+
+/// Size of the fault record written on the user stack: vector, error
+/// code, fault address, RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
+/// RDI, RBP, R8..R15 (22 words, documented in `docs/abi/syscalls.md`).
+const FAULT_RECORD: u64 = 22 * 8;
+/// Bytes below the interrupted RSP left alone (the System V red zone).
+const RED_ZONE: u64 = 128;
+
+/// Passes a user CPU exception to the thread's fault handler: writes a
+/// fault record below the interrupted stack pointer and resumes the thread
+/// in the handler, with RCX and RDI pointing at the record and a zero
+/// return address. The x87/SSE state is left as it was. Returns false (the
+/// caller then kills the process) without a handler, for exceptions that
+/// are not the program's (NMI, double fault, machine check), or when the
+/// record does not fit on the stack.
+fn deliver_user_fault(frame: &mut InterruptFrame) -> bool {
+    if matches!(frame.vector, 2 | 8 | 18) {
+        return false;
+    }
+    let handler = crate::sched::current_fault_handler();
+    if handler == 0 {
+        return false;
+    }
+    let address = if frame.vector == PAGE_FAULT { read_cr2() } else { 0 };
+    let words = [
+        frame.vector,
+        frame.error_code,
+        address,
+        frame.rip,
+        frame.rflags,
+        frame.rsp,
+        frame.rax,
+        frame.rbx,
+        frame.rcx,
+        frame.rdx,
+        frame.rsi,
+        frame.rdi,
+        frame.rbp,
+        frame.r8,
+        frame.r9,
+        frame.r10,
+        frame.r11,
+        frame.r12,
+        frame.r13,
+        frame.r14,
+        frame.r15,
+        0,
+    ];
+    let mut bytes = [0u8; FAULT_RECORD as usize + 8];
+    for (i, w) in words.iter().enumerate() {
+        bytes[8 + i * 8..16 + i * 8].copy_from_slice(&w.to_le_bytes());
+    }
+    // The record 16-byte aligned, with a zero return address below it: the
+    // handler starts as if called.
+    let Some(record) = frame.rsp.checked_sub(RED_ZONE + FAULT_RECORD).map(|r| r & !15) else {
+        return false;
+    };
+    let Some(start) = record.checked_sub(8) else { return false };
+    if crate::syscall::copy_to_user(start, &bytes).is_err() {
+        return false;
+    }
+    frame.rip = handler;
+    frame.rsp = start;
+    frame.rcx = record;
+    frame.rdi = record;
+    // Clear the trap, direction and alignment-check flags.
+    frame.rflags &= !(0x100 | 0x400 | 0x4_0000);
+    true
 }
 
 fn kill_user_process(frame: &InterruptFrame) -> ! {

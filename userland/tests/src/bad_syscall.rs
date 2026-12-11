@@ -19,13 +19,16 @@ fn main() -> i32 {
     // Unknown mem_map flags.
     let mem = libfoddi::ipc::mem_create(4096).unwrap_or(0);
     let r5 = syscall::syscall3(syscall::MEM_MAP, mem as u64, 0x6000_0000, 1 << 7);
+    // A kernel address as fault handler.
+    let r6 = syscall::set_fault_handler(0xffff_8000_0000_0000);
     let ok = r1 == syscall::EFAULT
         && r2 == syscall::EFAULT
         && r3 == syscall::ENOSYS
         && r4 == syscall::EINVAL
-        && r5 == syscall::EINVAL;
+        && r5 == syscall::EINVAL
+        && r6 == syscall::EINVAL;
     libfoddi::println!(
-        "bad-syscall: results {r1} {r2} {r3} {r4} {r5} -> {}",
+        "bad-syscall: results {r1} {r2} {r3} {r4} {r5} {r6} -> {}",
         if ok { "rejected as expected" } else { "WRONG" }
     );
     if ok { 0 } else { 1 }

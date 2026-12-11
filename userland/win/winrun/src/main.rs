@@ -124,6 +124,7 @@ fn main() -> i32 {
             println!("winrun: no console window: error {e}");
         }
     }
+    api::seh::catch_cpu_exceptions();
     let p = process::get();
     p.entry = loaded.entry;
     p.tls_callbacks = loaded.tls_callbacks;
