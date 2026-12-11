@@ -129,6 +129,8 @@ fn main() -> i32 {
     let cxx_exe = text_object(CXX_EXE, 0x5000_4000);
     const UCRT_EXE: &[u8] = b"/boot/ucrt.exe";
     let ucrt_exe = text_object(UCRT_EXE, 0x5000_5000);
+    const VCXX_EXE: &[u8] = b"/boot/vcxx.exe";
+    let vcxx_exe = text_object(VCXX_EXE, 0x5000_6000);
 
     let mut services = [
         Service::new(
@@ -271,6 +273,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(ucrt_exe, rights::READ)],
             [UCRT_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // C++ exceptions as Visual C++ programs use them.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(vcxx_exe, rights::READ)],
+            [VCXX_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

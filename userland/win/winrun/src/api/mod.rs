@@ -4,6 +4,7 @@
 
 use foddi_pe::ImportName;
 
+pub mod cxx;
 pub mod fileapi;
 pub mod kernel32;
 pub mod msvcrt;
@@ -35,8 +36,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
     Dll { name: "ntdll.dll", lookup: seh::lookup },
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
-    // The C parts of the Visual C++ runtime (memcpy, __C_specific_handler...).
-    Dll { name: "vcruntime140.dll", lookup: msvcrt::lookup },
+    // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
+    Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
 ];
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
