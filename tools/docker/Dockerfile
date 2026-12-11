@@ -5,7 +5,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git make \
-        clang lld llvm nasm mtools xorriso \
+        clang lld llvm nasm mtools xorriso gcc-mingw-w64-x86-64-win32 \
         qemu-system-x86 ovmf \
     && rm -rf /var/lib/apt/lists/*
 

@@ -115,6 +115,8 @@ fn main() -> i32 {
     // The second Windows demo gets its path in a memory object.
     const MISSING_EXE: &[u8] = b"/boot/missing.exe";
     let missing_exe = text_object(MISSING_EXE, 0x5000_0000);
+    const CRT_EXE: &[u8] = b"/boot/crt.exe";
+    let crt_exe = text_object(CRT_EXE, 0x5000_1000);
 
     let mut services = [
         Service::new(
@@ -214,12 +216,20 @@ fn main() -> i32 {
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
-        // then a program that calls a function FoddiOS does not provide.
+        // a program that calls a function FoddiOS does not provide, and a
+        // C runtime program.
         Service::new("winrun", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         Service::new(
             "winrun",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(missing_exe, rights::READ)],
             [MISSING_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // A C program built with MinGW-w64 (msvcrt, TLS).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(crt_exe, rights::READ)],
+            [CRT_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

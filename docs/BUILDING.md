@@ -6,12 +6,13 @@ Linux (or WSL2 on Windows) with:
 
 - Rust via `rustup` (the exact toolchain is pinned in `rust-toolchain.toml` and installed automatically)
 - `make`, `curl`, `clang`, `lld`, `llvm`, `nasm`, `mtools`, `xorriso` (to build Limine and the ISO)
+- `gcc-mingw-w64-x86-64-win32` (MinGW-w64, to build a Windows test program)
 - `qemu-system-x86_64` and `ovmf` (to run and test)
 
 On Ubuntu/Debian:
 
 ```sh
-sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf
+sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf gcc-mingw-w64-x86-64-win32
 curl https://sh.rustup.rs -sSf | sh
 ```
 

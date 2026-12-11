@@ -256,6 +256,12 @@ impl Virtual {
         Some(base)
     }
 
+    /// Whether the granule holding `addr` is committed.
+    pub fn committed(&self, addr: u64) -> Option<bool> {
+        let r = self.region(addr)?;
+        r.committed.get(((addr - r.base) / GRANULE) as usize).copied()
+    }
+
     pub fn region(&self, addr: u64) -> Option<&Region> {
         self.regions.iter().find(|r| addr >= r.base && addr < r.base + r.size)
     }

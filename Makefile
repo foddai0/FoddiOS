@@ -20,7 +20,7 @@ WORKSPACES := kernel userland
 HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
 # Windows test programs for winrun, built with clang and lld-link (no
 # Windows SDK: the import library comes from a list of names).
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/crt.exe
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -43,6 +43,11 @@ WIN_LIBS := build/win/kernel32.lib build/win/user32.lib
 build/win/%.lib: userland/win/fixtures/%.def
 	mkdir -p build/win
 	llvm-dlltool -m i386:x86-64 -d $< -l $@
+
+# A program built the usual way with MinGW-w64 GCC (C runtime, TLS).
+build/win/crt.exe: userland/win/fixtures/mingw/crt.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
 build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
 	clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -Wall -Werror -c $< -o build/win/$*.obj
@@ -190,7 +195,13 @@ test: iso test-isos $(DISK)
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
 	      "winrun: missing.exe: missing USER32.dll!MessageBoxA" "missing.exe: Before the missing function" \
 	      "winrun: missing.exe called USER32.dll!MessageBoxA, which FoddiOS does not provide yet" \
-	      "winrun: missing.exe exited with code 3221225785" || exit 1; \
+	      "winrun: missing.exe exited with code 3221225785" \
+	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
+	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
+	      "crt.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
+	      "crt.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt.exe: Sorted: 1 3 5 7 9" "crt.exe: snprintf: build-0018 (10)" \
+	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: This line goes to stderr" \
+	      "crt.exe: atexit handler ran" "winrun: crt.exe exited with code 7" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \

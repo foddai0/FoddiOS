@@ -5,6 +5,8 @@
 use foddi_pe::ImportName;
 
 pub mod kernel32;
+pub mod msvcrt;
+pub mod printf;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -25,7 +27,10 @@ pub struct Dll {
     pub lookup: fn(&[u8]) -> Option<usize>,
 }
 
-pub static DLLS: &[Dll] = &[Dll { name: "kernel32.dll", lookup: kernel32::lookup }];
+pub static DLLS: &[Dll] = &[
+    Dll { name: "kernel32.dll", lookup: kernel32::lookup },
+    Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
+];
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.
 const MODULE_BASE: u64 = 0x7900_0000_0000;
@@ -115,14 +120,19 @@ pub fn utf16_to_string(units: &[u16]) -> alloc::string::String {
 
 /// Declares the exported functions of a DLL: generates `lookup`.
 macro_rules! exports {
-    ($($name:ident),* $(,)?) => {
-        /// The address of an exported function.
+    ($($name:ident),* $(,)? $(; data: $($var:ident),* $(,)?)?) => {
+        /// The address of an exported function or variable.
         pub fn lookup(name: &[u8]) -> Option<usize> {
             $(
                 if name == stringify!($name).as_bytes() {
                     return Some($name as *const () as usize);
                 }
             )*
+            $($(
+                if name == stringify!($var).as_bytes() {
+                    return Some(&$var as *const _ as usize);
+                }
+            )*)?
             None
         }
     };

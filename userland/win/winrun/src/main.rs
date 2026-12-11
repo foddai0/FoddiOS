@@ -108,6 +108,7 @@ fn main() -> i32 {
         }
     };
     process::init(name, &windows_path(mount, file));
+    api::msvcrt::init();
     let loaded = match loader::load(&data) {
         Ok(l) => l,
         Err(e) => {
@@ -125,33 +126,43 @@ fn main() -> i32 {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
     }
+    let p = process::get();
+    p.entry = loaded.entry;
+    p.tls_callbacks = loaded.tls_callbacks;
     println!("winrun: running {name}");
-    run(loaded.entry)
+    run()
 }
 
-/// Called when the program's entry point returns: its result is the exit
-/// code, as with `ExitProcess`.
-extern "win64" fn entry_returned(code: u32) -> ! {
-    process::exit(code)
+/// Runs on the program's stack: the TLS callbacks (DLL_PROCESS_ATTACH),
+/// then the entry point, whose result is the exit code, as with
+/// `ExitProcess`.
+extern "win64" fn start() -> ! {
+    let p = process::get();
+    let (base, callbacks, entry) = (p.image_base, p.tls_callbacks.clone(), p.entry);
+    for f in callbacks {
+        // SAFETY: a callback of the program, called as Windows does.
+        let f: extern "win64" fn(u64, u32, u64) = unsafe { core::mem::transmute(f) };
+        f(base, 1, 0);
+    }
+    // SAFETY: the program's entry point takes no arguments we rely on.
+    let entry: extern "win64" fn() -> u32 = unsafe { core::mem::transmute(entry) };
+    process::exit(entry())
 }
 
-/// Switches to the program's stack and calls its entry point with the
+/// Switches to the program's stack and calls `start` with the
 /// Windows x64 calling convention (16-byte aligned stack before the call,
 /// 32 bytes of shadow space).
-fn run(entry: u64) -> ! {
+fn run() -> ! {
     // SAFETY: the stack below STACK_TOP is mapped, the image is loaded and
-    // GS points at the TEB. Neither function returns.
+    // GS points at the TEB. `start` does not return.
     unsafe {
         core::arch::asm!(
             "mov rsp, {stack}",
             "sub rsp, 32",
-            "call {entry}",
-            "mov ecx, eax",
-            "call {done}",
+            "call {start}",
             "ud2",
             stack = in(reg) STACK_TOP,
-            entry = in(reg) entry,
-            done = in(reg) entry_returned as *const () as u64,
+            start = in(reg) start as *const () as u64,
             options(noreturn),
         )
     }
