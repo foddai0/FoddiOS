@@ -67,7 +67,7 @@ _Last updated: 2026-12-11 (M18 in progress)_
 ## Next
 - **M18, step 2 — C runtime programs**: `msvcrt.dll`, static TLS and TLS callbacks, `VirtualProtect` for the MinGW start-up code, exceptions and unwinding; a test program built with MinGW-w64 GCC in CI.
 - Then files on `C:`, the console window and opening `.exe` files from Files (see the plan in ADR-0013).
-- **M20 — Claude search**: a search box in the menu bar and in Files that asks Claude over file names and contents (ADR-0011).
+- The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M25).
 
 ## Open problems / notes
 - Windows programs: output goes to the log only (no console window yet), standard input is always at its end, one thread only, no files, no static TLS, no exceptions, no executable `VirtualAlloc` and no protection changes; `VirtualFree` keeps the memory (no `mem_unmap`). Sections smaller than a page and objects over 16 MiB (one `mem_create`) are not supported yet.
@@ -78,14 +78,14 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
-- `fs-check` and `net-check` run at every boot as demos; the terminal (M23) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M22).
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M28) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M27).
 - No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
-- The time zone is fixed to Central Europe; a setting comes with the setup (M22).
+- The time zone is fixed to Central Europe; a setting comes with the setup (M27).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
-- Screen arrangement and pointer options are lost at reboot; M22 saves them with the user account.
+- Screen arrangement and pointer options are lost at reboot; M27 saves them with the user account.
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.
