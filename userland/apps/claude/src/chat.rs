@@ -9,6 +9,8 @@ struct Entry {
     from_user: bool,
     /// An error note shown instead of an answer; never sent to Claude.
     failed: bool,
+    /// A line about something Claude did (or asks to do); never sent.
+    action: bool,
     start: usize,
     len: usize,
 }
@@ -17,6 +19,7 @@ struct Entry {
 pub struct Message<'a> {
     pub from_user: bool,
     pub failed: bool,
+    pub action: bool,
     pub last: bool,
     pub text: &'a str,
 }
@@ -33,7 +36,8 @@ impl Chat {
         Chat {
             text: [0; TEXT_SIZE],
             used: 0,
-            entries: [Entry { from_user: false, failed: false, start: 0, len: 0 }; MAX_MESSAGES],
+            entries: [Entry { from_user: false, failed: false, action: false, start: 0, len: 0 };
+                MAX_MESSAGES],
             count: 0,
         }
     }
@@ -79,14 +83,28 @@ impl Chat {
         }
         self.text[self.used..self.used + t.len()].copy_from_slice(t.as_bytes());
         self.entries[self.count] =
-            Entry { from_user, failed: false, start: self.used, len: t.len() };
+            Entry { from_user, failed: false, action: false, start: self.used, len: t.len() };
         self.used += t.len();
         self.count += 1;
     }
 
-    /// Adds text to the last message.
+    /// Adds a line about an action of Claude's.
+    pub fn push_action(&mut self, t: &str) {
+        let empty_answer = self.count > 0 && {
+            let e = &self.entries[self.count - 1];
+            !e.from_user && !e.action && !e.failed && e.len == 0
+        };
+        if empty_answer {
+            self.append(t);
+        } else {
+            self.push(false, t);
+        }
+        self.entries[self.count - 1].action = true;
+    }
+
+    /// Adds text to the last message (to a new answer after an action).
     pub fn append(&mut self, t: &str) {
-        if self.count == 0 {
+        if self.count == 0 || self.entries[self.count - 1].action {
             return self.push(false, t);
         }
         while self.used + t.len() > TEXT_SIZE && self.count > 1 {
@@ -109,7 +127,7 @@ impl Chat {
     pub fn fail(&mut self, t: &str) {
         let empty_answer = self.count > 0 && {
             let e = &self.entries[self.count - 1];
-            !e.from_user && e.len == 0
+            !e.from_user && !e.action && e.len == 0
         };
         if !empty_answer {
             self.push(false, "");
@@ -131,6 +149,7 @@ impl Chat {
         self.entries[..count].iter().enumerate().map(move |(i, e)| Message {
             from_user: e.from_user,
             failed: e.failed,
+            action: e.action,
             last: i + 1 == count,
             text: self.text_of(e),
         })
@@ -141,7 +160,7 @@ impl Chat {
     pub fn turns<'a>(&'a self, out: &mut [(bool, &'a str)]) -> usize {
         let mut n = 0;
         for e in &self.entries[..self.count] {
-            if e.failed || e.len == 0 || n == out.len() {
+            if e.failed || e.action || e.len == 0 || n == out.len() {
                 continue;
             }
             out[n] = (e.from_user, self.text_of(e));

@@ -105,6 +105,9 @@ fn main() -> i32 {
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    // Settings gets its own badge: only it may turn on full control.
+    let claude_settings =
+        ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
 
     let mut services = [
         Service::new(
@@ -193,6 +196,8 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND | rights::GRANT),
                 // Passed on to apps that use Claude.
                 Grant::all(claude_client),
+                // Passed on to Settings.
+                Grant::all(claude_settings),
             ],
             [0; 4],
             true,

@@ -64,6 +64,8 @@ enum Service {
     Files,
     /// claude-d (talks to Claude).
     Claude,
+    /// claude-d with the Settings badge.
+    ClaudeSettings,
 }
 
 /// The Claude app, opened by the Ctrl+Space shortcut too.
@@ -92,7 +94,7 @@ const APPS: [App; 5] = [
         glyph: "S",
         color: Color::hex(0x6b7280),
         system: true,
-        service: Service::None,
+        service: Service::ClaudeSettings,
     },
     App {
         program: "claude",
@@ -583,6 +585,9 @@ impl<'a> Desktop<'a> {
             Service::None => &[Grant::all(cap)][..],
             Service::Files => &[Grant::all(cap), Grant::only(crate::VFS, rights::SEND)],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+            Service::ClaudeSettings => {
+                &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
+            }
         };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {
