@@ -20,6 +20,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 5 | `uptime_ms` | – | milliseconds since boot |
 | 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot) |
 | 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
+| 8 | `set_gs_base` | `addr` (a user address) | 0; sets the running thread's GS base, kept across thread switches (the Windows subsystem points it at the TEB). `EINVAL` for kernel addresses |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |
@@ -31,7 +32,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 25 | `notify_signal` | `handle`, `bits` | 0 (needs `SEND`) |
 | 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
 | 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights); flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
-| 28 | `mem_map` | `handle`, `addr` (page aligned) | the object size; writable only with `WRITE` (needs `READ`) |
+| 28 | `mem_map` | `handle`, `addr` (page aligned), `flags` | the object size; writable only with `WRITE` (needs `READ`). Flags: bit 0 `MAP_EXECUTE` (executable and never writable), bit 1 `MAP_READ_ONLY`; other bits give `EINVAL`. Without `MAP_EXECUTE` the mapping is not executable |
 | 29 | `mem_phys` | `handle`, `offset` | physical address of that byte, for device DMA (needs `READ` and `WRITE`) |
 | 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
 | 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
@@ -98,6 +99,13 @@ example, receives the framebuffer width, height, pitch and colour layout.
 
 Calls 0–5 are early conveniences; `debug_write` will move to a console
 server reached over IPC.
+
+## CPU state
+
+Every thread has its own x87/SSE registers (saved with FXSAVE on each
+switch; new threads start with all registers zero, x87 control word 0x037f
+and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
+without SSE; Windows programs run by `winrun` use it.
 
 ## Program layout
 

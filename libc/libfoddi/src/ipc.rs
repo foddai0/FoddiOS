@@ -77,7 +77,17 @@ pub fn mem_create(size: u64) -> Result<Handle, i64> {
 /// Maps a memory object at the page-aligned user address `addr`. Returns
 /// the size of the object (a whole number of pages).
 pub fn mem_map(mem: Handle, addr: u64) -> Result<u64, i64> {
-    result(syscall2(MEM_MAP, mem as u64, addr))
+    mem_map_with(mem, addr, 0)
+}
+
+/// `mem_map` flag: map the object executable (and never writable).
+pub const MAP_EXECUTE: u64 = 1 << 0;
+/// `mem_map` flag: map the object read-only even with the `WRITE` right.
+pub const MAP_READ_ONLY: u64 = 1 << 1;
+
+/// Like [`mem_map`], with `MAP_*` flags.
+pub fn mem_map_with(mem: Handle, addr: u64, flags: u64) -> Result<u64, i64> {
+    result(syscall3(MEM_MAP, mem as u64, addr, flags))
 }
 
 /// Copies a capability with a subset of its rights.

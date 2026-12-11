@@ -1,0 +1,285 @@
+//! Loads a PE image: maps its sections with their own protection, applies
+//! base relocations and fills the import address table.
+
+use crate::api;
+use crate::layout::*;
+use crate::memory::map_fresh;
+use crate::process;
+use alloc::string::String;
+use core::fmt;
+use foddi_pe::{self as pe, Image, ImportName};
+use libfoddi::ipc::{MAP_EXECUTE, MAP_READ_ONLY};
+use libfoddi::{println, syscall};
+
+pub enum LoadError {
+    Format(pe::Error),
+    Dll,
+    SmallAlignment(u32),
+    TooBig,
+    AddressInUse(u64),
+    Memory(i64),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LoadError::Format(pe::Error::NotPe) => write!(f, "not a Windows program"),
+            LoadError::Format(pe::Error::NotX64) => {
+                write!(f, "not a 64-bit x86 program (32-bit and ARM programs are not supported)")
+            }
+            LoadError::Format(e) => write!(f, "damaged file ({e:?})"),
+            LoadError::Dll => write!(f, "a DLL, not a program"),
+            LoadError::SmallAlignment(a) => {
+                write!(f, "sections aligned to {a} bytes, less than a page (not supported yet)")
+            }
+            LoadError::TooBig => write!(f, "image too large"),
+            LoadError::AddressInUse(a) => {
+                write!(f, "needs the address {a:#x}, which is in use, and cannot be moved")
+            }
+            LoadError::Memory(e) => write!(f, "out of memory ({e})"),
+        }
+    }
+}
+
+impl From<pe::Error> for LoadError {
+    fn from(e: pe::Error) -> LoadError {
+        LoadError::Format(e)
+    }
+}
+
+pub struct Loaded {
+    pub entry: u64,
+    pub stack_size: u64,
+    pub gui: bool,
+}
+
+const MAX_IMAGE: u64 = 1 << 30;
+/// Stubs for imports FoddiOS does not provide.
+const STUB_SIZE: u64 = 32;
+const STUB_AREA: u64 = 128 << 10;
+
+fn random_slot() -> u64 {
+    let mut b = [0u8; 8];
+    syscall::random(&mut b);
+    u64::from_le_bytes(b) % IMAGE_SLOTS
+}
+
+/// Picks the load address.
+fn choose_base(img: &Image) -> u64 {
+    if !img.relocatable() {
+        return img.image_base;
+    }
+    let range = if img.large_address_aware() { IMAGE_HIGH } else { IMAGE_LOW };
+    range + random_slot() * 0x1_0000
+}
+
+pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
+    let img = Image::parse(file)?;
+    if img.is_dll() {
+        return Err(LoadError::Dll);
+    }
+    if (img.section_alignment as u64) < PAGE {
+        return Err(LoadError::SmallAlignment(img.section_alignment));
+    }
+    // Memory regions: the headers up to the first section, then each
+    // section up to the next one (gaps are mapped too, so the writable
+    // view is one contiguous range).
+    let mut sections: alloc::vec::Vec<pe::Section> = img.sections().collect();
+    sections.sort_by_key(|s| s.virtual_address);
+    let mut end = page_up(img.size_of_image as u64);
+    for s in &sections {
+        end = end.max(page_up(s.virtual_address as u64 + s.memory_size() as u64));
+    }
+    if end > MAX_IMAGE {
+        return Err(LoadError::TooBig);
+    }
+    let base = choose_base(&img);
+    if !base.is_multiple_of(0x1_0000)
+        || base < IMAGE_LOW
+        || base.checked_add(end).is_none_or(|e| e > 0x7000_0000_0000)
+    {
+        return Err(LoadError::AddressInUse(base));
+    }
+    let mut regions: alloc::vec::Vec<(u64, u64, u64)> = alloc::vec::Vec::new();
+    let first = sections.first().map_or(end, |s| s.virtual_address as u64);
+    regions.push((0, first, MAP_READ_ONLY));
+    for (i, s) in sections.iter().enumerate() {
+        let start = s.virtual_address as u64;
+        let stop = sections.get(i + 1).map_or(end, |n| n.virtual_address as u64);
+        if !start.is_multiple_of(PAGE) || stop < start {
+            return Err(LoadError::Format(pe::Error::Malformed));
+        }
+        let flags = if s.executable() {
+            if s.writable() {
+                println!(
+                    "winrun: section {} is writable and executable; mapped executable only",
+                    s.name()
+                );
+            }
+            MAP_EXECUTE
+        } else if s.writable() {
+            0
+        } else {
+            MAP_READ_ONLY
+        };
+        regions.push((start, stop, flags));
+    }
+    for &(start, stop, flags) in &regions {
+        if stop > start {
+            map_fresh(base + start, stop - start, flags, Some(IMAGE_WRITABLE + start)).map_err(
+                |e| {
+                    if e == libfoddi::syscall::EEXIST {
+                        LoadError::AddressInUse(base)
+                    } else {
+                        LoadError::Memory(e)
+                    }
+                },
+            )?;
+        }
+    }
+    // SAFETY: [IMAGE_WRITABLE, + end) was just mapped writable, and only
+    // this function uses it while loading.
+    let image = unsafe { core::slice::from_raw_parts_mut(IMAGE_WRITABLE as *mut u8, end as usize) };
+    let headers = img.headers();
+    image[..headers.len()].copy_from_slice(headers);
+    for s in &sections {
+        let data = img.section_data(s);
+        let at = s.virtual_address as usize;
+        image[at..at + data.len()].copy_from_slice(data);
+    }
+
+    if base != img.image_base {
+        let n = pe::relocate(
+            image,
+            img.directory(pe::DIR_BASERELOC),
+            base.wrapping_sub(img.image_base),
+        )?;
+        println!("winrun: {} loaded at {base:#x} ({n} relocations)", process::get().name);
+    } else {
+        println!("winrun: {} loaded at {base:#x}", process::get().name);
+    }
+    let p = process::get();
+    p.image_base = base;
+    p.image_size = end;
+
+    resolve_imports(image, &img)?;
+    if img.directory(pe::DIR_TLS).size > 0 {
+        println!(
+            "winrun: {} uses static thread-local storage (not supported yet)",
+            process::get().name
+        );
+    }
+    let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
+    Ok(Loaded {
+        entry: base + img.entry_point as u64,
+        stack_size,
+        gui: img.subsystem == pe::SUBSYSTEM_WINDOWS_GUI,
+    })
+}
+
+fn resolve_imports(image: &mut [u8], img: &Image) -> Result<(), LoadError> {
+    let dir = img.directory(pe::DIR_IMPORT);
+    // Collect first: the import tables live in the image being patched.
+    let mut slots: alloc::vec::Vec<(u32, u64)> = alloc::vec::Vec::new();
+    let mut stubs_mapped = false;
+    let mut provided = 0;
+    for dll in pe::imports(image, dir) {
+        let dll = dll?;
+        let dll_name = String::from_utf8_lossy(dll.dll).into_owned();
+        for f in dll.functions() {
+            let f = f?;
+            let addr = api::resolve(dll.dll, f.name);
+            let addr = match addr {
+                Some(a) => {
+                    provided += 1;
+                    a
+                }
+                None => {
+                    if !stubs_mapped {
+                        map_fresh(STUBS, STUB_AREA, MAP_EXECUTE, Some(STUBS_WRITABLE))
+                            .map_err(LoadError::Memory)?;
+                        stubs_mapped = true;
+                    }
+                    let name = match f.name {
+                        ImportName::Name { name, .. } => String::from_utf8_lossy(name).into_owned(),
+                        ImportName::Ordinal(n) => alloc::format!("#{n}"),
+                    };
+                    make_stub(&dll_name, name).ok_or(LoadError::TooBig)?
+                }
+            };
+            slots.push((f.iat_rva, addr));
+        }
+    }
+    for (rva, addr) in slots {
+        let at = rva as usize;
+        let slot = image.get_mut(at..at + 8).ok_or(LoadError::Format(pe::Error::Truncated))?;
+        slot.copy_from_slice(&addr.to_le_bytes());
+    }
+    let missing = process::get().missing.len();
+    println!(
+        "winrun: {}: {provided} imported functions provided, {missing} missing",
+        process::get().name
+    );
+    for (dll, name) in &process::get().missing {
+        println!("winrun: {}: missing {dll}!{name}", process::get().name);
+    }
+    Ok(())
+}
+
+/// Writes a stub that reports the call and ends the program:
+/// `mov rcx, index; mov rax, handler; jmp rax`.
+fn make_stub(dll: &str, name: String) -> Option<u64> {
+    let p = process::get();
+    let index = p.missing.len() as u64;
+    if (index + 1) * STUB_SIZE > STUB_AREA {
+        return None;
+    }
+    p.missing.push((dll.into(), name));
+    let mut code = [0xccu8; STUB_SIZE as usize];
+    code[0..2].copy_from_slice(&[0x48, 0xb9]);
+    code[2..10].copy_from_slice(&index.to_le_bytes());
+    code[10..12].copy_from_slice(&[0x48, 0xb8]);
+    code[12..20].copy_from_slice(&(missing_function as *const () as u64).to_le_bytes());
+    code[20..22].copy_from_slice(&[0xff, 0xe0]);
+    // SAFETY: the writable alias of the stub area is mapped and the slot is
+    // inside it.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            code.as_ptr(),
+            (STUBS_WRITABLE + index * STUB_SIZE) as *mut u8,
+            code.len(),
+        )
+    };
+    Some(STUBS + index * STUB_SIZE)
+}
+
+/// Reached through a stub when the program calls a function FoddiOS does
+/// not provide. Windows would not have started such a program; we start it
+/// and stop at the first call, which lets many programs run that import
+/// functions they never call.
+extern "win64" fn missing_function(index: u64) -> ! {
+    let p = process::get();
+    p.console.finish();
+    let (dll, name) = p.missing.get(index as usize).cloned().unwrap_or_default();
+    println!("winrun: {} called {dll}!{name}, which FoddiOS does not provide yet", p.name);
+    // STATUS_ENTRYPOINT_NOT_FOUND
+    process::exit(0xc000_0139)
+}
+
+/// Looks up a function the program itself exports (`GetProcAddress` on its
+/// own module handle).
+pub fn own_export(name: &[u8]) -> Option<u64> {
+    let p = process::get();
+    // SAFETY: the whole image range is mapped (readable) after loading.
+    let image =
+        unsafe { core::slice::from_raw_parts(p.image_base as *const u8, p.image_size as usize) };
+    let img = Image::parse(image).ok()?;
+    let dir = img.directory(pe::DIR_EXPORT);
+    if dir.size == 0 {
+        return None;
+    }
+    match pe::Exports::parse(image, dir).ok()?.by_name(name).ok()?? {
+        pe::Export::Rva(rva) => Some(p.image_base + rva as u64),
+        pe::Export::Forward(_) => None,
+    }
+}

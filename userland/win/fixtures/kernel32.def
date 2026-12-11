@@ -1,0 +1,21 @@
+; Names of the KERNEL32.dll functions the test programs import. llvm-dlltool
+; turns this list into an import library for lld-link; no Windows SDK needed.
+LIBRARY KERNEL32.dll
+EXPORTS
+  ExitProcess
+  GetCommandLineA
+  GetLastError
+  GetModuleHandleA
+  GetProcAddress
+  GetProcessHeap
+  GetStdHandle
+  HeapAlloc
+  HeapFree
+  LoadLibraryA
+  TlsAlloc
+  TlsGetValue
+  TlsSetValue
+  VirtualAlloc
+  WriteConsoleW
+  WriteFile
+  lstrlenA

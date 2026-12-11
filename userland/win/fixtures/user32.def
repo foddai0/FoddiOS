@@ -1,0 +1,4 @@
+; Names of the USER32.dll functions the test programs import.
+LIBRARY USER32.dll
+EXPORTS
+  MessageBoxA

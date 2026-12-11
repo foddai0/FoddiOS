@@ -14,9 +14,18 @@ fn main() -> i32 {
     let r2 = syscall::syscall2(syscall::DEBUG_WRITE, 0x7000_0000, 16);
     // An unknown system call number.
     let r3 = syscall::syscall0(9999);
-    let ok = r1 == syscall::EFAULT && r2 == syscall::EFAULT && r3 == syscall::ENOSYS;
+    // A kernel address as GS base (non-canonical ones would fault wrmsr).
+    let r4 = syscall::set_gs_base(0xffff_8000_0000_0000);
+    // Unknown mem_map flags.
+    let mem = libfoddi::ipc::mem_create(4096).unwrap_or(0);
+    let r5 = syscall::syscall3(syscall::MEM_MAP, mem as u64, 0x6000_0000, 1 << 7);
+    let ok = r1 == syscall::EFAULT
+        && r2 == syscall::EFAULT
+        && r3 == syscall::ENOSYS
+        && r4 == syscall::EINVAL
+        && r5 == syscall::EINVAL;
     libfoddi::println!(
-        "bad-syscall: results {r1} {r2} {r3} -> {}",
+        "bad-syscall: results {r1} {r2} {r3} {r4} {r5} -> {}",
         if ok { "rejected as expected" } else { "WRONG" }
     );
     if ok { 0 } else { 1 }

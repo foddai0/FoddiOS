@@ -12,6 +12,7 @@ const IA32_EFER: u32 = 0xc000_0080;
 const IA32_STAR: u32 = 0xc000_0081;
 const IA32_LSTAR: u32 = 0xc000_0082;
 const IA32_FMASK: u32 = 0xc000_0084;
+const IA32_GS_BASE: u32 = 0xc000_0101;
 
 /// Kernel stack top of the running thread (loaded on syscall entry).
 #[unsafe(no_mangle)]
@@ -128,6 +129,13 @@ pub fn set_kernel_stack(top: u64) {
     // SAFETY: single CPU; called by the scheduler with interrupts disabled.
     unsafe { SYSCALL_KERNEL_RSP = top };
     super::gdt::set_rsp0(top);
+}
+
+/// Loads the GS base for the thread about to run. The kernel never uses
+/// GS (no `swapgs`), so the user value can stay loaded in kernel mode.
+/// `base` must be canonical; callers only pass user addresses.
+pub fn set_user_gs_base(base: u64) {
+    write_msr(IA32_GS_BASE, base);
 }
 
 /// Drops to ring 3 at `rip` with the stack pointer `rsp` and the four start

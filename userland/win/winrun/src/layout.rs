@@ -1,0 +1,41 @@
+//! Where winrun puts things in its address space.
+//!
+//! winrun itself is a normal FoddiOS program linked at 0x400000 with its
+//! stack just below 0x7fff_ffff_0000. The Windows program's image goes to
+//! its preferred base or, when it can be relocated, to a random address in
+//! the 4–5 GiB range (below 2 GiB for images that are not large address
+//! aware). Everything else lives high up, out of the way.
+
+/// Shared buffer of the filesystem connection.
+pub const FS_BUFFER: u64 = 0x7e00_0000_0000;
+/// The heap (Rust allocations and the Win32 heap functions).
+pub const HEAP_BASE: u64 = 0x7d00_0000_0000;
+pub const HEAP_LIMIT: u64 = 0x7d10_0000_0000;
+/// Address ranges handed out by `VirtualAlloc`.
+pub const VIRTUAL_BASE: u64 = 0x7c00_0000_0000;
+pub const VIRTUAL_LIMIT: u64 = 0x7c40_0000_0000;
+/// Small code stubs (one per import FoddiOS does not provide), executable.
+pub const STUBS: u64 = 0x7b00_0000_0000;
+/// The same stubs, writable, to fill them in.
+pub const STUBS_WRITABLE: u64 = 0x7b10_0000_0000;
+/// The image, writable, while it is being loaded (sections are mapped
+/// twice: here and at the image base with their own protection).
+pub const IMAGE_WRITABLE: u64 = 0x7a00_0000_0000;
+/// Thread environment block and process environment block.
+pub const TEB: u64 = 0x7f00_0000_0000;
+pub const TEB_SIZE: u64 = 0x2000;
+pub const PEB: u64 = 0x7f00_0001_0000;
+/// The Windows program's stack ends here.
+pub const STACK_TOP: u64 = 0x7ff0_0000_0000;
+/// Range for relocatable images that are large address aware.
+pub const IMAGE_HIGH: u64 = 0x1_4000_0000;
+/// Range for relocatable images that need addresses below 2 GiB.
+pub const IMAGE_LOW: u64 = 0x1000_0000;
+/// Number of 64 KiB slots a random image base is chosen from.
+pub const IMAGE_SLOTS: u64 = 0x1000;
+
+pub const PAGE: u64 = 0x1000;
+
+pub const fn page_up(n: u64) -> u64 {
+    (n + PAGE - 1) & !(PAGE - 1)
+}

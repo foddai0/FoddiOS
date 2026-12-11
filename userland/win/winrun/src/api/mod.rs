@@ -1,0 +1,130 @@
+//! The DLLs FoddiOS provides to Windows programs, written from Microsoft's
+//! public API documentation. They are part of winrun: a program's imports
+//! point straight at these functions (Windows x64 calling convention).
+
+use foddi_pe::ImportName;
+
+pub mod kernel32;
+
+/// Windows error codes (`GetLastError`).
+pub mod error {
+    pub const INVALID_HANDLE: u32 = 6;
+    pub const NOT_ENOUGH_MEMORY: u32 = 8;
+    pub const INVALID_PARAMETER: u32 = 87;
+    pub const CALL_NOT_IMPLEMENTED: u32 = 120;
+    pub const INSUFFICIENT_BUFFER: u32 = 122;
+    pub const MOD_NOT_FOUND: u32 = 126;
+    pub const PROC_NOT_FOUND: u32 = 127;
+    pub const ENVVAR_NOT_FOUND: u32 = 203;
+    pub const NO_UNICODE_TRANSLATION: u32 = 1113;
+}
+
+pub struct Dll {
+    /// Lower-case file name.
+    pub name: &'static str,
+    pub lookup: fn(&[u8]) -> Option<usize>,
+}
+
+pub static DLLS: &[Dll] = &[Dll { name: "kernel32.dll", lookup: kernel32::lookup }];
+
+/// Module handles of the built-in DLLs: distinct, never-mapped addresses.
+const MODULE_BASE: u64 = 0x7900_0000_0000;
+
+/// Finds a built-in DLL by the name a program uses for it: any case, with
+/// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32.
+pub fn find(name: &[u8]) -> Option<usize> {
+    let mut lower = [0u8; 64];
+    if name.len() > lower.len() {
+        return None;
+    }
+    for (d, s) in lower.iter_mut().zip(name) {
+        *d = s.to_ascii_lowercase();
+    }
+    let mut lower = &lower[..name.len()];
+    if lower.starts_with(b"api-ms-win-core-") {
+        lower = b"kernel32.dll";
+    }
+    DLLS.iter().position(|d| {
+        let full = d.name.as_bytes();
+        lower == full || lower == &full[..full.len() - 4]
+    })
+}
+
+pub fn module_handle(index: usize) -> u64 {
+    MODULE_BASE + index as u64 * 0x1_0000
+}
+
+pub fn module_index(handle: u64) -> Option<usize> {
+    let off = handle.checked_sub(MODULE_BASE)?;
+    let i = (off / 0x1_0000) as usize;
+    (off % 0x1_0000 == 0 && i < DLLS.len()).then_some(i)
+}
+
+/// The address of an imported function, if FoddiOS provides it.
+pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
+    let d = &DLLS[find(dll)?];
+    match name {
+        ImportName::Name { name, .. } => (d.lookup)(name).map(|a| a as u64),
+        // Built-in DLLs export by name only.
+        ImportName::Ordinal(_) => None,
+    }
+}
+
+/// Reads a NUL-terminated byte string from the program.
+///
+/// # Safety
+/// `p` is null or points at a NUL-terminated string.
+pub unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller promises a NUL-terminated string.
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        core::slice::from_raw_parts(p, n)
+    }
+}
+
+/// Reads a NUL-terminated UTF-16 string from the program.
+///
+/// # Safety
+/// `p` is null or points at a NUL-terminated UTF-16 string.
+pub unsafe fn wstr<'a>(p: *const u16) -> &'a [u16] {
+    if p.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller promises a NUL-terminated string.
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        core::slice::from_raw_parts(p, n)
+    }
+}
+
+/// UTF-16 to UTF-8 (unpaired surrogates become U+FFFD).
+pub fn utf16_to_string(units: &[u16]) -> alloc::string::String {
+    core::char::decode_utf16(units.iter().copied())
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// Declares the exported functions of a DLL: generates `lookup`.
+macro_rules! exports {
+    ($($name:ident),* $(,)?) => {
+        /// The address of an exported function.
+        pub fn lookup(name: &[u8]) -> Option<usize> {
+            $(
+                if name == stringify!($name).as_bytes() {
+                    return Some($name as *const () as usize);
+                }
+            )*
+            None
+        }
+    };
+}
+pub(crate) use exports;

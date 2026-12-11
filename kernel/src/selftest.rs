@@ -27,6 +27,7 @@ const TESTS: &[Test] = &[
     Test { name: "sched::yield_ping_pong", run: tests::yield_ping_pong },
     Test { name: "sched::priority_runs_first", run: tests::priority_runs_first },
     Test { name: "sched::many_threads_and_reaping", run: tests::many_threads_and_reaping },
+    Test { name: "sched::sse_state_per_thread", run: tests::sse_state_per_thread },
     Test { name: "initrd::parse", run: tests::initrd_parse },
     Test { name: "proc::address_space_isolation", run: tests::address_space_isolation },
     Test { name: "proc::spawn_and_free", run: tests::process_spawn_and_free },
@@ -78,6 +79,44 @@ mod tests {
         assert!(a > 0 && b > 0, "a thread starved: {a} / {b}");
         let names: Vec<_> = sched::threads().iter().map(|t| t.name).collect();
         assert!(!names.contains(&"spinner"), "exited threads still listed");
+    }
+
+    /// Two threads keep different values in XMM0 and MXCSR across many
+    /// switches (the Windows subsystem runs SSE code in user programs).
+    pub fn sse_state_per_thread() {
+        fn set(value: u64, mxcsr: u32) {
+            // SAFETY: SSE is enabled at boot; only XMM0 and MXCSR change, and
+            // the kernel itself never uses them.
+            unsafe {
+                core::arch::asm!("movq xmm0, {v}", "ldmxcsr [{m}]", v = in(reg) value,
+                    m = in(reg) &mxcsr, out("xmm0") _, options(nostack));
+            }
+        }
+        fn get() -> (u64, u32) {
+            let value: u64;
+            let mut mxcsr = 0u32;
+            // SAFETY: as in `set`; reads only.
+            unsafe {
+                core::arch::asm!("movq {v}, xmm0", "stmxcsr [{m}]", v = out(reg) value,
+                    m = in(reg) &mut mxcsr, options(nostack));
+            }
+            (value, mxcsr)
+        }
+        let other = sched::spawn("sse", Priority::Normal, || {
+            set(0x1111_2222_3333_4444, 0x1f80);
+            for _ in 0..50 {
+                sched::yield_now();
+                assert_eq!(get(), (0x1111_2222_3333_4444, 0x1f80), "SSE state lost");
+            }
+        });
+        // Round toward zero (RC = 11b) in this thread only.
+        set(0x5555_6666_7777_8888, 0x7f80);
+        for _ in 0..50 {
+            sched::yield_now();
+            assert_eq!(get(), (0x5555_6666_7777_8888, 0x7f80), "SSE state lost");
+        }
+        sched::join(other);
+        set(0, 0x1f80);
     }
 
     pub fn sleep_duration() {
