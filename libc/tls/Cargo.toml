@@ -1,0 +1,9 @@
+[package]
+name = "foddi-tls"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS TLS 1.3 client, X.509 certificate checks and a small HTTP/1.1 client"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }

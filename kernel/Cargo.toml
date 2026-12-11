@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+foddi-crypto = { path = "../libc/crypto" }
 foddi-font = { path = "../libc/font" }
 
 [profile.dev]

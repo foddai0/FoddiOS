@@ -13,6 +13,7 @@ pub const SLEEP_MS: u64 = 3;
 pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
+pub const RANDOM: u64 = 7;
 
 /// Generic error returned in `rax` (as a negative number).
 pub const EINVAL: i64 = -22;
@@ -90,6 +91,15 @@ pub fn uptime_ms() -> u64 {
 /// Wall-clock time: milliseconds since 1970-01-01 00:00 UTC.
 pub fn time_now_ms() -> u64 {
     syscall0(TIME_NOW) as u64
+}
+
+/// Fills `out` with random bytes from the kernel (any length; the kernel
+/// serves up to 256 bytes per call).
+pub fn random(out: &mut [u8]) {
+    for chunk in out.chunks_mut(256) {
+        let r = syscall2(RANDOM, chunk.as_ptr() as u64, chunk.len() as u64);
+        assert!(r >= 0, "random: kernel refused ({r})");
+    }
 }
 
 pub const CAP_CLOSE: u64 = 16;

@@ -1,6 +1,6 @@
 # FoddiOS — Roadmap
 
-> Status: **approved** by Valerio on 2026-12-10; reordered the same day at his request: internet first, then graphics, the desktop, multiple screens, files and the installer. Every milestone ends with an ISO that boots in QEMU, a git tag and a verifiable "done" criterion. Durations are rough effort estimates, not deadlines.
+> Status: **approved** by Valerio on 2026-12-10; reordered the same day at his request: internet first, then graphics, the desktop, multiple screens, files and the installer. Reordered again after M14 (ADR-0011): Claude integration first, then the installer. Every milestone ends with an ISO that boots in QEMU, a git tag and a verifiable "done" criterion. Durations are rough effort estimates, not deadlines.
 
 | # | Milestone | What we build | Done when | Estimate |
 |---|-----------|---------------|-----------|----------|
@@ -19,17 +19,21 @@
 | M12 | **Desktop** | Wallpaper, taskbar at the bottom (start menu, open apps, clock), several windows in the display server (stacking, focus, dragging, closing), system-looking controls in the Maestrale palette, first apps in windows (welcome, about) | After the welcome screen the user lands on the desktop, opens apps from the start menu, moves and closes their windows with the mouse | 6–8 days |
 | M13 | **Multiple screens and Settings** | virtio-gpu driver, several screens in the display server (arrangement, main screen, pointer crossing between screens), floating taskbar, Settings app in the style of desktop settings (sidebar, pages, Displays page) | With three virtual screens the user drags them into place in Settings, makes another one the main screen and moves the pointer across them | 4–6 days |
 | M14 | **Files** | FAT32 writing (create, write, rename, delete files and folders), file manager app (browse, new folder, rename, delete), text viewer | The user creates a folder on the disk from the file manager and finds it again after a reboot | 6–8 days |
-| M15 | **Setup and installation** | Setup in the style of an appliance installer: full-screen steps with one main action; "Try FoddiOS" (live) or "Install on disk" (choose the disk, clear warning and confirmation, progress, reboot), then the user account (name, language, keyboard layout incl. Italian), saved to the disk with the user's folders (Desktop, Documents) and settings such as the screen arrangement. Needs GPT and a boot partition | From the ISO a user installs FoddiOS on an empty virtual disk, reboots from the disk without the ISO and is greeted by name | 7–10 days |
-| M16 | **TLS and HTTP** | HTTPS client (TLS 1.3) and credential storage | An HTTPS request to a real website gets a response | 7–10 days |
-| M17 | **Terminal, shell and AHCI** | Graphical terminal app with a shell, basic commands (`ls`, `cat`, `echo`, `ps`, `kill`, `ping`), AHCI driver (VirtualBox disks) | The filesystem can be browsed from the terminal; FoddiOS installs in VirtualBox | 5–7 days |
-| M18 | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | 7–10 days |
-| M19 | **Claude integration** | `claude-d` server, "Claude" app and natural-language terminal | From inside FoddiOS you ask Claude a question and read the answer | TBD |
+| M15 | **TLS and HTTPS** | Cryptography written from the standards (SHA-2, HMAC/HKDF, X25519, ChaCha20-Poly1305, AES-GCM, ECDSA and RSA verification), kernel random number source, TLS 1.3 client with certificate checks against a small root store, HTTP/1.1 client (ADR-0011) | An HTTPS request with a verified certificate gets a response, checked against a local TLS test server in `make test` | 8–12 days |
+| M16 | **Claude connection and "Ask Claude"** | `claude-d` server owning the API key and the connection to the Claude API; "Connect Claude" with a link and QR code to the Console, key typed or pasted and saved on the disk; Claude app with streamed answers and web search; global shortcut that opens Claude over any app | The user connects a key, asks a question and reads the streamed answer, with web results | 6–8 days |
+| M17 | **Claude agent** | OS tools for Claude (files, apps, windows, settings), confirmations for destructive actions, activity log, "full control" switch in Settings | Asked in words, Claude reorganizes a folder of files; deleting asks for confirmation | 6–8 days |
+| M18 | **Claude search** | Search in the menu bar and in Files, answered by Claude over file names and contents | A question in plain words finds the right file | 4–6 days |
+| M19 | **Documents and Sheets** | Office-style document and spreadsheet apps that work with Claude, unlocked once Claude is connected | Claude writes a document and fills a sheet that the user then edits and saves | 10–15 days |
+| M20 | **Setup and installation** | Setup in the style of an appliance installer: full-screen steps with one main action; "Try FoddiOS" (live) or "Install on disk" (choose the disk, clear warning and confirmation, progress, reboot), then the user account (name, language, keyboard layout incl. Italian, Claude connection), saved to the disk with the user's folders (Desktop, Documents) and settings such as the screen arrangement. Needs GPT and a boot partition | From the ISO a user installs FoddiOS on an empty virtual disk, reboots from the disk without the ISO and is greeted by name | 7–10 days |
+| M21 | **Terminal, shell and AHCI** | Graphical terminal app with a shell, basic commands (`ls`, `cat`, `echo`, `ps`, `kill`, `ping`), natural-language commands through Claude, AHCI driver (VirtualBox disks) | The filesystem can be browsed from the terminal; FoddiOS installs in VirtualBox | 5–7 days |
+| M22 | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | 7–10 days |
 
-## After M19 (ideas)
+## After M22 (ideas)
 
 - SMP (multiple cores), our own filesystem, audio, USB, real hardware support.
 - App SDK for third parties, package manager.
 - More UI languages.
+- Claude: code execution with Agent Skills, memory, MCP connectors, computer use on the FoddiOS screen.
 
 ## How we work on each milestone
 

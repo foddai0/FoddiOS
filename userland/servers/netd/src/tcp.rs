@@ -218,12 +218,15 @@ fn deliver(st: &mut Stack, i: usize) {
     for (k, b) in out.iter_mut().enumerate() {
         *b = s.rx[(s.rx_start + k) % BUF];
     }
-    let was_full = s.window() == 0;
+    let before = s.window() as usize;
     s.rx_start = (s.rx_start + n) % BUF;
     s.rx_len -= n;
     reply_ok(w.pending, &[n as u64]);
-    if was_full && n > 0 && s.state != State::Closed {
-        // Tell the peer there is room again.
+    // Tell the peer there is room again once the window has grown past two
+    // segments: senders avoid sending into a small window ("silly window
+    // syndrome") and would otherwise wait for their persist timer.
+    let after = s.window() as usize;
+    if before < 2 * MSS && after >= 2 * MSS && s.state != State::Closed {
         send_ack(st, i);
     }
 }

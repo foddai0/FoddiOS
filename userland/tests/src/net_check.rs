@@ -1,18 +1,23 @@
 //! Network check: waits for DHCP, pings the gateway, resolves names with
-//! DNS and fetches a page over TCP.
+//! DNS, fetches a page over TCP and over HTTPS (TLS 1.3).
 //!
 //! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
-//! DNS on 10.0.2.2:5353 and HTTP on 10.0.2.2:8080. Without it, the check
-//! tries the real internet (example.com) and only reports what happens.
+//! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
+//! certificate) and 8444 (RSA), trusting the test root of
+//! `tools/tls-test`. Without it, the check tries the real internet
+//! (example.com) and only reports what happens.
 
 #![no_std]
 #![no_main]
 
+use foddi_tls::http;
+use foddi_tls::tls::{Buffers, Client, Config, Transport};
+use foddi_tls::x509;
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
-use libfoddi::syscall::sleep_ms;
+use libfoddi::syscall::{self, sleep_ms};
 
 libfoddi::entry!(main);
 
@@ -54,6 +59,84 @@ fn http_get(net: &mut Net, ip: Ipv4, port: u16, host: &str, label: &str) -> Resu
     Ok(())
 }
 
+/// A TCP connection through netd, as a TLS transport.
+struct Tcp<'a> {
+    net: &'a mut Net,
+    socket: u64,
+}
+
+impl Transport for Tcp<'_> {
+    fn send(&mut self, data: &[u8]) -> Result<(), i64> {
+        self.net.tcp_send(self.socket, data)
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        self.net.tcp_recv(self.socket, buf)
+    }
+}
+
+static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+
+static mut TLS_BUFFERS: Buffers = Buffers::new();
+static mut BODY: [u8; 128 * 1024] = [0; 128 * 1024];
+
+/// Fetches `path` from `host` over HTTPS and prints what came back.
+fn https_get(
+    net: &mut Net,
+    ip: Ipv4,
+    port: u16,
+    host: &str,
+    path: &str,
+    roots: &[u8],
+    label: &str,
+) {
+    // SAFETY: this program has one thread and calls https_get one at a
+    // time, so these buffers are never borrowed twice.
+    let (bufs, body) = unsafe {
+        (&mut *core::ptr::addr_of_mut!(TLS_BUFFERS), &mut *core::ptr::addr_of_mut!(BODY))
+    };
+    let socket = match net.tcp_connect(ip, port) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("net-check: {label}: cannot connect: error {e}");
+            return;
+        }
+    };
+    let start = syscall::uptime_ms();
+    let cfg = Config {
+        host,
+        now: (syscall::time_now_ms() / 1000) as i64,
+        random: syscall::random,
+        roots,
+        alpn: Some(b"http/1.1"),
+    };
+    let result = Client::connect(Tcp { net: &mut *net, socket }, bufs, &cfg).and_then(|mut tls| {
+        println!(
+            "net-check: {label}: TLS 1.3 handshake ok, certificate valid for {host} ({} ms)",
+            syscall::uptime_ms() - start
+        );
+        let r = http::request(&mut tls, "GET", host, path, &[], &[], body);
+        tls.close();
+        r
+    });
+    net.tcp_close(socket);
+    match result {
+        Ok(r) => {
+            println!(
+                "net-check: {label}: HTTP {} with {} bytes in {} ms",
+                r.status,
+                r.body_len,
+                syscall::uptime_ms() - start
+            );
+            let text = core::str::from_utf8(&body[..r.body_len.min(200)]).unwrap_or("");
+            for line in text.lines().filter(|l| !l.trim().is_empty()).take(2) {
+                println!("net-check: {label}: body: {}", line.trim());
+            }
+        }
+        Err(e) => println!("net-check: {label}: HTTPS failed: {e}"),
+    }
+}
+
 fn main() -> i32 {
     let local = libfoddi::start_args()[0] == 1;
     let mut net = match Net::connect(NETD, 0x1000_0000) {
@@ -92,6 +175,10 @@ fn main() -> i32 {
         if let Err(e) = http_get(&mut net, HOST, 8080, "foddios.test", "local") {
             println!("net-check: local: HTTP failed: error {e}");
         }
+        https_get(&mut net, HOST, 8443, "foddios.test", "/", TEST_ROOT, "https-ecdsa");
+        https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
+        // The real roots do not include the test root: must be refused.
+        https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
     } else {
         match net.resolve("example.com", None) {
             Ok(ip) => {
@@ -99,6 +186,7 @@ fn main() -> i32 {
                 if let Err(e) = http_get(&mut net, ip, 80, "example.com", "internet") {
                     println!("net-check: internet: HTTP failed: error {e}");
                 }
+                https_get(&mut net, ip, 443, "example.com", "/", x509::ROOTS, "internet-https");
             }
             Err(e) => println!("net-check: cannot resolve example.com: error {e}"),
         }

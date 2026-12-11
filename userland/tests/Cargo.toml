@@ -35,3 +35,4 @@ path = "src/net_check.rs"
 
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
+foddi-tls = { path = "../../libc/tls" }

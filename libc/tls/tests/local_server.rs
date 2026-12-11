@@ -1,0 +1,102 @@
+//! Talks to the local TLS test servers of `tools/nethelper.py` from the
+//! host: a full TLS 1.3 handshake with certificate checks, then HTTP.
+
+use foddi_tls::Error;
+use foddi_tls::http;
+use foddi_tls::tls::{Buffers, Client, Config, Transport};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct Tcp(TcpStream);
+
+impl Transport for Tcp {
+    fn send(&mut self, data: &[u8]) -> Result<(), i64> {
+        self.0.write_all(data).map_err(|_| -5)
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        self.0.read(buf).map_err(|_| -5)
+    }
+}
+
+fn random(out: &mut [u8]) {
+    let mut f = std::fs::File::open("/dev/urandom").unwrap();
+    f.read_exact(out).unwrap();
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_helper() -> Option<Helper> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/nethelper.py");
+    let child = Command::new("python3").arg(root).spawn().ok()?;
+    let helper = Helper(child);
+    for _ in 0..50 {
+        if TcpStream::connect("127.0.0.1:8443").is_ok()
+            && TcpStream::connect("127.0.0.1:8444").is_ok()
+        {
+            return Some(helper);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+
+fn get(
+    port: u16,
+    host: &str,
+    path: &str,
+    roots: &[u8],
+    body: &mut [u8],
+) -> Result<http::Response, Error> {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut bufs = Box::new(Buffers::new());
+    let cfg = Config { host, now: now(), random, roots, alpn: Some(b"http/1.1") };
+    let mut tls = Client::connect(Tcp(tcp), &mut bufs, &cfg)?;
+    let r = http::request(&mut tls, "GET", host, path, &[], &[], body)?;
+    tls.close();
+    Ok(r)
+}
+
+#[test]
+fn handshake_and_http() {
+    let Some(_helper) = start_helper() else {
+        eprintln!("cannot start tools/nethelper.py: test skipped");
+        return;
+    };
+    let mut body = vec![0u8; 200_000];
+    for port in [8443, 8444] {
+        let r = get(port, "foddios.test", "/", TEST_ROOT, &mut body).expect("request");
+        assert_eq!(r.status, 200);
+        assert_eq!(&body[..r.body_len], b"Hello from the host!\nCiao dall'host!\n");
+
+        let r = get(port, "www.foddios.test", "/big", TEST_ROOT, &mut body).expect("big request");
+        assert_eq!(r.body_len, 100_000);
+        assert!(body[..r.body_len].starts_with(b"line 0 "));
+        assert_eq!(&body[99_950..99_959], b"line 1999");
+
+        // Wrong name, unknown root.
+        assert_eq!(
+            get(port, "other.test", "/", TEST_ROOT, &mut body).unwrap_err(),
+            Error::HostMismatch
+        );
+        assert_eq!(
+            get(port, "foddios.test", "/", foddi_tls::x509::ROOTS, &mut body).unwrap_err(),
+            Error::UnknownIssuer
+        );
+    }
+}
