@@ -26,6 +26,8 @@ A Windows x86-64 program is machine code for the same CPU FoddiOS runs on. What 
 - **Variadic functions** such as `printf` cannot be defined in stable Rust; a small assembly entry stores the four argument registers in their home slots (which the caller always reserves) and passes a pointer to the first variadic slot, which is a Windows `va_list`, to the Rust implementation.
 
 ## Goal and plan
+
+(Milestone numbers as of the roadmap after M19, installation and updates, was inserted.)
 Valerio set the end goal (2026-12-11): real Windows applications must run on FoddiOS as they do on Windows, with graphics, sound and microphone. The benchmark is the official **Claude Desktop for Windows**, downloaded from Anthropic and run unmodified: an Electron application, that is Chromium plus Node.js. It is never patched, repackaged or impersonated, and it talks to Anthropic only as it does on Windows.
 
 Chromium is one of the most demanding Windows programs. Besides the basics it needs many threads and processes, its sandbox (job objects, restricted tokens, named pipes, shared sections), direct `ntdll` calls, structured exceptions and unwinding, the registry, COM, Winsock, DirectWrite for text, and Direct3D 11 through ANGLE, with a software fallback (SwiftShader) that lets us start without a GPU driver. The stages below lead there; each ends with a program that runs and is checked in `make test`.
@@ -33,12 +35,12 @@ Chromium is one of the most demanding Windows programs. Besides the basics it ne
 1. **Console programs** (M18, step 1 done): loader, kernel32 core, demo programs.
 2. **C runtime programs** (M18, `msvcrt` part done): `msvcrt.dll` and the Universal CRT API sets (printf, malloc, files, arguments), static TLS and TLS callbacks, protection changes for start-up code, exceptions and unwinding (`.pdata`, `RtlUnwindEx`, `__C_specific_handler`). Test: programs built by MinGW-w64 GCC.
 3. **Files and the console window** (M18, files done): `CreateFile` and friends on `C:` through the vfs, a console window on the desktop with keyboard input, `.exe` files opened from Files.
-4. **Processes, threads and memory** (M19): several threads per process and SMP in the kernel, `mem_unmap` and `mem_protect`; `CreateThread`, events, mutexes, semaphores, waits, `CreateProcess`, pipes; DLL files loaded from disk; the registry.
-5. **Windows and drawing** (M20): `user32` (windows, messages, keyboard, mouse, clipboard) and `gdi32` over the display server, common controls and dialogs. Test: a notepad-like program.
-6. **Network** (M21): Winsock over netd (TCP, UDP, DNS, IPv6 later), `iphlpapi`, the certificate store APIs.
-7. **Sound and microphone** (M22): an audio driver (virtio-sound, then Intel HD Audio), a FoddiOS audio server, and WASAPI, `winmm` and the MMDevice COM interfaces over it.
-8. **Modern graphics and text** (M23): COM, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software first, then on the GPU when FoddiOS has a GPU driver with acceleration.
-9. **Chromium and Electron** (M24): the sandbox objects, the rest of `ntdll`, `shell32`, `ole32`, then Electron sample apps and finally the Claude Desktop installer and app.
+4. **Processes, threads and memory** (M20): several threads per process and SMP in the kernel, `mem_unmap` and `mem_protect`; `CreateThread`, events, mutexes, semaphores, waits, `CreateProcess`, pipes; DLL files loaded from disk; the registry.
+5. **Windows and drawing** (M21): `user32` (windows, messages, keyboard, mouse, clipboard) and `gdi32` over the display server, common controls and dialogs. Test: a notepad-like program.
+6. **Network** (M22): Winsock over netd (TCP, UDP, DNS, IPv6 later), `iphlpapi`, the certificate store APIs.
+7. **Sound and microphone** (M23): an audio driver (virtio-sound, then Intel HD Audio), a FoddiOS audio server, and WASAPI, `winmm` and the MMDevice COM interfaces over it.
+8. **Modern graphics and text** (M24): COM, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software first, then on the GPU when FoddiOS has a GPU driver with acceleration.
+9. **Chromium and Electron** (M25): the sandbox objects, the rest of `ntdll`, `shell32`, `ole32`, then Electron sample apps and finally the Claude Desktop installer and app.
 
 ## Alternatives
 - **Porting or reusing Wine.** Wine is the proven way to do this, but it is large, written for POSIX systems and licensed under the LGPL; copying any of it is excluded by the project rules. We follow the same idea and write our own code.
