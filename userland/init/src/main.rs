@@ -101,6 +101,9 @@ fn main() -> i32 {
     let netd_ep = ipc::endpoint_create().expect("init: endpoint");
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    let claude_ep = ipc::endpoint_create().expect("init: endpoint");
+    let claude_client = ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
 
     let mut services = [
         Service::new(
@@ -170,12 +173,21 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Holds the Claude API key; exits when there is no network.
+        Service::new(
+            "claude-d",
+            &[Grant::only(claude_ep, rights::RECV), Grant::all(claude_net), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         Service::new(
             "shell",
             &[
                 Grant::only(display_shell, rights::SEND),
                 // Passed on to apps that use files.
                 Grant::only(vfs_ep, rights::SEND | rights::GRANT),
+                // Passed on to apps that use Claude.
+                Grant::all(claude_client),
             ],
             [0; 4],
             true,

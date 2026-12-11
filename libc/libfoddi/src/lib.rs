@@ -6,6 +6,7 @@
 
 #![no_std]
 
+pub mod claude;
 pub mod device;
 pub mod display;
 pub mod fs;

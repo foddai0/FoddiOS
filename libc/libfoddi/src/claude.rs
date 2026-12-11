@@ -1,0 +1,129 @@
+//! The protocol between programs and `claude-d`, the server that holds
+//! the Claude API key and talks to the Claude API, and a client for
+//! programs. See `docs/abi/claude.md`.
+//!
+//! As with filesystems, each client shares one buffer with the server
+//! (`ATTACH`). Answers stream: `ASK` starts one, then each `NEXT` waits for
+//! the next piece of it.
+
+use crate::fs::BUF_SIZE;
+use crate::ipc::{self, Handle, Message};
+use crate::syscall::EINVAL;
+
+/// Attach the shared buffer (`cap` = memory object).
+pub const CLAUDE_ATTACH: u64 = 1;
+/// Status. Reply: `data[0]` = 1 when a key is saved.
+pub const CLAUDE_STATUS: u64 = 2;
+/// Check the key in the buffer (`data[0]` bytes) with the API and save it.
+/// Fails with `EACCES` when the API refuses it.
+pub const CLAUDE_SET_KEY: u64 = 3;
+/// Delete the saved key.
+pub const CLAUDE_FORGET: u64 = 4;
+/// Start an answer to the conversation in the buffer (`data[0]` bytes,
+/// turns as: 1 byte role (0 user, 1 Claude), 4 bytes length little
+/// endian, UTF-8 text). `data[1]` bit 0: allow web search.
+pub const CLAUDE_ASK: u64 = 5;
+/// Wait for the next piece of the answer. Reply: `data[0]` = kind
+/// (`PIECE_*`), `data[1]` = text length in the buffer or stop code.
+pub const CLAUDE_NEXT: u64 = 6;
+
+pub const PIECE_TEXT: u64 = 1;
+pub const PIECE_SEARCHING: u64 = 2;
+pub const PIECE_DONE: u64 = 3;
+pub const PIECE_ERROR: u64 = 4;
+
+/// Stop codes of `PIECE_DONE`.
+pub const STOP_END: u64 = 0;
+pub const STOP_MAX_TOKENS: u64 = 1;
+pub const STOP_REFUSAL: u64 = 2;
+pub const STOP_OTHER: u64 = 3;
+
+/// A piece of an answer.
+pub enum Piece<'a> {
+    Text(&'a str),
+    Searching,
+    Done(u64),
+    Error(&'a str),
+}
+
+/// A connection to `claude-d`.
+pub struct Claude {
+    server: Handle,
+    buf: &'static mut [u8],
+}
+
+fn call(server: Handle, msg: &mut Message) -> Result<(), i64> {
+    ipc::call(server, msg)?;
+    crate::fs::check(msg)
+}
+
+impl Claude {
+    /// Connects through `server`, sharing a buffer mapped at `buf_addr`
+    /// (page aligned, `BUF_SIZE` bytes free).
+    pub fn connect(server: Handle, buf_addr: u64) -> Result<Claude, i64> {
+        let mem = ipc::mem_create(BUF_SIZE as u64)?;
+        ipc::mem_map(mem, buf_addr)?;
+        let mut msg = Message::new(CLAUDE_ATTACH);
+        msg.cap = mem as u64;
+        call(server, &mut msg)?;
+        // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes.
+        let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
+        Ok(Claude { server, buf })
+    }
+
+    /// Whether a key is saved.
+    pub fn connected(&mut self) -> Result<bool, i64> {
+        let mut msg = Message::new(CLAUDE_STATUS);
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0] == 1)
+    }
+
+    /// Checks and saves a key.
+    pub fn set_key(&mut self, key: &str) -> Result<(), i64> {
+        let k = key.trim().as_bytes();
+        if k.is_empty() || k.len() > 512 {
+            return Err(EINVAL);
+        }
+        self.buf[..k.len()].copy_from_slice(k);
+        let mut msg = Message::new(CLAUDE_SET_KEY);
+        msg.data[0] = k.len() as u64;
+        call(self.server, &mut msg)
+    }
+
+    pub fn forget(&mut self) -> Result<(), i64> {
+        call(self.server, &mut Message::new(CLAUDE_FORGET))
+    }
+
+    /// Starts an answer to `turns` (true = from the user).
+    pub fn ask(&mut self, turns: &[(bool, &str)], web_search: bool) -> Result<(), i64> {
+        let mut n = 0;
+        for (user, text) in turns {
+            let t = text.as_bytes();
+            if n + 5 + t.len() > self.buf.len() {
+                return Err(EINVAL);
+            }
+            self.buf[n] = if *user { 0 } else { 1 };
+            self.buf[n + 1..n + 5].copy_from_slice(&(t.len() as u32).to_le_bytes());
+            self.buf[n + 5..n + 5 + t.len()].copy_from_slice(t);
+            n += 5 + t.len();
+        }
+        let mut msg = Message::new(CLAUDE_ASK);
+        msg.data[0] = n as u64;
+        msg.data[1] = web_search as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Waits for the next piece of the answer.
+    pub fn next(&mut self) -> Result<Piece<'_>, i64> {
+        let mut msg = Message::new(CLAUDE_NEXT);
+        call(self.server, &mut msg)?;
+        let len = (msg.data[1] as usize).min(self.buf.len());
+        let text = || core::str::from_utf8(&self.buf[..len]).unwrap_or("");
+        Ok(match msg.data[0] {
+            PIECE_TEXT => Piece::Text(text()),
+            PIECE_SEARCHING => Piece::Searching,
+            PIECE_ERROR => Piece::Error(text()),
+            _ => Piece::Done(msg.data[1]),
+        })
+    }
+}

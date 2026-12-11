@@ -141,6 +141,7 @@ pub const EIO: i64 = -5;
 pub const ENOSPC: i64 = -28;
 pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
+pub const EACCES: i64 = -13;
 pub const ENAMETOOLONG: i64 = -36;
 pub const MSI_ALLOC: u64 = 35;
 pub const MSI_INFO: u64 = 36;
