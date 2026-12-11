@@ -134,7 +134,7 @@ test: iso test-isos $(DISK)
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-$$fw.img; \
-	  mmd -i build/disk-$$fw.img ::/FoddiOS && echo stand-in | mcopy -i build/disk-$$fw.img - ::/FoddiOS/claude-test-server; \
+	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M16: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \

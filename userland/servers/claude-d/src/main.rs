@@ -3,7 +3,7 @@
 //! protocol in `libfoddi::claude`; they never see the key.
 //!
 //! The key is saved in `/disk/FoddiOS/claude-key`. When
-//! `/disk/FoddiOS/claude-test-server` exists, it talks instead to the
+//! `/disk/claude-test-server` exists, it talks instead to the
 //! stand-in API of `tools/nethelper.py` ("foddios.test", port 8445, DNS on
 //! the QEMU host), trusting the test root of `tools/tls-test`: that is how
 //! the boot tests run without a real key.
@@ -76,7 +76,7 @@ impl Clients {
 
 const KEY_DIR: &str = "FoddiOS";
 const KEY_PATH: &str = "FoddiOS/claude-key";
-const TEST_MARK: &str = "FoddiOS/claude-test-server";
+const TEST_MARK: &str = "claude-test-server";
 
 const SYSTEM: &str = "You are Claude, built into FoddiOS, an operating system written from scratch. \
 Answer in the language the user writes in. Be clear and concise; use plain text, since the chat \
@@ -106,10 +106,20 @@ static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();
 static mut BODY: [u8; 96 * 1024] = [0; 96 * 1024];
 
-fn net() -> &'static mut Net {
-    // SAFETY: one thread; NET is set once at start and each caller uses
+/// The connection to netd, made at the first request that needs the
+/// network (netd answers only once a network card is there, and the
+/// server must answer status requests without one).
+fn net() -> Result<&'static mut Net, i64> {
+    // SAFETY: one thread; NET is only touched here, and each caller uses
     // the reference only for the duration of one call.
-    unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut().expect("netd") }
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
+    if slot.is_none() {
+        *slot = Some(
+            Net::connect(NETD, NET_BUF)
+                .inspect_err(|e| println!("claude-d: cannot reach netd: error {e}"))?,
+        );
+    }
+    Ok(slot.as_mut().unwrap())
 }
 
 /// A TCP connection through netd.
@@ -119,17 +129,19 @@ struct Tcp {
 
 impl Transport for Tcp {
     fn send(&mut self, data: &[u8]) -> Result<(), i64> {
-        net().tcp_send(self.socket, data)
+        net()?.tcp_send(self.socket, data)
     }
 
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
-        net().tcp_recv(self.socket, buf)
+        net()?.tcp_recv(self.socket, buf)
     }
 }
 
 impl Drop for Tcp {
     fn drop(&mut self) {
-        net().tcp_close(self.socket);
+        if let Ok(n) = net() {
+            n.tcp_close(self.socket);
+        }
     }
 }
 
@@ -139,8 +151,8 @@ fn random(out: &mut [u8]) {
 
 /// Opens a TLS connection to the API.
 fn connect(ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
-    let ip = net().resolve(ep.host, ep.dns)?;
-    let socket = net().tcp_connect(ip, ep.port)?;
+    let ip = net()?.resolve(ep.host, ep.dns)?;
+    let socket = net()?.tcp_connect(ip, ep.port)?;
     let cfg = Config {
         host: ep.host,
         now: (syscall::time_now_ms() / 1000) as i64,
@@ -173,14 +185,6 @@ fn tls_error(e: Error) -> i64 {
 }
 
 fn main() -> i32 {
-    match Net::connect(NETD, NET_BUF) {
-        // SAFETY: set once, before any use.
-        Ok(n) => unsafe { *core::ptr::addr_of_mut!(NET) = Some(n) },
-        Err(e) => {
-            println!("claude-d: cannot reach netd: error {e}");
-            return 1;
-        }
-    }
     let mut disk = match Mount::connect(VFS, "disk", DISK_BUF) {
         Ok(m) => m,
         Err(e) => {

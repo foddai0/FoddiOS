@@ -43,7 +43,7 @@ with `EAGAIN`. `claude-d` blocks while it waits for the network.
 ## Key and test mode
 
 The key is saved in `/disk/FoddiOS/claude-key`. When
-`/disk/FoddiOS/claude-test-server` exists, `claude-d` talks to the stand-in
+`/disk/claude-test-server` exists, `claude-d` talks to the stand-in
 API of `tools/nethelper.py` (`foddios.test`, port 8445, DNS on the QEMU
 host) and trusts the test root of `tools/tls-test`; the boot tests put that
 file on their copy of the disk. The stand-in accepts only the key

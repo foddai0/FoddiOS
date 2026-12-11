@@ -79,7 +79,7 @@ _Last updated: 2026-12-11 (M16)_
 - virtio-gpu polls for command completion; no hardware cursor yet.
 - Typing a whole API key by hand is tedious: there is no clipboard yet, and no way for a phone to send the key over the local network (netd has no listening sockets). Both are planned; meanwhile the key can also be put in `FoddiOS/claude-key` on the disk from another computer.
 - The Claude chat is not saved: it is lost when the app closes. Answers are shown as plain text (headings, bullets and bold marks are simplified).
-- `claude-d` serves one answer at a time and blocks while it waits for the network; the Claude app keeps reading input between pieces of an answer.
+- `claude-d` serves one answer at a time and blocks while it waits for the network; the Claude app keeps reading input between pieces of an answer. It connects to netd at the first request that needs the network; without a network card netd never answers, so connecting a key or asking then hangs (status requests still work).
 - Each restart of the Claude app maps a new 64 KiB buffer in `claude-d` (no `mem_unmap`); after 256 restarts it refuses new ones until it is restarted.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.
 - The Docker image has not been built in a real Docker environment yet.
