@@ -126,7 +126,11 @@ pub(super) extern "win64" fn ReadFile(
 ) -> BOOL {
     store(read, 0);
     if handle == STDIN {
-        // No keyboard behind standard input yet: it is at its end.
+        if size > 0 {
+            // SAFETY: the program passed a buffer of `size` bytes.
+            let out = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
+            store(read, process::get().console.read(out) as u32);
+        }
         return TRUE;
     }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };

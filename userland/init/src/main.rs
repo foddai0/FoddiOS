@@ -111,6 +111,10 @@ fn main() -> i32 {
     // The shell's endpoint for Claude's app and window tools: the shell
     // receives on it, claude-d calls it.
     let shell_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Apps (Files) call it too, with their own badge.
+    let shell_apps =
+        ipc::cap_mint(shell_ep, rights::SEND | rights::GRANT, libfoddi::shell::BADGE_APPS)
+            .expect("init: mint");
 
     // The second Windows demo gets its path in a memory object.
     const MISSING_EXE: &[u8] = b"/boot/missing.exe";
@@ -212,6 +216,8 @@ fn main() -> i32 {
                 Grant::all(claude_settings),
                 // Requests from claude-d (app and window tools).
                 Grant::only(shell_ep, rights::RECV),
+                // Passed on to Files (runs Windows programs).
+                Grant::all(shell_apps),
             ],
             [0; 4],
             true,

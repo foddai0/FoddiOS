@@ -20,7 +20,7 @@ WORKSPACES := kernel userland
 HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
 # Windows test programs for winrun, built with clang and lld-link (no
 # Windows SDK: the import library comes from a list of names).
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe $(MINGW_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
@@ -141,9 +141,17 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-claude-apps-$$fw.ppm
 
 # Second boot on the same disk: the folder made in Files is still there.
+# Then a Windows program from Files: go to System (below the five disk
+# folders in the navigation pane), double click ask.exe
+# (second row), answer its two questions in its console window and close
+# the window with a key after it ends.
 PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
-  dump:build/screen-persist-$$fw.ppm
+  dump:build/screen-persist-$$fw.ppm \
+  move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
+  move:-2000,-2000 move:366,250 dclick until:console_window_open wait:1 \
+  v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:waits_to_be_closed wait:1 \
+  dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -230,7 +238,10 @@ test: iso test-isos $(DISK)
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
+	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" || exit 1; \
+	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \

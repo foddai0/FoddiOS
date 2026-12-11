@@ -30,7 +30,7 @@ exports! {
     QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
     SetConsoleOutputCP, SetLastError, SetUnhandledExceptionFilter, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
-    WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW,
+    WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW, ReadConsoleA, ReadConsoleW,
 }
 
 pub(super) fn fail<T>(code: u32, value: T) -> T {
@@ -132,6 +132,48 @@ pub(super) fn store(out: *mut u32, value: u32) {
         // SAFETY: the program passed a pointer to a DWORD.
         unsafe { out.write_unaligned(value) };
     }
+}
+
+/// Reads typed text (line input mode: returns when Enter is pressed).
+extern "win64" fn ReadConsoleA(
+    handle: u64,
+    buf: *mut u8,
+    count: u32,
+    read: *mut u32,
+    _control: u64,
+) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    let mut n = 0;
+    if !buf.is_null() && count > 0 {
+        // SAFETY: the program passed room for `count` bytes.
+        let out = unsafe { core::slice::from_raw_parts_mut(buf, count as usize) };
+        n = process::get().console.read(out);
+    }
+    store(read, n as u32);
+    TRUE
+}
+
+/// Like `ReadConsoleA`, in UTF-16 characters.
+extern "win64" fn ReadConsoleW(
+    handle: u64,
+    buf: *mut u16,
+    count: u32,
+    read: *mut u32,
+    _control: u64,
+) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    let mut n = 0;
+    if !buf.is_null() && count > 0 {
+        // SAFETY: the program passed room for `count` UTF-16 units.
+        let out = unsafe { core::slice::from_raw_parts_mut(buf, count as usize) };
+        n = process::get().console.read_utf16(out);
+    }
+    store(read, n as u32);
+    TRUE
 }
 
 extern "win64" fn WriteConsoleA(

@@ -16,7 +16,7 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
     data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
 }
 
@@ -638,6 +638,28 @@ extern "win64" fn strstr(h: *const u8, n: *const u8) -> *const u8 {
     hs.windows(ns.len()).position(|w| w == ns).map_or(core::ptr::null(), |i| h.wrapping_add(i))
 }
 
+/// Length of the start of `s` made of bytes in `set` (`accept`) or not
+/// in it.
+fn span(s: *const u8, set: *const u8, accept: bool) -> usize {
+    // SAFETY: NUL-terminated strings.
+    let (s, set) = unsafe { (cstr(s), cstr(set)) };
+    s.iter().position(|b| set.contains(b) != accept).unwrap_or(s.len())
+}
+
+extern "win64" fn strspn(s: *const u8, set: *const u8) -> usize {
+    span(s, set, true)
+}
+
+extern "win64" fn strcspn(s: *const u8, set: *const u8) -> usize {
+    span(s, set, false)
+}
+
+extern "win64" fn strpbrk(s: *const u8, set: *const u8) -> *const u8 {
+    let n = span(s, set, false);
+    // SAFETY: `n` is at most the string length.
+    if unsafe { *s.add(n) } == 0 { core::ptr::null() } else { s.wrapping_add(n) }
+}
+
 extern "win64" fn strdup(s: *const u8) -> *mut u8 {
     // SAFETY: see above.
     let n = unsafe { cstr(s) }.len() + 1;
@@ -839,9 +861,9 @@ extern "win64" fn fflush(_file: *const IoBuf) -> i32 {
     0
 }
 
-/// Standard input has no keyboard behind it yet.
+/// Reads a byte of standard input (typed into the console window).
 extern "win64" fn getchar() -> i32 {
-    EOF
+    fgetc(_iob.ptr() as *const IoBuf)
 }
 
 extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: *const u64) -> i32 {
@@ -918,9 +940,10 @@ extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
 
 fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
     let Some(s) = file_stream(file) else {
-        if stream(file) != Some(0) {
-            set_errno(9);
+        if stream(file) == Some(0) {
+            return read_stdin(out);
         }
+        set_errno(9);
         return 0;
     };
     match crate::files::file(s.handle).map(|f| f.read(out)) {
@@ -935,6 +958,33 @@ fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
             0
         }
     }
+}
+
+/// End of standard input seen (feof(stdin)).
+static STDIN_END: Global<bool> = Global::new(false);
+
+/// Reads standard input. Fills `out` unless the input ends, like a
+/// stream read; a line typed into the window comes in as it is.
+fn read_stdin(out: &mut [u8]) -> usize {
+    let mut n = 0;
+    while n < out.len() {
+        let got = crate::process::get().console.read(&mut out[n..]);
+        if got == 0 {
+            // SAFETY: single-threaded.
+            unsafe { *STDIN_END.ptr() = true };
+            break;
+        }
+        n += got;
+        // Text mode: "\r\n" becomes "\n".
+        if n >= 2 && out[n - 2] == b'\r' && out[n - 1] == b'\n' {
+            out[n - 2] = b'\n';
+            n -= 1;
+        }
+        if out[n - 1] == b'\n' {
+            break;
+        }
+    }
+    n
 }
 
 extern "win64" fn fread(buf: *mut u8, size: usize, n: usize, file: *const IoBuf) -> usize {
@@ -1009,6 +1059,10 @@ extern "win64" fn rewind(file: *const IoBuf) {
 }
 
 extern "win64" fn feof(file: *const IoBuf) -> i32 {
+    if stream(file) == Some(0) {
+        // SAFETY: single-threaded.
+        return unsafe { *STDIN_END.ptr() } as i32;
+    }
     file_stream(file).map_or(0, |s| (s.flags & 1) as i32)
 }
 

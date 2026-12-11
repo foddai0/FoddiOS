@@ -1,0 +1,39 @@
+/*
+ * Test program for the FoddiOS console window: an interactive console
+ * program built with MinGW-w64 GCC. It asks for a name on standard input
+ * (fgets, through msvcrt.dll), then for a word with ReadConsoleW (UTF-16,
+ * kernel32.dll), and answers. It runs unchanged on Windows. The boot test
+ * opens it from Files, types into its window and checks the answers and
+ * its exit code (5).
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <windows.h>
+
+int main(void) {
+    char name[64];
+    printf("What is your name? ");
+    fflush(stdout);
+    if (!fgets(name, sizeof name, stdin)) {
+        printf("No input\n");
+        return 1;
+    }
+    name[strcspn(name, "\r\n")] = 0;
+    printf("Hello, %s!\n", name);
+
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const wchar_t *prompt = L"Type a word: ";
+    DWORD n = 0;
+    WriteConsoleW(out, prompt, (DWORD)wcslen(prompt), &n, NULL);
+    wchar_t word[64];
+    if (!ReadConsoleW(in, word, 63, &n, NULL)) {
+        printf("ReadConsoleW failed\n");
+        return 2;
+    }
+    while (n > 0 && (word[n - 1] == L'\n' || word[n - 1] == L'\r')) n--;
+    word[n] = 0;
+    printf("You typed: %ls (%lu characters)\n", word, (unsigned long)n);
+    return 5;
+}

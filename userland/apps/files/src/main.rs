@@ -4,7 +4,10 @@
 //! disks and the disk's top folders, a details list (name, date modified,
 //! type, size) and a status bar. Text files open in a viewer window.
 //!
-//! Capabilities: 0 = display server endpoint, 1 = vfs endpoint.
+//! Windows programs (.exe) run in a console window: Files asks the shell.
+//!
+//! Capabilities: 0 = display server endpoint, 1 = vfs endpoint, 2 = the
+//! shell's endpoint (apps badge).
 //! Start arguments: as for the welcome app (language in argument 0).
 //!
 //! Mouse: click selects, double click opens, the wheel scrolls. Keys:
@@ -37,6 +40,10 @@ libfoddi::entry!(main);
 const VFS: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
+const SHELL: Handle = 2;
+/// Pages that carry program paths to the shell, one per launch.
+const RUN_PAGES: u64 = 0x3000_0000;
+const MAX_RUNS: u64 = 4096;
 
 const W: i32 = 980;
 const H: i32 = 600;
@@ -275,6 +282,8 @@ struct Explorer<'a> {
     /// Row and time of the last click, for double clicks.
     last_click: Option<(usize, u32)>,
     viewer: Viewer,
+    /// Windows programs started so far (each used one page of RUN_PAGES).
+    runs: u64,
 }
 
 /// "12 KB" in the style of desktop explorers (rounded up).
@@ -438,6 +447,9 @@ impl Explorer<'_> {
             self.go(Location { place: self.here.place, path }, true);
             return;
         }
+        if e.extension().eq_ignore_ascii_case("exe") {
+            return self.run_windows(path.as_str(), e.name());
+        }
         let f = self.f;
         let place = self.here.place;
         let Some(m) = (match place {
@@ -448,6 +460,28 @@ impl Explorer<'_> {
         };
         if let Err(err) = self.viewer.open(d, f, m, path.as_str(), e.name()) {
             self.set_status("files.err.view", err);
+        }
+    }
+
+    /// Asks the shell to run the Windows program at `path` (in the
+    /// current place) in a console window.
+    fn run_windows(&mut self, path: &str, name: &str) {
+        let mut full = Text::<300>::new();
+        let mount = match self.here.place {
+            Place::Disk => "disk",
+            Place::System => "boot",
+        };
+        if write!(full, "/{mount}/{path}").is_err() || self.runs >= MAX_RUNS {
+            return self.set_status("files.err.run", syscall::ENOMEM);
+        }
+        let page = RUN_PAGES + self.runs * 4096;
+        self.runs += 1;
+        match libfoddi::shell::run_windows(SHELL, full.as_str(), page) {
+            Ok(()) => println!("files: running '{name}'"),
+            Err(e) => {
+                println!("files: cannot run '{name}': error {e}");
+                self.set_status("files.err.run", e);
+            }
         }
     }
 
@@ -817,7 +851,15 @@ impl Explorer<'_> {
         c.fill_round_rect(page, 2, Color::hex(0xe9e7ee));
         c.fill_rect(Rect::new(page.right() - 5, page.y, 5, 5), Color::hex(0xb9b6c0));
         let ext = e.extension();
-        if ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md") {
+        if ext.eq_ignore_ascii_case("exe") {
+            // A program: a small window.
+            let win = Rect::new(page.x + 2, page.y + 6, 10, 9);
+            c.fill_round_rect(win, 1, Color::hex(0x3b82f6));
+            c.fill_rect(
+                Rect::new(win.x + 1, win.y + 3, win.w - 2, win.h - 4),
+                Color::hex(0x1c1b1f),
+            );
+        } else if ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md") {
             for k in 0..3 {
                 c.fill_rect(Rect::new(page.x + 3, page.y + 7 + k * 3, 8, 1), Color::hex(0x8d8a96));
             }
@@ -880,6 +922,10 @@ impl Explorer<'_> {
             return;
         }
         let ext = e.extension();
+        if ext.eq_ignore_ascii_case("exe") {
+            let _ = out.write_str(tr(self.lang, "files.type.exe"));
+            return;
+        }
         let _ = out.write_str(tr(self.lang, "files.type.file"));
         if !ext.is_empty() && ext.len() <= 8 {
             let _ = out.write_str(" ");
@@ -1240,6 +1286,7 @@ fn main() -> i32 {
         status: Text::new(),
         last_click: None,
         viewer: Viewer::new(lang),
+        runs: 0,
     };
     if let Err(e) = x.reload() {
         x.set_status("files.err.open", e);

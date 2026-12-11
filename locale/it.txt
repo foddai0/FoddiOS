@@ -98,6 +98,7 @@ files.col.type = Tipo
 files.col.size = Dimensione
 files.type.folder = Cartella di file
 files.type.file = File
+files.type.exe = Programma Windows
 files.empty = Questa cartella è vuota.
 files.status.one = elemento
 files.status.many = elementi
@@ -108,6 +109,7 @@ files.confirm.folder = La cartella e tutto il suo contenuto verranno eliminati d
 files.confirm.file = Il file verrà eliminato definitivamente.
 files.err.open = Impossibile aprire la cartella
 files.err.view = Impossibile aprire il file
+files.err.run = Impossibile avviare il programma
 files.err.create = Impossibile creare l'elemento
 files.err.rename = Impossibile rinominare
 files.err.delete = Impossibile eliminare
@@ -118,6 +120,9 @@ files.err.full = il disco è pieno
 files.err.code = errore
 files.viewer.binary = Questo file non è di testo, quindi non si può mostrare qui.
 files.viewer.cut = (Il file è più lungo: sono mostrati solo i primi 64 KB.)
+
+# Programmi Windows (finestra console di winrun)
+winrun.ended = Programma terminato con codice di uscita
 
 # App Claude
 app.claude = Claude
