@@ -24,7 +24,7 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -70,6 +70,12 @@ $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
 build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
 	clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -funwind-tables -Wall -Werror -c $< -o build/win/$*.obj
 	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS)
+
+# C++ with exceptions the way Visual C++ builds it: MSVC exception tables
+# and the vcruntime140.dll functions, no C++ library.
+build/win/%.exe: userland/win/fixtures/%.cpp $(WIN_LIBS) build/win/vcruntime140.lib
+	clang++ --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/$*.obj
+	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS) build/win/vcruntime140.lib
 
 limine:
 	tools/limine.sh
@@ -247,6 +253,11 @@ test: iso test-isos $(DISK)
 	      "seh.exe: caught access violation 0xC0000005" "seh.exe: caught division by zero 0xC0000094" \
 	      "seh.exe: caught breakpoint 0x80000003" \
 	      "seh.exe: All exception checks passed" "winrun: seh.exe exited with code 51" \
+	      "vcxx.exe: caught 42" "vcxx.exe: FileError by reference to its base" \
+	      "vcxx.exe: caught a copy with code 5" "vcxx.exe: caught the rethrown exception with code 8" \
+	      "vcxx.exe: nested catch sum 137" "vcxx.exe: caught B* with b = 2" \
+	      "vcxx.exe: the second exception replaced the first: 9" "vcxx.exe: objects destroyed: 15" \
+	      "vcxx.exe: All C++ exception checks passed" "winrun: vcxx.exe exited with code 37" \
 	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
 	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \
 	      "cxx.exe: vector::at threw out_of_range" "cxx.exe: caught int 17" \
@@ -256,7 +267,7 @@ test: iso test-isos $(DISK)
 	      "ucrt.exe: sorted: banana mela pera uva" "ucrt.exe: wide: città and narrow, 100%" \
 	      "ucrt.exe: to stderr through __acrt_iob_func" "ucrt.exe: All UCRT checks passed" \
 	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \

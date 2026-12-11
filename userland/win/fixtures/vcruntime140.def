@@ -1,0 +1,9 @@
+; Names of the vcruntime140.dll functions the clang C++ test programs
+; import (C++ exceptions). See kernel32.def.
+LIBRARY vcruntime140.dll
+EXPORTS
+  __CxxFrameHandler3
+  _CxxThrowException
+  __std_terminate
+  memcpy
+  memset

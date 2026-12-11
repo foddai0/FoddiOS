@@ -89,17 +89,23 @@ pub struct ExceptionRecord {
     pub info: [u64; 15],
 }
 
+impl ExceptionRecord {
+    pub(super) fn new(code: u32, flags: u32, count: u32, info: [u64; 15]) -> Self {
+        ExceptionRecord { code, flags, record: 0, address: 0, count, _pad: 0, info }
+    }
+}
+
 /// `DISPATCHER_CONTEXT` (x64).
 #[repr(C)]
 pub struct DispatcherContext {
-    control_pc: u64,
-    image_base: u64,
-    function_entry: u64,
+    pub control_pc: u64,
+    pub image_base: u64,
+    pub function_entry: u64,
     establisher_frame: u64,
     target_ip: u64,
     context: *mut Context,
     language_handler: u64,
-    handler_data: u64,
+    pub handler_data: u64,
     history_table: u64,
     scope_index: u32,
     _fill: u32,
@@ -113,19 +119,23 @@ struct ExceptionPointers {
 }
 
 // Exception flags.
-const NONCONTINUABLE: u32 = 0x1;
-const UNWINDING: u32 = 0x2;
-const EXIT_UNWIND: u32 = 0x4;
-const TARGET_UNWIND: u32 = 0x20;
+pub(super) const NONCONTINUABLE: u32 = 0x1;
+pub(super) const UNWINDING: u32 = 0x2;
+pub(super) const EXIT_UNWIND: u32 = 0x4;
+pub(super) const TARGET_UNWIND: u32 = 0x20;
 
 // Handler results (EXCEPTION_DISPOSITION) and filter results.
 const CONTINUE_EXECUTION: u32 = 0;
-const CONTINUE_SEARCH: u32 = 1;
+pub(super) const CONTINUE_SEARCH: u32 = 1;
 const FILTER_CONTINUE_EXECUTION: i32 = -1;
 
 const STATUS_UNWIND: u32 = 0xc000_0027;
 const STATUS_NONCONTINUABLE_EXCEPTION: u32 = 0xc000_0025;
 const STATUS_INVALID_DISPOSITION: u32 = 0xc000_0026;
+/// An unwind whose record carries a callback (`ExceptionInformation[0]`),
+/// called on the target frame before execution resumes there; it returns
+/// the address to resume at. Visual C++ runs its catch blocks this way.
+pub(super) const STATUS_UNWIND_CONSOLIDATE: u32 = 0x8000_0029;
 
 // Unwind information.
 const UNW_FLAG_EHANDLER: u32 = 1;
@@ -216,6 +226,7 @@ fn resume_at(rsp: u64) {
         }
     }
     s.count = n;
+    super::cxx::resume_at(rsp);
 }
 
 /// A walk left the program's frames: continues with the operation below
@@ -241,14 +252,14 @@ fn outer(level: &mut usize) -> Option<(Context, Option<u32>)> {
 // ---- Memory of the program -------------------------------------------------
 
 /// Reads a value from the program's memory (its image or stack).
-fn read<T: Copy>(addr: u64) -> T {
+pub(super) fn read<T: Copy>(addr: u64) -> T {
     // SAFETY: the addresses come from the program's unwind data and stack,
     // which are mapped while it runs; a bad table faults like it would on
     // Windows.
     unsafe { (addr as *const T).read_unaligned() }
 }
 
-fn in_image(pc: u64) -> bool {
+pub(super) fn in_image(pc: u64) -> bool {
     let p = process::get();
     pc >= p.image_base && pc < p.image_base + p.image_size
 }
@@ -435,7 +446,11 @@ fn restore(ctx: &Context) -> ! {
 
 /// `RtlLookupFunctionEntry`: the program's `RUNTIME_FUNCTION` covering
 /// `pc`, or 0 (a leaf function, or an address outside the program).
-extern "win64" fn RtlLookupFunctionEntry(pc: u64, base_out: *mut u64, _history: u64) -> u64 {
+pub(super) extern "win64" fn RtlLookupFunctionEntry(
+    pc: u64,
+    base_out: *mut u64,
+    _history: u64,
+) -> u64 {
     if !in_image(pc) {
         return 0;
     }
@@ -646,7 +661,7 @@ extern "win64" fn RtlVirtualUnwind(
 // ---- Raising and dispatching -----------------------------------------------
 
 /// The body of `RaiseException`: `ctx` holds the caller's registers.
-extern "win64" fn raise_exception(
+pub(super) extern "win64" fn raise_exception(
     code: u32,
     flags: u32,
     count: u32,
@@ -874,7 +889,7 @@ fn fatal(code: u32, address: u64) -> ! {
 /// handlers of the frames below `target_frame`, then resumes at
 /// `target_ip` in that frame with `value` in RAX. `caller` holds the
 /// registers of the function that called it.
-extern "win64" fn unwind(
+pub(super) extern "win64" fn unwind(
     target_frame: u64,
     target_ip: u64,
     record: *mut ExceptionRecord,
@@ -963,9 +978,27 @@ extern "win64" fn unwind(
         }
         scope = 0;
         if frame == target_frame {
-            resume_at(cur.rsp());
             cur.set_gpr(0, value);
             cur.set_rip(target_ip);
+            if record.code == STATUS_UNWIND_CONSOLIDATE && record.count > 0 {
+                // The callback runs on this stack, above the abandoned frames
+                // (they stay intact for it). A walk that leaves its code
+                // continues at the target frame, not in the operations this
+                // unwind ends.
+                let o = op(me);
+                o.resume = &cur;
+                o.dc = core::ptr::null();
+                for i in level..me {
+                    op(i).resume = core::ptr::null();
+                }
+                // SAFETY: the program's (or winrun's) callback, as documented
+                // for STATUS_UNWIND_CONSOLIDATE.
+                let callback: extern "win64" fn(*mut ExceptionRecord) -> u64 =
+                    unsafe { core::mem::transmute(record.info[0]) };
+                let ip = callback(record);
+                cur.set_rip(ip);
+            }
+            resume_at(cur.rsp());
             restore(&cur);
         }
         cur = next;
