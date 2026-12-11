@@ -8,6 +8,7 @@
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
 use super::printf::{self, VaList, variadic};
+use super::seh::__C_specific_handler;
 use super::{cstr, exports, wstr};
 use crate::memory::HEAP;
 use crate::process;
@@ -16,7 +17,7 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
     data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
 }
 
@@ -303,12 +304,9 @@ extern "win64" fn abort() -> ! {
     process::exit(3)
 }
 
-/// No exceptions are raised yet, so this handler never has work to do; it
-/// lets the search continue (ExceptionContinueSearch).
-extern "win64" fn __C_specific_handler(_rec: u64, _frame: u64, _ctx: u64, _disp: u64) -> i32 {
-    1
-}
-
+/// The runtime's filter for exceptions that reach the start-up code: it
+/// does not handle them (EXCEPTION_CONTINUE_SEARCH), so the default
+/// unhandled-exception behaviour ends the program.
 extern "win64" fn _XcptFilter(_code: u32, _info: u64) -> i32 {
     0
 }
@@ -859,6 +857,22 @@ extern "win64" fn puts(s: *const u8) -> i32 {
 
 extern "win64" fn fflush(_file: *const IoBuf) -> i32 {
     0
+}
+
+/// No environment variables yet.
+extern "win64" fn getenv(_name: *const u8) -> *const u8 {
+    core::ptr::null()
+}
+
+/// Low-level read: only descriptor 0 (standard input) exists.
+extern "win64" fn _read(fd: i32, buf: *mut u8, n: u32) -> i32 {
+    if fd != 0 || buf.is_null() {
+        set_errno(9);
+        return -1;
+    }
+    // SAFETY: the program passed room for `n` bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, n as usize) };
+    process::get().console.read(out) as i32
 }
 
 /// Reads a byte of standard input (typed into the console window).

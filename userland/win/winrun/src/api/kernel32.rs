@@ -19,7 +19,7 @@ const FALSE: BOOL = 0;
 exports! {
     DeleteCriticalSection, EnterCriticalSection, ExitProcess, FreeLibrary,
     GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetThreadId, TryEnterCriticalSection,
     GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
@@ -28,7 +28,7 @@ exports! {
     IsProcessorFeaturePresent, LeaveCriticalSection, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
     QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
-    SetConsoleOutputCP, SetLastError, SetUnhandledExceptionFilter, Sleep, TlsAlloc, TlsFree,
+    SetConsoleOutputCP, SetLastError, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
     WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW, ReadConsoleA, ReadConsoleW,
 }
@@ -60,6 +60,10 @@ extern "win64" fn GetCurrentThreadId() -> u32 {
     process::thread_id() as u32
 }
 
+extern "win64" fn GetThreadId(_thread: u64) -> u32 {
+    process::thread_id() as u32
+}
+
 extern "win64" fn GetCommandLineA() -> *const u8 {
     process::get().command_line.as_ptr()
 }
@@ -88,10 +92,6 @@ extern "win64" fn IsProcessorFeaturePresent(feature: u32) -> BOOL {
     matches!(feature, 2 | 3 | 6 | 8 | 10 | 12) as BOOL
 }
 
-extern "win64" fn SetUnhandledExceptionFilter(_filter: u64) -> u64 {
-    0
-}
-
 /// Critical sections: winrun runs one thread, so there is nothing to wait
 /// for. The structure belongs to the program and is left alone.
 extern "win64" fn InitializeCriticalSection(_cs: u64) {}
@@ -103,6 +103,10 @@ extern "win64" fn InitializeCriticalSectionAndSpinCount(_cs: u64, _spin: u32) ->
 extern "win64" fn EnterCriticalSection(_cs: u64) {}
 
 extern "win64" fn LeaveCriticalSection(_cs: u64) {}
+
+extern "win64" fn TryEnterCriticalSection(_cs: u64) -> BOOL {
+    TRUE
+}
 
 extern "win64" fn DeleteCriticalSection(_cs: u64) {}
 

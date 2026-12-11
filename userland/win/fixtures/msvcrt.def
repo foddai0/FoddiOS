@@ -1,0 +1,5 @@
+; Names of the msvcrt.dll functions the clang test programs import (the
+; language handler of __try blocks). See kernel32.def.
+LIBRARY msvcrt.dll
+EXPORTS
+  __C_specific_handler

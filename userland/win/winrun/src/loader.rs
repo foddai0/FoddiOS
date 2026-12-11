@@ -163,6 +163,8 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     let p = process::get();
     p.image_base = base;
     p.image_size = end;
+    let pdata = img.directory(pe::DIR_EXCEPTION);
+    p.exception_table = (pdata.rva, pdata.size);
 
     resolve_imports(image, &img)?;
     let tls_callbacks = static_tls(image, &img, base)?;
