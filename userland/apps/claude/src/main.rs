@@ -1,0 +1,771 @@
+//! Claude: chat with Claude, and the screen that connects FoddiOS to it.
+//!
+//! Capabilities: 0 = display server endpoint (SEND, client badge), 1 =
+//! claude-d endpoint (SEND). Start arguments: as for the welcome app
+//! (language in argument 0).
+//!
+//! The app never sees the API key once it is saved: it hands the key to
+//! claude-d, which checks it with the API and keeps it on disk. Without a
+//! saved key the app shows the "Connect Claude" screen: a QR code that
+//! opens the API keys page of the Anthropic console on a phone, and a field
+//! for the key. Then it shows the chat: answers stream in piece by piece,
+//! with a note while Claude searches the web.
+
+#![no_std]
+#![no_main]
+
+mod chat;
+mod text;
+
+use foddi_gfx::fonts::Fonts;
+use foddi_gfx::ui::{self, ButtonKind, State, color, size};
+use foddi_gfx::{Canvas, Color, Rect};
+use foddi_locale::{Lang, tr};
+use foddi_qr::QrCode;
+use libfoddi::claude::{Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL};
+use libfoddi::display::{
+    Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+};
+use libfoddi::ipc::{self, Handle};
+use libfoddi::println;
+use libfoddi::syscall::{self, EACCES, EINVAL, ENOENT};
+
+use chat::Chat;
+use text::Line;
+
+libfoddi::entry!(main);
+
+const DISPLAY: Handle = 0;
+const SERVER: Handle = 1;
+/// Where the buffer shared with claude-d is mapped.
+const SHARED_BUF: u64 = 0x1000_0000;
+
+const W: i32 = 640;
+const H: i32 = 590;
+const PAD: i32 = 28;
+const TIMER_CARET: u64 = 1 << 1;
+const BLINK_MS: u64 = 530;
+/// Redraw a streaming answer at most this often.
+const STREAM_REDRAW_MS: u64 = 50;
+
+/// Claude's colour, for its mark and the user's bubbles.
+const CLAUDE: Color = Color::hex(0xd97757);
+const USER_BUBBLE: Color = Color::hex(0x3f2b20);
+
+/// Where the QR code leads: the page of the Anthropic console where keys
+/// are made.
+const KEYS_URL: &str = "https://console.anthropic.com/settings/keys";
+const KEYS_URL_SHORT: &str = "console.anthropic.com/settings/keys";
+
+/// The longest key and question the fields take.
+const KEY_MAX: usize = 256;
+const INPUT_MAX: usize = 4000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Field,
+    Connect,
+    Send,
+    WebSearch,
+    NewChat,
+    Disconnect,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Connect,
+    Chat,
+}
+
+/// The note under the key field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyStatus {
+    None,
+    Checking,
+    Refused,
+    Malformed,
+    Unreachable,
+}
+
+/// What the chat is doing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    Idle,
+    Thinking,
+    Searching,
+    Writing,
+}
+
+/// A line of editable text in a fixed buffer.
+struct Field<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Field<N> {
+    const fn new() -> Self {
+        Field { bytes: [0; N], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+
+    fn clear(&mut self) {
+        self.bytes.fill(0);
+        self.len = 0;
+    }
+
+    /// Applies a key; returns true when the text changed.
+    fn key(&mut self, k: u32) -> bool {
+        if k == key::BACKSPACE {
+            if self.len == 0 {
+                return false;
+            }
+            self.len -= 1;
+            while self.len > 0 && self.bytes[self.len] & 0xc0 == 0x80 {
+                self.len -= 1;
+            }
+            return true;
+        }
+        let Some(ch) = char::from_u32(k).filter(|c| !c.is_control() && k < 0xe000) else {
+            return false;
+        };
+        let mut buf = [0u8; 4];
+        let enc = ch.encode_utf8(&mut buf).as_bytes();
+        if self.len + enc.len() > N {
+            return false;
+        }
+        self.bytes[self.len..self.len + enc.len()].copy_from_slice(enc);
+        self.len += enc.len();
+        true
+    }
+}
+
+struct App<'f> {
+    f: &'f Fonts,
+    lang: Lang,
+    claude: Claude,
+    /// The window (taken out while it is drawn).
+    win: Option<Surface>,
+    screen: Screen,
+    hover: Option<Target>,
+    pressed: Option<Target>,
+    caret: bool,
+    key: Field<KEY_MAX>,
+    key_status: KeyStatus,
+    input: Field<INPUT_MAX>,
+    web_search: bool,
+    busy: Busy,
+    chat: &'static mut Chat,
+    /// Pixels scrolled up from the end of the conversation.
+    scroll: i32,
+    qr: Option<QrCode>,
+}
+
+// ---- layout -------------------------------------------------------------
+
+/// The Connect screen.
+mod connect_layout {
+    use super::*;
+
+    pub const HEADER_Y: i32 = PAD;
+    pub const INTRO_Y: i32 = PAD + 74;
+    pub const QR_PANEL: Rect = Rect::new(PAD, 150, W - 2 * PAD, 190);
+    pub const QR_BOX: Rect = Rect::new(PAD + 20, 150 + 20, 150, 150);
+    pub const LABEL_Y: i32 = 374;
+    pub const FIELD: Rect = Rect::new(PAD, 384, W - 2 * PAD, size::FIELD_HEIGHT);
+    pub const STATUS_Y: i32 = 440;
+    pub const NOTE_Y: i32 = 478;
+
+    pub fn button(f: &Fonts, lang: Lang) -> Rect {
+        let w = ui::button_width(&f.medium14, tr(lang, "claude.connect"));
+        Rect::new(W - PAD - w, H - PAD - size::CONTROL_HEIGHT, w, size::CONTROL_HEIGHT)
+    }
+}
+
+/// The chat screen.
+mod chat_layout {
+    use super::*;
+
+    pub const TOP_H: i32 = 56;
+    pub const BOTTOM_H: i32 = 76;
+    pub const LIST: Rect = Rect::new(0, TOP_H, W, H - TOP_H - BOTTOM_H);
+    pub const FIELD: Rect =
+        Rect::new(PAD - 8, H - BOTTOM_H + 21, W - 2 * PAD + 16 - 92 - 110, size::FIELD_HEIGHT);
+    /// The web search switch and its label.
+    pub const WEB: Rect =
+        Rect::new(W - PAD + 8 - 92 - 102, H - BOTTOM_H + 21, 96, size::FIELD_HEIGHT);
+    pub const SEND: Rect = Rect::new(W - PAD + 8 - 84, H - BOTTOM_H + 22, 84, size::CONTROL_HEIGHT);
+    /// Room for text in the list.
+    pub const TEXT_X: i32 = PAD + 36;
+    pub const TEXT_W: i32 = W - TEXT_X - PAD;
+    pub const BUBBLE_MAX_W: i32 = W * 2 / 3;
+
+    pub fn top_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
+        let h = 28;
+        let y = (TOP_H - h) / 2;
+        let dw = ui::button_width(&f.medium14, tr(lang, "claude.disconnect"));
+        let nw = ui::button_width(&f.medium14, tr(lang, "claude.new"));
+        let disconnect = Rect::new(W - PAD + 8 - dw, y, dw, h);
+        let new = Rect::new(disconnect.x - 8 - nw, y, nw, h);
+        (new, disconnect)
+    }
+}
+
+impl<'f> App<'f> {
+    fn target_at(&self, x: i32, y: i32) -> Option<Target> {
+        let hit = |r: Rect, t: Target| r.contains(x, y).then_some(t);
+        match self.screen {
+            Screen::Connect => hit(connect_layout::FIELD, Target::Field)
+                .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
+            Screen::Chat => {
+                let (new, disconnect) = chat_layout::top_buttons(self.f, self.lang);
+                hit(chat_layout::FIELD, Target::Field)
+                    .or_else(|| hit(chat_layout::SEND, Target::Send))
+                    .or_else(|| hit(chat_layout::WEB, Target::WebSearch))
+                    .or_else(|| hit(new, Target::NewChat))
+                    .or_else(|| hit(disconnect, Target::Disconnect))
+            }
+        }
+    }
+
+    fn state(&self, t: Target, enabled: bool) -> State {
+        if !enabled {
+            State::Disabled
+        } else if self.pressed == Some(t) && self.hover == Some(t) {
+            State::Pressed
+        } else if self.hover == Some(t) {
+            State::Hover
+        } else {
+            State::Normal
+        }
+    }
+
+    // ---- drawing --------------------------------------------------------
+
+    fn present(&mut self, d: &Display) {
+        let Some(mut win) = self.win.take() else { return };
+        let f = self.f;
+        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+        c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+        match self.screen {
+            Screen::Connect => draw_connect(&mut c, f, self),
+            Screen::Chat => draw_chat(&mut c, f, self),
+        }
+        let _ = d.present_all(&win);
+        self.win = Some(win);
+    }
+
+    // ---- actions --------------------------------------------------------
+
+    fn connect(&mut self, d: &Display) {
+        if self.key.len == 0 || self.key_status == KeyStatus::Checking {
+            return;
+        }
+        self.key_status = KeyStatus::Checking;
+        self.present(d);
+        let result = self.claude.set_key(self.key.as_str());
+        self.key_status = match result {
+            Ok(()) => {
+                println!("claude: key accepted");
+                self.key.clear();
+                self.screen = Screen::Chat;
+                KeyStatus::None
+            }
+            Err(EACCES) => KeyStatus::Refused,
+            Err(EINVAL) => KeyStatus::Malformed,
+            Err(_) => KeyStatus::Unreachable,
+        };
+        if self.key_status != KeyStatus::None {
+            println!("claude: key not accepted ({})", result.err().unwrap_or(0));
+        }
+        self.present(d);
+    }
+
+    fn disconnect(&mut self, d: &Display) {
+        if self.busy != Busy::Idle {
+            return;
+        }
+        let _ = self.claude.forget();
+        println!("claude: disconnected");
+        self.chat.clear();
+        self.input.clear();
+        self.screen = Screen::Connect;
+        self.present(d);
+    }
+
+    fn send(&mut self, d: &mut Display) {
+        let question = self.input.as_str().trim();
+        if question.is_empty() || self.busy != Busy::Idle {
+            return;
+        }
+        self.chat.push(true, question);
+        self.input.clear();
+        self.chat.push(false, "");
+        self.scroll = 0;
+        self.busy = Busy::Thinking;
+        self.present(d);
+
+        let mut turns: [(bool, &str); chat::MAX_MESSAGES] = [(true, ""); chat::MAX_MESSAGES];
+        let n = self.chat.turns(&mut turns);
+        let asked = self.claude.ask(&turns[..n], self.web_search);
+        println!("claude: asked ({} turns)", n);
+        match asked {
+            Ok(()) => self.stream(d),
+            Err(e) => {
+                let note = match e {
+                    EACCES => tr(self.lang, "claude.error.key"),
+                    ENOENT => tr(self.lang, "claude.error.key"),
+                    _ => tr(self.lang, "claude.error.network"),
+                };
+                println!("claude: cannot ask: error {e}");
+                self.chat.fail(note);
+                self.busy = Busy::Idle;
+                self.present(d);
+            }
+        }
+    }
+
+    /// Shows the answer as it comes, piece by piece.
+    fn stream(&mut self, d: &mut Display) {
+        let mut last_draw = 0;
+        loop {
+            // Input waits in the event ring while claude-d works; handle
+            // what came in meanwhile (typing, scrolling, closing).
+            while let Some(e) = d.next_event() {
+                if self.event(d, e) {
+                    syscall::exit(0);
+                }
+            }
+            let piece = self.claude.next();
+            let done = match piece {
+                Ok(Piece::Text(t)) => {
+                    self.chat.append(t);
+                    self.busy = Busy::Writing;
+                    false
+                }
+                Ok(Piece::Searching) => {
+                    println!("claude: searching the web");
+                    self.busy = Busy::Searching;
+                    false
+                }
+                Ok(Piece::Done(stop)) => {
+                    if stop == STOP_REFUSAL {
+                        self.chat.fail(tr(self.lang, "claude.refused"));
+                    } else if stop == STOP_MAX_TOKENS {
+                        self.chat.note(tr(self.lang, "claude.cut"));
+                    }
+                    println!("claude: answer done ({} bytes)", self.chat.last_len());
+                    true
+                }
+                Ok(Piece::Error(t)) => {
+                    println!("claude: the API reported an error: {t}");
+                    self.chat.fail(tr(self.lang, "claude.error.api"));
+                    true
+                }
+                Err(e) => {
+                    println!("claude: answer broken off: error {e}");
+                    self.chat.fail(tr(self.lang, "claude.error.network"));
+                    true
+                }
+            };
+            if done {
+                self.busy = Busy::Idle;
+                self.present(d);
+                return;
+            }
+            let now = syscall::uptime_ms();
+            if now - last_draw >= STREAM_REDRAW_MS {
+                last_draw = now;
+                self.present(d);
+            }
+        }
+    }
+
+    fn activate(&mut self, d: &mut Display, t: Target) {
+        match t {
+            Target::Field => {}
+            Target::Connect => self.connect(d),
+            Target::Send => self.send(d),
+            Target::WebSearch => {
+                self.web_search = !self.web_search;
+                self.present(d);
+            }
+            Target::NewChat => {
+                if self.busy == Busy::Idle {
+                    self.chat.clear();
+                    self.scroll = 0;
+                    self.present(d);
+                }
+            }
+            Target::Disconnect => self.disconnect(d),
+        }
+    }
+
+    fn key(&mut self, d: &mut Display, k: u32) {
+        let changed = match self.screen {
+            Screen::Connect => {
+                if k == key::ENTER {
+                    return self.connect(d);
+                }
+                let changed = self.key_status != KeyStatus::Checking && self.key.key(k);
+                if changed && self.key_status != KeyStatus::None {
+                    self.key_status = KeyStatus::None;
+                }
+                changed
+            }
+            Screen::Chat => match k {
+                key::ENTER if self.busy == Busy::Idle => return self.send(d),
+                key::PAGE_UP => {
+                    self.scroll += chat_layout::LIST.h - 40;
+                    true
+                }
+                key::PAGE_DOWN => {
+                    self.scroll = (self.scroll - (chat_layout::LIST.h - 40)).max(0);
+                    true
+                }
+                k => self.input.key(k),
+            },
+        };
+        if changed {
+            self.caret = true;
+            self.present(d);
+        }
+    }
+
+    /// Handles an event; returns true when the window was closed.
+    fn event(&mut self, d: &mut Display, e: Event) -> bool {
+        if e.is(EventKind::Close) {
+            println!("claude: closed");
+            return true;
+        }
+        if e.is(EventKind::Key) {
+            self.key(d, e.code);
+            return false;
+        }
+        if e.is(EventKind::Scroll) && self.screen == Screen::Chat {
+            self.scroll = (self.scroll - e.code as i32 * 40).max(0);
+            self.present(d);
+            return false;
+        }
+        let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
+        if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
+            if target != self.hover {
+                self.hover = target;
+                self.present(d);
+            }
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            self.hover = target;
+            self.pressed = target;
+            self.present(d);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            let pressed = self.pressed.take();
+            self.present(d);
+            if let Some(t) = pressed.filter(|t| Some(*t) == target) {
+                self.activate(d, t);
+            }
+        }
+        false
+    }
+}
+
+// ---- the Connect screen ---------------------------------------------------
+
+/// Claude's mark: a coral disc with a "C".
+fn mark(c: &mut Canvas, f: &Fonts, x: i32, y: i32, d: i32) {
+    c.fill_circle(x + d / 2, y + d / 2, d / 2, CLAUDE);
+    let font = if d >= 40 { &f.medium20 } else { &f.medium14 };
+    let gw = font.width("C");
+    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::ON_PRIMARY);
+}
+
+fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
+    use connect_layout::*;
+    let lang = app.lang;
+    mark(c, f, PAD, HEADER_Y, 48);
+    f.medium20.draw(
+        c,
+        PAD + 64,
+        HEADER_Y + 22,
+        tr(lang, "claude.connect.title"),
+        color::FOREGROUND,
+    );
+    f.regular14.draw(c, PAD + 64, HEADER_Y + 42, tr(lang, "claude.connect.subtitle"), color::MUTED);
+    f.regular14.draw_wrapped(
+        c,
+        PAD,
+        INTRO_Y,
+        W - 2 * PAD,
+        20,
+        tr(lang, "claude.connect.intro"),
+        color::FOREGROUND,
+    );
+
+    // The QR code and the steps beside it.
+    ui::panel(c, QR_PANEL);
+    c.fill_round_rect(QR_BOX, 8, Color::hex(0xffffff));
+    if let Some(qr) = &app.qr {
+        let module = (QR_BOX.w - 16) / qr.size as i32;
+        let side = module * qr.size as i32;
+        let (x0, y0) = (QR_BOX.x + (QR_BOX.w - side) / 2, QR_BOX.y + (QR_BOX.h - side) / 2);
+        for y in 0..qr.size {
+            for x in 0..qr.size {
+                if qr.get(x, y) {
+                    c.fill_rect(
+                        Rect::new(x0 + x as i32 * module, y0 + y as i32 * module, module, module),
+                        Color::hex(0x111111),
+                    );
+                }
+            }
+        }
+    }
+    let sx = QR_BOX.right() + 24;
+    let sw = QR_PANEL.right() - 20 - sx;
+    let mut y = QR_BOX.y + 16;
+    f.semibold16.draw(c, sx, y, tr(lang, "claude.connect.scan"), color::FOREGROUND);
+    y += 30;
+    let steps = ["claude.connect.step1", "claude.connect.step2", "claude.connect.step3"];
+    for (i, step) in steps.iter().enumerate() {
+        let n = [b'1' + i as u8];
+        let digit = core::str::from_utf8(&n).unwrap_or("");
+        c.fill_circle(sx + 10, y - 5, 10, color::NAV_ACTIVE);
+        let dw = f.medium14.width(digit);
+        f.medium14.draw(c, sx + 10 - dw / 2, y, digit, color::NAV_ACTIVE_TEXT);
+        let last =
+            f.regular14.draw_wrapped(c, sx + 30, y, sw - 30, 19, tr(lang, step), color::FOREGROUND);
+        if i == 0 {
+            f.medium14.draw(c, sx + 30, last + 20, KEYS_URL_SHORT, color::NAV_ACTIVE_TEXT);
+            y = last + 20 + 34;
+        } else {
+            y = last + 34;
+        }
+    }
+
+    // The key field.
+    f.medium14.draw(c, PAD, LABEL_Y, tr(lang, "claude.key.label"), color::FOREGROUND);
+    let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), FIELD.w - 24);
+    ui::text_field(
+        c,
+        &f.regular14,
+        FIELD,
+        shown,
+        tr(lang, "claude.key.placeholder"),
+        true,
+        app.caret,
+    );
+    let (status, col) = match app.key_status {
+        KeyStatus::None => ("", color::MUTED),
+        KeyStatus::Checking => (tr(lang, "claude.key.checking"), color::MUTED),
+        KeyStatus::Refused => (tr(lang, "claude.key.refused"), color::DANGER),
+        KeyStatus::Malformed => (tr(lang, "claude.key.malformed"), color::DANGER),
+        KeyStatus::Unreachable => (tr(lang, "claude.key.unreachable"), color::DANGER),
+    };
+    f.regular14.draw(c, PAD, STATUS_Y, status, col);
+    f.regular14.draw_wrapped(
+        c,
+        PAD,
+        NOTE_Y,
+        W - 2 * PAD,
+        19,
+        tr(lang, "claude.key.note"),
+        color::MUTED,
+    );
+
+    let b = button(f, lang);
+    let enabled = app.key.len > 0 && app.key_status != KeyStatus::Checking;
+    let state = app.state(Target::Connect, enabled);
+    ui::button(c, &f.medium14, b, tr(lang, "claude.connect"), ButtonKind::Primary, state);
+}
+
+// ---- the chat -------------------------------------------------------------
+
+fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
+    use chat_layout::*;
+    let lang = app.lang;
+
+    // Messages, bottom-aligned, scrolled.
+    let old = c.set_clip(LIST);
+    if app.chat.is_empty() {
+        let cy = LIST.y + LIST.h / 2 - 50;
+        mark(c, f, (W - 56) / 2, cy - 56, 56);
+        let title = tr(lang, "claude.empty.title");
+        f.medium20.draw(c, (W - f.medium20.width(title)) / 2, cy + 30, title, color::FOREGROUND);
+        let hint = tr(lang, "claude.empty.hint");
+        f.regular14.draw(c, (W - f.regular14.width(hint)) / 2, cy + 56, hint, color::MUTED);
+    } else {
+        let total = layout(f, app, None, 0);
+        let start = LIST.bottom() - 16 - total + app.scroll.min((total - LIST.h + 32).max(0));
+        layout(f, app, Some(c), start);
+    }
+    c.set_clip(old);
+
+    // Top bar.
+    c.fill_rect(Rect::new(0, 0, W, TOP_H), color::CANVAS);
+    mark(c, f, PAD - 8, (TOP_H - 28) / 2, 28);
+    f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, "Claude", color::FOREGROUND);
+    let (new, disconnect) = top_buttons(f, lang);
+    let idle = app.busy == Busy::Idle;
+    let s = app.state(Target::NewChat, idle && !app.chat.is_empty());
+    ui::button(c, &f.medium14, new, tr(lang, "claude.new"), ButtonKind::Secondary, s);
+    let s = app.state(Target::Disconnect, idle);
+    ui::button(c, &f.medium14, disconnect, tr(lang, "claude.disconnect"), ButtonKind::Secondary, s);
+    c.fill_rect(Rect::new(0, TOP_H - 1, W, 1), color::SEPARATOR);
+
+    // Input row.
+    c.fill_rect(Rect::new(0, H - BOTTOM_H, W, BOTTOM_H), color::CANVAS);
+    c.fill_rect(Rect::new(0, H - BOTTOM_H, W, 1), color::SEPARATOR);
+    let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), FIELD.w - 24);
+    let placeholder = tr(lang, "claude.input.placeholder");
+    ui::text_field(c, &f.regular14, FIELD, shown, placeholder, true, app.caret);
+    let ty = WEB.y + (WEB.h - ui::TOGGLE_H) / 2;
+    ui::toggle(c, WEB.x, ty, app.web_search, app.state(Target::WebSearch, true));
+    f.regular14.draw_centered_v(
+        c,
+        WEB.x + ui::TOGGLE_W + 8,
+        WEB.y,
+        WEB.h,
+        tr(lang, "claude.web"),
+        color::FOREGROUND,
+    );
+    let s = app.state(Target::Send, idle && app.input.len > 0);
+    ui::button(c, &f.medium14, SEND, tr(lang, "claude.send"), ButtonKind::Primary, s);
+}
+
+/// Lays out the conversation from `top`, drawing it when `c` is given.
+/// Returns its height.
+fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
+    use chat_layout::*;
+    let lh = 21;
+    let body = &f.regular14;
+    let mut y = top;
+    for m in app.chat.messages() {
+        if m.from_user {
+            // A bubble on the right, as wide as its longest line.
+            let max = BUBBLE_MAX_W - 28;
+            let mut widest = 0;
+            let mut lines = 0;
+            text::wrap(body, m.text, max, |l: Line| {
+                widest = widest.max(text::width(body, l.text));
+                lines += 1;
+            });
+            let bw = widest + 28;
+            let bh = lines * lh + 18;
+            if let Some(c) = c.as_deref_mut() {
+                let r = Rect::new(W - PAD - bw, y, bw, bh);
+                c.fill_round_rect(r, 14, USER_BUBBLE);
+                let mut by = y + 9 + 15;
+                text::wrap(body, m.text, max, |l: Line| {
+                    text::draw(body, c, r.x + 14, by, l.text, color::FOREGROUND);
+                    by += lh;
+                });
+            }
+            y += bh + 18;
+        } else {
+            // Claude: its mark, then the text.
+            let mut ly = y + 15;
+            let col = if m.failed { color::DANGER } else { color::FOREGROUND };
+            if let Some(c) = c.as_deref_mut() {
+                mark(c, f, PAD, y - 3, 24);
+            }
+            let text = if m.text.is_empty() { "" } else { m.text };
+            text::wrap(body, text, TEXT_W, |l: Line| {
+                if let Some(c) = c.as_deref_mut() {
+                    let font = if l.heading { &f.medium14 } else { body };
+                    if l.bullet {
+                        text::draw(body, c, TEXT_X + 4, ly, "\u{2022}", col);
+                    }
+                    text::draw(font, c, TEXT_X + l.indent, ly, l.text, col);
+                }
+                ly += if l.text.is_empty() { lh / 2 } else { lh };
+            });
+            if m.last && app.busy != Busy::Idle {
+                let note = match app.busy {
+                    Busy::Searching => tr(app.lang, "claude.searching"),
+                    Busy::Thinking => tr(app.lang, "claude.thinking"),
+                    _ => "",
+                };
+                if !note.is_empty() {
+                    if let Some(c) = c.as_deref_mut() {
+                        text::draw(body, c, TEXT_X, ly, note, color::MUTED);
+                    }
+                    ly += lh;
+                } else if let Some(c) = c.as_deref_mut() {
+                    // A small block where the text is growing.
+                    c.fill_rect(Rect::new(TEXT_X, ly - 12, 8, 14), CLAUDE);
+                    ly += lh;
+                }
+            }
+            y = ly - 15 + 6 + 18;
+        }
+    }
+    y - top
+}
+
+static mut CHAT: Chat = Chat::new();
+
+fn main() -> i32 {
+    let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
+    let Ok(mut d) = Display::connect(DISPLAY) else { return 1 };
+    let claude = match Claude::connect(SERVER, SHARED_BUF) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("claude: cannot reach claude-d: error {e}");
+            return 1;
+        }
+    };
+    let f = Fonts::load();
+    let Ok(win) = d.create(
+        W,
+        H,
+        PLACE_AUTO,
+        PLACE_AUTO,
+        LAYER_NORMAL | FLAG_DECORATED,
+        tr(lang, "app.claude"),
+    ) else {
+        return 1;
+    };
+    let mut app = App {
+        f: &f,
+        lang,
+        claude,
+        win: Some(win),
+        screen: Screen::Connect,
+        hover: None,
+        pressed: None,
+        caret: true,
+        key: Field::new(),
+        key_status: KeyStatus::None,
+        input: Field::new(),
+        web_search: true,
+        busy: Busy::Idle,
+        // SAFETY: the only reference to CHAT, taken once here.
+        chat: unsafe { &mut *core::ptr::addr_of_mut!(CHAT) },
+        scroll: 0,
+        qr: QrCode::encode(KEYS_URL.as_bytes()),
+    };
+    let connected = app.claude.connected().unwrap_or(false);
+    if connected {
+        app.screen = Screen::Chat;
+    }
+    app.present(&d);
+    if let Some(win) = &app.win {
+        let _ = d.show(win, true);
+    }
+    let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
+    println!("claude: ready, {}", if connected { "connected" } else { "not connected yet" });
+
+    loop {
+        let Ok(bits) = d.wait() else { return 1 };
+        while let Some(e) = d.next_event() {
+            if app.event(&mut d, e) {
+                return 0;
+            }
+        }
+        if bits & TIMER_CARET != 0 {
+            app.caret = !app.caret;
+            app.present(&d);
+            let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
+        }
+    }
+}

@@ -360,7 +360,7 @@ impl Settings<'_> {
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
         f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(c, head.x + 84, head.y + 64, "0.1.0 \u{2022} M15", color::MUTED);
+        f.regular14.draw(c, head.x + 84, head.y + 64, "0.1.0 \u{2022} M16", color::MUTED);
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -368,7 +368,7 @@ impl Settings<'_> {
             let _ = write!(screens, "{sep}{} \u{d7} {}", o.width, o.height);
         }
         let rows = [
-            (tr(self.lang, "about.version"), "0.1.0 (M15)"),
+            (tr(self.lang, "about.version"), "0.1.0 (M16)"),
             (tr(self.lang, "about.kernel"), tr(self.lang, "about.kernel.value")),
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),

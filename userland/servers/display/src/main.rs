@@ -732,6 +732,11 @@ impl Server {
     }
 
     fn key(&mut self, code: u32) {
+        if code == key::ASK_CLAUDE {
+            // A system shortcut: the shell handles it, whatever has the focus.
+            self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
+            return;
+        }
         if let Some(i) = self.focus {
             self.send_to(i, EventKind::Key, code, self.x, self.y);
         }

@@ -1,0 +1,8 @@
+[package]
+name = "foddi-qr"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS QR code encoder (byte mode, error correction level M, versions 1 to 10)"
+publish = false
+
+[dependencies]

@@ -120,7 +120,14 @@ pub fn segments<const N: usize>(r: Rect) -> [Rect; N] {
 }
 
 /// A segmented control (mutually exclusive choices side by side).
-pub fn segmented<const N: usize>(c: &mut Canvas, font: &Font, r: Rect, labels: [&str; N], selected: usize, hover: Option<usize>) {
+pub fn segmented<const N: usize>(
+    c: &mut Canvas,
+    font: &Font,
+    r: Rect,
+    labels: [&str; N],
+    selected: usize,
+    hover: Option<usize>,
+) {
     c.fill_round_rect(r, size::CONTROL_RADIUS + 1, color::NAV_FILL);
     for (i, seg) in segments::<N>(r).into_iter().enumerate() {
         if i == selected {
@@ -136,7 +143,15 @@ pub fn segmented<const N: usize>(c: &mut Canvas, font: &Font, r: Rect, labels: [
 
 /// A single-line text field. Shows `placeholder` when `text` is empty and
 /// a caret after the text when `caret` is true.
-pub fn text_field(c: &mut Canvas, font: &Font, r: Rect, text: &str, placeholder: &str, focused: bool, caret: bool) {
+pub fn text_field(
+    c: &mut Canvas,
+    font: &Font,
+    r: Rect,
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    caret: bool,
+) {
     let rad = size::CONTROL_RADIUS;
     if focused {
         // Focus ring: primary outline plus a soft halo.
@@ -174,7 +189,15 @@ pub fn menu_background(c: &mut Canvas, r: Rect) {
 }
 
 /// A menu row with a coloured icon tile and a label.
-pub fn menu_item(c: &mut Canvas, font: &Font, r: Rect, icon: Color, glyph: &str, label: &str, state: State) {
+pub fn menu_item(
+    c: &mut Canvas,
+    font: &Font,
+    r: Rect,
+    icon: Color,
+    glyph: &str,
+    label: &str,
+    state: State,
+) {
     if matches!(state, State::Hover | State::Pressed) {
         c.fill_round_rect(r, size::CONTROL_RADIUS, color::NAV_HOVER);
     }
@@ -195,7 +218,14 @@ pub fn logo(c: &mut Canvas, font: &Font, r: Rect) {
 
 /// A label on the left and a value on the right, with a separator below
 /// (property lists such as "About").
-pub fn property_row(c: &mut Canvas, label_font: &Font, value_font: &Font, r: Rect, label: &str, value: &str) {
+pub fn property_row(
+    c: &mut Canvas,
+    label_font: &Font,
+    value_font: &Font,
+    r: Rect,
+    label: &str,
+    value: &str,
+) {
     label_font.draw_centered_v(c, r.x, r.y, r.h, label, color::MUTED);
     let w = value_font.width(value);
     value_font.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::FOREGROUND);

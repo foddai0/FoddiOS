@@ -1,0 +1,108 @@
+//! Runs the client against the stand-in Claude API of
+//! `tools/nethelper.py` (port 8445) from the host.
+
+use foddi_claude::{Answer, Event, Stop, Turn, build_request, check_key};
+use foddi_tls::tls::{Buffers, Client, Config, Transport};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct Tcp(TcpStream);
+
+impl Transport for Tcp {
+    fn send(&mut self, data: &[u8]) -> Result<(), i64> {
+        self.0.write_all(data).map_err(|_| -5)
+    }
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        self.0.read(buf).map_err(|_| -5)
+    }
+}
+
+fn random(out: &mut [u8]) {
+    std::fs::File::open("/dev/urandom").unwrap().read_exact(out).unwrap();
+}
+
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+
+fn connect(bufs: &mut Buffers) -> Client<'_, Tcp> {
+    let tcp = TcpStream::connect("127.0.0.1:8445").unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let cfg =
+        Config { host: "foddios.test", now, random, roots: TEST_ROOT, alpn: Some(b"http/1.1") };
+    Client::connect(Tcp(tcp), bufs, &cfg).expect("handshake")
+}
+
+#[test]
+fn ask_the_stand_in() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/nethelper.py");
+    let Ok(child) = Command::new("python3").arg(script).spawn() else {
+        eprintln!("python3 missing: test skipped");
+        return;
+    };
+    let _helper = Helper(child);
+    let mut up = false;
+    for _ in 0..50 {
+        if TcpStream::connect("127.0.0.1:8445").is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(up, "helper did not start");
+
+    let mut bufs = Box::new(Buffers::new());
+    assert_eq!(check_key(&mut connect(&mut bufs), "foddios.test", "wrong").unwrap(), 401);
+    assert_eq!(
+        check_key(&mut connect(&mut bufs), "foddios.test", "sk-ant-api03-foddios-test").unwrap(),
+        200
+    );
+
+    let turns = [
+        Turn { from_user: true, text: "Ciao" },
+        Turn { from_user: false, text: "Ciao!" },
+        Turn { from_user: true, text: "Cerca sul web \"FoddiOS\"" },
+    ];
+    let mut body = vec![0u8; 8192];
+    let n = build_request(&turns, "You are Claude inside FoddiOS.", true, &mut body).unwrap();
+    let mut tls = connect(&mut bufs);
+    let mut err = [0u8; 256];
+    let mut answer = Box::new(Answer::new());
+    answer
+        .start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
+        .unwrap()
+        .unwrap_or_else(|_| panic!("refused"));
+    let mut text = String::new();
+    let mut searched = false;
+    let mut stop = None;
+    while let Some(e) = answer.next(&mut tls).unwrap() {
+        match e {
+            Event::Text => text.push_str(answer.text()),
+            Event::Searching => searched = true,
+            Event::Stop(s) => stop = Some(s),
+            Event::Failed => panic!("error: {}", answer.text()),
+        }
+    }
+    assert!(searched);
+    assert_eq!(stop, Some(Stop::EndTurn));
+    assert!(text.contains("messaggio 3: \"Cerca sul web \"FoddiOS\"\""), "{text}");
+
+    // Wrong key on a message: the error message comes back.
+    let mut tls = connect(&mut bufs);
+    match answer.start(&mut tls, "foddios.test", "nope", &body[..n], &mut err).unwrap() {
+        Ok(_) => panic!("accepted a wrong key"),
+        Err((status, len)) => {
+            assert_eq!(status, 401);
+            assert_eq!(std::str::from_utf8(&err[..len]).unwrap(), "invalid x-api-key");
+        }
+    }
+}

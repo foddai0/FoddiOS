@@ -18,6 +18,8 @@ members = [
     "drivers/virtio-net",
     "drivers/virtio-gpu",
     "servers/netd",
+    "servers/claude-d",
+    "apps/claude",
 ]
 
 [profile.dev]

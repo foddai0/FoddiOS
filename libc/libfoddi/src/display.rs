@@ -126,6 +126,11 @@ pub mod key {
     pub const F2: u32 = 0xe012;
     /// Shift was held (added to TAB for Shift+Tab).
     pub const SHIFT: u32 = 0x10_0000;
+    /// Ctrl was held (added to text keys: Ctrl+A is `'a' | CTRL`).
+    pub const CTRL: u32 = 0x20_0000;
+    /// The system shortcut that opens Claude (Ctrl+Space). The display
+    /// server sends it to the shell instead of the focused window.
+    pub const ASK_CLAUDE: u32 = CTRL | ' ' as u32;
 }
 
 /// What happened.
@@ -305,7 +310,15 @@ impl Display {
 
     /// Creates a hidden surface of `w` x `h` pixels at (x, y) with the
     /// given layer and flags, titled `title`.
-    pub fn create(&mut self, w: i32, h: i32, x: i32, y: i32, layer_flags: u64, title: &str) -> Result<Surface, i64> {
+    pub fn create(
+        &mut self,
+        w: i32,
+        h: i32,
+        x: i32,
+        y: i32,
+        layer_flags: u64,
+        title: &str,
+    ) -> Result<Surface, i64> {
         let size = (w as u64 * h as u64 * 4).div_ceil(4096) * 4096;
         let mem = ipc::mem_create(size)?;
         let addr = self.next_addr;
@@ -346,7 +359,8 @@ impl Display {
 
     /// Shows the rectangle (x, y, w, h) of surface `s`.
     pub fn present(&self, s: &Surface, x: i32, y: i32, w: i32, h: i32) -> Result<(), i64> {
-        self.call(SURFACE_PRESENT, &[s.id as u64, x as u64, y as u64, w as u64, h as u64]).map(|_| ())
+        self.call(SURFACE_PRESENT, &[s.id as u64, x as u64, y as u64, w as u64, h as u64])
+            .map(|_| ())
     }
 
     pub fn present_all(&self, s: &Surface) -> Result<(), i64> {
@@ -447,7 +461,15 @@ impl Display {
         let (x, y) = unpack(msg.data[1]);
         let (width, height) = unpack(msg.data[2]);
         let flags = msg.data[3];
-        Ok(Some(Output { index, x, y, width, height, primary: flags & 1 != 0, ease: flags & 2 != 0 }))
+        Ok(Some(Output {
+            index,
+            x,
+            y,
+            width,
+            height,
+            primary: flags & 1 != 0,
+            ease: flags & 2 != 0,
+        }))
     }
 
     /// All screens, and the primary one's size becomes
@@ -462,7 +484,8 @@ impl Display {
         }
         if out[0].is_none() {
             let (width, height) = (self.width as i32, self.height as i32);
-            out[0] = Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true });
+            out[0] =
+                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true });
         }
         if let Some(p) = out.iter().flatten().find(|o| o.primary) {
             (self.width, self.height) = (p.width as u32, p.height as u32);

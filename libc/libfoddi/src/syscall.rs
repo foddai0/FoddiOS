@@ -24,7 +24,9 @@ pub const ENOSYS: i64 = -38;
 pub fn syscall0(n: u64) -> i64 {
     let ret: i64;
     // SAFETY: the kernel only reads the documented registers.
-    unsafe { asm!("syscall", inlateout("rax") n as i64 => ret, out("rcx") _, out("r11") _, options(nostack)) };
+    unsafe {
+        asm!("syscall", inlateout("rax") n as i64 => ret, out("rcx") _, out("r11") _, options(nostack))
+    };
     ret
 }
 
@@ -141,6 +143,7 @@ pub const EIO: i64 = -5;
 pub const ENOSPC: i64 = -28;
 pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
+pub const EACCES: i64 = -13;
 pub const ENAMETOOLONG: i64 = -36;
 pub const MSI_ALLOC: u64 = 35;
 pub const MSI_INFO: u64 = 36;

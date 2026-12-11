@@ -1,0 +1,8 @@
+[package]
+name = "foddi-json"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS minimal JSON (RFC 8259): string escaping and field lookup without a heap"
+publish = false
+
+[dependencies]

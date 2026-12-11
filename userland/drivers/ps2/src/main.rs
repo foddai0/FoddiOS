@@ -40,6 +40,8 @@ const SHIFTED: &[u8; 58] =
 const LEFT_SHIFT: u8 = 0x2a;
 const RIGHT_SHIFT: u8 = 0x36;
 const CAPS_LOCK: u8 = 0x3a;
+/// Left Ctrl; right Ctrl is the same code after an 0xe0 prefix.
+const CTRL: u8 = 0x1d;
 
 fn status() -> u8 {
     port_in(PORTS, STATUS).unwrap_or(0)
@@ -109,6 +111,7 @@ fn drain() {
 struct Keyboard {
     shift: bool,
     caps: bool,
+    ctrl: bool,
     extended: bool,
 }
 
@@ -122,6 +125,10 @@ impl Keyboard {
         let released = code & 0x80 != 0;
         let k = code & 0x7f;
         if core::mem::take(&mut self.extended) {
+            if k == CTRL {
+                self.ctrl = !released;
+                return None;
+            }
             if released {
                 return None;
             }
@@ -144,6 +151,10 @@ impl Keyboard {
                 self.shift = !released;
                 None
             }
+            CTRL => {
+                self.ctrl = !released;
+                None
+            }
             CAPS_LOCK if !released => {
                 self.caps = !self.caps;
                 None
@@ -158,6 +169,7 @@ impl Keyboard {
                 match c {
                     0 => None,
                     b'\t' if self.shift => Some(key::TAB | key::SHIFT),
+                    c if self.ctrl && c >= b' ' => Some(c.to_ascii_lowercase() as u32 | key::CTRL),
                     c => Some(c as u32),
                 }
             }
@@ -234,7 +246,7 @@ fn main() -> i32 {
         let _ = unsafe { core::ptr::read_volatile(core::ptr::null::<u8>()) };
     }
 
-    let mut kbd = Keyboard { shift: false, caps: false, extended: false };
+    let mut kbd = Keyboard { shift: false, caps: false, ctrl: false, extended: false };
     let mut ms = Mouse { packet: [0; 4], len: 0, size: if wheel { 4 } else { 3 } };
     // Motion read but not sent yet: consecutive packets with the same
     // buttons are merged, so a slow display server never falls behind.

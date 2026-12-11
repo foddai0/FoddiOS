@@ -14,7 +14,7 @@ use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
-    MENU_BAR_SPACE, Surface, TASKBAR_SPACE,
+    MENU_BAR_SPACE, Surface, TASKBAR_SPACE, key,
 };
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
@@ -53,9 +53,21 @@ struct App {
     color: Color,
     /// May change system-wide display settings.
     system: bool,
-    /// Gets the vfs capability (reads and writes files).
-    files: bool,
+    /// The service capability it gets besides the display.
+    service: Service,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Service {
+    None,
+    /// The vfs (reads and writes files).
+    Files,
+    /// claude-d (talks to Claude).
+    Claude,
+}
+
+/// The Claude app, opened by the Ctrl+Space shortcut too.
+const CLAUDE_APP: usize = 3;
 
 const APPS: [App; 5] = [
     App {
@@ -64,7 +76,7 @@ const APPS: [App; 5] = [
         glyph: "W",
         color: Color::hex(0xec7a32),
         system: false,
-        files: false,
+        service: Service::None,
     },
     App {
         program: "files",
@@ -72,7 +84,7 @@ const APPS: [App; 5] = [
         glyph: "F",
         color: Color::hex(0x3b82f6),
         system: false,
-        files: true,
+        service: Service::Files,
     },
     App {
         program: "settings",
@@ -80,15 +92,15 @@ const APPS: [App; 5] = [
         glyph: "S",
         color: Color::hex(0x6b7280),
         system: true,
-        files: false,
+        service: Service::None,
     },
     App {
-        program: "",
-        title: "app.terminal",
-        glyph: ">",
-        color: Color::hex(0x3f3f46),
+        program: "claude",
+        title: "app.claude",
+        glyph: "C",
+        color: Color::hex(0xd97757),
         system: false,
-        files: false,
+        service: Service::Claude,
     },
     App {
         program: "about",
@@ -96,7 +108,7 @@ const APPS: [App; 5] = [
         glyph: "i",
         color: Color::hex(0x14b8a6),
         system: false,
-        files: false,
+        service: Service::None,
     },
 ];
 
@@ -567,8 +579,11 @@ impl<'a> Desktop<'a> {
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
-        let grants = [Grant::all(cap), Grant::only(crate::VFS, rights::SEND)];
-        let grants = if app.files { &grants[..] } else { &grants[..1] };
+        let grants = match app.service {
+            Service::None => &[Grant::all(cap)][..],
+            Service::Files => &[Grant::all(cap), Grant::only(crate::VFS, rights::SEND)],
+            Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+        };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
@@ -653,6 +668,11 @@ impl<'a> Desktop<'a> {
         }
         if e.is(EventKind::OutputsChanged) {
             return self.outputs_changed(d);
+        }
+        if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
+            println!("shell: Ctrl+Space, opening Claude");
+            self.set_menu(d, false);
+            return self.open_app(d, CLAUDE_APP);
         }
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
             self.menu_open = false;

@@ -1,0 +1,11 @@
+[package]
+name = "claude-d"
+version = "0.1.0"
+edition = "2024"
+description = "Holds the Claude API key and talks to the Claude API for programs"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-tls = { path = "../../../libc/tls" }
+foddi-claude = { path = "../../../libc/claude" }

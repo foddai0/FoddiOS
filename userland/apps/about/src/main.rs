@@ -58,10 +58,10 @@ fn main() -> i32 {
         c.fill_rect(Rect::new(0, 0, W, h), color::SURFACE);
         ui::logo(&mut c, &f.medium28, Rect::new(PAD, PAD, 48, 48));
         f.medium20.draw(&mut c, PAD + 64, PAD + 22, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(&mut c, PAD + 64, PAD + 42, "0.1.0 \u{2022} M15", color::MUTED);
+        f.regular14.draw(&mut c, PAD + 64, PAD + 42, "0.1.0 \u{2022} M16", color::MUTED);
         let up = uptime();
         let rows = [
-            (tr(lang, "about.version"), "0.1.0 (M15)"),
+            (tr(lang, "about.version"), "0.1.0 (M16)"),
             (tr(lang, "about.kernel"), tr(lang, "about.kernel.value")),
             (tr(lang, "about.screen"), screen.as_str()),
             (tr(lang, "about.uptime"), up.as_str()),

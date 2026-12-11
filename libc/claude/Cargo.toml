@@ -1,0 +1,10 @@
+[package]
+name = "foddi-claude"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS client for the Claude Messages API: request building and streamed answers"
+publish = false
+
+[dependencies]
+foddi-json = { path = "../json" }
+foddi-tls = { path = "../tls" }
