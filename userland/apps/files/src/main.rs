@@ -22,8 +22,9 @@ mod viewer;
 use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
+use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, tr};
 use fsutil::{Entry, MAX_ENTRIES, Path};
 use libfoddi::display::{
@@ -91,11 +92,11 @@ enum Command {
     Delete,
 }
 
-const COMMANDS: [(Command, &str, &str); 4] = [
-    (Command::NewFolder, "+", "files.cmd.new_folder"),
-    (Command::NewFile, "+", "files.cmd.new_file"),
-    (Command::Rename, "R", "files.cmd.rename"),
-    (Command::Delete, "\u{d7}", "files.cmd.delete"),
+const COMMANDS: [(Command, Icon, &str); 4] = [
+    (Command::NewFolder, icons::FOLDER_PLUS, "files.cmd.new_folder"),
+    (Command::NewFile, icons::FILE_PLUS, "files.cmd.new_file"),
+    (Command::Rename, icons::PENCIL, "files.cmd.rename"),
+    (Command::Delete, icons::TRASH_2, "files.cmd.delete"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -344,6 +345,7 @@ impl Explorer<'_> {
                 syscall::EEXIST => tr(self.lang, "files.err.exists"),
                 syscall::EINVAL => tr(self.lang, "files.err.name"),
                 syscall::ENOSPC => tr(self.lang, "files.err.full"),
+                syscall::ENODEV => tr(self.lang, "files.err.no_disk"),
                 _ => "",
             };
             let _ = if reason.is_empty() {
@@ -748,29 +750,6 @@ impl Explorer<'_> {
         }
     }
 
-    fn arrow(c: &mut Canvas, r: Rect, dir: i32, col: Color) {
-        // dir: 0 left, 1 right, 2 up.
-        let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
-        match dir {
-            0 | 1 => {
-                let s = if dir == 0 { -1 } else { 1 };
-                c.fill_rect(Rect::new(cx - 6, cy - 1, 12, 2), col);
-                for i in 0..6 {
-                    let x = cx + s * (6 - i) - if s > 0 { 1 } else { 0 };
-                    c.fill_rect(Rect::new(x, cy - i - 1, 2, 1), col);
-                    c.fill_rect(Rect::new(x, cy + i, 2, 1), col);
-                }
-            }
-            _ => {
-                c.fill_rect(Rect::new(cx - 1, cy - 6, 2, 13), col);
-                for i in 0..6 {
-                    c.fill_rect(Rect::new(cx - i - 1, cy - 6 + i, 1, 2), col);
-                    c.fill_rect(Rect::new(cx + i, cy - 6 + i, 1, 2), col);
-                }
-            }
-        }
-    }
-
     fn draw_toolbar(&self, c: &mut Canvas) {
         let enabled = [self.back.n > 0, self.forward.n > 0, !self.here.path.is_root()];
         for (i, t) in [Target::Back, Target::Forward, Target::Up].into_iter().enumerate() {
@@ -778,7 +757,8 @@ impl Explorer<'_> {
             let state = self.state(t, enabled[i]);
             Self::flat(c, r, state);
             let col = if enabled[i] { color::FOREGROUND } else { color::TILE_DISABLED };
-            Self::arrow(c, r, i as i32, col);
+            let glyph = [icons::ARROW_LEFT, icons::ARROW_RIGHT, icons::ARROW_UP][i];
+            icon::draw(c, glyph, r.x + 7, r.y + 7, 18, col);
         }
         let bar = Self::address_rect();
         c.fill_round_rect(bar, 6, color::CONTROL_BORDER);
@@ -808,22 +788,13 @@ impl Explorer<'_> {
             Self::flat(c, r, state);
             let tile = Rect::new(r.x + 8, r.y + (r.h - 20) / 2, 20, 20);
             let tint = match cmd {
-                Command::NewFolder => Color::hex(0xf2b44c),
+                Command::NewFolder => Color::hex(0xf5bd52),
                 Command::NewFile => Color::hex(0x8fb4ff),
-                Command::Rename => Color::hex(0x9d9ba3),
-                Command::Delete => color::DANGER,
+                Command::Rename => color::FOREGROUND,
+                Command::Delete => Color::hex(0xff7b7f),
             };
             let tint = if enabled { tint } else { color::TILE_DISABLED };
-            c.fill_round_rect(tile, 5, tint);
-            let gw = self.f.medium14.width(glyph);
-            self.f.medium14.draw_centered_v(
-                c,
-                tile.x + (tile.w - gw) / 2,
-                tile.y,
-                tile.h,
-                glyph,
-                color::ON_PRIMARY,
-            );
+            icon::draw(c, *glyph, tile.x + 1, tile.y + 1, 18, tint);
             let text = if enabled { color::FOREGROUND } else { color::MUTED };
             self.f.regular14.draw_centered_v(
                 c,
@@ -847,33 +818,28 @@ impl Explorer<'_> {
             c.fill_round_rect(Rect::new(x, y + 6, 20, 11), 2, Color::hex(0xf5bd52));
             return;
         }
-        let page = Rect::new(x + 3, y, 14, 18);
-        c.fill_round_rect(page, 2, Color::hex(0xe9e7ee));
-        c.fill_rect(Rect::new(page.right() - 5, page.y, 5, 5), Color::hex(0xb9b6c0));
+        // Files: a Lucide page whose kind and colour follow the extension.
         let ext = e.extension();
-        if ext.eq_ignore_ascii_case("exe") {
-            // A program: a small window.
-            let win = Rect::new(page.x + 2, page.y + 6, 10, 9);
-            c.fill_round_rect(win, 1, Color::hex(0x3b82f6));
-            c.fill_rect(
-                Rect::new(win.x + 1, win.y + 3, win.w - 2, win.h - 4),
-                Color::hex(0x1c1b1f),
-            );
-        } else if ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md") {
-            for k in 0..3 {
-                c.fill_rect(Rect::new(page.x + 3, page.y + 7 + k * 3, 8, 1), Color::hex(0x8d8a96));
-            }
+        let is = |list: &[&str]| list.iter().any(|x| ext.eq_ignore_ascii_case(x));
+        let (glyph, tint) = if is(&["txt", "md", "log", "csv"]) {
+            (icons::FILE_TEXT, Color::hex(0xe9e7ee))
+        } else if is(&["png", "jpg", "jpeg", "gif", "bmp", "ppm", "svg"]) {
+            (icons::FILE_IMAGE, Color::hex(0x8fb4ff))
+        } else if is(&["rs", "c", "h", "py", "js", "json", "html", "toml", "sh"]) {
+            (icons::FILE_CODE, Color::hex(0x6fd3b8))
+        } else if is(&["zip", "tar", "gz", "7z", "iso"]) {
+            (icons::FILE_ARCHIVE, Color::hex(0xc9a0ff))
+        } else if is(&["exe", "dll"]) {
+            (icons::APP_WINDOW, color::NAV_ACTIVE_TEXT)
         } else {
-            c.fill_round_rect(Rect::new(page.x + 3, page.y + 9, 8, 6), 1, color::PRIMARY);
-        }
+            (icons::FILE, Color::hex(0xb9b6c0))
+        };
+        icon::draw(c, glyph, x + 1, y, 18, tint);
     }
 
     fn drive_icon(c: &mut Canvas, x: i32, y: i32, system: bool) {
-        let body = Rect::new(x, y + 4, 20, 11);
-        c.fill_round_rect(body, 3, Color::hex(0x8d8a96));
-        c.fill_round_rect(body.inset(1), 2, Color::hex(0x5f5c67));
-        let led = if system { Color::hex(0x14b8a6) } else { color::SUCCESS };
-        c.fill_rect(Rect::new(x + 14, y + 11, 3, 2), led);
+        let glyph = if system { icons::DISC } else { icons::HARD_DRIVE };
+        icon::draw(c, glyph, x + 1, y, 18, color::FOREGROUND);
     }
 
     fn draw_sidebar(&self, c: &mut Canvas) {
@@ -893,10 +859,9 @@ impl Explorer<'_> {
         for i in 0..self.side_rows() {
             let r = Self::side_rect(i);
             if current == Some(i) {
-                c.fill_round_rect(r, 6, color::NAV_ACTIVE);
-                c.fill_round_rect(Rect::new(r.x, r.y + 8, 3, r.h - 16), 1, color::PRIMARY);
+                c.fill_round_rect(r, r.h / 2, color::NAV_ACTIVE);
             } else if self.hover == Some(Target::Side(i)) {
-                c.fill_round_rect(r, 6, color::NAV_HOVER);
+                c.fill_round_rect(r, r.h / 2, color::NAV_HOVER);
             }
             let (label, indent) = if i == 0 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, false);
@@ -1290,6 +1255,13 @@ fn main() -> i32 {
     };
     if let Err(e) = x.reload() {
         x.set_status("files.err.open", e);
+        // No disk after all (the disk service answers "no device"): show
+        // the system image instead of an empty window.
+        if e == syscall::ENODEV && x.here.place == Place::Disk && x.boot.is_some() {
+            x.disk = None;
+            x.here.place = Place::System;
+            let _ = x.reload();
+        }
     }
     let redraw = |x: &Explorer, win: &mut Surface, d: &Display| {
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);

@@ -134,18 +134,20 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   m e t t i spc i n spc o r d i n e spc l a spc c a r t e l l a ret until:claude:_asking_to_confirm wait:1 \
   dump:build/screen-claude-confirm-$$fw.ppm move:-2000,-2000 move:767,674 press release until:claude:_answer_done wait:0.5 \
   move:-2000,-2000 move:640,754 press release until:settings:_ready wait:1 \
-  move:-2000,-2000 move:262,435 press release until:settings:_page_claude wait:0.5 \
+  move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-apps-$$fw.ppm
 
-# Second boot on the same disk: the folder made in Files is still there.
-# Then a Windows program from Files: go to System (below the five disk
+# Second boot on the same disk: the saved profile brings up the lock
+# screen, a click the sign-in screen and Enter the desktop; the folder made
+# in Files is still there. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), double click ask.exe
 # (second row), answer its two questions in its console window and close
 # the window with a key after it ends.
-PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
+  until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
@@ -166,7 +168,7 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,754 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
-  move:-2000,-2000 move:466,194 press release until:settings:_page_displays wait:1 \
+  move:-2000,-2000 move:600,350 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
@@ -231,6 +233,7 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
@@ -238,7 +241,7 @@ test: iso test-isos $(DISK)
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \

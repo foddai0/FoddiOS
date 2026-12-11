@@ -20,6 +20,8 @@ pub struct Fonts {
     pub medium44: Font,
     pub semibold16: Font,
     pub semibold18: Font,
+    /// Digits and ':' only, for the lock screen clock.
+    pub clock112: Font,
 }
 
 impl Fonts {
@@ -34,6 +36,7 @@ impl Fonts {
             medium44: Font::parse(ffnt!("geist-medium-44")),
             semibold16: Font::parse(ffnt!("geist-semibold-16")),
             semibold18: Font::parse(ffnt!("geist-semibold-18")),
+            clock112: Font::parse(ffnt!("geist-semibold-112-digits")),
         }
     }
 }

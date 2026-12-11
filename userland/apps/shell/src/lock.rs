@@ -1,0 +1,247 @@
+//! The lock and sign-in screens. The lock screen shows a large clock and
+//! the date over the wallpaper; a click or a key brings up the sign-in
+//! screen with the user's picture, name and a Sign in button. There are no
+//! passwords yet (one local user): signing in just opens the desktop.
+//! They appear at boot once a profile is saved on the disk, and from the
+//! F menu ("Lock").
+
+use core::fmt::Write;
+
+use foddi_gfx::fonts::Fonts;
+use foddi_gfx::icon;
+use foddi_gfx::icons;
+use foddi_gfx::ui::{self, ButtonKind, State, color};
+use foddi_gfx::{Canvas, Color, Rect};
+use foddi_locale::{Lang, Text, time, tr, tr_dyn};
+use libfoddi::display::{Display, EventKind, LAYER_TOP, Surface, key};
+use libfoddi::{ipc, println, syscall};
+
+use crate::TIMER_CLOCK;
+use crate::setup::Name;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Clock,
+    SignIn,
+}
+
+struct Lock<'a> {
+    fonts: &'a Fonts,
+    surface: Surface,
+    lang: Lang,
+    name: Name,
+    stage: Stage,
+    hover: bool,
+    pressed: bool,
+}
+
+/// The first letter of the name, upper case.
+fn initial<'a>(name: &Name, buf: &'a mut [u8; 4]) -> &'a str {
+    let c = name.as_str().chars().next().unwrap_or('?');
+    c.to_uppercase().next().unwrap_or(c).encode_utf8(buf)
+}
+
+impl Lock<'_> {
+    fn size(&self) -> (i32, i32) {
+        (self.surface.width, self.surface.height)
+    }
+
+    fn button(&self) -> Rect {
+        let (w, h) = self.size();
+        let label = tr(self.lang, "lock.sign_in");
+        let bw = ui::button_width(&self.fonts.medium14, label) + 28;
+        Rect::new((w - bw) / 2, h / 2 + 96, bw, 36)
+    }
+
+    fn draw(&mut self, d: &Display) {
+        let f = self.fonts;
+        let (w, h) = self.size();
+        let lang = self.lang;
+        let stage = self.stage;
+        let name = self.name;
+        let button = self.button();
+        let state = match (self.hover, self.pressed) {
+            (true, true) => State::Pressed,
+            (true, false) => State::Hover,
+            _ => State::Normal,
+        };
+        let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
+        crate::desktop::paint_wallpaper(&mut c, w, h);
+        let now = time::local(syscall::time_now_ms());
+        match stage {
+            Stage::Clock => {
+                c.fill_rect_alpha(Rect::new(0, 0, w, h), Color::hex(0x000000), 40);
+                let mut clock = Text::<8>::new();
+                let _ = write!(clock, "{:02}:{:02}", now.hour, now.minute);
+                let cw = f.clock112.width(clock.as_str());
+                let top = h * 22 / 100;
+                f.clock112.draw(
+                    &mut c,
+                    (w - cw) / 2,
+                    top + f.clock112.ascent,
+                    clock.as_str(),
+                    Color::hex(0xffffff),
+                );
+                let days = time::days_from_civil(now.year, now.month, now.day);
+                let mut key = Text::<16>::new();
+                let _ = write!(key, "dayname.{}", (days + 4).rem_euclid(7));
+                let mut date = Text::<64>::new();
+                let _ = date.write_str(tr_dyn(lang, key.as_str()));
+                let _ = date.write_str(tr(lang, "lock.date.sep"));
+                let mut key = Text::<16>::new();
+                let _ = write!(key, "monthname.{}", now.month);
+                let _ = write!(date, " {} {}", now.day, tr_dyn(lang, key.as_str()));
+                let dw = f.medium28.width(date.as_str());
+                let dy = top + f.clock112.ascent + f.clock112.descent + 36;
+                f.medium28.draw(&mut c, (w - dw) / 2, dy, date.as_str(), Color::hex(0xf2f1f4));
+                // Bottom: a lock and the hint.
+                let hint = tr(lang, "lock.hint");
+                let hw = f.regular14.width(hint);
+                icon::draw(&mut c, icons::LOCK, (w - 20) / 2, h - 92, 20, Color::hex(0xf2f1f4));
+                f.regular14.draw(&mut c, (w - hw) / 2, h - 52, hint, Color::hex(0xd8d6dc));
+            }
+            Stage::SignIn => {
+                c.fill_rect_alpha(Rect::new(0, 0, w, h), Color::hex(0x0c0b0d), 150);
+                // Picture, name, Sign in.
+                let (cx, cy) = (w / 2, h / 2 - 60);
+                c.fill_circle(cx, cy, 62, Color::hex(0xffffff));
+                c.fill_circle(cx, cy, 60, color::PRIMARY);
+                let mut buf = [0u8; 4];
+                let ini = initial(&name, &mut buf);
+                let iw = f.medium44.width(ini);
+                f.medium44.draw_centered_v(
+                    &mut c,
+                    cx - iw / 2,
+                    cy - 60,
+                    120,
+                    ini,
+                    color::ON_PRIMARY,
+                );
+                let nw = f.medium28.width(name.as_str());
+                f.medium28.draw(&mut c, cx - nw / 2, cy + 104, name.as_str(), Color::hex(0xffffff));
+                let label = tr(lang, "lock.sign_in");
+                ui::button(&mut c, &f.medium14, button, label, ButtonKind::Primary, state);
+                icon::draw(
+                    &mut c,
+                    icons::ARROW_RIGHT,
+                    button.right() - 30,
+                    button.y + 9,
+                    18,
+                    color::ON_PRIMARY,
+                );
+                let back = tr(lang, "lock.other");
+                let bw = f.regular14.width(back);
+                f.regular14.draw(
+                    &mut c,
+                    cx - bw / 2,
+                    button.bottom() + 32,
+                    back,
+                    Color::hex(0xb8b6bd),
+                );
+                // The users, bottom left (one for now), and the clock.
+                let u = Rect::new(24, h - 72, 220, 48);
+                c.fill_round_rect_alpha(u, 10, Color::hex(0xffffff), 28);
+                c.fill_circle(u.x + 24, u.y + 24, 16, color::PRIMARY);
+                let mut buf = [0u8; 4];
+                let ini = initial(&name, &mut buf);
+                let iw = f.medium14.width(ini);
+                f.medium14.draw_centered_v(
+                    &mut c,
+                    u.x + 24 - iw / 2,
+                    u.y,
+                    u.h,
+                    ini,
+                    color::ON_PRIMARY,
+                );
+                f.medium14.draw_centered_v(
+                    &mut c,
+                    u.x + 50,
+                    u.y,
+                    u.h,
+                    name.as_str(),
+                    Color::hex(0xffffff),
+                );
+                let mut clock = Text::<8>::new();
+                let _ = write!(clock, "{:02}:{:02}", now.hour, now.minute);
+                let cw = f.medium16.width(clock.as_str());
+                icon::draw(&mut c, icons::CLOCK, w - 48 - cw, h - 57, 18, Color::hex(0xf2f1f4));
+                f.medium16.draw_centered_v(
+                    &mut c,
+                    w - 24 - cw,
+                    h - 72,
+                    48,
+                    clock.as_str(),
+                    Color::hex(0xffffff),
+                );
+            }
+        }
+        let _ = d.present_all(&self.surface);
+    }
+}
+
+fn arm_clock(d: &Display) {
+    let now = syscall::time_now_ms();
+    let _ = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50);
+}
+
+/// Shows the lock screen on the primary screen until the user signs in.
+pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()> {
+    let p = crate::setup::primary(d);
+    let surface = d.create(p.w, p.h, p.x, p.y, LAYER_TOP, "").ok()?;
+    let mut s =
+        Lock { fonts, surface, lang, name, stage: Stage::Clock, hover: false, pressed: false };
+    s.draw(d);
+    let _ = d.show(&s.surface, true);
+    arm_clock(d);
+    println!("shell: locked");
+    loop {
+        let bits = d.wait().ok()?;
+        let mut done = false;
+        let mut dirty = false;
+        while let Some(e) = d.next_event() {
+            if e.surface != s.surface.id || done {
+                continue;
+            }
+            let signin = s.stage == Stage::SignIn;
+            let b = s.button();
+            if !signin && (e.is(EventKind::ButtonUp) || e.is(EventKind::Key)) {
+                s.stage = Stage::SignIn;
+                println!("shell: sign-in screen");
+                dirty = true;
+            } else if signin && e.is(EventKind::Key) && e.code == key::ENTER {
+                done = true;
+            } else if signin && e.is(EventKind::Key) && e.code == key::ESCAPE {
+                s.stage = Stage::Clock;
+                dirty = true;
+            } else if signin && e.is(EventKind::MouseMove) {
+                let over = b.contains(e.x, e.y);
+                dirty |= over != s.hover;
+                s.hover = over;
+            } else if signin && e.is(EventKind::ButtonDown) && e.code == 0 {
+                s.pressed = b.contains(e.x, e.y);
+                dirty |= s.pressed;
+            } else if signin && e.is(EventKind::ButtonUp) && e.code == 0 {
+                if s.pressed && b.contains(e.x, e.y) {
+                    done = true;
+                } else if e.y > b.bottom() + 12 && e.y < b.bottom() + 44 {
+                    // "Back to the clock".
+                    s.stage = Stage::Clock;
+                }
+                s.pressed = false;
+                dirty = true;
+            }
+        }
+        if done {
+            println!("shell: signed in as '{}'", s.name.as_str());
+            let _ = d.destroy(s.surface);
+            return Some(());
+        }
+        if bits & TIMER_CLOCK != 0 {
+            arm_clock(d);
+            dirty = true;
+        }
+        if dirty {
+            s.draw(d);
+        }
+    }
+}

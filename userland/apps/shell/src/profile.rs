@@ -1,0 +1,71 @@
+//! The user's profile on the disk (`FoddiOS/profile`): language and name,
+//! saved at the end of the first-boot setup. With a profile the shell
+//! starts on the lock screen instead of the setup. Without a disk nothing
+//! is saved and every boot starts with the setup.
+//!
+//! Format: `lang=<code>` and `name=<name>` lines.
+
+use foddi_locale::Lang;
+use libfoddi::fs::Mount;
+use libfoddi::println;
+
+use crate::VFS;
+use crate::setup::Name;
+
+const DIR: &str = "FoddiOS";
+const PATH: &str = "FoddiOS/profile";
+/// Where the buffer shared with the disk server is mapped.
+const BUF: u64 = 0x1000_0000;
+
+fn disk() -> Option<Mount> {
+    Mount::connect(VFS, "disk", BUF).ok()
+}
+
+/// The saved profile, if there is one.
+pub fn load(disk: &mut Option<Mount>) -> Option<(Lang, Name)> {
+    let m = disk.as_mut()?;
+    let f = m.open(PATH).ok()?;
+    let mut buf = [0u8; 128];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    let text = core::str::from_utf8(&buf[..n]).ok()?;
+    let mut lang = Lang::English;
+    let mut name = Name { bytes: [0; 24], len: 0 };
+    for line in text.lines() {
+        if let Some(code) = line.strip_prefix("lang=") {
+            lang = *Lang::ALL.iter().find(|l| l.code() == code.trim()).unwrap_or(&Lang::English);
+        } else if let Some(n) = line.strip_prefix("name=") {
+            // Cut at a character boundary within 24 bytes.
+            let mut end = n.len().min(24);
+            while !n.is_char_boundary(end) {
+                end -= 1;
+            }
+            name.bytes[..end].copy_from_slice(&n.as_bytes()[..end]);
+            name.len = end;
+        }
+    }
+    (name.len > 0).then_some((lang, name))
+}
+
+/// Saves the profile; quietly does nothing without a disk.
+pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
+    let Some(m) = disk.as_mut() else { return };
+    if let Ok(f) = m.create(DIR, true) {
+        m.close(f);
+    }
+    let mut buf = [0u8; 64];
+    let mut len = 0;
+    for part in ["lang=", lang.code(), "\nname=", name.as_str(), "\n"] {
+        buf[len..len + part.len()].copy_from_slice(part.as_bytes());
+        len += part.len();
+    }
+    match m.save(PATH, &buf[..len]) {
+        Ok(()) => println!("shell: profile saved"),
+        Err(e) => println!("shell: profile not saved: error {e}"),
+    }
+}
+
+/// Connects to the disk (None without one).
+pub fn open() -> Option<Mount> {
+    disk()
+}

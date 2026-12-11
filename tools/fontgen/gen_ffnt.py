@@ -2,7 +2,8 @@
 """Rasterizes a TrueType font into FoddiOS's FFNT format (anti-aliased
 8-bit alpha glyphs), using Pillow/FreeType at build time.
 
-Usage: gen_ffnt.py <font.ttf> <size_px> <out.ffnt>
+Usage: gen_ffnt.py <font.ttf> <size_px> <out.ffnt> [digits]
+("digits" keeps only 0-9, ':' and space: large clock faces stay small.)
 
 FFNT v1 (little endian):
   header (16 bytes): b"FFNT", u16 version=1, u16 size_px, i16 ascent,
@@ -28,11 +29,15 @@ CHARS = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x100)] + [
 
 def main():
     path, size, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    chars = CHARS
+    if len(sys.argv) > 4 and sys.argv[4] == "digits":
+        chars = [0x20, 0x3A] + list(range(0x30, 0x3A))
+        chars.sort()
     font = ImageFont.truetype(path, size)
     ascent, descent = font.getmetrics()
     glyphs = []
     data = bytearray()
-    for cp in CHARS:
+    for cp in chars:
         ch = chr(cp)
         advance = round(font.getlength(ch) * 64)
         left, top, right, bottom = font.getbbox(ch, anchor="ls")

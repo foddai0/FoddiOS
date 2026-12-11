@@ -10,6 +10,8 @@
 
 pub mod font;
 pub mod fonts;
+pub mod icon;
+pub mod icons;
 pub mod ui;
 
 pub use font::Font;

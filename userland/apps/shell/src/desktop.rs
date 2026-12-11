@@ -9,8 +9,9 @@
 use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
+use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
@@ -49,7 +50,7 @@ struct App {
     /// Program name in the initrd; empty for apps not written yet.
     program: &'static str,
     title: &'static str,
-    glyph: &'static str,
+    glyph: Icon,
     color: Color,
     /// May change system-wide display settings.
     system: bool,
@@ -78,7 +79,7 @@ const APPS: [App; 5] = [
     App {
         program: "welcome",
         title: "app.welcome",
-        glyph: "W",
+        glyph: icons::HAND,
         color: Color::hex(0xec7a32),
         system: false,
         service: Service::None,
@@ -86,7 +87,7 @@ const APPS: [App; 5] = [
     App {
         program: "files",
         title: "app.files",
-        glyph: "F",
+        glyph: icons::FOLDER,
         color: Color::hex(0x3b82f6),
         system: false,
         service: Service::Files,
@@ -94,7 +95,7 @@ const APPS: [App; 5] = [
     App {
         program: "settings",
         title: "app.settings",
-        glyph: "S",
+        glyph: icons::SETTINGS,
         color: Color::hex(0x6b7280),
         system: true,
         service: Service::ClaudeSettings,
@@ -102,7 +103,7 @@ const APPS: [App; 5] = [
     App {
         program: "claude",
         title: "app.claude",
-        glyph: "C",
+        glyph: icons::SPARKLES,
         color: Color::hex(0xd97757),
         system: false,
         service: Service::Claude,
@@ -110,7 +111,7 @@ const APPS: [App; 5] = [
     App {
         program: "about",
         title: "app.about",
-        glyph: "i",
+        glyph: icons::INFO,
         color: Color::hex(0x14b8a6),
         system: false,
         service: Service::None,
@@ -438,9 +439,10 @@ impl<'a> Desktop<'a> {
             if states[i] == State::Hover && ready {
                 c.fill_round_rect_alpha(r, 12, Color::hex(0xffffff), 28);
             }
-            let gw = f.semibold18.width(app.glyph);
+            // The white line icon.
             let text = if ready { color::ON_PRIMARY } else { color::MUTED };
-            f.semibold18.draw_centered_v(&mut c, r.x + (r.w - gw) / 2, r.y, r.h, app.glyph, text);
+            let s = r.w * 13 / 22;
+            icon::draw(&mut c, app.glyph, r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, text);
             if open[i] {
                 c.fill_circle(r.x + r.w / 2, dock.bottom() - 5, 2, color::FOREGROUND);
             }
