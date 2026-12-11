@@ -310,9 +310,14 @@ fn main() -> i32 {
                         if first == count {
                             return Err(EINVAL);
                         }
-                        if let Some(n) =
-                            build_request(&turns[first..count], SYSTEM, msg.data[1] & 1 != 0, body)
-                        {
+                        if let Some(n) = build_request(
+                            &turns[first..count],
+                            SYSTEM,
+                            msg.data[1] & 1 != 0,
+                            "",
+                            &[],
+                            body,
+                        ) {
                             break n;
                         }
                         first += 1;
@@ -374,7 +379,7 @@ fn main() -> i32 {
                                 Stop::EndTurn | Stop::Paused => STOP_END,
                                 Stop::MaxTokens => STOP_MAX_TOKENS,
                                 Stop::Refusal => STOP_REFUSAL,
-                                Stop::Other => STOP_OTHER,
+                                Stop::ToolUse | Stop::Other => STOP_OTHER,
                             };
                             println!("claude-d: answer finished ({})", reply.data[1]);
                             session = None;

@@ -73,7 +73,8 @@ fn ask_the_stand_in() {
         Turn { from_user: true, text: "Cerca sul web \"FoddiOS\"" },
     ];
     let mut body = vec![0u8; 8192];
-    let n = build_request(&turns, "You are Claude inside FoddiOS.", true, &mut body).unwrap();
+    let n =
+        build_request(&turns, "You are Claude inside FoddiOS.", true, "", &[], &mut body).unwrap();
     let mut tls = connect(&mut bufs);
     let mut err = [0u8; 256];
     let mut answer = Box::new(Answer::new());
@@ -105,4 +106,49 @@ fn ask_the_stand_in() {
             assert_eq!(std::str::from_utf8(&err[..len]).unwrap(), "invalid x-api-key");
         }
     }
+
+    // A tool loop: every round's content goes back exactly, with a result.
+    let tools = r#"{"name":"list_folder","description":"x","input_schema":{"type":"object"}}"#;
+    let turns = [Turn { from_user: true, text: "Metti in ordine la cartella" }];
+    let mut tail = Vec::new();
+    let mut rounds = 0;
+    let final_text = loop {
+        let n = build_request(&turns, "sys", false, tools, &tail, &mut body).unwrap();
+        let mut tls = connect(&mut bufs);
+        answer
+            .start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
+            .unwrap()
+            .unwrap_or_else(|(s, l)| panic!("{s}: {}", std::str::from_utf8(&err[..l]).unwrap()));
+        let mut text = String::new();
+        let mut stop = None;
+        while let Some(e) = answer.next(&mut tls).unwrap() {
+            match e {
+                Event::Text => text.push_str(answer.text()),
+                Event::Stop(s) => stop = Some(s),
+                _ => {}
+            }
+        }
+        if stop != Some(Stop::ToolUse) {
+            assert_eq!(stop, Some(Stop::EndTurn));
+            break text;
+        }
+        let content = answer.content().expect("content kept").to_vec();
+        let mut id = Vec::new();
+        assert!(foddi_json::items(&content, |b| {
+            if foddi_json::is(foddi_json::field(b, "type"), "tool_use") {
+                id = foddi_json::field(b, "id").unwrap().to_vec();
+            }
+        }));
+        tail.extend_from_slice(b",{\"role\":\"assistant\",\"content\":");
+        tail.extend_from_slice(&content);
+        tail.extend_from_slice(
+            b"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":",
+        );
+        tail.extend_from_slice(&id);
+        tail.extend_from_slice(format!(",\"content\":\"ok {rounds}\"}}]}}").as_bytes());
+        rounds += 1;
+        assert!(rounds < 10);
+    };
+    assert_eq!(rounds, 5);
+    assert_eq!(final_text, "Fatto. Ultimo risultato: ok 4");
 }

@@ -83,6 +83,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# The stand-in agent (ADR-0012): asked about a folder with the file tools
+# available, it runs this script of tool calls, one per round, then sums
+# up. Each round's assistant turn must come back exactly as it was sent.
+AGENT_STEPS = [
+    ("list_folder", {"path": ""}),
+    ("create_folder", {"path": "Claude"}),
+    ("write_file", {"path": "Claude/nota.txt", "content": "Scritto da Claude."}),
+    ("move", {"from": "Claude/nota.txt", "to": "Claude/promemoria.txt"}),
+    ("delete", {"path": "Claude"}),
+]
+
+
+def agent_round_blocks(k):
+    """The content blocks the stand-in sends in tool round k."""
+    name, args = AGENT_STEPS[k]
+    return [
+        {"type": "thinking", "thinking": "", "signature": f"sig-{k}-" + "x" * 40},
+        {"type": "text", "text": f"Passo {k + 1}: uso {name}."},
+        {"type": "tool_use", "id": f"toolu_{k}", "name": name, "input": args},
+    ]
+
+
 class ClaudeHandler(http.server.BaseHTTPRequestHandler):
     """Answers like the Claude Messages API, from canned text."""
     protocol_version = "HTTP/1.1"
@@ -124,7 +146,16 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         if not request.get("stream") or not request.get("model") or not request.get("messages"):
             self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "bad request"}})
             return
-        question = request["messages"][-1]["content"]
+        tools = [t.get("name") for t in request.get("tools", [])]
+        messages = request["messages"]
+        # The tool loop: count the rounds since the last plain question.
+        k = 0
+        while len(messages) >= 2 * (k + 1) + 1 and isinstance(messages[-1 - 2 * k]["content"], list) \
+                and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
+            k += 1
+        if k > 0 or ("list_folder" in tools and "cartell" in str(messages[-1]["content"]).lower()):
+            return self.agent(messages, k)
+        question = messages[-1]["content"]
         if isinstance(question, list):
             question = " ".join(b.get("text", "") for b in question)
         turns = len(request["messages"])
@@ -157,6 +188,63 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             time.sleep(0.02)
         self.event({"type": "content_block_stop", "index": index})
         self.event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 30}})
+        self.event({"type": "message_stop"})
+        self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
+
+
+    def agent(self, messages, k):
+        # Every earlier round must come back unchanged, with its results.
+        for j in range(k):
+            sent = messages[len(messages) - 2 * (k - j)]
+            result = messages[len(messages) - 2 * (k - j) + 1]
+            if sent["role"] != "assistant" or sent["content"] != agent_round_blocks(j):
+                return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                       "message": f"round {j} was not sent back exactly: {json.dumps(sent)}"}})
+            ids = [b.get("tool_use_id") for b in result["content"]]
+            if ids != [f"toolu_{j}"]:
+                return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                       "message": f"round {j}: tool results for {ids}"}})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.event({"type": "message_start", "message": {"id": "msg_agent", "type": "message", "role": "assistant",
+                    "model": "claude-opus-5-5", "content": [], "stop_reason": None}})
+        if k < len(AGENT_STEPS):
+            blocks = agent_round_blocks(k)
+            self.event({"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "thinking", "thinking": "", "signature": ""}})
+            sig = blocks[0]["signature"]
+            self.event({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "signature_delta", "signature": sig[:10]}})
+            self.event({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "signature_delta", "signature": sig[10:]}})
+            self.event({"type": "content_block_stop", "index": 0})
+            self.event({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+            self.event({"type": "content_block_delta", "index": 1,
+                        "delta": {"type": "text_delta", "text": blocks[1]["text"]}})
+            self.event({"type": "content_block_stop", "index": 1})
+            self.event({"type": "content_block_start", "index": 2, "content_block":
+                        {"type": "tool_use", "id": blocks[2]["id"], "name": blocks[2]["name"], "input": {}}})
+            args = json.dumps(blocks[2]["input"])
+            for i in range(0, len(args), 9):
+                self.event({"type": "content_block_delta", "index": 2,
+                            "delta": {"type": "input_json_delta", "partial_json": args[i:i + 9]}})
+            self.event({"type": "content_block_stop", "index": 2})
+            stop = "tool_use"
+        else:
+            last = messages[-1]["content"][0]
+            outcome = last.get("content")
+            if isinstance(outcome, list):
+                outcome = " ".join(b.get("text", "") for b in outcome)
+            text = f"Fatto. Ultimo risultato: {outcome}"
+            self.event({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+            self.event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}})
+            self.event({"type": "content_block_stop", "index": 0})
+            stop = "end_turn"
+        self.event({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 20}})
         self.event({"type": "message_stop"})
         self.wfile.write(b"0\r\n\r\n")
         self.close_connection = True
