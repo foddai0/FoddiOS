@@ -602,7 +602,15 @@ impl Settings<'_> {
             Page::Displays => "displays",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
-            Page::Section(NAV_CLAUDE) => "claude",
+            Page::Section(NAV_CLAUDE) => {
+                // Reach claude-d only when needed: it waits for the disk,
+                // which a machine may not have.
+                if self.claude.is_none() {
+                    self.claude = Claude::connect(1, CLAUDE_BUF).ok();
+                }
+                self.claude_status = self.claude.as_mut().and_then(|c| c.status().ok());
+                "claude"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -783,10 +791,9 @@ fn main() -> i32 {
         hover: None,
         pressed: None,
         drag: None,
-        claude: Claude::connect(1, CLAUDE_BUF).ok(),
+        claude: None,
         claude_status: None,
     };
-    s.claude_status = s.claude.as_mut().and_then(|c| c.status().ok());
     s.reload(&mut d);
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);

@@ -175,3 +175,6 @@ settings.claude.unavailable.desc = Il servizio di Claude non è in esecuzione.
 settings.claude.full = Controllo completo
 settings.claude.full.desc = Claude elimina e sostituisce i file senza chiederti prima. Ogni modifica resta comunque registrata.
 settings.claude.log = Tutto ciò che Claude modifica sul disco è elencato in FoddiOS/claude-activity.log.
+claude.action.open_app = Ha aperto {}
+claude.action.list_windows = Ha guardato le finestre aperte
+claude.action.focus = Ha portato in primo piano "{}"

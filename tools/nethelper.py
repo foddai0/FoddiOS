@@ -95,9 +95,18 @@ AGENT_STEPS = [
 ]
 
 
-def agent_round_blocks(k):
+# Asked to open something: it opens About, lists the windows and brings
+# Claude's window back to the front.
+APP_STEPS = [
+    ("open_app", {"app": "about"}),
+    ("list_windows", {}),
+    ("focus_window", {"title": "Claude"}),
+]
+
+
+def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
-    name, args = AGENT_STEPS[k]
+    name, args = steps[k]
     return [
         {"type": "thinking", "thinking": "", "signature": f"sig-{k}-" + "x" * 40},
         {"type": "text", "text": f"Passo {k + 1}: uso {name}."},
@@ -153,8 +162,9 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         while len(messages) >= 2 * (k + 1) + 1 and isinstance(messages[-1 - 2 * k]["content"], list) \
                 and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
             k += 1
-        if k > 0 or ("list_folder" in tools and "cartell" in str(messages[-1]["content"]).lower()):
-            return self.agent(messages, k)
+        question = str(messages[-1 - 2 * k]["content"]).lower()
+        if "list_folder" in tools and ("cartell" in question or "apri" in question):
+            return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]
         if isinstance(question, list):
             question = " ".join(b.get("text", "") for b in question)
@@ -193,12 +203,12 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
-    def agent(self, messages, k):
+    def agent(self, messages, k, steps):
         # Every earlier round must come back unchanged, with its results.
         for j in range(k):
             sent = messages[len(messages) - 2 * (k - j)]
             result = messages[len(messages) - 2 * (k - j) + 1]
-            if sent["role"] != "assistant" or sent["content"] != agent_round_blocks(j):
+            if sent["role"] != "assistant" or sent["content"] != agent_round_blocks(j, steps):
                 return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                        "message": f"round {j} was not sent back exactly: {json.dumps(sent)}"}})
             ids = [b.get("tool_use_id") for b in result["content"]]
@@ -212,8 +222,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.event({"type": "message_start", "message": {"id": "msg_agent", "type": "message", "role": "assistant",
                     "model": "claude-opus-5-5", "content": [], "stop_reason": None}})
-        if k < len(AGENT_STEPS):
-            blocks = agent_round_blocks(k)
+        if k < len(steps):
+            blocks = agent_round_blocks(k, steps)
             self.event({"type": "content_block_start", "index": 0,
                         "content_block": {"type": "thinking", "thinking": "", "signature": ""}})
             sig = blocks[0]["signature"]

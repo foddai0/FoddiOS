@@ -55,6 +55,11 @@ pub const ACTION_WRITE: u64 = 4;
 pub const ACTION_OVERWRITE: u64 = 5;
 pub const ACTION_MOVE: u64 = 6;
 pub const ACTION_DELETE: u64 = 7;
+/// Opened an app (first path: its program name).
+pub const ACTION_OPEN_APP: u64 = 8;
+pub const ACTION_LIST_WINDOWS: u64 = 9;
+/// Brought a window to the front (first path: its title).
+pub const ACTION_FOCUS: u64 = 10;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

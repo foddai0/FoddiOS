@@ -1,4 +1,5 @@
-//! The client tools Claude can call (ADR-0012): files on the disk.
+//! The client tools Claude can call (ADR-0012): files on the disk, and
+//! apps and windows through the shell.
 //!
 //! Every path is relative to the disk root and must stay inside it; the
 //! `FoddiOS` folder (the key and Claude's own settings) is off limits.
@@ -10,7 +11,9 @@ use core::fmt::{self, Write};
 use foddi_json as json;
 use libfoddi::claude::*;
 use libfoddi::fs::{FileInfo, Mount};
-use libfoddi::syscall::{EEXIST, ENOENT, ENOTEMPTY};
+use libfoddi::ipc::Handle;
+use libfoddi::shell;
+use libfoddi::syscall::{EEXIST, EIO, ENOENT, ENOTEMPTY};
 
 /// The tool definitions sent with each request.
 pub const DEFINITIONS: &str = concat!(
@@ -19,8 +22,14 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"create_folder","description":"Creates a folder on the user's disk.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#,
     r#"{"name":"write_file","description":"Writes a text file on the user's disk. Replacing an existing file asks the user first.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},"#,
     r#"{"name":"move","description":"Moves or renames a file or folder on the user's disk. The destination must not exist.","input_schema":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}},"#,
-    r#"{"name":"delete","description":"Deletes a file, or a folder with everything in it, from the user's disk. Asks the user first unless they gave Claude full control.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}"#,
+    r#"{"name":"delete","description":"Deletes a file, or a folder with everything in it, from the user's disk. Asks the user first unless they gave Claude full control.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#,
+    r#"{"name":"open_app","description":"Opens a FoddiOS app, or brings its window to the front.","input_schema":{"type":"object","properties":{"app":{"type":"string","enum":["files","settings","about","welcome"]}},"required":["app"]}},"#,
+    r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}"#,
 );
+
+/// Apps Claude may open.
+const APPS: [&str; 4] = ["files", "settings", "about", "welcome"];
 
 const MAX_DEPTH: usize = 16;
 const READ_MAX: usize = 32 * 1024;
@@ -33,6 +42,14 @@ pub struct Path {
 }
 
 impl Path {
+    /// Any short text (an app name, a window title), not normalized.
+    fn text(input: &[u8], key: &str) -> Result<Path, &'static str> {
+        let v = json::field(input, key).ok_or("missing argument")?;
+        let mut p = Path { b: [0; 256], len: 0 };
+        p.len = json::string(v, &mut p.b).ok_or("the argument must be a string")?;
+        Ok(p)
+    }
+
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.b[..self.len]).unwrap_or("")
     }
@@ -149,9 +166,18 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         }
         b"move" => (ACTION_MOVE, p("from")?, p("to")?),
         b"delete" => (ACTION_DELETE, p("path")?, none),
+        b"open_app" => {
+            let a = Path::text(call.input, "app")?;
+            if !APPS.contains(&a.as_str()) {
+                return Err("unknown app: use files, settings, about or welcome");
+            }
+            (ACTION_OPEN_APP, a, none)
+        }
+        b"list_windows" => (ACTION_LIST_WINDOWS, none, none),
+        b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
         _ => return Err("unknown tool"),
     };
-    let needs_target = !matches!(action, ACTION_LIST);
+    let needs_target = !matches!(action, ACTION_LIST | ACTION_LIST_WINDOWS);
     if needs_target && a.len == 0 {
         return Err("this tool cannot act on the disk root");
     }
@@ -185,13 +211,20 @@ fn error_text(e: i64) -> &'static str {
         ENOENT => "not found",
         EEXIST => "already exists",
         ENOTEMPTY => "the folder is not empty",
+        EIO => "the desktop or the disk is not available",
         _ => "the disk reported an error",
     }
 }
 
 /// Runs a planned call and writes its result for Claude into `out`.
 /// Returns false when the call failed.
-pub fn run(disk: &mut Mount, call: &Call, plan: &Plan, out: &mut Out) -> bool {
+pub fn run(
+    disk: &mut Mount,
+    shell: Option<Handle>,
+    call: &Call,
+    plan: &Plan,
+    out: &mut Out,
+) -> bool {
     let (a, b) = (plan.a.as_str(), plan.b.as_str());
     let shown = if a.is_empty() { "the disk root" } else { a };
     let result: Result<(), i64> = match plan.action {
@@ -270,6 +303,42 @@ pub fn run(disk: &mut Mount, call: &Call, plan: &Plan, out: &mut Out) -> bool {
         ACTION_DELETE => remove_tree(disk, &plan.a, 0).map(|n| {
             let _ = write!(out, "deleted {a} ({n} items)");
         }),
+        ACTION_OPEN_APP => match shell {
+            Some(h) => shell::open_app(h, a).map(|_| {
+                let _ = write!(out, "opened {a}");
+            }),
+            None => Err(EIO),
+        },
+        ACTION_LIST_WINDOWS => match shell {
+            Some(h) => (|| {
+                let mut i = 0;
+                while let Some(w) = shell::window(h, i)? {
+                    let front = if w.focused { " (in front)" } else { "" };
+                    let _ = writeln!(out, "{}{front}", w.title());
+                    i += 1;
+                }
+                if i == 0 {
+                    let _ = write!(out, "no windows are open");
+                }
+                Ok(())
+            })(),
+            None => Err(EIO),
+        },
+        ACTION_FOCUS => match shell {
+            Some(h) => (|| {
+                let mut i = 0;
+                while let Some(w) = shell::window(h, i)? {
+                    if w.title().eq_ignore_ascii_case(a) {
+                        shell::focus(h, w.id)?;
+                        let _ = write!(out, "brought {a} to the front");
+                        return Ok(());
+                    }
+                    i += 1;
+                }
+                Err(ENOENT)
+            })(),
+            None => Err(EIO),
+        },
         _ => Ok(()),
     };
     match result {

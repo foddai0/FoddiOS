@@ -192,6 +192,9 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_OVERWRITE, _) => "claude.action.overwrite",
         (ACTION_MOVE, _) => "claude.action.move",
         (ACTION_DELETE, _) => "claude.action.delete",
+        (ACTION_OPEN_APP, _) => "claude.action.open_app",
+        (ACTION_LIST_WINDOWS, _) => "claude.action.list_windows",
+        (ACTION_FOCUS, _) => "claude.action.focus",
         _ => "claude.action.other",
     }
 }
@@ -407,6 +410,7 @@ impl<'f> App<'f> {
                     true
                 }
                 Ok(Piece::Action(code, a, b, ok)) => {
+                    let a = if code == ACTION_OPEN_APP { app_title(self.lang, a) } else { a };
                     let key = if a.is_empty() && code == ACTION_LIST && ok {
                         "claude.action.list_root"
                     } else {
@@ -840,6 +844,17 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
         }
     }
     y - top
+}
+
+/// The name the user knows an app by.
+fn app_title(lang: Lang, program: &str) -> &'static str {
+    match program {
+        "files" => tr(lang, "app.files"),
+        "settings" => tr(lang, "app.settings"),
+        "about" => tr(lang, "app.about"),
+        "welcome" => tr(lang, "app.welcome"),
+        _ => "",
+    }
 }
 
 /// A catalog string for a key chosen at run time.

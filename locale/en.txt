@@ -175,3 +175,6 @@ settings.claude.unavailable.desc = The Claude service is not running.
 settings.claude.full = Full control
 settings.claude.full.desc = Claude deletes and replaces files without asking you first. Every change is still logged.
 settings.claude.log = Everything Claude changes on the disk is listed in FoddiOS/claude-activity.log.
+claude.action.open_app = Opened {}
+claude.action.list_windows = Looked at the open windows
+claude.action.focus = Brought "{}" to the front

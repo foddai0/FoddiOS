@@ -103,7 +103,9 @@ FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wa
 # stand-in lists the disk, makes a folder, writes and moves a file in it
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (Claude page) and asks again: this time the delete runs
-# without asking. Window positions: Claude at 314,84, Settings at 173,44.
+# without asking. Last, asked to open something, the stand-in opens
+# About, lists the windows and brings Claude's back to the front.
+# Window positions: Claude at 314,84, Settings at 173,44.
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
   s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
@@ -116,7 +118,8 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:262,435 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
-  dump:build/screen-claude-agent-$$fw.ppm
+  dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
+  dump:build/screen-claude-apps-$$fw.ppm
 
 # Second boot on the same disk: the folder made in Files is still there.
 PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -162,6 +165,8 @@ test: iso test-isos $(DISK)
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
+	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "shell: Claude brings window" \
+	      "claude-d: answer finished (0, 3 tool rounds)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \

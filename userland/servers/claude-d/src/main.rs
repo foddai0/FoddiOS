@@ -8,7 +8,8 @@
 //! the QEMU host), trusting the test root of `tools/tls-test`: that is how
 //! the boot tests run without a real key.
 //!
-//! Capabilities: 0 = own endpoint (receive), 1 = netd, 2 = vfs.
+//! Capabilities: 0 = own endpoint (receive), 1 = netd, 2 = vfs, 3 = the
+//! shell's endpoint (app and window tools, `libfoddi::shell`).
 //!
 //! One answer streams at a time; `NEXT` blocks the server while it waits
 //! for the network. When Claude calls tools (ADR-0012), `claude-d` runs
@@ -41,6 +42,7 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const NETD: Handle = 1;
 const VFS: Handle = 2;
+const SHELL: Handle = 3;
 
 const NET_BUF: u64 = 0x1000_0000;
 const DISK_BUF: u64 = 0x2000_0000;
@@ -442,6 +444,7 @@ fn main() -> i32 {
 
     let mut clients = Clients { slots: [(0, 0, 0); MAX_CLIENTS], windows: 0 };
     let mut session: Option<Session> = None;
+    let shell = Some(SHELL);
     let mut owner = 0u64;
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
@@ -589,8 +592,16 @@ fn main() -> i32 {
                         done(&mut reply, STOP_OTHER);
                         return Ok(());
                     };
-                    let piece =
-                        next_piece(s, &mut disk, ep, key_text, full_control, buf, &mut reply);
+                    let piece = next_piece(
+                        s,
+                        &mut disk,
+                        shell,
+                        ep,
+                        key_text,
+                        full_control,
+                        buf,
+                        &mut reply,
+                    );
                     match piece {
                         Ok(true) => Ok(()),
                         Ok(false) => {
@@ -622,9 +633,11 @@ fn main() -> i32 {
 
 /// Fills `reply` with the next piece of the session's answer. Returns
 /// false when the session is over.
+#[allow(clippy::too_many_arguments)]
 fn next_piece(
     s: &mut Session,
     disk: &mut Mount,
+    shell: Option<Handle>,
     ep: &Endpoint,
     key: &str,
     full_control: bool,
@@ -780,14 +793,14 @@ fn next_piece(
                 // SAFETY: one thread; RESULT is scratch for this call only.
                 let scratch = unsafe { &mut *core::ptr::addr_of_mut!(RESULT) };
                 let mut out = Out { buf: scratch, len: 0 };
-                let ok = tools::run(disk, &call, &plan, &mut out);
+                let ok = tools::run(disk, shell, &call, &plan, &mut out);
                 println!(
                     "claude-d: tool {} {} ({})",
                     ACTION_NAMES.get(plan.action as usize).unwrap_or(&"?"),
                     plan.a.as_str(),
                     if ok { "ok" } else { out.as_str() }
                 );
-                if !matches!(plan.action, ACTION_LIST | ACTION_READ) {
+                if !matches!(plan.action, ACTION_LIST | ACTION_READ | ACTION_LIST_WINDOWS) {
                     log_action(disk, &plan, ok, true);
                 }
                 if !push_result(&mut s.tail_len, first, call.id, out.as_str(), !ok) {
