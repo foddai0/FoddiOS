@@ -59,18 +59,15 @@ fn parse_usize(s: &[u8], radix: u32) -> Option<usize> {
     usize::from_str_radix(s, radix).ok()
 }
 
-/// Sends a request and reads the whole response into `buf`. The body ends
-/// up at `buf[..body_len]` (de-chunked).
-#[allow(clippy::too_many_arguments)]
-pub fn request<S: Stream>(
+/// Writes a request (head and body).
+fn send_request<S: Stream>(
     s: &mut S,
     method: &str,
     host: &str,
     path: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-    buf: &mut [u8],
-) -> Result<Response, Error> {
+) -> Result<(), Error> {
     let mut head_buf = [0u8; 4096];
     let mut head = Head { buf: &mut head_buf, len: 0 };
     head.put(&[
@@ -105,6 +102,23 @@ pub fn request<S: Stream>(
     if !body.is_empty() {
         s.write_all(body)?;
     }
+
+    Ok(())
+}
+
+/// Sends a request and reads the whole response into `buf`. The body ends
+/// up at `buf[..body_len]` (de-chunked).
+#[allow(clippy::too_many_arguments)]
+pub fn request<S: Stream>(
+    s: &mut S,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    buf: &mut [u8],
+) -> Result<Response, Error> {
+    send_request(s, method, host, path, headers, body)?;
 
     // Read until the server closes the connection or the buffer is full.
     let mut len = 0;
@@ -157,6 +171,161 @@ pub fn request<S: Stream>(
         }
     }
     Ok(Response { status, body_len, truncated })
+}
+
+/// A response read as it arrives (for streams such as server-sent
+/// events).
+pub struct Streaming {
+    pub status: u16,
+    chunked: bool,
+    /// Bytes left in the current chunk, or in the body when its length is
+    /// known (`usize::MAX` when it is not).
+    left: usize,
+    /// A chunk's data ended and its CRLF is still to be read.
+    need_crlf: bool,
+    done: bool,
+    buf: [u8; 8192],
+    start: usize,
+    end: usize,
+}
+
+impl Streaming {
+    /// Sends a request and reads the response head.
+    pub fn start<S: Stream>(
+        s: &mut S,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Streaming, Error> {
+        send_request(s, method, host, path, headers, body)?;
+        let mut st = Streaming {
+            status: 0,
+            chunked: false,
+            left: usize::MAX,
+            need_crlf: false,
+            done: false,
+            buf: [0; 8192],
+            start: 0,
+            end: 0,
+        };
+        let head_end = loop {
+            if let Some(p) = find(&st.buf[..st.end], b"\r\n\r\n") {
+                break p;
+            }
+            if st.end == st.buf.len() {
+                return Err(Error::TooBig);
+            }
+            let n = s.read(&mut st.buf[st.end..])?;
+            if n == 0 {
+                return Err(Error::Closed);
+            }
+            st.end += n;
+        };
+        {
+            let head = &st.buf[..head_end];
+            let mut lines = head.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+            let status_line = lines.next().ok_or(Error::Protocol)?;
+            if !status_line.starts_with(b"HTTP/1.") || status_line.len() < 12 {
+                return Err(Error::Protocol);
+            }
+            st.status = parse_usize(&status_line[9..12], 10).ok_or(Error::Protocol)? as u16;
+            for line in lines {
+                let Some(colon) = line.iter().position(|&c| c == b':') else {
+                    continue;
+                };
+                let (name, value) = (&line[..colon], &line[colon + 1..]);
+                if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                    st.chunked = find(&value.to_ascii_lowercase_array(), b"chunked").is_some();
+                } else if name.eq_ignore_ascii_case(b"content-length") {
+                    st.left = parse_usize(value, 10).unwrap_or(usize::MAX);
+                }
+            }
+        }
+        if st.chunked {
+            st.left = 0;
+        }
+        st.start = head_end + 4;
+        Ok(st)
+    }
+
+    /// Next raw byte of the connection.
+    fn byte<S: Stream>(&mut self, s: &mut S) -> Result<Option<u8>, Error> {
+        if self.start == self.end {
+            self.start = 0;
+            self.end = s.read(&mut self.buf)?;
+            if self.end == 0 {
+                return Ok(None);
+            }
+        }
+        self.start += 1;
+        Ok(Some(self.buf[self.start - 1]))
+    }
+
+    /// Reads the size line of the next chunk.
+    fn next_chunk<S: Stream>(&mut self, s: &mut S) -> Result<(), Error> {
+        if self.need_crlf {
+            // The CRLF after the previous chunk's data.
+            for _ in 0..2 {
+                self.byte(s)?;
+            }
+            self.need_crlf = false;
+        }
+        let mut line = [0u8; 32];
+        let mut n = 0;
+        loop {
+            match self.byte(s)? {
+                None => return Err(Error::Closed),
+                Some(b'\n') => break,
+                Some(b) => {
+                    if n < line.len() {
+                        line[n] = b;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        let size = parse_usize(line[..n].strip_suffix(b"\r").unwrap_or(&line[..n]), 16)
+            .ok_or(Error::Protocol)?;
+        if size == 0 {
+            self.done = true;
+        }
+        self.left = size;
+        self.need_crlf = true;
+        Ok(())
+    }
+
+    /// Reads body bytes as they arrive; 0 at the end of the body.
+    pub fn read<S: Stream>(&mut self, s: &mut S, out: &mut [u8]) -> Result<usize, Error> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.done || self.left == 0 && !self.chunked {
+                return Ok(0);
+            }
+            if self.chunked && self.left == 0 {
+                self.next_chunk(s)?;
+                continue;
+            }
+            if self.start == self.end {
+                self.start = 0;
+                self.end = s.read(&mut self.buf)?;
+                if self.end == 0 {
+                    self.done = true;
+                    return Ok(0);
+                }
+            }
+            let n = out.len().min(self.end - self.start).min(self.left);
+            out[..n].copy_from_slice(&self.buf[self.start..self.start + n]);
+            self.start += n;
+            if self.left != usize::MAX {
+                self.left -= n;
+            }
+            return Ok(n);
+        }
+    }
 }
 
 /// Lower-cases up to 64 bytes of a header value for matching.
