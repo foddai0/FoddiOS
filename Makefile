@@ -99,12 +99,13 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # firmware adds its NvVars file to the disk) in the viewer and scroll it
 # with the wheel, then
 # make another folder and delete it with the Delete key and the dialog.
+# The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
 FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
-  move:-2000,-2000 move:366,298 dclick until:files:_open_Disk:/Progetti wait:0.5 \
+  move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
   move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
   n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
   move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
