@@ -89,6 +89,10 @@ name = "foddi-locale"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-pe"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-qr"
 version = "0.1.0"
 
@@ -191,5 +195,13 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "winrun"
+version = "0.1.0"
+dependencies = [
+ "foddi-pe",
  "libfoddi",
 ]

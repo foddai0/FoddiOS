@@ -112,6 +112,10 @@ fn main() -> i32 {
     // receives on it, claude-d calls it.
     let shell_ep = ipc::endpoint_create().expect("init: endpoint");
 
+    // The second Windows demo gets its path in a memory object.
+    const MISSING_EXE: &[u8] = b"/boot/missing.exe";
+    let missing_exe = text_object(MISSING_EXE, 0x5000_0000);
+
     let mut services = [
         Service::new(
             "display",
@@ -209,6 +213,15 @@ fn main() -> i32 {
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Demos of the Windows subsystem: /boot/hello.exe (the default),
+        // then a program that calls a function FoddiOS does not provide.
+        Service::new("winrun", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(missing_exe, rights::READ)],
+            [MISSING_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
     ];
     // Without a framebuffer there is nothing to draw on.
@@ -251,4 +264,14 @@ fn main() -> i32 {
             }
         }
     }
+}
+
+/// A memory object holding `text`, for programs that take a path. It is
+/// mapped at `at` in init to fill it.
+fn text_object(text: &[u8], at: u64) -> Handle {
+    let mem = ipc::mem_create(4096).expect("init: memory");
+    ipc::mem_map(mem, at).expect("init: map");
+    // SAFETY: the page was just mapped writable at `at` and is unused.
+    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), at as *mut u8, text.len()) };
+    mem
 }

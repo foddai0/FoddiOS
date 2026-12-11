@@ -1,0 +1,8 @@
+[package]
+name = "foddi-pe"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS reader for Windows PE32+ executables (headers, sections, imports, exports, base relocations), written from Microsoft's published PE format specification"
+publish = false
+
+[dependencies]

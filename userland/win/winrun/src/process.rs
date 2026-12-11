@@ -1,0 +1,152 @@
+//! The state of the running Windows program: its image, environment
+//! blocks, console and the objects behind its handles.
+
+use crate::console::Console;
+use crate::layout::*;
+use crate::memory::{Virtual, map_fresh};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use libfoddi::{println, syscall};
+
+/// Offsets in the thread environment block (x64 layout, as documented for
+/// `NT_TIB` and `TEB`).
+pub mod teb {
+    pub const STACK_BASE: u64 = 0x08;
+    pub const STACK_LIMIT: u64 = 0x10;
+    pub const SELF: u64 = 0x30;
+    pub const PROCESS_ID: u64 = 0x40;
+    pub const THREAD_ID: u64 = 0x48;
+    pub const PEB: u64 = 0x60;
+    pub const LAST_ERROR: u64 = 0x68;
+    pub const TLS_SLOTS: u64 = 0x1480;
+    pub const TLS_SLOT_COUNT: usize = 64;
+}
+
+/// Offsets in the process environment block.
+pub mod peb {
+    pub const IMAGE_BASE: u64 = 0x10;
+    pub const PROCESS_HEAP: u64 = 0x30;
+}
+
+/// Handle of the one process heap (`GetProcessHeap`).
+pub const PROCESS_HEAP: u64 = 0x0000_0000_4845_4150;
+/// Handles of the standard devices.
+pub const STDIN: u64 = 0x10;
+pub const STDOUT: u64 = 0x14;
+pub const STDERR: u64 = 0x18;
+/// `GetCurrentProcess` and `GetCurrentThread` pseudo handles.
+pub const CURRENT_PROCESS: u64 = u64::MAX;
+pub const CURRENT_THREAD: u64 = u64::MAX - 1;
+
+pub struct Process {
+    /// File name of the program ("hello.exe").
+    pub name: String,
+    /// Its path as Windows programs see it.
+    pub path: String,
+    pub image_base: u64,
+    pub image_size: u64,
+    pub console: Console,
+    pub virt: Virtual,
+    pub tls_used: [bool; teb::TLS_SLOT_COUNT],
+    /// Command line, NUL-terminated, in ANSI (UTF-8) and UTF-16.
+    pub command_line: Vec<u8>,
+    pub command_line_w: Vec<u16>,
+    /// Imports FoddiOS does not provide: (DLL, function), by stub index.
+    pub missing: Vec<(String, String)>,
+}
+
+struct Global(UnsafeCell<Option<Process>>);
+
+// SAFETY: winrun has a single thread.
+unsafe impl Sync for Global {}
+
+static PROCESS: Global = Global(UnsafeCell::new(None));
+
+/// The running program's state.
+pub fn get() -> &'static mut Process {
+    // SAFETY: single-threaded; set once by `init` before any Win32 call.
+    // API functions take the reference only for the duration of a call and
+    // never call each other while holding it across a callback.
+    unsafe { (*PROCESS.0.get()).as_mut().expect("process not set up") }
+}
+
+pub fn init(name: &str, path: &str) {
+    let mut console = Console::new();
+    console.set_prefix(name);
+    let mut command_line: Vec<u8> = Vec::new();
+    command_line.extend_from_slice(name.as_bytes());
+    let command_line_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    command_line.push(0);
+    let p = Process {
+        name: name.into(),
+        path: path.into(),
+        image_base: 0,
+        image_size: 0,
+        console,
+        virt: Virtual::new(),
+        tls_used: [false; teb::TLS_SLOT_COUNT],
+        command_line,
+        command_line_w,
+        missing: Vec::new(),
+    };
+    // SAFETY: called once, before anything reads it.
+    unsafe { *PROCESS.0.get() = Some(p) };
+}
+
+fn write64(addr: u64, value: u64) {
+    // SAFETY: only used on the mapped TEB and PEB pages.
+    unsafe { (addr as *mut u64).write(value) };
+}
+
+fn read64(addr: u64) -> u64 {
+    // SAFETY: only used on the mapped TEB and PEB pages.
+    unsafe { (addr as *const u64).read() }
+}
+
+/// Maps and fills the TEB and PEB, and points GS at the TEB.
+pub fn setup_environment(stack_size: u64) -> Result<(), i64> {
+    map_fresh(TEB, TEB_SIZE, 0, None)?;
+    map_fresh(PEB, PAGE, 0, None)?;
+    let pid = syscall::getpid();
+    write64(TEB + teb::STACK_BASE, STACK_TOP);
+    write64(TEB + teb::STACK_LIMIT, STACK_TOP - stack_size);
+    write64(TEB + teb::SELF, TEB);
+    write64(TEB + teb::PROCESS_ID, pid);
+    write64(TEB + teb::THREAD_ID, pid + 1);
+    write64(TEB + teb::PEB, PEB);
+    write64(PEB + peb::IMAGE_BASE, get().image_base);
+    write64(PEB + peb::PROCESS_HEAP, PROCESS_HEAP);
+    let r = syscall::set_gs_base(TEB);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+pub fn set_last_error(code: u32) {
+    // SAFETY: the TEB is mapped before the program runs.
+    unsafe { ((TEB + teb::LAST_ERROR) as *mut u32).write(code) };
+}
+
+pub fn last_error() -> u32 {
+    // SAFETY: as above.
+    unsafe { ((TEB + teb::LAST_ERROR) as *const u32).read() }
+}
+
+pub fn tls_get(slot: usize) -> u64 {
+    read64(TEB + teb::TLS_SLOTS + slot as u64 * 8)
+}
+
+pub fn tls_set(slot: usize, value: u64) {
+    write64(TEB + teb::TLS_SLOTS + slot as u64 * 8, value);
+}
+
+pub fn thread_id() -> u64 {
+    read64(TEB + teb::THREAD_ID)
+}
+
+/// Ends the program: flushes its output and reports the exit code.
+pub fn exit(code: u32) -> ! {
+    let p = get();
+    p.console.finish();
+    println!("winrun: {} exited with code {}", p.name, code);
+    syscall::exit(code as i32)
+}

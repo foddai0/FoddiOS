@@ -14,6 +14,7 @@ pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
+pub const SET_GS_BASE: u64 = 8;
 
 /// Generic error returned in `rax` (as a negative number).
 pub const EINVAL: i64 = -22;
@@ -102,6 +103,12 @@ pub fn random(out: &mut [u8]) {
         let r = syscall2(RANDOM, chunk.as_ptr() as u64, chunk.len() as u64);
         assert!(r >= 0, "random: kernel refused ({r})");
     }
+}
+
+/// Sets this thread's GS base (a user address), kept across thread
+/// switches. Used by the Windows subsystem for the TEB.
+pub fn set_gs_base(base: u64) -> i64 {
+    syscall1(SET_GS_BASE, base)
 }
 
 pub const CAP_CLOSE: u64 = 16;

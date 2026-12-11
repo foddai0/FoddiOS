@@ -1,0 +1,703 @@
+//! KERNEL32.dll: processes, console, memory, modules, time, strings.
+//!
+//! Each function follows the behaviour described in Microsoft's public
+//! documentation for it. Names keep their Windows spelling because programs
+//! look them up by name.
+
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+use super::{cstr, error, exports, utf16_to_string, wstr};
+use crate::layout::PAGE;
+use crate::memory::HEAP;
+use crate::process::{self, *};
+use libfoddi::syscall;
+
+type BOOL = i32;
+const TRUE: BOOL = 1;
+const FALSE: BOOL = 0;
+
+exports! {
+    CloseHandle, DeleteCriticalSection, EnterCriticalSection, ExitProcess, FreeLibrary,
+    GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
+    GetEnvironmentVariableA, GetEnvironmentVariableW, GetFileType, GetLastError,
+    GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetOEMCP,
+    GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
+    GetTickCount64, HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HeapSize,
+    InitializeCriticalSection, InitializeCriticalSectionAndSpinCount, IsDebuggerPresent,
+    IsProcessorFeaturePresent, LeaveCriticalSection, LoadLibraryA, LoadLibraryExA,
+    LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
+    QueryPerformanceCounter, QueryPerformanceFrequency, ReadFile, SetConsoleCP, SetConsoleMode,
+    SetConsoleOutputCP, SetLastError, SetUnhandledExceptionFilter, Sleep, TlsAlloc, TlsFree,
+    TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, WideCharToMultiByte,
+    WriteConsoleA, WriteConsoleW, WriteFile, lstrlenA, lstrlenW,
+}
+
+fn fail<T>(code: u32, value: T) -> T {
+    set_last_error(code);
+    value
+}
+
+// ---- Processes and threads -------------------------------------------------
+
+extern "win64" fn ExitProcess(code: u32) -> ! {
+    process::exit(code)
+}
+
+extern "win64" fn GetCurrentProcess() -> u64 {
+    CURRENT_PROCESS
+}
+
+extern "win64" fn GetCurrentThread() -> u64 {
+    CURRENT_THREAD
+}
+
+extern "win64" fn GetCurrentProcessId() -> u32 {
+    syscall::getpid() as u32
+}
+
+extern "win64" fn GetCurrentThreadId() -> u32 {
+    process::thread_id() as u32
+}
+
+extern "win64" fn GetCommandLineA() -> *const u8 {
+    process::get().command_line.as_ptr()
+}
+
+extern "win64" fn GetCommandLineW() -> *const u16 {
+    process::get().command_line_w.as_ptr()
+}
+
+extern "win64" fn GetEnvironmentVariableA(_name: *const u8, _buf: *mut u8, _size: u32) -> u32 {
+    fail(error::ENVVAR_NOT_FOUND, 0)
+}
+
+extern "win64" fn GetEnvironmentVariableW(_name: *const u16, _buf: *mut u16, _size: u32) -> u32 {
+    fail(error::ENVVAR_NOT_FOUND, 0)
+}
+
+extern "win64" fn IsDebuggerPresent() -> BOOL {
+    FALSE
+}
+
+/// Features every x86-64 CPU has (SSE, SSE2, NX, RDTSC, cmpxchg16b is
+/// not assumed).
+extern "win64" fn IsProcessorFeaturePresent(feature: u32) -> BOOL {
+    // 2 COMPARE_EXCHANGE_DOUBLE, 3 MMX, 6 XMMI (SSE), 8 RDTSC, 10 XMMI64
+    // (SSE2), 12 NX, 13 SSE3 is not promised.
+    matches!(feature, 2 | 3 | 6 | 8 | 10 | 12) as BOOL
+}
+
+extern "win64" fn SetUnhandledExceptionFilter(_filter: u64) -> u64 {
+    0
+}
+
+/// Critical sections: winrun runs one thread, so there is nothing to wait
+/// for. The structure belongs to the program and is left alone.
+extern "win64" fn InitializeCriticalSection(_cs: u64) {}
+
+extern "win64" fn InitializeCriticalSectionAndSpinCount(_cs: u64, _spin: u32) -> BOOL {
+    TRUE
+}
+
+extern "win64" fn EnterCriticalSection(_cs: u64) {}
+
+extern "win64" fn LeaveCriticalSection(_cs: u64) {}
+
+extern "win64" fn DeleteCriticalSection(_cs: u64) {}
+
+// ---- Errors ----------------------------------------------------------------
+
+extern "win64" fn GetLastError() -> u32 {
+    process::last_error()
+}
+
+extern "win64" fn SetLastError(code: u32) {
+    set_last_error(code)
+}
+
+// ---- Handles and the console -----------------------------------------------
+
+extern "win64" fn GetStdHandle(which: u32) -> u64 {
+    match which as i32 {
+        -10 => STDIN,
+        -11 => STDOUT,
+        -12 => STDERR,
+        _ => fail(error::INVALID_HANDLE, u64::MAX),
+    }
+}
+
+extern "win64" fn CloseHandle(handle: u64) -> BOOL {
+    match handle {
+        STDIN | STDOUT | STDERR => TRUE,
+        _ => fail(error::INVALID_HANDLE, FALSE),
+    }
+}
+
+/// FILE_TYPE_CHAR for the console handles.
+extern "win64" fn GetFileType(handle: u64) -> u32 {
+    match handle {
+        STDIN | STDOUT | STDERR => 2,
+        _ => fail(error::INVALID_HANDLE, 0),
+    }
+}
+
+fn store(out: *mut u32, value: u32) {
+    if !out.is_null() {
+        // SAFETY: the program passed a pointer to a DWORD.
+        unsafe { out.write_unaligned(value) };
+    }
+}
+
+extern "win64" fn WriteFile(
+    handle: u64,
+    data: *const u8,
+    size: u32,
+    written: *mut u32,
+    _overlapped: u64,
+) -> BOOL {
+    if handle != STDOUT && handle != STDERR {
+        store(written, 0);
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    if !data.is_null() {
+        // SAFETY: the program passed `size` readable bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(data, size as usize) };
+        process::get().console.write(bytes);
+    }
+    store(written, size);
+    TRUE
+}
+
+extern "win64" fn WriteConsoleA(
+    handle: u64,
+    data: *const u8,
+    count: u32,
+    written: *mut u32,
+    _r: u64,
+) -> BOOL {
+    WriteFile(handle, data, count, written, 0)
+}
+
+extern "win64" fn WriteConsoleW(
+    handle: u64,
+    data: *const u16,
+    count: u32,
+    written: *mut u32,
+    _r: u64,
+) -> BOOL {
+    if handle != STDOUT && handle != STDERR {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    if !data.is_null() {
+        // SAFETY: the program passed `count` UTF-16 units.
+        let units = unsafe { core::slice::from_raw_parts(data, count as usize) };
+        process::get().console.write_utf16(units);
+    }
+    store(written, count);
+    TRUE
+}
+
+/// Standard input has no keyboard behind it yet: reads report the end.
+extern "win64" fn ReadFile(
+    handle: u64,
+    _buf: *mut u8,
+    _size: u32,
+    read: *mut u32,
+    _overlapped: u64,
+) -> BOOL {
+    store(read, 0);
+    if handle == STDIN { TRUE } else { fail(error::INVALID_HANDLE, FALSE) }
+}
+
+extern "win64" fn GetConsoleMode(handle: u64, mode: *mut u32) -> BOOL {
+    match handle {
+        // ENABLE_PROCESSED_INPUT | LINE_INPUT | ECHO_INPUT
+        STDIN => store(mode, 0x7),
+        // ENABLE_PROCESSED_OUTPUT | WRAP_AT_EOL_OUTPUT
+        STDOUT | STDERR => store(mode, 0x3),
+        _ => return fail(error::INVALID_HANDLE, FALSE),
+    }
+    TRUE
+}
+
+extern "win64" fn SetConsoleMode(handle: u64, _mode: u32) -> BOOL {
+    match handle {
+        STDIN | STDOUT | STDERR => TRUE,
+        _ => fail(error::INVALID_HANDLE, FALSE),
+    }
+}
+
+/// The console works in UTF-8 (code page 65001).
+const CP_UTF8: u32 = 65001;
+
+extern "win64" fn GetConsoleCP() -> u32 {
+    CP_UTF8
+}
+
+extern "win64" fn GetConsoleOutputCP() -> u32 {
+    CP_UTF8
+}
+
+extern "win64" fn SetConsoleCP(cp: u32) -> BOOL {
+    (cp == CP_UTF8) as BOOL
+}
+
+extern "win64" fn SetConsoleOutputCP(cp: u32) -> BOOL {
+    (cp == CP_UTF8) as BOOL
+}
+
+extern "win64" fn OutputDebugStringA(text: *const u8) {
+    // SAFETY: the program passes a NUL-terminated string.
+    let text = unsafe { cstr(text) };
+    libfoddi::println!("winrun: debug: {}", alloc::string::String::from_utf8_lossy(text));
+}
+
+extern "win64" fn OutputDebugStringW(text: *const u16) {
+    // SAFETY: the program passes a NUL-terminated string.
+    let text = unsafe { wstr(text) };
+    libfoddi::println!("winrun: debug: {}", utf16_to_string(text));
+}
+
+// ---- Modules ---------------------------------------------------------------
+
+fn load_library(name: &[u8]) -> u64 {
+    match super::find(name) {
+        Some(i) => super::module_handle(i),
+        None => fail(error::MOD_NOT_FOUND, 0),
+    }
+}
+
+/// Loads a DLL: only the built-in ones for now (DLL files come later).
+extern "win64" fn LoadLibraryA(name: *const u8) -> u64 {
+    // SAFETY: the program passes a NUL-terminated string.
+    load_library(unsafe { cstr(name) })
+}
+
+extern "win64" fn LoadLibraryW(name: *const u16) -> u64 {
+    // SAFETY: the program passes a NUL-terminated string.
+    let name = utf16_to_string(unsafe { wstr(name) });
+    load_library(name.as_bytes())
+}
+
+extern "win64" fn LoadLibraryExA(name: *const u8, _file: u64, _flags: u32) -> u64 {
+    LoadLibraryA(name)
+}
+
+extern "win64" fn LoadLibraryExW(name: *const u16, _file: u64, _flags: u32) -> u64 {
+    LoadLibraryW(name)
+}
+
+extern "win64" fn FreeLibrary(_module: u64) -> BOOL {
+    TRUE
+}
+
+fn module_handle(name: &[u8]) -> u64 {
+    if name.is_empty() {
+        return process::get().image_base;
+    }
+    let p = process::get();
+    if name.eq_ignore_ascii_case(p.name.as_bytes()) {
+        return p.image_base;
+    }
+    load_library(name)
+}
+
+extern "win64" fn GetModuleHandleA(name: *const u8) -> u64 {
+    // SAFETY: null or a NUL-terminated string.
+    module_handle(unsafe { cstr(name) })
+}
+
+extern "win64" fn GetModuleHandleW(name: *const u16) -> u64 {
+    // SAFETY: null or a NUL-terminated string.
+    let name = utf16_to_string(unsafe { wstr(name) });
+    module_handle(name.as_bytes())
+}
+
+extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
+    // Values below 64 Ki are ordinals; built-in DLLs export by name only.
+    if (name as u64) < 0x1_0000 {
+        return fail(error::PROC_NOT_FOUND, 0);
+    }
+    // SAFETY: a NUL-terminated string.
+    let name = unsafe { cstr(name) };
+    let found = match super::module_index(module) {
+        Some(i) => (super::DLLS[i].lookup)(name).map(|a| a as u64),
+        None if module == process::get().image_base => crate::loader::own_export(name),
+        None => return fail(error::MOD_NOT_FOUND, 0),
+    };
+    found.unwrap_or_else(|| fail(error::PROC_NOT_FOUND, 0))
+}
+
+/// Copies `text` into a buffer of `size` characters with a terminating NUL;
+/// returns the length copied, or `size` (truncated) as Windows does.
+fn copy_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) -> u32 {
+    if buf.is_null() || size == 0 {
+        return fail(error::INSUFFICIENT_BUFFER, 0);
+    }
+    let n = text.len().min(size as usize - 1);
+    // SAFETY: the program passed a buffer of `size` elements.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, n);
+        buf.add(n).write(T::default());
+    }
+    if n < text.len() { fail(error::INSUFFICIENT_BUFFER, size) } else { n as u32 }
+}
+
+extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+    let p = process::get();
+    if module != 0 && module != p.image_base {
+        return fail(error::MOD_NOT_FOUND, 0);
+    }
+    copy_out(p.path.as_bytes(), buf, size)
+}
+
+extern "win64" fn GetModuleFileNameW(module: u64, buf: *mut u16, size: u32) -> u32 {
+    let p = process::get();
+    if module != 0 && module != p.image_base {
+        return fail(error::MOD_NOT_FOUND, 0);
+    }
+    let path: alloc::vec::Vec<u16> = p.path.encode_utf16().collect();
+    copy_out(&path, buf, size)
+}
+
+// ---- Memory ----------------------------------------------------------------
+
+const HEAP_ZERO_MEMORY: u32 = 0x8;
+const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x10;
+
+extern "win64" fn GetProcessHeap() -> u64 {
+    PROCESS_HEAP
+}
+
+/// One heap serves every heap handle.
+extern "win64" fn HeapCreate(_options: u32, _initial: usize, _max: usize) -> u64 {
+    PROCESS_HEAP
+}
+
+extern "win64" fn HeapDestroy(_heap: u64) -> BOOL {
+    TRUE
+}
+
+extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
+    let p = HEAP.alloc(size as u64);
+    if p.is_null() {
+        return fail(error::NOT_ENOUGH_MEMORY, p);
+    }
+    if flags & HEAP_ZERO_MEMORY != 0 {
+        // SAFETY: the block holds `size` bytes.
+        unsafe { core::ptr::write_bytes(p, 0, size) };
+    }
+    p
+}
+
+extern "win64" fn HeapFree(_heap: u64, _flags: u32, mem: *mut u8) -> BOOL {
+    if mem.is_null() || HEAP.free(mem) { TRUE } else { fail(error::INVALID_PARAMETER, FALSE) }
+}
+
+extern "win64" fn HeapSize(_heap: u64, _flags: u32, mem: *mut u8) -> usize {
+    HEAP.size(mem).map_or(usize::MAX, |s| s as usize)
+}
+
+extern "win64" fn HeapReAlloc(_heap: u64, flags: u32, mem: *mut u8, size: usize) -> *mut u8 {
+    let Some(old) = HEAP.size(mem) else {
+        return fail(error::INVALID_PARAMETER, core::ptr::null_mut());
+    };
+    if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
+        return fail(error::NOT_ENOUGH_MEMORY, core::ptr::null_mut());
+    }
+    let p = HEAP.realloc(mem, size as u64);
+    if p.is_null() {
+        return fail(error::NOT_ENOUGH_MEMORY, p);
+    }
+    if flags & HEAP_ZERO_MEMORY != 0 && size as u64 > old {
+        // SAFETY: the block holds `size` bytes.
+        unsafe { core::ptr::write_bytes(p.add(old as usize), 0, size - old as usize) };
+    }
+    p
+}
+
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_RESERVE: u32 = 0x2000;
+const PAGE_EXECUTE_FLAGS: u32 = 0xf0;
+
+extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) -> u64 {
+    if size == 0 || kind & (MEM_COMMIT | MEM_RESERVE) == 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    if protect & PAGE_EXECUTE_FLAGS != 0 {
+        // Writable code is not possible (W^X) and executable allocations are
+        // not supported yet.
+        libfoddi::println!(
+            "winrun: VirtualAlloc with executable protection {protect:#x} is not supported yet"
+        );
+        return fail(error::CALL_NOT_IMPLEMENTED, 0);
+    }
+    let v = &mut process::get().virt;
+    let base = if addr == 0 || kind & MEM_RESERVE != 0 {
+        if addr != 0 {
+            // A chosen address: not supported, Windows may also refuse.
+            return fail(error::INVALID_PARAMETER, 0);
+        }
+        match v.reserve(size as u64) {
+            Some(b) => b,
+            None => return fail(error::NOT_ENOUGH_MEMORY, 0),
+        }
+    } else {
+        addr & !(PAGE - 1)
+    };
+    if kind & MEM_COMMIT != 0 {
+        let start = if addr == 0 { base } else { addr };
+        if !v.commit(start, size as u64) {
+            return fail(error::INVALID_PARAMETER, 0);
+        }
+        return if addr == 0 || kind & MEM_RESERVE != 0 { base } else { addr & !(PAGE - 1) };
+    }
+    base
+}
+
+/// Nothing is unmapped yet; the range stays reserved.
+extern "win64" fn VirtualFree(addr: u64, _size: usize, _kind: u32) -> BOOL {
+    if process::get().virt.region(addr).is_some() {
+        TRUE
+    } else {
+        fail(error::INVALID_PARAMETER, FALSE)
+    }
+}
+
+/// Protection changes are not supported yet: the call reports success when
+/// nothing would change for the program (read/write data stays read/write).
+extern "win64" fn VirtualProtect(_addr: u64, _size: usize, protect: u32, old: *mut u32) -> BOOL {
+    // PAGE_READWRITE
+    store(old, 0x04);
+    if protect == 0x04 { TRUE } else { fail(error::CALL_NOT_IMPLEMENTED, FALSE) }
+}
+
+// ---- Thread-local storage --------------------------------------------------
+
+const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
+
+extern "win64" fn TlsAlloc() -> u32 {
+    let used = &mut process::get().tls_used;
+    match used.iter().position(|u| !u) {
+        Some(i) => {
+            used[i] = true;
+            process::tls_set(i, 0);
+            i as u32
+        }
+        None => fail(error::NOT_ENOUGH_MEMORY, TLS_OUT_OF_INDEXES),
+    }
+}
+
+extern "win64" fn TlsFree(slot: u32) -> BOOL {
+    let used = &mut process::get().tls_used;
+    match used.get_mut(slot as usize) {
+        Some(u) if *u => {
+            *u = false;
+            TRUE
+        }
+        _ => fail(error::INVALID_PARAMETER, FALSE),
+    }
+}
+
+extern "win64" fn TlsGetValue(slot: u32) -> u64 {
+    if !process::get().tls_used.get(slot as usize).copied().unwrap_or(false) {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    // Success clears the last error, so that 0 can be told from a failure.
+    set_last_error(0);
+    process::tls_get(slot as usize)
+}
+
+extern "win64" fn TlsSetValue(slot: u32, value: u64) -> BOOL {
+    if !process::get().tls_used.get(slot as usize).copied().unwrap_or(false) {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    process::tls_set(slot as usize, value);
+    TRUE
+}
+
+// ---- Time ------------------------------------------------------------------
+
+extern "win64" fn Sleep(ms: u32) {
+    if ms == 0 {
+        syscall::yield_now();
+    } else {
+        syscall::sleep_ms(ms as u64);
+    }
+}
+
+extern "win64" fn GetTickCount() -> u32 {
+    syscall::uptime_ms() as u32
+}
+
+extern "win64" fn GetTickCount64() -> u64 {
+    syscall::uptime_ms()
+}
+
+/// The performance counter counts microseconds (the uptime clock has
+/// millisecond resolution for now).
+extern "win64" fn QueryPerformanceCounter(out: *mut i64) -> BOOL {
+    if out.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the program passed a pointer to a LARGE_INTEGER.
+    unsafe { out.write_unaligned(syscall::uptime_ms() as i64 * 1000) };
+    TRUE
+}
+
+extern "win64" fn QueryPerformanceFrequency(out: *mut i64) -> BOOL {
+    if out.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: as above.
+    unsafe { out.write_unaligned(1_000_000) };
+    TRUE
+}
+
+/// 100-nanosecond intervals between 1601-01-01 and 1970-01-01.
+const EPOCH_1601: u64 = 116_444_736_000_000_000;
+
+extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
+    if !out.is_null() {
+        // SAFETY: the program passed a pointer to a FILETIME (8 bytes).
+        unsafe { out.write_unaligned(EPOCH_1601 + syscall::time_now_ms() * 10_000) };
+    }
+}
+
+// ---- Strings and code pages ------------------------------------------------
+
+/// The "ANSI" and OEM code pages are UTF-8, as on Windows set to use UTF-8.
+extern "win64" fn GetACP() -> u32 {
+    CP_UTF8
+}
+
+extern "win64" fn GetOEMCP() -> u32 {
+    CP_UTF8
+}
+
+extern "win64" fn lstrlenA(text: *const u8) -> i32 {
+    // SAFETY: null or a NUL-terminated string.
+    unsafe { cstr(text) }.len() as i32
+}
+
+extern "win64" fn lstrlenW(text: *const u16) -> i32 {
+    // SAFETY: null or a NUL-terminated string.
+    unsafe { wstr(text) }.len() as i32
+}
+
+const MB_ERR_INVALID_CHARS: u32 = 0x8;
+
+/// Converts UTF-8 (every code page is treated as UTF-8, except 1252 and
+/// 28591 which map bytes to the first 256 code points) to UTF-16.
+extern "win64" fn MultiByteToWideChar(
+    cp: u32,
+    flags: u32,
+    src: *const u8,
+    len: i32,
+    dst: *mut u16,
+    cap: i32,
+) -> i32 {
+    if src.is_null() || len == 0 || cap < 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    // SAFETY: a string of `len` bytes, or NUL-terminated when `len` is -1
+    // (the NUL is then converted too).
+    let bytes = unsafe {
+        if len < 0 {
+            let s = cstr(src);
+            core::slice::from_raw_parts(src, s.len() + 1)
+        } else {
+            core::slice::from_raw_parts(src, len as usize)
+        }
+    };
+    let mut out = alloc::vec::Vec::new();
+    if cp == 1252 || cp == 28591 {
+        out.extend(bytes.iter().map(|&b| b as u16));
+    } else {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            match core::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.extend(s.encode_utf16());
+                    break;
+                }
+                Err(e) => {
+                    let (good, bad) = rest.split_at(e.valid_up_to());
+                    // SAFETY: `valid_up_to` bytes are valid UTF-8.
+                    out.extend(unsafe { core::str::from_utf8_unchecked(good) }.encode_utf16());
+                    if flags & MB_ERR_INVALID_CHARS != 0 {
+                        return fail(error::NO_UNICODE_TRANSLATION, 0);
+                    }
+                    out.push(0xfffd);
+                    let skip = e.error_len().unwrap_or(bad.len());
+                    rest = &bad[skip..];
+                }
+            }
+        }
+    }
+    if cap == 0 {
+        return out.len() as i32;
+    }
+    if out.len() > cap as usize || dst.is_null() {
+        return fail(error::INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the program passed room for `cap` units.
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), dst, out.len()) };
+    out.len() as i32
+}
+
+/// Converts UTF-16 to UTF-8 (or to Latin-1 for code pages 1252 and 28591,
+/// with '?' for characters outside it).
+extern "win64" fn WideCharToMultiByte(
+    cp: u32,
+    _flags: u32,
+    src: *const u16,
+    len: i32,
+    dst: *mut u8,
+    cap: i32,
+    _default: *const u8,
+    used_default: *mut i32,
+) -> i32 {
+    if src.is_null() || len == 0 || cap < 0 {
+        return fail(error::INVALID_PARAMETER, 0);
+    }
+    // SAFETY: as in MultiByteToWideChar.
+    let units = unsafe {
+        if len < 0 {
+            let s = wstr(src);
+            core::slice::from_raw_parts(src, s.len() + 1)
+        } else {
+            core::slice::from_raw_parts(src, len as usize)
+        }
+    };
+    let mut out = alloc::vec::Vec::new();
+    let mut defaulted = false;
+    for c in core::char::decode_utf16(units.iter().copied()) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if cp == 1252 || cp == 28591 {
+            if (c as u32) < 256 {
+                out.push(c as u8);
+            } else {
+                out.push(b'?');
+                defaulted = true;
+            }
+        } else {
+            let mut b = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
+        }
+    }
+    if !used_default.is_null() {
+        // SAFETY: a pointer to a BOOL.
+        unsafe { used_default.write_unaligned(defaulted as i32) };
+    }
+    if cap == 0 {
+        return out.len() as i32;
+    }
+    if out.len() > cap as usize || dst.is_null() {
+        return fail(error::INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the program passed room for `cap` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), dst, out.len()) };
+    out.len() as i32
+}

@@ -1,0 +1,10 @@
+[package]
+name = "winrun"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Windows subsystem: loads and runs Windows x86-64 programs"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-pe = { path = "../../../libc/pe" }

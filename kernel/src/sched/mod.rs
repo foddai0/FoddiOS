@@ -12,6 +12,7 @@
 //! is only taken with interrupts disabled.
 
 use crate::arch::context::{init_stack, switch_context, without_interrupts};
+use crate::arch::fpu::FpuState;
 use crate::arch::interrupts;
 use crate::mm::paging;
 use crate::mm::stack::KernelStack;
@@ -61,6 +62,11 @@ struct Thread {
     stack: Option<KernelStack>,
     /// The user process this thread belongs to (`None` for kernel threads).
     process: Option<Arc<Process>>,
+    /// x87/SSE registers while the thread is not running.
+    fpu: Box<FpuState>,
+    /// User GS base (the Windows subsystem points it at the thread's TEB).
+    /// The kernel itself never uses GS.
+    gs_base: u64,
 }
 
 impl Thread {
@@ -131,6 +137,8 @@ pub fn init() {
         rsp: 0,
         stack: None,
         process: None,
+        fpu: FpuState::new(),
+        gs_base: 0,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -209,6 +217,8 @@ where
             rsp,
             stack: Some(stack),
             process,
+            fpu: FpuState::new(),
+            gs_base: 0,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
@@ -343,6 +353,17 @@ pub fn current_process() -> Option<Arc<Process>> {
     sched.thread_mut(current).process.clone()
 }
 
+/// Sets the user GS base of the running thread (kept across switches).
+pub fn set_current_gs_base(base: u64) {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let current = sched.current;
+        sched.thread_mut(current).gs_base = base;
+        crate::arch::syscall::set_user_gs_base(base);
+    })
+}
+
 /// Process id of the running thread, if it belongs to a user process.
 pub fn current_pid() -> Option<Pid> {
     without_interrupts(|| {
@@ -458,7 +479,10 @@ pub fn schedule() {
             sched.quantum_left = QUANTUM_TICKS;
 
             let old_rsp: *mut u64 = match sched.threads.iter_mut().find(|t| t.id == current) {
-                Some(t) => &mut t.rsp,
+                Some(t) => {
+                    t.fpu.save();
+                    &mut t.rsp
+                }
                 // Dead thread: its context is never resumed; save into the graveyard entry.
                 None => &mut sched.graveyard.last_mut().unwrap().rsp,
             };
@@ -467,6 +491,8 @@ pub fn schedule() {
             if let Some(stack) = &next_thread.stack {
                 crate::arch::syscall::set_kernel_stack(stack.top());
             }
+            crate::arch::syscall::set_user_gs_base(next_thread.gs_base);
+            next_thread.fpu.restore();
             // SAFETY: every root maps the shared kernel half.
             unsafe { paging::switch_root(next_thread.root()) };
             (old_rsp, new_rsp)

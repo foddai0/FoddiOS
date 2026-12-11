@@ -23,6 +23,7 @@ pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
+pub const SET_GS_BASE: u64 = 8;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -68,6 +69,9 @@ pub const ENOSYS: i64 = -38;
 
 /// Largest buffer accepted by `debug_write`.
 const MAX_DEBUG_WRITE: u64 = 4096;
+/// `mem_map` flags.
+const MAP_EXECUTE: u64 = 1 << 0;
+const MAP_READ_ONLY: u64 = 1 << 1;
 
 /// Copies `len` bytes from user memory at `ptr`, checking that every page is
 /// mapped and user-accessible in the current address space.
@@ -506,9 +510,17 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             {
                 return Err(EINVAL);
             }
+            if a2 & !(MAP_EXECUTE | MAP_READ_ONLY) != 0 {
+                return Err(EINVAL);
+            }
             let process = sched::current_process().ok_or(EPERM)?;
-            let mut flags = Flags::PRESENT.union(Flags::USER).union(Flags::NO_EXECUTE);
-            if cap.rights.contains(Rights::WRITE) {
+            // Executable mappings are never writable (W^X): a program that
+            // generates code writes it through a second, writable mapping.
+            let mut flags = Flags::PRESENT.union(Flags::USER);
+            if a2 & MAP_EXECUTE == 0 {
+                flags = flags.union(Flags::NO_EXECUTE);
+            }
+            if cap.rights.contains(Rights::WRITE) && a2 & (MAP_EXECUTE | MAP_READ_ONLY) == 0 {
                 flags = flags.union(Flags::WRITABLE);
             }
             // Refuse to overlap existing mappings.
@@ -548,6 +560,14 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         SLEEP_MS => {
             sched::sleep_ms(a0.min(24 * 3600 * 1000));
+            Ok(0)
+        }
+        SET_GS_BASE => {
+            // Only user addresses: they are canonical, so `wrmsr` cannot fault.
+            if a0 >= USER_END {
+                return Err(EINVAL);
+            }
+            sched::set_current_gs_base(a0);
             Ok(0)
         }
         GETPID => Ok(sched::current_pid().unwrap_or(0) as i64),

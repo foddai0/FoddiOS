@@ -20,6 +20,7 @@ members = [
     "servers/netd",
     "servers/claude-d",
     "apps/claude",
+    "win/winrun",
 ]
 
 [profile.dev]

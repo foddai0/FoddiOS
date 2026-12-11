@@ -2,6 +2,7 @@
 
 pub mod apic;
 pub mod context;
+pub mod fpu;
 pub mod gdt;
 pub mod idt;
 pub mod interrupts;
@@ -26,4 +27,5 @@ pub fn init_cpu() {
     gdt::init();
     idt::init();
     syscall::init();
+    fpu::init();
 }

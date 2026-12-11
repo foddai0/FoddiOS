@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude
+                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -17,7 +17,10 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
+# Windows test programs for winrun, built with clang and lld-link (no
+# Windows SDK: the import library comes from a list of names).
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -29,11 +32,21 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-initrd: userland
+initrd: userland $(WIN_FIXTURES)
 	rm -rf build/initrd
 	mkdir -p build/initrd
-	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) build/initrd/
-	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS)
+	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
+	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES))
+
+WIN_LIBS := build/win/kernel32.lib build/win/user32.lib
+
+build/win/%.lib: userland/win/fixtures/%.def
+	mkdir -p build/win
+	llvm-dlltool -m i386:x86-64 -d $< -l $@
+
+build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
+	clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -Wall -Werror -c $< -o build/win/$*.obj
+	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS)
 
 limine:
 	tools/limine.sh
@@ -170,7 +183,15 @@ test: iso test-isos $(DISK)
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
-	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" || exit 1; \
+	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
+	      "winrun: running hello.exe" "hello.exe: Hello from a Windows program!" "hello.exe: Unicode text: perché così, città" \
+	      "hello.exe: Command line: hello.exe" "hello.exe: Relocated table: red, green, blue" "hello.exe: Heap sum: 500500" \
+	      "hello.exe: VirtualAlloc: 1 MiB ok" "hello.exe: GetProcAddress: ok" "hello.exe: Missing DLL reported: error 126" \
+	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
+	      "winrun: missing.exe: missing USER32.dll!MessageBoxA" "missing.exe: Before the missing function" \
+	      "winrun: missing.exe called USER32.dll!MessageBoxA, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe exited with code 3221225785" || exit 1; \
+	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
