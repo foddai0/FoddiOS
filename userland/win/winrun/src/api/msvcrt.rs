@@ -29,32 +29,33 @@ pub struct Global<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
-    const fn new(v: T) -> Global<T> {
+    pub(super) const fn new(v: T) -> Global<T> {
         Global(UnsafeCell::new(v))
     }
-    fn ptr(&self) -> *mut T {
+    pub(super) fn ptr(&self) -> *mut T {
         self.0.get()
     }
 }
 
 // Imported data: the import address table holds the address of each.
-static _fmode: Global<i32> = Global::new(0);
-static _commode: Global<i32> = Global::new(0);
+pub(super) static _fmode: Global<i32> = Global::new(0);
+pub(super) static _commode: Global<i32> = Global::new(0);
 static __mb_cur_max: Global<i32> = Global::new(1);
-static __initenv: Global<u64> = Global::new(0);
-static __winitenv: Global<u64> = Global::new(0);
+pub(super) static __initenv: Global<u64> = Global::new(0);
+pub(super) static __winitenv: Global<u64> = Global::new(0);
 static ERRNO: Global<i32> = Global::new(0);
 static RAND: Global<u32> = Global::new(1);
-static EXIT_FUNCTIONS: Global<Vec<u64>> = Global::new(Vec::new());
+pub(super) static EXIT_FUNCTIONS: Global<Vec<u64>> = Global::new(Vec::new());
 
 /// `FILE` as the Microsoft runtime lays it out (48 bytes); only its
 /// address matters to us: entries 0, 1, 2 are stdin, stdout, stderr.
 #[repr(C)]
 pub struct IoBuf([u64; 6]);
 
-static _iob: Global<[IoBuf; 3]> = Global::new([IoBuf([0; 6]), IoBuf([0; 6]), IoBuf([0; 6])]);
+pub(super) static _iob: Global<[IoBuf; 3]> =
+    Global::new([IoBuf([0; 6]), IoBuf([0; 6]), IoBuf([0; 6])]);
 
-fn stream(file: *const IoBuf) -> Option<usize> {
+pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
     let base = _iob.ptr() as u64;
     let f = file as u64;
     (f >= base && f < base + 3 * 48 && (f - base).is_multiple_of(48))
@@ -84,7 +85,7 @@ fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
     (s.magic == STREAM_MAGIC).then_some(s)
 }
 
-fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
+pub(super) fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
     match stream(file) {
         Some(1) | Some(2) => {
             process::get().console.write(bytes);
@@ -105,7 +106,7 @@ fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
     false
 }
 
-fn set_errno(e: i32) {
+pub(super) fn set_errno(e: i32) {
     // SAFETY: single-threaded.
     unsafe { *ERRNO.ptr() = e };
 }
@@ -114,10 +115,10 @@ const EOF: i32 = -1;
 
 // ---- Start-up and exit ----------------------------------------------------
 
-type Callback = extern "win64" fn();
+pub(super) type Callback = extern "win64" fn();
 
 /// Builds `argv` from the command line (split at spaces, with quotes).
-fn arguments() -> Vec<Vec<u8>> {
+pub(super) fn arguments() -> Vec<Vec<u8>> {
     let line = &process::get().command_line;
     let line = &line[..line.len().saturating_sub(1)];
     let mut args = Vec::new();
@@ -148,7 +149,7 @@ fn arguments() -> Vec<Vec<u8>> {
 }
 
 /// Leaks a NUL-terminated pointer array (lives as long as the program).
-fn leak_array<T: Copy + Default>(items: Vec<Vec<T>>) -> (usize, u64) {
+pub(super) fn leak_array<T: Copy + Default>(items: Vec<Vec<T>>) -> (usize, u64) {
     let n = items.len();
     let mut ptrs: Vec<u64> = items
         .into_iter()
@@ -222,7 +223,7 @@ extern "win64" fn __p__commode() -> *mut i32 {
     _commode.ptr()
 }
 
-extern "win64" fn _initterm(start: *const u64, end: *const u64) {
+pub(super) extern "win64" fn _initterm(start: *const u64, end: *const u64) {
     let mut p = start;
     while p < end {
         // SAFETY: a table of function pointers (or zeros) in the image.
@@ -237,7 +238,7 @@ extern "win64" fn _initterm(start: *const u64, end: *const u64) {
     }
 }
 
-extern "win64" fn _initterm_e(start: *const u64, end: *const u64) -> i32 {
+pub(super) extern "win64" fn _initterm_e(start: *const u64, end: *const u64) -> i32 {
     let mut p = start;
     while p < end {
         // SAFETY: as in `_initterm`, with functions returning int.
@@ -262,13 +263,13 @@ extern "win64" fn _onexit(f: u64) -> u64 {
     f
 }
 
-extern "win64" fn atexit(f: u64) -> i32 {
+pub(super) extern "win64" fn atexit(f: u64) -> i32 {
     _onexit(f);
     0
 }
 
 /// Runs the functions registered with `atexit`, newest first.
-fn run_exit_functions() {
+pub(super) fn run_exit_functions() {
     // SAFETY: single-threaded; the borrow ends before the call.
     while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
         // SAFETY: registered by the program.
@@ -277,27 +278,27 @@ fn run_exit_functions() {
     }
 }
 
-extern "win64" fn exit(code: i32) -> ! {
+pub(super) extern "win64" fn exit(code: i32) -> ! {
     run_exit_functions();
     process::exit(code as u32)
 }
 
-extern "win64" fn _exit(code: i32) -> ! {
+pub(super) extern "win64" fn _exit(code: i32) -> ! {
     process::exit(code as u32)
 }
 
-extern "win64" fn _cexit() {
+pub(super) extern "win64" fn _cexit() {
     run_exit_functions();
 }
 
-extern "win64" fn _c_exit() {}
+pub(super) extern "win64" fn _c_exit() {}
 
 extern "win64" fn _amsg_exit(code: i32) -> ! {
     libfoddi::println!("winrun: runtime error R60{code:02}");
     process::exit(255)
 }
 
-extern "win64" fn abort() -> ! {
+pub(super) extern "win64" fn abort() -> ! {
     process::get()
         .console
         .write(b"\nThis application has requested the Runtime to terminate it.\n");
@@ -456,7 +457,7 @@ extern "win64" fn toupper(c: i32) -> i32 {
 
 // ---- Memory ---------------------------------------------------------------
 
-extern "win64" fn malloc(size: usize) -> *mut u8 {
+pub(super) extern "win64" fn malloc(size: usize) -> *mut u8 {
     let p = HEAP.alloc(size.max(1) as u64);
     if p.is_null() {
         set_errno(12); // ENOMEM
@@ -477,7 +478,7 @@ extern "win64" fn calloc(n: usize, size: usize) -> *mut u8 {
     p
 }
 
-extern "win64" fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+pub(super) extern "win64" fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     if p.is_null() {
         return malloc(size);
     }
@@ -488,7 +489,7 @@ extern "win64" fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     HEAP.realloc(p, size as u64)
 }
 
-extern "win64" fn free(p: *mut u8) {
+pub(super) extern "win64" fn free(p: *mut u8) {
     if !p.is_null() {
         HEAP.free(p);
     }
@@ -817,7 +818,7 @@ extern "win64" fn __iob_func() -> *mut IoBuf {
     _iob.ptr() as *mut IoBuf
 }
 
-fn stdout() -> *const IoBuf {
+pub(super) fn stdout() -> *const IoBuf {
     // SAFETY: entry 1 of the static array.
     unsafe { (_iob.ptr() as *const IoBuf).add(1) }
 }
@@ -880,7 +881,7 @@ extern "win64" fn getchar() -> i32 {
     fgetc(_iob.ptr() as *const IoBuf)
 }
 
-extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: *const u64) -> i32 {
+pub(super) extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: *const u64) -> i32 {
     if stream(file) == Some(0) || (stream(file).is_none() && file_stream(file).is_none()) {
         set_errno(9);
         return -1;
@@ -1116,7 +1117,13 @@ extern "win64" fn vprintf(fmt: *const u8, args: *const u64) -> i32 {
 
 /// Formats into `dst` of `cap` bytes. Returns the full length, or -1 when
 /// it did not fit (Microsoft's `_vsnprintf`) when `c99` is false.
-fn print_to(dst: *mut u8, cap: usize, fmt: *const u8, args: *const u64, c99: bool) -> i32 {
+pub(super) fn print_to(
+    dst: *mut u8,
+    cap: usize,
+    fmt: *const u8,
+    args: *const u64,
+    c99: bool,
+) -> i32 {
     let mut va = VaList::new(args);
     let mut n = 0usize;
     // SAFETY: the program's format and arguments; writes stay below `cap`.
