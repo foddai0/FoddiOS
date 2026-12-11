@@ -33,6 +33,7 @@ He chose to do this **before** the installer ("Prima Claude"). Two facts shape t
 - **Sign-in with a Claude.ai subscription:** not allowed for third-party apps; rejected.
 - **Reusing the desktop app:** proprietary and Electron-based; rejected.
 - **A proxy server outside FoddiOS** holding the key and speaking plain HTTP to the OS: avoids TLS, but sends the user's data through a third machine and needs hosting. Rejected: FoddiOS talks to Anthropic directly.
+- **Using the Claude subscription through the Claude Agent SDK:** since May 2026 Anthropic lets third-party apps draw on a Pro/Max plan, but only through its Agent SDK (Python/TypeScript), which cannot run on FoddiOS; re-implementing its sign-in would break Anthropic's terms and risk the user's account. Kept as a future option in one form only: a small program of ours built on the Agent SDK running on the user's own PC, which FoddiOS talks to over the home network (the PC must stay on). Valerio chose the API key for now (2026-12-11). Max, Ultra and Team plans include monthly API credits, so the key costs nothing extra within them.
 - **An external crypto library (for example a Rust TLS crate):** faster to get working, but against the "everything from scratch" rule; ARCHITECTURE.md allows it only with Valerio's explicit approval. Kept as a fallback if our TLS turns out unreliable.
 
 ## Consequences
