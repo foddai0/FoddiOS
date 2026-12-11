@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (M16)_
+_Last updated: 2026-12-11 (M16 done, M17 started)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -56,7 +56,13 @@ _Last updated: 2026-12-11 (M16)_
 `make test` also runs the host tests of `libc/locale`, `libc/crypto`, `libc/tls`, `libc/qr`, `libc/json` and `libc/claude` (the TLS and Claude ones talk to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
 
 ## Next
-- **M17 — Claude agent**: OS tools for Claude (files, apps, windows, settings), confirmations for destructive actions, an activity log and a "full control" switch in Settings (ADR-0011).
+- **M17 — Claude agent** (branch `m17-agent`, design in ADR-0012). Steps:
+  1. `libc/claude`: rebuild content blocks from the stream (thinking, text, tool_use) and replay them; tool results in requests. Stand-in API that calls tools.
+  2. `claude-d`: tool loop with the file tools (list, read, create folder, write, move, delete) inside `/disk`; new pieces for actions and confirmations, `CONFIRM` request.
+  3. Claude app: action lines and confirmation buttons in the chat.
+  4. "Full control" switch in Settings, activity log file.
+  5. App and window tools through the shell (`open_app`, `list_windows`, `focus_window`).
+  6. Boot test of a full loop, docs, PR.
 
 ## Open problems / notes
 - TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
