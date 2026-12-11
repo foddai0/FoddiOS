@@ -69,7 +69,8 @@ _Last updated: 2026-12-11 (M18 in progress)_
 ## Next
 - **M18, step 4 — the console window**: a desktop window for console programs (text grid, scrolling, keyboard input for `ReadFile`/`ReadConsole`/`fgets` on stdin), and `.exe` files opened from Files through the shell (path passed to winrun in a memory object, as init does).
 - Then with keyboard input and opening `.exe` files from Files; exceptions and unwinding (`.pdata`, `RtlUnwindEx`), the Universal CRT API sets (programs built with Visual C++), `kernel32` growth driven by real programs (see the plan in ADR-0013).
-- The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M25).
+- **M19 — Installation and updates** (after M18, at Valerio's request): install FoddiOS on a disk and update it over the internet with signed packages, so a new ISO is no longer needed for each version. Valerio has to choose where updates are published (GitHub Releases of a public repository, or a server of his).
+- The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
 
 ## Open problems / notes
 - Windows programs: output goes to the log only (no console window yet), standard input is always at its end, one thread only, no file sharing modes or locks, no exceptions (`__C_specific_handler` always continues the search), no locales beyond "C", no executable `VirtualAlloc` and no protection changes; `VirtualFree` keeps the memory (no `mem_unmap`). Sections smaller than a page and objects over 16 MiB (one `mem_create`) are not supported yet.
@@ -80,14 +81,14 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
-- `fs-check` and `net-check` run at every boot as demos; the terminal (M28) replaces them.
-- Keyboard layout is US only; the Italian layout comes with the setup (M27).
+- `fs-check` and `net-check` run at every boot as demos; the terminal (M29) replaces them.
+- Keyboard layout is US only; the Italian layout comes with the setup (M28).
 - No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
-- The time zone is fixed to Central Europe; a setting comes with the setup (M27).
+- The time zone is fixed to Central Europe; a setting comes with the setup (M28).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
-- Screen arrangement and pointer options are lost at reboot; M27 saves them with the user account.
+- Screen arrangement and pointer options are lost at reboot; M28 saves them with the user account.
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.
