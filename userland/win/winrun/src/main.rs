@@ -18,6 +18,7 @@ extern crate alloc;
 
 mod api;
 mod console;
+mod files;
 mod layout;
 mod loader;
 mod memory;
@@ -26,13 +27,12 @@ mod process;
 use alloc::string::String;
 use alloc::vec::Vec;
 use layout::*;
-use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
 
 libfoddi::entry!(main);
 
-const VFS: Handle = 0;
+pub const VFS: Handle = 0;
 const PATH_MEMORY: Handle = 1;
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
@@ -58,37 +58,20 @@ fn split_path(path: &str) -> Option<(&str, &str)> {
     Some((mount, file))
 }
 
-/// The path as the program sees it: the disk is drive C:, the system
-/// image drive Z:.
-fn windows_path(mount: &str, file: &str) -> String {
-    let drive = if mount == "disk" { "C:\\" } else { "Z:\\" };
-    let mut s = String::from(drive);
-    if mount != "disk" {
-        s.push_str(mount);
-        s.push('\\');
+/// Reads the whole program file through its mount.
+fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    let r = files::resolve(path).map_err(|e| alloc::format!("cannot find the file (error {e})"))?;
+    let (handle, _) = files::open(path, true, false, files::OPEN_EXISTING)
+        .map_err(|e| alloc::format!("cannot open the file (error {e})"))?;
+    let _ = r;
+    let f = files::file(handle).unwrap();
+    if f.info.size > MAX_FILE {
+        return Err("file too large".into());
     }
-    s.extend(file.chars().map(|c| if c == '/' { '\\' } else { c }));
-    s
-}
-
-fn read_file(mount: &str, file: &str) -> Result<Vec<u8>, String> {
-    let mut m = Mount::connect(VFS, mount, FS_BUFFER)
-        .map_err(|e| alloc::format!("cannot reach /{mount} ({e})"))?;
-    let info = m.open(file).map_err(|e| alloc::format!("cannot open the file ({e})"))?;
-    if info.is_dir || info.size > MAX_FILE {
-        return Err("not a program file".into());
-    }
-    let mut data = alloc::vec![0u8; info.size as usize];
-    let mut done = 0usize;
-    while done < data.len() {
-        match m.read(&info, done as u64, &mut data[done..]) {
-            Ok(0) => break,
-            Ok(n) => done += n,
-            Err(e) => return Err(alloc::format!("read error ({e})")),
-        }
-    }
-    m.close(info);
-    data.truncate(done);
+    let mut data = alloc::vec![0u8; f.info.size as usize];
+    let n = f.read(&mut data).map_err(|e| alloc::format!("read error {e}"))?;
+    data.truncate(n);
+    files::close(handle);
     Ok(data)
 }
 
@@ -100,15 +83,18 @@ fn main() -> i32 {
     };
     let name = file.rsplit('/').next().unwrap_or(file);
     println!("winrun: starting {path}");
-    let data = match read_file(mount, file) {
+    let win_path = files::windows_path(mount, file);
+    let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
+    let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
+    process::init(name, &win_path, &cwd);
+    api::msvcrt::init();
+    let data = match read_file(&win_path) {
         Ok(d) => d,
         Err(e) => {
             println!("winrun: {path}: {e}");
             return 2;
         }
     };
-    process::init(name, &windows_path(mount, file));
-    api::msvcrt::init();
     let loaded = match loader::load(&data) {
         Ok(l) => l,
         Err(e) => {

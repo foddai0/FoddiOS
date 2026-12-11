@@ -117,6 +117,8 @@ fn main() -> i32 {
     let missing_exe = text_object(MISSING_EXE, 0x5000_0000);
     const CRT_EXE: &[u8] = b"/boot/crt.exe";
     let crt_exe = text_object(CRT_EXE, 0x5000_1000);
+    const FILES_EXE: &[u8] = b"/boot/files.exe";
+    let files_exe = text_object(FILES_EXE, 0x5000_2000);
 
     let mut services = [
         Service::new(
@@ -230,6 +232,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(crt_exe, rights::READ)],
             [CRT_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Files on drive C: (the disk).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(files_exe, rights::READ)],
+            [FILES_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

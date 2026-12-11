@@ -60,6 +60,12 @@ pub struct Process {
     /// TLS callbacks, called before the entry point.
     pub tls_callbacks: Vec<u64>,
     pub entry: u64,
+    /// Current directory (Windows form, "C:\\" style).
+    pub cwd: String,
+    /// Filesystem connections by mount name.
+    pub mounts: Vec<(String, libfoddi::fs::Mount)>,
+    /// Objects behind file and search handles.
+    pub handles: Vec<Option<crate::files::Object>>,
 }
 
 struct Global(UnsafeCell<Option<Process>>);
@@ -77,7 +83,7 @@ pub fn get() -> &'static mut Process {
     unsafe { (*PROCESS.0.get()).as_mut().expect("process not set up") }
 }
 
-pub fn init(name: &str, path: &str) {
+pub fn init(name: &str, path: &str, cwd: &str) {
     let mut console = Console::new();
     console.set_prefix(name);
     let mut command_line: Vec<u8> = Vec::new();
@@ -98,6 +104,9 @@ pub fn init(name: &str, path: &str) {
         tls_array: 0,
         tls_callbacks: Vec::new(),
         entry: 0,
+        cwd: String::from(cwd),
+        mounts: Vec::new(),
+        handles: Vec::new(),
     };
     // SAFETY: called once, before anything reads it.
     unsafe { *PROCESS.0.get() = Some(p) };
