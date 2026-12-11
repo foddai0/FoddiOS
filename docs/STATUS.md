@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-10 (M15)_
+_Last updated: 2026-12-11 (M16)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -37,8 +37,10 @@ _Last updated: 2026-12-10 (M15)_
 
 - **M15 — TLS and HTTPS** (branch `m15-tls`): the roadmap was reordered for the Claude integration (ADR-0011). New `libc/crypto` (SHA-256/384/512, HMAC, HKDF, ChaCha20-Poly1305, X25519, RSA PKCS#1 v1.5 and PSS and ECDSA P-256/P-384 verification), written from the standards and tested on the host against their vectors and against Python's `cryptography`. New `libc/tls`: TLS 1.3 client (X25519, ChaCha20-Poly1305, no resumption), X.509 parsing and chain building to 27 bundled roots (`libc/tls/roots`, `tools/mkroots.sh`) with host name checks, and an HTTP/1.1 client. The kernel has a random number generator (ChaCha20 with fast key erasure, seeded from RDSEED/RDRAND when present, timing jitter and interrupt timings) behind the new `random` system call. `net-check` fetches pages over HTTPS from the local test servers (ECDSA and RSA certificates from a test root in `tools/tls-test`) and checks that an untrusted chain is refused.
 
+- **M16 — Claude connection and "Ask Claude"** (branch `m16-claude`): Valerio chose the Anthropic API key over subscription sign-in (the bridge through the Claude Agent SDK on another computer stays a future option, ADR-0011). New `servers/claude-d` holds the key (`/disk/FoddiOS/claude-key`), checks it against the API, and streams answers to programs (`docs/abi/claude.md`). New crates: `libc/json` (JSON writer and field lookup), `libc/qr` (QR code encoder, checked against `zbarimg`), `libc/claude` (Messages API requests with web search and server-side fallbacks, server-sent events); `libc/tls` gained a streaming HTTP response reader. New `apps/claude` in the Dock (in place of the Terminal placeholder): the "Connect Claude" screen (QR code to the API keys page of the Console, steps, key field, clear errors) and the chat (bubbles, streamed answers, "searching the web" note, web search switch, new chat, disconnect). Ctrl+Space opens Claude from anywhere: the PS/2 driver now reports Ctrl, and the display server hands that shortcut to the shell. The boot test drives it all against a stand-in API in `tools/nethelper.py`.
+
 `make test` boots the images below in both BIOS and UEFI:
-- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" again;
+- `build/foddios.iso` — normal boot with `build/disk.img` attached must reach "boot complete" and pass the `fs-check` filesystem checks. Through the QEMU monitor (`QEMU_KEYS`, `tools/qemu-keys.py`, script `DESKTOP_SCRIPT` in the Makefile) the test clicks "Italiano", types a name, opens About from the Dock, drags it by the title bar, closes it with its red dot and hides the welcome window from the Dock, taking screenshots that `tools/check-screen.py` checks; PNG copies are left in `build/screen-*.png`. Then (`FILES_SCRIPT`) it opens Files, makes a folder named "Progetti", enters it with a double click, makes "nota.txt", goes back, opens Vision.txt in the viewer and scrolls it with the wheel, and deletes a new folder through the confirmation dialog. The disk is a writable copy (`build/disk-<fw>.img`): `fs-check` also writes, reads back, renames and removes files on it, and the host then checks it with `fsck.fat` and `mdir`. Then (`CLAUDE_SCRIPT`) it presses Ctrl+Space, tries a wrong key, connects with the stand-in's key and has two exchanges with the stand-in Claude API (the first with a web search); the host checks the saved key. A second boot on the same copy (`PERSIST_SCRIPT`) must find "Progetti" and the saved key again;
 - `build/test/selftest.iso` (cmdline `selftest`) — runs `kernel/src/selftest.rs`, must print "ALL TESTS PASSED";
 - `build/test/panictest.iso` (cmdline `panictest`) — must show the panic screen;
 - `build/test/divtest.iso` (cmdline `divtest`) — a division by zero must produce a "Divide error" panic with a register dump;
@@ -51,10 +53,10 @@ _Last updated: 2026-12-10 (M15)_
 - `build/test/crashtest.iso` (cmdline `crashtest`) — the first PS/2 driver crashes on purpose; `init` must restart it and keys typed afterwards must reach the setup screen.
 - `build/test/ipctest.iso` (cmdline `ipctest`) — a client and a server connected by one endpoint do 1,000,000 round trips, share memory, pass a notification, and check that rights and handles are enforced.
 
-`make test` also runs the host tests of `libc/locale`, `libc/crypto` and `libc/tls` (the TLS one talks to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
+`make test` also runs the host tests of `libc/locale`, `libc/crypto`, `libc/tls`, `libc/qr`, `libc/json` and `libc/claude` (the TLS and Claude ones talk to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
 
 ## Next
-- **M16 — Claude connection and "Ask Claude"**: `claude-d` server holding the API key, "Connect Claude" with a link and QR code to the Console, the key saved on the disk, a Claude app with streamed answers (server-sent events) and web search, a global shortcut.
+- **M17 — Claude agent**: OS tools for Claude (files, apps, windows, settings), confirmations for destructive actions, an activity log and a "full control" switch in Settings (ADR-0011).
 
 ## Open problems / notes
 - TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
@@ -75,5 +77,9 @@ _Last updated: 2026-12-10 (M15)_
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
 - Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
 - virtio-gpu polls for command completion; no hardware cursor yet.
+- Typing a whole API key by hand is tedious: there is no clipboard yet, and no way for a phone to send the key over the local network (netd has no listening sockets). Both are planned; meanwhile the key can also be put in `FoddiOS/claude-key` on the disk from another computer.
+- The Claude chat is not saved: it is lost when the app closes. Answers are shown as plain text (headings, bullets and bold marks are simplified).
+- `claude-d` serves one answer at a time and blocks while it waits for the network; the Claude app keeps reading input between pieces of an answer.
+- Each restart of the Claude app maps a new 64 KiB buffer in `claude-d` (no `mem_unmap`); after 256 restarts it refuses new ones until it is restarted.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.
 - The Docker image has not been built in a real Docker environment yet.

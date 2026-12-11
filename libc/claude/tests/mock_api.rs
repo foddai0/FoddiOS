@@ -76,10 +76,11 @@ fn ask_the_stand_in() {
     let n = build_request(&turns, "You are Claude inside FoddiOS.", true, &mut body).unwrap();
     let mut tls = connect(&mut bufs);
     let mut err = [0u8; 256];
-    let mut answer =
-        Answer::start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
-            .unwrap()
-            .unwrap_or_else(|_| panic!("refused"));
+    let mut answer = Box::new(Answer::new());
+    answer
+        .start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
+        .unwrap()
+        .unwrap_or_else(|_| panic!("refused"));
     let mut text = String::new();
     let mut searched = false;
     let mut stop = None;
@@ -97,7 +98,7 @@ fn ask_the_stand_in() {
 
     // Wrong key on a message: the error message comes back.
     let mut tls = connect(&mut bufs);
-    match Answer::start(&mut tls, "foddios.test", "nope", &body[..n], &mut err).unwrap() {
+    match answer.start(&mut tls, "foddios.test", "nope", &body[..n], &mut err).unwrap() {
         Ok(_) => panic!("accepted a wrong key"),
         Err((status, len)) => {
             assert_eq!(status, 401);

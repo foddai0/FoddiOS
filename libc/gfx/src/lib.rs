@@ -309,7 +309,15 @@ impl<'a> Canvas<'a> {
     /// `offset_y`), fading out over `size` pixels from `alpha`. Only the
     /// outside of the shape and the strip its offset uncovers are drawn:
     /// the shape itself goes on top.
-    pub fn drop_shadow(&mut self, r: Rect, radius: i32, size: i32, offset_y: i32, c: Color, alpha: u32) {
+    pub fn drop_shadow(
+        &mut self,
+        r: Rect,
+        radius: i32,
+        size: i32,
+        offset_y: i32,
+        c: Color,
+        alpha: u32,
+    ) {
         let s = Rect::new(r.x, r.y + offset_y, r.w, r.h);
         let area = s.inset(-size).intersect(&self.clip);
         let reach = (size * 4) as i64;

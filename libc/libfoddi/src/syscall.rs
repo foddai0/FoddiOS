@@ -24,7 +24,9 @@ pub const ENOSYS: i64 = -38;
 pub fn syscall0(n: u64) -> i64 {
     let ret: i64;
     // SAFETY: the kernel only reads the documented registers.
-    unsafe { asm!("syscall", inlateout("rax") n as i64 => ret, out("rcx") _, out("r11") _, options(nostack)) };
+    unsafe {
+        asm!("syscall", inlateout("rax") n as i64 => ret, out("rcx") _, out("r11") _, options(nostack))
+    };
     ret
 }
 

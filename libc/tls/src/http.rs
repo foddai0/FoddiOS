@@ -189,7 +189,27 @@ pub struct Streaming {
     end: usize,
 }
 
+impl Default for Streaming {
+    fn default() -> Streaming {
+        Streaming::new()
+    }
+}
+
 impl Streaming {
+    /// A finished, empty response (a placeholder until `start`).
+    pub const fn new() -> Streaming {
+        Streaming {
+            status: 0,
+            chunked: false,
+            left: 0,
+            need_crlf: false,
+            done: true,
+            buf: [0; 8192],
+            start: 0,
+            end: 0,
+        }
+    }
+
     /// Sends a request and reads the response head.
     pub fn start<S: Stream>(
         s: &mut S,

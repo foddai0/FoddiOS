@@ -1,7 +1,8 @@
 //! Desktop shell.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, shell badge), 1 = vfs
-//! endpoint (SEND and GRANT, passed on to apps that use files).
+//! endpoint (SEND and GRANT, passed on to apps that use files), 2 = claude-d
+//! endpoint (SEND and GRANT, passed on to the Claude app).
 //!
 //! At first boot it shows the welcome screen (language and name). Then it
 //! draws the desktop: wallpaper, taskbar at the bottom with the start menu,
@@ -24,6 +25,8 @@ libfoddi::entry!(main);
 const DISPLAY: ipc::Handle = 0;
 /// The vfs endpoint, passed on to apps that use files.
 pub const VFS: ipc::Handle = 1;
+/// The claude-d endpoint, passed on to the Claude app.
+pub const CLAUDE: ipc::Handle = 2;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

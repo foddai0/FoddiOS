@@ -20,7 +20,7 @@ use foddi_claude::{Answer, Event, Stop, Turn, build_request, check_key};
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::{Error, x509};
 use libfoddi::claude::*;
-use libfoddi::fs::{Clients, Mount};
+use libfoddi::fs::{BUF_SIZE, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
@@ -35,6 +35,44 @@ const VFS: Handle = 2;
 const NET_BUF: u64 = 0x1000_0000;
 const DISK_BUF: u64 = 0x2000_0000;
 const CLIENTS_BASE: u64 = 0x4000_0000;
+/// Address space for one client buffer.
+const WINDOW: u64 = 0x10_0000;
+/// Buffers mapped over the server's life: an app attaches anew each time
+/// it starts, with the same badge, and the server has no way to unmap.
+const MAX_WINDOWS: u64 = 256;
+const MAX_CLIENTS: usize = 8;
+
+/// The shared buffer of each client badge. Unlike `fs::Clients`, a badge
+/// may attach again (the Claude app is restarted with the same badge);
+/// the new buffer replaces the old one.
+struct Clients {
+    slots: [(u64, u64, usize); MAX_CLIENTS],
+    windows: u64,
+}
+
+impl Clients {
+    fn attach(&mut self, badge: u64, mem: Handle) -> Result<(), i64> {
+        let slot = match self.slots.iter().position(|s| s.0 == badge) {
+            Some(i) => i,
+            None => self.slots.iter().position(|s| s.0 == 0).ok_or(EINVAL)?,
+        };
+        if self.windows == MAX_WINDOWS {
+            return Err(EINVAL);
+        }
+        let addr = CLIENTS_BASE + self.windows * WINDOW;
+        let size = ipc::mem_map(mem, addr)?;
+        self.windows += 1;
+        self.slots[slot] = (badge, addr, (size as usize).min(BUF_SIZE));
+        Ok(())
+    }
+
+    fn buffer(&self, badge: u64) -> Option<&'static mut [u8]> {
+        let &(_, addr, len) = self.slots.iter().find(|s| s.0 == badge && badge != 0)?;
+        // SAFETY: `attach` mapped at least `len` bytes at `addr`; the
+        // server is single-threaded and uses one buffer at a time.
+        Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) })
+    }
+}
 
 const KEY_DIR: &str = "FoddiOS";
 const KEY_PATH: &str = "FoddiOS/claude-key";
@@ -55,9 +93,14 @@ struct Endpoint {
     roots: &'static [u8],
 }
 
-const REAL: Endpoint = Endpoint { host: "api.anthropic.com", port: 443, dns: None, roots: x509::ROOTS };
-const TEST: Endpoint =
-    Endpoint { host: "foddios.test", port: 8445, dns: Some((Ipv4::new(10, 0, 2, 2), 5353)), roots: TEST_ROOT };
+const REAL: Endpoint =
+    Endpoint { host: "api.anthropic.com", port: 443, dns: None, roots: x509::ROOTS };
+const TEST: Endpoint = Endpoint {
+    host: "foddios.test",
+    port: 8445,
+    dns: Some((Ipv4::new(10, 0, 2, 2), 5353)),
+    roots: TEST_ROOT,
+};
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();
@@ -120,7 +163,7 @@ struct Session {
     answer: &'static mut Answer,
 }
 
-static mut ANSWER: Option<Answer> = None;
+static mut ANSWER: Answer = Answer::new();
 
 fn tls_error(e: Error) -> i64 {
     match e {
@@ -162,7 +205,7 @@ fn main() -> i32 {
         if key_len > 0 { "key saved" } else { "no key yet" }
     );
 
-    let mut clients = Clients::new(CLIENTS_BASE);
+    let mut clients = Clients { slots: [(0, 0, 0); MAX_CLIENTS], windows: 0 };
     let mut session: Option<Session> = None;
     let mut owner = 0u64;
     let mut msg = Message::new(0);
@@ -186,7 +229,10 @@ fn main() -> i32 {
                     let len = msg.data[0] as usize;
                     let k = buf.get(..len).ok_or(EINVAL)?;
                     let text = core::str::from_utf8(k).map_err(|_| EINVAL)?;
-                    if text.is_empty() || len > key.len() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+                    if text.is_empty()
+                        || len > key.len()
+                        || !text.bytes().all(|b| b.is_ascii_graphic())
+                    {
                         return Err(EINVAL);
                     }
                     session = None;
@@ -233,7 +279,12 @@ fn main() -> i32 {
                         if count == turns.len() || at + 5 > data.len() {
                             return Err(EINVAL);
                         }
-                        let n = u32::from_le_bytes([data[at + 1], data[at + 2], data[at + 3], data[at + 4]]) as usize;
+                        let n = u32::from_le_bytes([
+                            data[at + 1],
+                            data[at + 2],
+                            data[at + 3],
+                            data[at + 4],
+                        ]) as usize;
                         let text = data.get(at + 5..at + 5 + n).ok_or(EINVAL)?;
                         turns[count] = Turn {
                             from_user: data[at] == 0,
@@ -255,7 +306,9 @@ fn main() -> i32 {
                         if first == count {
                             return Err(EINVAL);
                         }
-                        if let Some(n) = build_request(&turns[first..count], SYSTEM, msg.data[1] & 1 != 0, body) {
+                        if let Some(n) =
+                            build_request(&turns[first..count], SYSTEM, msg.data[1] & 1 != 0, body)
+                        {
                             break n;
                         }
                         first += 1;
@@ -263,15 +316,14 @@ fn main() -> i32 {
                     let key_text = core::str::from_utf8(&key[..key_len]).map_err(|_| EINVAL)?;
                     let mut tls = connect(ep)?;
                     let mut err = [0u8; 512];
-                    let started = Answer::start(&mut tls, ep.host, key_text, &body[..body_len], &mut err)
-                        .map_err(tls_error)?;
                     // SAFETY: one thread; the previous session (the only
                     // other user of ANSWER) was dropped above.
-                    let slot = unsafe { &mut *core::ptr::addr_of_mut!(ANSWER) };
+                    let answer = unsafe { &mut *core::ptr::addr_of_mut!(ANSWER) };
+                    let started = answer
+                        .start(&mut tls, ep.host, key_text, &body[..body_len], &mut err)
+                        .map_err(tls_error)?;
                     match started {
-                        Ok(a) => {
-                            *slot = Some(a);
-                            let answer = slot.as_mut().unwrap();
+                        Ok(()) => {
                             session = Some(Session { tls, answer });
                             owner = badge;
                             let web = if msg.data[1] & 1 != 0 { ", web search on" } else { "" };

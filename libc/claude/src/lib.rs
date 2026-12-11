@@ -102,26 +102,18 @@ pub struct Answer {
     stopped: Option<Stop>,
 }
 
+impl Default for Answer {
+    fn default() -> Answer {
+        Answer::new()
+    }
+}
+
 impl Answer {
-    /// Sends the request; returns the answer stream, or the HTTP status
-    /// and error message (in `err_buf`) when the API refuses it.
-    pub fn start<S: Stream>(
-        s: &mut S,
-        host: &str,
-        key: &str,
-        body: &[u8],
-        err: &mut [u8],
-    ) -> Result<Result<Answer, (u16, usize)>, Error> {
-        let headers = [
-            ("x-api-key", key),
-            ("anthropic-version", API_VERSION),
-            ("anthropic-beta", BETA),
-            ("content-type", "application/json"),
-            ("accept", "text/event-stream"),
-        ];
-        let http = Streaming::start(s, "POST", host, "/v1/messages", &headers, body)?;
-        let mut a = Answer {
-            http,
+    /// An answer with nothing in it yet. It is large (about 30 KiB): keep
+    /// it in a static or on the heap, and reuse it with `start`.
+    pub const fn new() -> Answer {
+        Answer {
+            http: Streaming::new(),
             line: [0; 16 * 1024],
             line_len: 0,
             skipping: false,
@@ -131,13 +123,39 @@ impl Answer {
             raw_start: 0,
             raw_end: 0,
             stopped: None,
-        };
-        if a.http.status != 200 {
-            let status = a.http.status;
-            let n = error_message(&mut a, s, err)?;
+        }
+    }
+
+    /// Sends the request and makes `self` its answer stream. Returns the
+    /// HTTP status and error message (in `err`) when the API refuses it.
+    pub fn start<S: Stream>(
+        &mut self,
+        s: &mut S,
+        host: &str,
+        key: &str,
+        body: &[u8],
+        err: &mut [u8],
+    ) -> Result<Result<(), (u16, usize)>, Error> {
+        let headers = [
+            ("x-api-key", key),
+            ("anthropic-version", API_VERSION),
+            ("anthropic-beta", BETA),
+            ("content-type", "application/json"),
+            ("accept", "text/event-stream"),
+        ];
+        self.http = Streaming::start(s, "POST", host, "/v1/messages", &headers, body)?;
+        self.line_len = 0;
+        self.skipping = false;
+        self.text_len = 0;
+        self.raw_start = 0;
+        self.raw_end = 0;
+        self.stopped = None;
+        if self.http.status != 200 {
+            let status = self.http.status;
+            let n = error_message(self, s, err)?;
             return Ok(Err((status, n)));
         }
-        Ok(Ok(a))
+        Ok(Ok(()))
     }
 
     /// The text of the last `Text` or `Failed` event.

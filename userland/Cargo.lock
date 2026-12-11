@@ -12,6 +12,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-qr",
+ "libfoddi",
+]
+
+[[package]]
 name = "claude-d"
 version = "0.1.0"
 dependencies = [
@@ -74,6 +84,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-locale"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-qr"
 version = "0.1.0"
 
 [[package]]

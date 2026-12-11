@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu
+                 virtio-blk initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -93,7 +93,19 @@ FILES_SCRIPT = move:-2000,-2000 move:582,754 press release until:files:_ready wa
   move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
   esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.3 ret wait:0.3 \
-  delete wait:0.8 dump:build/screen-delete-$$fw.ppm ret until:files:_deleted wait:0.5
+  delete wait:0.8 dump:build/screen-delete-$$fw.ppm ret until:files:_deleted wait:0.5 \
+  $(CLAUDE_SCRIPT)
+
+# Claude (part of the desktop test, against the stand-in API of
+# tools/nethelper.py): open it with Ctrl+Space, try a wrong key, connect
+# with the test key, ask a question that makes the stand-in search the
+# web, then a second one (three turns go to the API).
+CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
+  x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
+  s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
+  dump:build/screen-claude-empty-$$fw.ppm \
+  c e r c a spc s u l spc w e b spc l e spc n o t i z i e spc d i spc o g g i ret until:claude:_answer_done wait:0.5 \
+  g r a z i e shift-1 ret until:claude:_answer_done wait:1 dump:build/screen-claude-chat-$$fw.ppm
 
 # Second boot on the same disk: the folder made in Files is still there.
 PERSIST_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -122,14 +134,19 @@ test: iso test-isos $(DISK)
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-$$fw.img; \
+	  mmd -i build/disk-$$fw.img ::/FoddiOS && echo stand-in | mcopy -i build/disk-$$fw.img - ::/FoddiOS/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M15: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M16: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on Dock(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
 	      "about: closed" "shell: about exited with code 0" "on Dock(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
 	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
+	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
+	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
+	      "claude: key accepted" "claude-d: asking (1 turns, web search on)" "claude: searching the web" "claude: answer done" \
+	      "claude-d: asking (3 turns, web search on)" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -137,10 +154,13 @@ test: iso test-isos $(DISK)
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "files: ready" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved" "files: ready" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
