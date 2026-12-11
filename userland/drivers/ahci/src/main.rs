@@ -1,0 +1,336 @@
+//! AHCI (SATA) disk driver, written from the Serial ATA AHCI 1.3.1
+//! specification and the ATA command set (ACS). It drives the first SATA
+//! disk of the controller: the default disk of VirtualBox and of most PCs.
+//!
+//! Capabilities: 0 = the controller's registers (ABAR, BAR5, device
+//! memory), 1 = the block endpoint to serve (receive right). Requests
+//! follow the BLK protocol in `libfoddi::fs`. Start argument 0 = the size
+//! of the register window in bytes.
+//!
+//! Like virtio-blk, one command is in flight at a time and completion is
+//! found by polling the port's command-issue register. Without a disk the
+//! driver answers every request with "no device", so nobody waits on it.
+
+#![no_std]
+#![no_main]
+
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{Ordering, fence};
+use libfoddi::fs::{self, BUF_SIZE, Clients, SECTOR};
+use libfoddi::ipc::{self, Handle, Message, NO_CAP};
+use libfoddi::println;
+use libfoddi::syscall::{self, EINVAL, EIO, ENODEV};
+
+libfoddi::entry!(main);
+
+const REGS: Handle = 0;
+const ENDPOINT: Handle = 1;
+
+const REGS_ADDR: u64 = 0x1000_0000;
+const DMA_ADDR: u64 = 0x1100_0000;
+const CLIENTS_BASE: u64 = 0x2000_0000;
+
+// HBA (generic host control) registers.
+const HBA_CAP: usize = 0x00;
+const HBA_GHC: usize = 0x04;
+const HBA_PI: usize = 0x0c;
+const GHC_AE: u32 = 1 << 31;
+
+// Port registers, at 0x100 + port * 0x80.
+const PX_CLB: usize = 0x00;
+const PX_CLBU: usize = 0x04;
+const PX_FB: usize = 0x08;
+const PX_FBU: usize = 0x0c;
+const PX_IS: usize = 0x10;
+const PX_IE: usize = 0x14;
+const PX_CMD: usize = 0x18;
+const PX_TFD: usize = 0x20;
+const PX_SIG: usize = 0x24;
+const PX_SSTS: usize = 0x28;
+const PX_SERR: usize = 0x30;
+const PX_CI: usize = 0x38;
+
+const CMD_ST: u32 = 1 << 0;
+const CMD_FRE: u32 = 1 << 4;
+const CMD_FR: u32 = 1 << 14;
+const CMD_CR: u32 = 1 << 15;
+const TFD_ERR: u32 = 1 << 0;
+const TFD_DRQ: u32 = 1 << 3;
+const TFD_BSY: u32 = 1 << 7;
+/// Task file error status in PxIS.
+const IS_TFES: u32 = 1 << 30;
+/// Signature of an ATA disk (ATAPI drives, such as the CD, differ).
+const SIG_ATA: u32 = 0x0000_0101;
+
+const ATA_IDENTIFY: u8 = 0xec;
+const ATA_READ_DMA_EXT: u8 = 0x25;
+const ATA_WRITE_DMA_EXT: u8 = 0x35;
+const FIS_H2D: u8 = 0x27;
+
+// DMA region layout (physically contiguous): command list (1 KiB
+// aligned), received FIS area (256 bytes), one command table (128-byte
+// aligned) with one PRD entry, then the data buffer.
+const CMD_LIST_OFF: usize = 0x0000;
+const FIS_OFF: usize = 0x0400;
+const TABLE_OFF: usize = 0x0800;
+const DATA_OFF: usize = 0x1000;
+const DMA_SIZE: usize = DATA_OFF + BUF_SIZE;
+
+/// How long a command may take before the disk counts as broken.
+const TIMEOUT_MS: u64 = 5000;
+
+struct Disk {
+    regs: *mut u8,
+    port: usize,
+    dma: *mut u8,
+    dma_phys: u64,
+    sectors: u64,
+}
+
+fn reg(regs: *mut u8, off: usize) -> u32 {
+    // SAFETY: callers pass offsets inside the mapped register window.
+    unsafe { read_volatile(regs.add(off) as *const u32) }
+}
+
+fn set_reg(regs: *mut u8, off: usize, value: u32) {
+    // SAFETY: as above.
+    unsafe { write_volatile(regs.add(off) as *mut u32, value) }
+}
+
+/// Waits until `done` holds, up to `TIMEOUT_MS`.
+fn wait(mut done: impl FnMut() -> bool) -> Result<(), i64> {
+    let start = syscall::uptime_ms();
+    while !done() {
+        if syscall::uptime_ms() - start > TIMEOUT_MS {
+            return Err(EIO);
+        }
+        syscall::yield_now();
+    }
+    Ok(())
+}
+
+impl Disk {
+    fn port_reg(&self, off: usize) -> u32 {
+        reg(self.regs, 0x100 + self.port * 0x80 + off)
+    }
+
+    fn set_port_reg(&self, off: usize, value: u32) {
+        set_reg(self.regs, 0x100 + self.port * 0x80 + off, value)
+    }
+
+    fn at(&self, off: usize) -> *mut u8 {
+        // SAFETY: callers pass offsets inside the DMA region.
+        unsafe { self.dma.add(off) }
+    }
+
+    /// Stops the port's command engine and FIS reception (section 10.1.2).
+    fn stop(&self) -> Result<(), i64> {
+        let cmd = self.port_reg(PX_CMD);
+        self.set_port_reg(PX_CMD, cmd & !CMD_ST);
+        wait(|| self.port_reg(PX_CMD) & CMD_CR == 0)?;
+        let cmd = self.port_reg(PX_CMD);
+        self.set_port_reg(PX_CMD, cmd & !CMD_FRE);
+        wait(|| self.port_reg(PX_CMD) & CMD_FR == 0)
+    }
+
+    /// Points the port at our command list and FIS area and starts it.
+    fn start(&self) -> Result<(), i64> {
+        self.stop()?;
+        let clb = self.dma_phys + CMD_LIST_OFF as u64;
+        let fb = self.dma_phys + FIS_OFF as u64;
+        self.set_port_reg(PX_CLB, clb as u32);
+        self.set_port_reg(PX_CLBU, (clb >> 32) as u32);
+        self.set_port_reg(PX_FB, fb as u32);
+        self.set_port_reg(PX_FBU, (fb >> 32) as u32);
+        // Clear old errors and interrupt status; we poll, so no interrupts.
+        self.set_port_reg(PX_SERR, u32::MAX);
+        self.set_port_reg(PX_IS, u32::MAX);
+        self.set_port_reg(PX_IE, 0);
+        let cmd = self.port_reg(PX_CMD);
+        self.set_port_reg(PX_CMD, cmd | CMD_FRE);
+        wait(|| self.port_reg(PX_TFD) & (TFD_BSY | TFD_DRQ) == 0)?;
+        let cmd = self.port_reg(PX_CMD);
+        self.set_port_reg(PX_CMD, cmd | CMD_ST);
+        Ok(())
+    }
+
+    /// Runs one ATA command in slot 0. `write` moves `bytes` from the data
+    /// area to the disk, otherwise from the disk into it.
+    fn command(
+        &mut self,
+        command: u8,
+        lba: u64,
+        count: u16,
+        bytes: usize,
+        write: bool,
+    ) -> Result<(), i64> {
+        wait(|| self.port_reg(PX_TFD) & (TFD_BSY | TFD_DRQ) == 0)?;
+        let table = self.dma_phys + TABLE_OFF as u64;
+        let data = self.dma_phys + DATA_OFF as u64;
+        // SAFETY: the command header, command table and PRD entry all lie
+        // in the DMA region, which only this driver and the HBA use.
+        unsafe {
+            // Command header 0: FIS length 5 dwords, write flag, one PRD.
+            let header = self.at(CMD_LIST_OFF) as *mut u32;
+            write_volatile(header, 5 | (write as u32) << 6 | 1 << 16);
+            write_volatile(header.add(1), 0);
+            write_volatile(header.add(2), table as u32);
+            write_volatile(header.add(3), (table >> 32) as u32);
+            // Command FIS (register, host to device).
+            let fis = self.at(TABLE_OFF);
+            core::ptr::write_bytes(fis, 0, 0x80);
+            let bytes_fis = [
+                FIS_H2D,
+                0x80, // command, not control
+                command,
+                0, // features
+                lba as u8,
+                (lba >> 8) as u8,
+                (lba >> 16) as u8,
+                0x40, // device: LBA mode
+                (lba >> 24) as u8,
+                (lba >> 32) as u8,
+                (lba >> 40) as u8,
+                0,
+                count as u8,
+                (count >> 8) as u8,
+                0,
+                0,
+            ];
+            for (i, b) in bytes_fis.iter().enumerate() {
+                write_volatile(fis.add(i), *b);
+            }
+            // PRD entry 0 at offset 0x80 of the table.
+            let prd = self.at(TABLE_OFF + 0x80) as *mut u32;
+            write_volatile(prd, data as u32);
+            write_volatile(prd.add(1), (data >> 32) as u32);
+            write_volatile(prd.add(2), 0);
+            write_volatile(prd.add(3), (bytes as u32 - 1) & 0x3f_ffff);
+        }
+        fence(Ordering::SeqCst);
+        self.set_port_reg(PX_IS, u32::MAX);
+        self.set_port_reg(PX_CI, 1);
+        let done = wait(|| self.port_reg(PX_CI) & 1 == 0 || self.port_reg(PX_IS) & IS_TFES != 0);
+        fence(Ordering::SeqCst);
+        let failed = self.port_reg(PX_IS) & IS_TFES != 0 || self.port_reg(PX_TFD) & TFD_ERR != 0;
+        if done.is_err() || failed {
+            println!(
+                "ahci: command {command:#x} at {lba} failed (tfd {:#x}, is {:#x})",
+                self.port_reg(PX_TFD),
+                self.port_reg(PX_IS)
+            );
+            // Restart the port so the next command can run.
+            let _ = self.start();
+            return Err(EIO);
+        }
+        Ok(())
+    }
+
+    fn data(&self) -> &'static mut [u8] {
+        // SAFETY: the data area is BUF_SIZE bytes of the DMA region, used by
+        // one command at a time.
+        unsafe { core::slice::from_raw_parts_mut(self.at(DATA_OFF), BUF_SIZE) }
+    }
+
+    /// Reads the disk size from IDENTIFY DEVICE (words 100-103: sectors
+    /// addressable with 48-bit LBA; words 60-61 for 28-bit only disks).
+    fn identify(&mut self) -> Result<u64, i64> {
+        self.command(ATA_IDENTIFY, 0, 0, SECTOR, false)?;
+        let d = self.data();
+        let word = |i: usize| u16::from_le_bytes([d[2 * i], d[2 * i + 1]]) as u64;
+        let lba48 = word(100) | word(101) << 16 | word(102) << 32 | word(103) << 48;
+        Ok(if lba48 != 0 { lba48 } else { word(60) | word(61) << 16 })
+    }
+}
+
+/// Finds the first port with a working ATA disk.
+fn find_disk(regs: *mut u8) -> Option<usize> {
+    let implemented = reg(regs, HBA_PI);
+    (0..32).filter(|p| implemented & 1 << p != 0).find(|&p| {
+        let base = 0x100 + p * 0x80;
+        let ssts = reg(regs, base + PX_SSTS);
+        // Device present with communication established, interface active.
+        ssts & 0xf == 3 && (ssts >> 8) & 0xf == 1 && reg(regs, base + PX_SIG) == SIG_ATA
+    })
+}
+
+fn setup() -> Result<Disk, i64> {
+    let window = libfoddi::start_args()[0] as usize;
+    ipc::mem_map(REGS, REGS_ADDR)?;
+    let regs = REGS_ADDR as *mut u8;
+    set_reg(regs, HBA_GHC, reg(regs, HBA_GHC) | GHC_AE);
+    let ports = (reg(regs, HBA_CAP) & 0x1f) + 1;
+    let Some(port) = find_disk(regs) else {
+        println!("ahci: {ports} port(s), no SATA disk");
+        return Err(ENODEV);
+    };
+    if 0x100 + (port + 1) * 0x80 > window {
+        return Err(EINVAL);
+    }
+    let mem = ipc::mem_create_dma(DMA_SIZE as u64)?;
+    ipc::mem_map(mem, DMA_ADDR)?;
+    let dma_phys = ipc::mem_phys(mem, 0)?;
+    let mut disk = Disk { regs, port, dma: DMA_ADDR as *mut u8, dma_phys, sectors: 0 };
+    disk.start()?;
+    disk.sectors = disk.identify()?;
+    println!(
+        "ahci: ready, disk on port {port}, {} sectors ({} MiB)",
+        disk.sectors,
+        disk.sectors * SECTOR as u64 / (1024 * 1024)
+    );
+    Ok(disk)
+}
+
+fn main() -> i32 {
+    let mut disk = setup().inspect_err(|e| {
+        if *e != ENODEV {
+            println!("ahci: initialisation failed: error {e}");
+        }
+    });
+    let mut clients = Clients::new(CLIENTS_BASE);
+    let mut msg = Message::new(0);
+    let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
+    loop {
+        let result: Result<u64, i64> = match (&mut disk, msg.label) {
+            (Err(_), _) => Err(ENODEV),
+            (Ok(_), fs::BLK_ATTACH) if msg.cap != NO_CAP => {
+                clients.attach(badge, msg.cap as Handle).map(|_| 0)
+            }
+            (Ok(d), fs::BLK_INFO) => Ok(d.sectors),
+            (Ok(d), fs::BLK_READ | fs::BLK_WRITE) => {
+                let write = msg.label == fs::BLK_WRITE;
+                let (sector, count) = (msg.data[0], msg.data[1] as usize);
+                match clients.buffer(badge) {
+                    Some(buf)
+                        if count > 0
+                            && count * SECTOR <= buf.len()
+                            && sector.checked_add(count as u64).is_some_and(|e| e <= d.sectors) =>
+                    {
+                        let bytes = count * SECTOR;
+                        if write {
+                            d.data()[..bytes].copy_from_slice(&buf[..bytes]);
+                        }
+                        let op = if write { ATA_WRITE_DMA_EXT } else { ATA_READ_DMA_EXT };
+                        let r = d.command(op, sector, count as u16, bytes, write);
+                        if r.is_ok() && !write {
+                            buf[..bytes].copy_from_slice(&d.data()[..bytes]);
+                        }
+                        r.map(|_| count as u64)
+                    }
+                    _ => Err(EINVAL),
+                }
+            }
+            _ => Err(EINVAL),
+        };
+        let mut reply = Message::new(0);
+        match result {
+            Ok(v) => reply.data[0] = v,
+            Err(e) => reply.label = e as u64,
+        }
+        let _ = ipc::reply(token, &reply);
+        match ipc::recv_badged(ENDPOINT, &mut msg) {
+            Ok((t, b)) => (token, badge) = (t, b),
+            Err(_) => return 1,
+        }
+    }
+}

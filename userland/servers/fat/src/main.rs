@@ -19,7 +19,7 @@ use dir::{Node, Slot};
 use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
-use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENOMEM, ENOTDIR};
+use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENODEV, ENOMEM, ENOTDIR};
 use volume::{Disk, Volume};
 
 libfoddi::entry!(main);
@@ -89,6 +89,22 @@ fn describe(reply: &mut Message, id: u64, node: &Node) {
     ]);
 }
 
+/// Answers every request with "no device" (no disk, or no FAT32 on it).
+/// Attaching still succeeds, so clients start and learn it at their first
+/// file operation.
+fn serve_no_volume() {
+    let mut msg = Message::new(0);
+    let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return };
+    loop {
+        let label = if msg.label == fs::FS_ATTACH { 0 } else { ENODEV as u64 };
+        let _ = ipc::reply(token, &Message::new(label));
+        match ipc::recv(ENDPOINT, &mut msg) {
+            Ok(t) => token = t,
+            Err(_) => return,
+        }
+    }
+}
+
 fn main() -> i32 {
     // Share a buffer with the block driver.
     let setup = (|| {
@@ -106,6 +122,9 @@ fn main() -> i32 {
         Ok(v) => v,
         Err(e) => {
             println!("fat: no FAT32 volume on the disk: error {e}");
+            // Stay and answer: exiting would leave clients waiting on a
+            // dead endpoint (and init would restart us for nothing).
+            serve_no_volume();
             return 1;
         }
     };

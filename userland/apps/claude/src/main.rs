@@ -28,7 +28,7 @@ use libfoddi::display::{
 };
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EINVAL, ENOENT};
+use libfoddi::syscall::{self, EACCES, EINVAL, ENODEV, ENOENT};
 
 use chat::Chat;
 use text::Line;
@@ -87,6 +87,8 @@ enum KeyStatus {
     Refused,
     Malformed,
     Unreachable,
+    /// No network card the system can drive.
+    NoNetwork,
 }
 
 /// What the chat is doing.
@@ -156,6 +158,8 @@ struct App<'f> {
     caret: bool,
     key: Field<KEY_MAX>,
     key_status: KeyStatus,
+    /// The key works but lasts only until restart (no disk to save it).
+    key_unsaved: bool,
     input: Field<INPUT_MAX>,
     web_search: bool,
     busy: Busy,
@@ -317,14 +321,19 @@ impl<'f> App<'f> {
         self.present(d);
         let result = self.claude.set_key(self.key.as_str());
         self.key_status = match result {
-            Ok(()) => {
-                println!("claude: key accepted");
+            Ok(saved) => {
+                println!(
+                    "claude: key accepted{}",
+                    if saved { "" } else { ", not saved (no disk)" }
+                );
+                self.key_unsaved = !saved;
                 self.key.clear();
                 self.screen = Screen::Chat;
                 KeyStatus::None
             }
             Err(EACCES) => KeyStatus::Refused,
             Err(EINVAL) => KeyStatus::Malformed,
+            Err(ENODEV) => KeyStatus::NoNetwork,
             Err(_) => KeyStatus::Unreachable,
         };
         if self.key_status != KeyStatus::None {
@@ -367,6 +376,7 @@ impl<'f> App<'f> {
                 let note = match e {
                     EACCES => tr(self.lang, "claude.error.key"),
                     ENOENT => tr(self.lang, "claude.error.key"),
+                    ENODEV => tr(self.lang, "claude.key.no_network"),
                     _ => tr(self.lang, "claude.error.network"),
                 };
                 println!("claude: cannot ask: error {e}");
@@ -663,6 +673,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         KeyStatus::Refused => (tr(lang, "claude.key.refused"), color::DANGER),
         KeyStatus::Malformed => (tr(lang, "claude.key.malformed"), color::DANGER),
         KeyStatus::Unreachable => (tr(lang, "claude.key.unreachable"), color::DANGER),
+        KeyStatus::NoNetwork => (tr(lang, "claude.key.no_network"), color::DANGER),
     };
     f.regular14.draw(c, PAD, STATUS_Y, status, col);
     f.regular14.draw_wrapped(
@@ -696,6 +707,10 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         f.medium20.draw(c, (W - f.medium20.width(title)) / 2, cy + 30, title, color::FOREGROUND);
         let hint = tr(lang, "claude.empty.hint");
         f.regular14.draw(c, (W - f.regular14.width(hint)) / 2, cy + 56, hint, color::MUTED);
+        if app.key_unsaved {
+            let note = tr(lang, "claude.key.unsaved");
+            f.regular14.draw(c, (W - f.regular14.width(note)) / 2, cy + 80, note, color::MUTED);
+        }
     } else {
         let total = layout(f, app, None, 0);
         let start = LIST.bottom() - 16 - total + app.scroll.min((total - LIST.h + 32).max(0));
@@ -896,6 +911,7 @@ fn main() -> i32 {
         caret: true,
         key: Field::new(),
         key_status: KeyStatus::None,
+        key_unsaved: false,
         input: Field::new(),
         web_search: true,
         busy: Busy::Idle,

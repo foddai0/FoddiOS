@@ -18,6 +18,9 @@ impl Flags {
     pub const USER: Flags = Flags(1 << 2);
     pub const WRITE_THROUGH: Flags = Flags(1 << 3);
     pub const NO_CACHE: Flags = Flags(1 << 4);
+    /// Write-combining (only in level-1 entries): PAT bit + PWT select
+    /// PAT entry 5, which `init` sets to WC. For framebuffers.
+    pub const WRITE_COMBINING: Flags = Flags(1 << 7 | 1 << 3);
     pub const HUGE: Flags = Flags(1 << 7);
     /// Software bit (ignored by the CPU): the frame belongs to a shared
     /// memory object and must not be freed with the address space.
@@ -89,7 +92,27 @@ static LOCK: SpinLock<()> = SpinLock::new(());
 /// Makes sure every kernel-half PML4 entry points to a table, so that the
 /// kernel half can later be shared by all address spaces by copying entries
 /// 256..512 of the PML4.
+/// IA32_PAT: WB, WT, UC-, UC (the power-on values of entries 0-3, which
+/// the PCD/PWT bits alone select), then WB, WC, UC-, UC. Entry 5 is the
+/// one Limine also uses for write-combining.
+const PAT_VALUE: u64 = u64::from_le_bytes([0x06, 0x04, 0x07, 0x00, 0x06, 0x01, 0x07, 0x00]);
+const IA32_PAT: u32 = 0x277;
+
+/// Loads the page attribute table (Intel SDM vol. 3, section 13.12).
+fn init_pat() {
+    let (lo, hi) = (PAT_VALUE as u32, (PAT_VALUE >> 32) as u32);
+    // SAFETY: IA32_PAT exists on every x86_64 CPU. Entries 0-3 keep their
+    // power-on values, so existing mappings keep their memory types; the
+    // caches and TLB are flushed afterwards as the SDM asks.
+    unsafe {
+        asm!("wrmsr", in("ecx") IA32_PAT, in("eax") lo, in("edx") hi, options(nostack));
+        asm!("wbinvd", options(nostack));
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+    }
+}
+
 pub fn init() {
+    init_pat();
     let _guard = LOCK.lock();
     KERNEL_ROOT.store(read_cr3(), core::sync::atomic::Ordering::Relaxed);
     // SAFETY: CR3 points to the active PML4.

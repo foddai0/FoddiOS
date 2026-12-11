@@ -57,6 +57,8 @@ _Last updated: 2026-12-11 (M18 in progress)_
 
 `make test` also runs the host tests of `libc/locale`, `libc/crypto`, `libc/tls`, `libc/qr`, `libc/json` and `libc/claude` (the TLS and Claude ones talk to `tools/nethelper.py` from the host). `make lint` runs rustfmt and clippy on both workspaces and on those crates.
 
+- **VirtualBox fixes** (branch `claude/project-thread-lmv0fm`, after Valerio's first test in VirtualBox 7.2): without a disk or a network card, `fat` and `netd` waited forever for a driver, and so did every program that touched the disk (Claude, Files, Settings > Claude, and in the end the shell). Now `devmgr` starts a copy of itself that answers "no device" (`ENODEV`) on an endpoint nobody serves, and `fat` and `netd` stay up answering `ENODEV` when they have no volume or card. claude-d keeps a key in memory when there is no disk to save it (the Claude app says so) and the Connect screen says when there is no network card. New `drivers/ahci` (SATA, polled, first disk; started by `devmgr` when there is no virtio disk), so VirtualBox's default disk works. The kernel programs the page attribute table and maps the framebuffer write-combining (it was uncached). The boot test also runs without disk and network, and with the test disk on SATA. VirtualBox set-up notes in `docs/BUILDING.md`.
+
 ## In progress
 - **M18 — Windows programs: console** (ADR-0013). Valerio asked for Windows programs in the way Wine runs them, written from scratch from public documentation only. Step 1 is done:
   - kernel: `set_gs_base` (per-thread GS base), `mem_map` flags `MAP_EXECUTE` (W^X) and `MAP_READ_ONLY`, SSE enabled and the x87/SSE state saved per thread (self test `sched::sse_state_per_thread`);
@@ -78,7 +80,7 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - Under QEMU without `-cpu` flags there is no RDRAND, so the random seed comes from timing jitter and interrupts only. Real CPUs have RDRAND/RDSEED.
 - The agent sandbox reaches the internet through a TLS-intercepting proxy, so the informative real-internet HTTPS check fails there with "not issued by a trusted authority"; it is expected to work on a normal network.
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
-- No AHCI driver yet: VirtualBox disks (AHCI by default) are not visible.
+- AHCI polls like virtio-blk and uses only the first SATA disk. VirtualBox's default network cards (PCnet, Intel PRO/1000) have no driver: use virtio-net (docs/BUILDING.md).
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
 - `fs-check` and `net-check` run at every boot as demos; the terminal (M29) replaces them.

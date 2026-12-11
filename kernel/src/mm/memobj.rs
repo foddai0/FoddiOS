@@ -16,6 +16,8 @@ pub struct MemoryObject {
     owned: bool,
     /// Device registers: mapped with caching disabled.
     uncached: bool,
+    /// Mapped write-combining (framebuffers).
+    write_combining: bool,
 }
 
 impl MemoryObject {
@@ -31,12 +33,17 @@ impl MemoryObject {
                 Some(f) => frames.push(f),
                 None => {
                     // Dropping the partial object frees what was allocated.
-                    drop(MemoryObject { frames, owned: true, uncached: false });
+                    drop(MemoryObject {
+                        frames,
+                        owned: true,
+                        uncached: false,
+                        write_combining: false,
+                    });
                     return None;
                 }
             }
         }
-        Some(MemoryObject { frames, owned: true, uncached: false })
+        Some(MemoryObject { frames, owned: true, uncached: false, write_combining: false })
     }
 
     /// Allocates a zero-filled object backed by physically consecutive frames,
@@ -51,6 +58,7 @@ impl MemoryObject {
             frames: (0..pages).map(|i| base + i * PAGE_SIZE).collect(),
             owned: true,
             uncached: false,
+            write_combining: false,
         })
     }
 
@@ -68,7 +76,16 @@ impl MemoryObject {
             frames: (0..pages).map(|i| start + i * PAGE_SIZE).collect(),
             owned: false,
             uncached: false,
+            write_combining: false,
         }
+    }
+
+    /// Wraps a framebuffer, mapped write-combining: writes are merged into
+    /// bursts, which is much faster than uncached access to video memory.
+    pub fn framebuffer(phys: u64, size: u64) -> MemoryObject {
+        let mut obj = Self::physical(phys, size);
+        obj.write_combining = true;
+        obj
     }
 
     /// Wraps device registers (MMIO), mapped uncached.
@@ -88,6 +105,8 @@ impl MemoryObject {
     pub fn map_into(&self, root: u64, virt: u64, flags: Flags) -> Result<(), MapError> {
         let flags = if self.uncached {
             flags.union(Flags::NO_CACHE).union(Flags::WRITE_THROUGH)
+        } else if self.write_combining {
+            flags.union(Flags::WRITE_COMBINING)
         } else {
             flags
         };

@@ -34,7 +34,7 @@ use libfoddi::fs::{BUF_SIZE, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EAGAIN, EINVAL, EIO, ENOENT};
+use libfoddi::syscall::{self, EACCES, EAGAIN, EINVAL, EIO, ENODEV, ENOENT};
 use tools::{Call, Out, Plan};
 
 libfoddi::entry!(main);
@@ -493,11 +493,17 @@ fn main() -> i32 {
                     if status != 200 {
                         return Err(if status == 401 || status == 403 { EACCES } else { EIO });
                     }
-                    ensure_dir(&mut disk)?;
-                    disk.save(KEY_PATH, k)?;
+                    // Without a disk the key works until the next start.
+                    match ensure_dir(&mut disk).and_then(|()| disk.save(KEY_PATH, k)) {
+                        Ok(()) => println!("claude-d: key saved"),
+                        Err(ENODEV) => {
+                            println!("claude-d: no disk, key kept until restart");
+                            reply.data[0] = 1;
+                        }
+                        Err(e) => return Err(e),
+                    }
                     key[..len].copy_from_slice(k);
                     key_len = len;
-                    println!("claude-d: key saved");
                     Ok(())
                 }
                 CLAUDE_FORGET => {
@@ -505,7 +511,7 @@ fn main() -> i32 {
                     wipe(&mut key);
                     key_len = 0;
                     match disk.remove(KEY_PATH) {
-                        Ok(()) | Err(ENOENT) => {}
+                        Ok(()) | Err(ENOENT) | Err(ENODEV) => {}
                         Err(e) => return Err(e),
                     }
                     println!("claude-d: key removed");
@@ -516,10 +522,12 @@ fn main() -> i32 {
                         return Err(libfoddi::syscall::EPERM);
                     }
                     full_control = msg.data[0] == 1;
-                    ensure_dir(&mut disk)?;
                     let text: &[u8] =
                         if full_control { b"full-control=1\n" } else { b"full-control=0\n" };
-                    disk.save(SETTINGS_PATH, text)?;
+                    match ensure_dir(&mut disk).and_then(|()| disk.save(SETTINGS_PATH, text)) {
+                        Ok(()) | Err(ENODEV) => {}
+                        Err(e) => return Err(e),
+                    }
                     println!("claude-d: full control {}", if full_control { "on" } else { "off" });
                     Ok(())
                 }

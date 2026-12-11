@@ -152,6 +152,8 @@ pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
 pub const EACCES: i64 = -13;
 pub const ENAMETOOLONG: i64 = -36;
+/// No such device (for example no disk attached).
+pub const ENODEV: i64 = -19;
 pub const MSI_ALLOC: u64 = 35;
 pub const MSI_INFO: u64 = 36;
 pub const MEM_DEVICE: u64 = 37;

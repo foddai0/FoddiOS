@@ -17,7 +17,7 @@ success or a negative error code.
 |-------|------|---------|-------|
 | 1 | `CLAUDE_ATTACH` | `cap` = buffer | – |
 | 2 | `CLAUDE_STATUS` | – | `data[0]` = 1 when a key is saved |
-| 3 | `CLAUDE_SET_KEY` | key in the buffer, `data[0]` length | – (`EACCES` when the API refuses the key, `EIO` when it cannot be reached) |
+| 3 | `CLAUDE_SET_KEY` | key in the buffer, `data[0]` length | `data[0]` = 1 when the key works but could not be saved (no disk: it lasts until restart) (`EACCES` when the API refuses the key, `EIO` when it cannot be reached, `ENODEV` without a network card) |
 | 4 | `CLAUDE_FORGET` | – | – (the key is wiped from memory and from the disk) |
 | 5 | `CLAUDE_ASK` | conversation in the buffer, `data[0]` length, `data[1]` bit 0 = allow web search | – (`ENOENT` without a key) |
 | 6 | `CLAUDE_NEXT` | – | `data[0]` piece kind, `data[1]` text length in the buffer or stop code |
