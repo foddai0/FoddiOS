@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git make \
         clang lld llvm nasm mtools xorriso gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 \
-        qemu-system-x86 ovmf \
+        qemu-system-x86 ovmf openssl \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH

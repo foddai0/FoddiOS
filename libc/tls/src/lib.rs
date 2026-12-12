@@ -2,8 +2,9 @@
 //! and a small HTTP/1.1 client on top of it. Written from the RFCs; the
 //! cryptography comes from `foddi-crypto`.
 //!
-//! Choices, on the conservative side: TLS 1.3 only, one cipher suite
-//! (TLS_CHACHA20_POLY1305_SHA256), one key exchange group (X25519), full
+//! Choices, on the conservative side: TLS 1.3 only, two cipher suites
+//! (TLS_CHACHA20_POLY1305_SHA256, preferred, and TLS_AES_128_GCM_SHA256,
+//! which every TLS 1.3 server must support), one key exchange group (X25519), full
 //! handshakes only (no resumption, no 0-RTT). No heap: the client works
 //! in caller-provided buffers.
 
