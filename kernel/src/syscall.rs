@@ -25,6 +25,12 @@ pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
 pub const SET_FAULT_HANDLER: u64 = 9;
+pub const THREAD_CREATE: u64 = 10;
+pub const THREAD_EXIT: u64 = 11;
+pub const FUTEX_WAIT: u64 = 12;
+pub const FUTEX_WAKE: u64 = 13;
+pub const MEM_UNMAP: u64 = 14;
+pub const MEM_PROTECT: u64 = 15;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -75,25 +81,35 @@ pub const EINVAL: i64 = -22;
 pub const ENOSYS: i64 = -38;
 pub const ENODEV: i64 = -19;
 pub const EBUSY: i64 = -16;
+pub const ETIMEDOUT: i64 = -110;
+
+/// Most threads one process may have.
+const MAX_THREADS: usize = 256;
 
 /// Largest buffer accepted by `debug_write`.
 const MAX_DEBUG_WRITE: u64 = 4096;
 /// `mem_map` flags.
 const MAP_EXECUTE: u64 = 1 << 0;
 const MAP_READ_ONLY: u64 = 1 << 1;
+/// `mem_protect` only: no access at all.
+const MAP_NO_ACCESS: u64 = 1 << 2;
 
 /// Copies `len` bytes from user memory at `ptr`, checking that every page is
 /// mapped and user-accessible in the current address space.
 fn copy_from_user(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
-    check_user(ptr, len, false)?;
     let mut buffer = Vec::with_capacity(len as usize);
-    // SAFETY: every page of the range is mapped and user-accessible in the
-    // active address space; processes are single-threaded, so nothing can
-    // unmap them while we copy.
-    unsafe {
-        core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
-        buffer.set_len(len as usize);
-    }
+    // The check and the copy happen with interrupts disabled: another
+    // thread of the process cannot run in between and unmap the pages.
+    crate::arch::context::without_interrupts(|| {
+        check_user(ptr, len, false)?;
+        // SAFETY: every page of the range is mapped and user-accessible in
+        // the active address space, and stays so until the copy is done.
+        unsafe {
+            core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
+            buffer.set_len(len as usize);
+        }
+        Ok::<(), i64>(())
+    })?;
     Ok(buffer)
 }
 
@@ -118,11 +134,14 @@ fn check_user(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
 
 /// Copies `bytes` to user memory at `ptr`.
 pub(crate) fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
-    check_user(ptr, bytes.len() as u64, true)?;
-    // SAFETY: the range is mapped, user-accessible and writable in the
-    // active address space (single-threaded processes).
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
-    Ok(())
+    // Interrupts disabled: see `copy_from_user`.
+    crate::arch::context::without_interrupts(|| {
+        check_user(ptr, bytes.len() as u64, true)?;
+        // SAFETY: the range is mapped, user-accessible and writable in the
+        // active address space, and stays so until the copy is done.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
+        Ok(())
+    })
 }
 
 /// Layout of a message in user memory (64 bytes).
@@ -202,6 +221,24 @@ fn notification(handle: u64, need: Rights) -> Result<Arc<Notification>, i64> {
     }
 }
 
+/// Removes the `mem_map` mapping that starts at `virt` from `process`.
+fn unmap(process: &crate::proc::Process, virt: u64) -> Result<(), i64> {
+    let mapping = {
+        let mut mappings = process.mappings.lock();
+        let i = mappings.iter().position(|m| m.virt == virt).ok_or(EINVAL)?;
+        let m = mappings.swap_remove(i);
+        let mut at = m.virt;
+        while at < m.virt + m.object.size() {
+            paging::unmap_in(process.root, at);
+            at += crate::mm::PAGE_SIZE;
+        }
+        m
+    };
+    // Outside the lock: may free the object's frames.
+    drop(mapping);
+    Ok(())
+}
+
 /// Entry point from `syscall_entry` (interrupts disabled on entry).
 pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
     interrupts::enable();
@@ -210,6 +247,10 @@ pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
         Err(e) => e,
     };
     frame.rax = result as u64;
+    if sched::current_killed() {
+        // The process ended while this thread was in the kernel.
+        sched::exit();
+    }
 }
 
 /// Checks an I/O port capability. `arg` holds the port in bits 0-15 and the
@@ -632,8 +673,112 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             }
             obj.map_into(process.root, virt, flags).map_err(|_| ENOMEM)?;
             let size = obj.size();
-            process.mappings.lock().push(obj);
+            process.mappings.lock().push(crate::proc::Mapping {
+                virt,
+                object: obj,
+                may_write: cap.rights.contains(Rights::WRITE),
+            });
             Ok(size as i64)
+        }
+        MEM_UNMAP => {
+            let process = sched::current_process().ok_or(EPERM)?;
+            unmap(&process, a0)?;
+            Ok(0)
+        }
+        MEM_PROTECT => {
+            let (start, size) = (a0, a1);
+            let page = crate::mm::PAGE_SIZE;
+            if !start.is_multiple_of(page) || !size.is_multiple_of(page) || size == 0 {
+                return Err(EINVAL);
+            }
+            let end = start.checked_add(size).ok_or(EINVAL)?;
+            if a2 & !(MAP_EXECUTE | MAP_READ_ONLY | MAP_NO_ACCESS) != 0 {
+                return Err(EINVAL);
+            }
+            let process = sched::current_process().ok_or(EPERM)?;
+            let mappings = process.mappings.lock();
+            // Only inside one `mem_map` mapping, and never more than the
+            // capability it was mapped through allowed.
+            let m = mappings
+                .iter()
+                .find(|m| start >= m.virt && end <= m.virt + m.object.size())
+                .ok_or(EINVAL)?;
+            let mut flags = Flags::PRESENT;
+            if a2 & MAP_NO_ACCESS == 0 {
+                flags = flags.union(Flags::USER);
+            }
+            if a2 & MAP_EXECUTE == 0 {
+                flags = flags.union(Flags::NO_EXECUTE);
+            }
+            if a2 & (MAP_EXECUTE | MAP_READ_ONLY | MAP_NO_ACCESS) == 0 {
+                if !m.may_write {
+                    return Err(EPERM);
+                }
+                flags = flags.union(Flags::WRITABLE);
+            }
+            let mut at = start;
+            while at < end {
+                paging::protect_in(process.root, at, flags);
+                at += page;
+            }
+            Ok(0)
+        }
+        THREAD_CREATE => {
+            if a0 >= USER_END || a1 >= USER_END {
+                return Err(EINVAL);
+            }
+            let process = sched::current_process().ok_or(EPERM)?;
+            if sched::process_thread_count() >= MAX_THREADS {
+                return Err(EAGAIN);
+            }
+            let tid = sched::spawn_user(
+                process,
+                a0,
+                a1,
+                [a2, 0, 0, 0],
+                sched::Priority::Normal,
+                sched::current_fault_handler(),
+            );
+            Ok(tid as i64)
+        }
+        THREAD_EXIT => {
+            if a0 != 0
+                && let Some(process) = sched::current_process()
+            {
+                // Usually the thread's own stack: nothing in user mode
+                // runs on it any more.
+                let _ = unmap(&process, a0);
+            }
+            if sched::process_thread_count() <= 1 {
+                let pid = sched::current_pid().unwrap_or(0);
+                let name = sched::current_name();
+                crate::serial_println!("[kernel] process {pid} ({name}) exited with code 0");
+                crate::proc::record_exit(0);
+            }
+            sched::exit();
+        }
+        FUTEX_WAIT => {
+            if !a0.is_multiple_of(4) {
+                return Err(EINVAL);
+            }
+            let pid = sched::current_pid().ok_or(EPERM)?;
+            let timeout = (a2 != u64::MAX).then_some(a2.min(24 * 3600 * 1000));
+            let read = || {
+                check_user(a0, 4, false).ok()?;
+                // SAFETY: the word is mapped and user-readable, and
+                // interrupts are disabled (see `futex::wait`).
+                Some(unsafe { (a0 as *const u32).read_volatile() })
+            };
+            match crate::futex::wait(pid, a0, a1 as u32, timeout, read) {
+                None => Err(EFAULT),
+                Some(crate::futex::WaitResult::Woken) => Ok(0),
+                Some(crate::futex::WaitResult::Changed) => Err(EAGAIN),
+                Some(crate::futex::WaitResult::TimedOut) => Err(ETIMEDOUT),
+            }
+        }
+        FUTEX_WAKE => {
+            let pid = sched::current_pid().ok_or(EPERM)?;
+            Ok(crate::futex::wake(pid, a0, a1) as i64)
         }
         DEBUG_WRITE => {
             if a1 > MAX_DEBUG_WRITE {
@@ -651,6 +796,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 a0 as i32
             );
             crate::proc::record_exit(a0 as i32 as i64);
+            sched::kill_process_threads();
             sched::exit();
         }
         YIELD => {

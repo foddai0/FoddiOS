@@ -28,7 +28,7 @@ What FoddiOS has today: a microkernel and servers written in Rust, no POSIX laye
 - **Tests.** Hosts under `.test` (reserved by RFC 6761) are resolved with the boot test's DNS helper and trusted only with the test root of `tools/tls-test`; every other host uses the DHCP DNS server and the bundled roots. `tools/nethelper.py` serves test pages (an external style sheet, a Latin-1 page, a long page), and the desktop boot test opens the browser, loads the page over HTTPS, follows a link, scrolls and goes back.
 
 ## Next steps (in this order)
-1. **More sites over HTTPS**: AES-128-GCM and AES-256-GCM, the secp256r1 key exchange, then TLS 1.2 (many servers still need it); `Accept-Encoding: gzip` with an inflate decoder.
+1. **More sites over HTTPS**: AES-128-GCM (done on 2026-12-12: constant-time AES without tables in `foddi-crypto`, offered after ChaCha20, tested against `openssl s_server`), then AES-256-GCM with SHA-384, the secp256r1 key exchange and TLS 1.2 (some servers still need it); `Accept-Encoding: gzip` with an inflate decoder.
 2. **Images**: PNG, JPEG and GIF decoders, `<img>` with sizes, scaled to fit.
 3. **Forms** (text fields, buttons, GET and POST), cookies, keyboard navigation of links, text selection and copy (with the clipboard, when it exists).
 4. **Layout**: floats, `inline-block` widths, simple flexbox, real tables with column widths, more font sizes (a scalable font renderer).
