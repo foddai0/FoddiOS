@@ -477,6 +477,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  fsck.fat -n build/scratch-part1-$$fw.img || exit 1; \
 	  mtype -i build/scratch-part1-$$fw.img ::/alpha.txt | grep -qx "Prima partizione" || exit 1; \
 	  mtype -i build/scratch-part1-$$fw.img ::/via-smb.txt | grep -qx "Scritto sul volume via SMB" || exit 1; \
+	  mtype -i build/scratch-part1-$$fw.img ::/via-nfs.txt | grep -qx "Scritto sul volume via NFS" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \

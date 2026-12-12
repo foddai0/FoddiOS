@@ -16,6 +16,7 @@ Until now the storage layout was fixed at boot: init starts one `fat` for the da
 - **Block client slots are reused.** A block client that attaches again under the same badge replaces its old buffer, so `storaged` can mount and unmount forever with a bounded set of badges (one per mount slot).
 - **Clients keep volume connections.** A vfs lookup costs the file system server a client slot, so Files, the web panel and `smbd` connect to each volume once and refresh the list (`libfoddi::volumes`): a name vfs no longer lists, or a server that no longer answers (the volume was formatted again), drops the connection and unmaps its buffer.
 - **SMB shares volumes by label.** `smbd` offers each volume as a share named after its label when the label is a valid share name not already taken, otherwise as `volN`; `volN` is always accepted too. Trees and open files on a volume that goes away are dropped.
+- **NFS exports volumes the same way**: `/<share name>` and `/volN`, next to `/Disk`. Inside nfsd, paths below a volume start with `:volN` (`:` cannot appear in a FAT name) and file ids carry the volume's index in their top byte.
 - **No new filesystem yet.** S1 formats FAT32 only; FoddiOS's own filesystem is S5.
 
 ## Alternatives
