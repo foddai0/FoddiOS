@@ -7,7 +7,8 @@
 //! shell's own endpoint (RECV): claude-d calls it to open apps and bring
 //! windows to the front for Claude, 5 = a capability to call the shell's
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
-//! asks the shell to run Windows programs).
+//! asks the shell to run Windows programs), 6 = system control (power off
+//! and restart from the Start menu; passed on to the Task Manager).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -41,6 +42,8 @@ pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 pub const SHELL_EP: ipc::Handle = 4;
 /// The shell's endpoint with the apps badge, passed on to Files.
 pub const SHELL_APPS: ipc::Handle = 5;
+/// System control: power off, restart, and the Task Manager's process list.
+pub const SYSTEM: ipc::Handle = 6;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

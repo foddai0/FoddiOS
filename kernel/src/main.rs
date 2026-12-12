@@ -269,7 +269,7 @@ fn initrd_memory() -> cap::Object {
 /// Runs user programs that try to break isolation; each must be stopped
 /// without harming the kernel.
 fn run_user_tests() {
-    for name in ["fault", "peek-kernel", "bad-syscall"] {
+    for name in ["fault", "peek-kernel", "bad-syscall", "hog"] {
         match proc::spawn_from_initrd(name) {
             Ok((_, tid)) => sched::join(tid),
             Err(e) => panic!("cannot start user test {name}: {e}"),

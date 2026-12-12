@@ -34,6 +34,10 @@ name = "net-check"
 path = "src/net_check.rs"
 
 [[bin]]
+name = "hog"
+path = "src/hog.rs"
+
+[[bin]]
 name = "spin"
 path = "src/spin.rs"
 
