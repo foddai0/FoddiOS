@@ -10,11 +10,11 @@ These rules apply to every contributor, human or AI.
 ## Project rules
 - Everything is written from scratch: no code from Linux, BSD, Minix, SerenityOS, Redox or other kernels. Study specs and papers, do not copy code.
 - Read `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md` before starting work. Important decisions go into `docs/decisions/ADR-xxxx-*.md`.
-- One milestone at a time, on a branch `mN-name`, merged through a PR once `make test` passes in CI. Tag `mN` after merge.
-- Every milestone extends `make test` so CI checks the new behaviour by booting the ISO in QEMU.
+- One milestone at a time, on a branch `mN-name`, merged through a PR once `make lint` and the full `make test` (BIOS and UEFI) pass locally on the PR's head commit (`tools/local-gate.sh`; GitHub Actions no longer runs on push, see CONTRIBUTING.md). Tag `mN` after merge.
+- Every milestone extends `make test` so the local gate checks the new behaviour by booting the ISO in QEMU.
 - `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.
 - `make lint` (rustfmt + clippy with `-D warnings` on the kernel and userland workspaces) must pass.
-- **Verify before pushing.** Every push triggers CI, and a failing CI run emails Valerio. Before each `git push`, `make lint` and the full `make test` (BIOS and UEFI) must pass locally on the exact commit being pushed. Push work in progress only when it passes too; otherwise keep it in local commits. `tools/pre-push` (install with `ln -s ../../tools/pre-push .git/hooks/pre-push`) runs `make lint` and refuses the push if it fails.
+- **Verify before pushing.** CI on GitHub runs only by hand now (free plan), so nothing else catches a broken commit. Before each `git push`, `make lint` and the full `make test` (BIOS and UEFI) must pass locally on the exact commit being pushed. Push work in progress only when it passes too; otherwise keep it in local commits. `tools/pre-push` (install with `ln -s ../../tools/pre-push .git/hooks/pre-push`) runs `make lint` and refuses the push if it fails.
 
 ## Working in short sessions
 - Work in small steps and commit + push often, so the next session can resume from the repository alone.
