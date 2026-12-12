@@ -162,7 +162,7 @@ extern "C" fn kmain() -> ! {
     if has_flag("vmtest") {
         run_vm_test();
     }
-    start_init(has_flag("crashtest"), has_flag("nettest"));
+    start_init(has_flag("crashtest"), has_flag("nettest"), has_flag("vmnettest"));
 
     kprintln!();
     kprintln!("FoddiOS M17: kernel boot complete.");
@@ -177,11 +177,12 @@ extern "C" fn kmain() -> ! {
 /// 0 framebuffer memory, 1 keyboard I/O ports, 2 keyboard IRQ,
 /// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
 /// device ranges), 5 the initrd (read-only memory), 6 MSI allocation,
-/// 7 device memory (MMIO) creation. Start arguments: framebuffer width, height,
+/// 7 device memory (MMIO) creation, 8 mouse IRQ, 9 the right to create
+/// virtual machines. Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test, bit 62 the local
-/// network test.
-fn start_init(crash_test: bool, net_test: bool) {
+/// network test, bit 61 the virtual machine network test.
+fn start_init(crash_test: bool, net_test: bool, vm_net_test: bool) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
 
@@ -207,6 +208,7 @@ fn start_init(crash_test: bool, net_test: bool) {
         Capability { object: Object::IrqControl, rights: Rights::ALL },
         Capability { object: Object::DeviceMemory, rights: Rights::ALL },
         Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
+        Capability { object: Object::Hypervisor, rights: Rights::ALL },
     ];
     let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
     if crash_test {
@@ -214,6 +216,9 @@ fn start_init(crash_test: bool, net_test: bool) {
     }
     if net_test {
         args[3] |= 1 << 62;
+    }
+    if vm_net_test {
+        args[3] |= 1 << 61;
     }
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) => {

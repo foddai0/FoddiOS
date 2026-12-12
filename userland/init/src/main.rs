@@ -26,6 +26,7 @@ const INITRD: Handle = 5;
 const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
+const HYPERVISOR: Handle = 9;
 
 /// Give up on a service after this many restarts.
 const MAX_RESTARTS: u32 = 5;
@@ -74,7 +75,8 @@ fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
     let net_test = shifts & (1 << 62) != 0;
-    let shifts = shifts & !(3 << 62);
+    let vm_net_test = shifts & (1 << 61) != 0;
+    let shifts = shifts & !(7 << 61);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -301,6 +303,9 @@ fn main() -> i32 {
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
+    if vm_net_test {
+        start_test_vms(HYPERVISOR, vfs_ep, netd_ep);
+    }
 
     loop {
         let Ok(bits) = ipc::notify_wait(events) else { return 1 };
@@ -325,6 +330,25 @@ fn main() -> i32 {
             if s.start(events, 1 << i) {
                 println!("init: restarted {} (pid {})", s.name, process::pid(s.process.unwrap()));
             }
+        }
+    }
+}
+
+/// Starts two virtual machines running the test guest, each with its own
+/// port on netd's virtual switch (ADR-0015).
+fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
+    for vm in 1..=2u64 {
+        let Ok(port) = ipc::cap_mint(netd, rights::SEND | rights::GRANT, 0x100 + vm) else {
+            continue;
+        };
+        let grants = [
+            Grant::all(hypervisor),
+            Grant::only(vfs, rights::SEND),
+            Grant::only(port, rights::SEND),
+        ];
+        match process::spawn("vmm", &grants, [vm, 0, 0, 0]) {
+            Ok(p) => println!("init: started vmm for vm{vm} (pid {})", process::pid(p)),
+            Err(e) => println!("init: cannot start vmm: error {e}"),
         }
     }
 }

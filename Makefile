@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall threads ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check browser
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check vmm vm-guest browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -94,6 +94,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
                   -device virtio-blk-pci,drive=disk0,disable-legacy=off \
@@ -355,6 +356,13 @@ test: iso test-isos $(DISK)
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
+	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
+	    "netd: switch port for 02:fd:00:00:00:01" "netd: switch port for 02:fd:00:00:00:02" \
+	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
+	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" || exit 1; \
+	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
+	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@echo "==> all boot tests passed"

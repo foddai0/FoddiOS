@@ -18,6 +18,7 @@
 #![no_std]
 #![no_main]
 
+mod switch;
 mod tcp;
 mod wire;
 
@@ -120,6 +121,8 @@ pub struct Stack {
     queries: [Option<DnsQuery>; 8],
     dns_id: u16,
     pub tcp: &'static mut tcp::Sockets,
+    /// The virtual switch for virtual machines' network cards.
+    sw: &'static mut switch::Switch,
 }
 
 impl Stack {
@@ -152,7 +155,17 @@ impl Stack {
         self.arp_next = (self.arp_next + 1) % self.arp.len();
     }
 
+    /// Sends the frame in the NIC buffer from the local stack: through the
+    /// switch to virtual machines and, unless it is only for them, the wire.
     fn send_frame(&mut self, len: usize) {
+        if self.sw.has_ports() && !self.sw.forward(&self.nic[..len], None, false, self.mac).wire {
+            return;
+        }
+        self.wire_send(len);
+    }
+
+    /// Sends the frame in the NIC buffer on the physical card.
+    fn wire_send(&mut self, len: usize) {
         let mut msg = Message::new(proto::NIC_SEND);
         msg.data[0] = len as u64;
         let _ = ipc::call(NIC, &mut msg);
@@ -505,6 +518,9 @@ impl Stack {
             }
             let n = (msg.data[0] as usize).min(frame.len());
             frame[..n].copy_from_slice(&self.nic[..n]);
+            if self.sw.has_ports() && !self.sw.forward(&frame[..n], None, true, self.mac).local {
+                continue;
+            }
             self.frame_input(&frame[..n]);
         }
     }
@@ -559,6 +575,56 @@ impl Stack {
             };
         }
         let Some(buf) = clients.buffer(badge) else { return reply_err(pending, EINVAL) };
+        match msg.label {
+            proto::PORT_OPEN => {
+                let mut mac = [0u8; 6];
+                for (i, b) in mac.iter_mut().enumerate() {
+                    *b = (msg.data[0] >> (8 * i)) as u8;
+                }
+                if msg.cap == NO_CAP
+                    || mac == self.mac
+                    || !self.sw.open(badge, mac, msg.cap as Handle)
+                {
+                    return reply_err(pending, EINVAL);
+                }
+                println!(
+                    "netd: switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+                );
+                return reply_ok(pending, &[]);
+            }
+            proto::PORT_SEND => {
+                let n = msg.data[0] as usize;
+                if !(14..=MTU + ETH_HEADER).contains(&n)
+                    || n > buf.len()
+                    || self.sw.port(badge).is_none()
+                {
+                    return reply_err(pending, EINVAL);
+                }
+                let mut frame = [0u8; MTU + ETH_HEADER];
+                frame[..n].copy_from_slice(&buf[..n]);
+                // A port may only send with its own address.
+                if self.sw.port(badge).is_some_and(|p| frame[6..12] != p.mac) {
+                    return reply_err(pending, EINVAL);
+                }
+                let route = self.sw.forward(&frame[..n], Some(badge), false, self.mac);
+                reply_ok(pending, &[]);
+                if route.wire {
+                    self.nic[..n].copy_from_slice(&frame[..n]);
+                    self.wire_send(n);
+                }
+                if route.local {
+                    self.frame_input(&frame[..n]);
+                }
+                return;
+            }
+            proto::PORT_RECV => {
+                let Some(port) = self.sw.port(badge) else { return reply_err(pending, EINVAL) };
+                let n = port.pop(buf);
+                return reply_ok(pending, &[n as u64]);
+            }
+            _ => {}
+        }
         if msg.label == proto::NET_INFO {
             let bound = self.dhcp == DhcpState::Bound;
             let v = if bound {
@@ -628,6 +694,7 @@ impl Stack {
 /// TCP sockets with their buffers: too large for the stack, so static.
 static mut SOCKETS: tcp::Sockets = tcp::Sockets::new();
 static mut STACK: Option<Stack> = None;
+static mut SWITCH: switch::Switch = switch::Switch::new();
 
 fn main() -> i32 {
     // Share a buffer with the driver and learn our MAC.
@@ -690,6 +757,8 @@ fn main() -> i32 {
             dns_id: uptime_ms() as u16,
             // SAFETY: the only reference to SOCKETS, held by the stack.
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
+            // SAFETY: the only reference to SWITCH, held by the stack.
+            sw: &mut *core::ptr::addr_of_mut!(SWITCH),
         })
     };
     if ipc::notify_bind(ENDPOINT, EVENTS).is_err() {

@@ -36,6 +36,17 @@ arrive, so `netd` never polls.
 | 7 | `TCP_RECV` | `data[0]` socket, `data[1]` maximum length | `data[0]` bytes in the buffer, 0 when the peer closed |
 | 8 | `TCP_CLOSE` | `data[0]` socket | – |
 
+| 9 | `PORT_OPEN` | `data[0]` MAC address (as `NIC_INFO`), `cap` = notification (send right) | – |
+| 10 | `PORT_SEND` | `data[0]` frame length, frame in the buffer | – |
+| 11 | `PORT_RECV` | – | `data[0]` length of the frame copied into the buffer, 0 if none |
+
+`PORT_*` are the virtual switch (ADR-0015): a virtual machine monitor
+opens one port per client badge for its guest's network card. netd switches
+frames between the ports, its own stack and the physical card by
+destination MAC; it signals bit 0 of the port's notification when frames
+wait. A port may only send frames with its own source address, and a MAC
+address may only be used by one port.
+
 IPv4 addresses are `u32` in host byte order (`10.0.2.15` = `0x0a00020f`).
 
 Errors: `ENETDOWN` (-100, no DHCP lease yet), `ETIMEDOUT` (-110),

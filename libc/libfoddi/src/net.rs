@@ -47,6 +47,18 @@ pub const TCP_RECV: u64 = 7;
 /// netd: close socket `data[0]`.
 pub const TCP_CLOSE: u64 = 8;
 
+/// netd, virtual switch: connect a virtual machine's network card to the
+/// switch as a port with MAC address `data[0]` (low 48 bits, like
+/// `NIC_INFO`). `cap` is a notification (send right) that netd signals
+/// with bit 0 when frames wait for the port. One port per client badge.
+pub const PORT_OPEN: u64 = 9;
+/// netd, virtual switch: send the Ethernet frame of `data[0]` bytes held
+/// in the buffer from the port.
+pub const PORT_SEND: u64 = 10;
+/// netd, virtual switch: copy the next frame for the port into the buffer.
+/// Reply: `data[0]` its length, 0 when none is waiting.
+pub const PORT_RECV: u64 = 11;
+
 /// Error codes specific to networking (negative, like the others).
 pub const ETIMEDOUT: i64 = -110;
 pub const ECONNREFUSED: i64 = -111;

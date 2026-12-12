@@ -51,6 +51,10 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
 | V5 | `vmmd` and the Virtual machines app | a VM is created from the app, started, shown in a window, and keeps its settings after a reboot |
 | V6 | Multiprocessor guests (with SMP in the kernel), per-VM ASIDs/VPIDs, memory ballooning, snapshots | a 2-vCPU guest runs |
 
+## Progress
+- V1 merged (PR 31).
+- First monitor and switch: `userland/vm/vmm` (ELF direct boot, serial port, PCI, legacy virtio-net), netd's external switch (`PORT_*` calls), and the `vmnettest` boot image in which two VMs get their own addresses. Legacy virtio was chosen first because it needs no PCI capability lists or MSI-X; Linux drives it too. The modern interface comes with guest interrupts.
+
 ## Consequences
 - The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.
 - **QEMU limitation found in V1:** QEMU before 9.2 does not apply nested paging to guests that run without paging (real mode, or protected mode with CR0.PG=0) under TCG — fixed upstream as "target/i386: Walk NPT in guest real mode" (QEMU 9.2 and the stable branches). The CI's Ubuntu 24.04 ships QEMU 8.2, so the boot test only uses guests with paging on. Real hardware is not affected. Guests that start in real mode (BIOS firmware) are tested once CI has a newer QEMU or KVM.

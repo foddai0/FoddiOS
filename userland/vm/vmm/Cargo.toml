@@ -1,0 +1,9 @@
+[package]
+name = "vmm"
+version = "0.1.0"
+edition = "2024"
+description = "Virtual machine monitor: runs one virtual machine and emulates its devices (ADR-0015)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

@@ -23,6 +23,8 @@ members = [
     "apps/claude",
     "win/winrun",
     "apps/browser",
+    "vm/vmm",
+    "vm/guest",
 ]
 
 [profile.dev]
