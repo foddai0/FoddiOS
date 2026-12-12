@@ -36,6 +36,10 @@ pub enum Action {
     Delete,
     /// A mirrored volume from this free area and another disk.
     Mirror,
+    /// Take a mirror member out (to replace its disk).
+    TakeOut,
+    /// Put a member taken out back and copy into it.
+    Repair,
     /// Second click of Format or Delete.
     Confirm,
     Cancel,
@@ -141,8 +145,17 @@ impl Page {
                 }
                 2
             }
-            // Mirror members are managed as a whole (later steps).
-            Some(i) if i.kind == stg::KIND_MIRROR => 0,
+            Some(i) if i.kind == stg::KIND_MIRROR => {
+                if i.flags & stg::ITEM_OUT != 0 {
+                    out[0] = Action::Repair;
+                    1
+                } else if i.flags & stg::ITEM_DEGRADED == 0 {
+                    out[0] = Action::TakeOut;
+                    1
+                } else {
+                    0
+                }
+            }
             Some(_) => {
                 out[0] = Action::Format;
                 out[1] = Action::Delete;
@@ -161,6 +174,8 @@ fn label_key(a: Action, confirm: Option<Action>) -> &'static str {
         Action::Format => "settings.storage.format",
         Action::Delete => "settings.storage.delete",
         Action::Mirror => "settings.storage.mirror",
+        Action::TakeOut => "settings.storage.take_out",
+        Action::Repair => "settings.storage.repair",
         Action::Confirm if confirm == Some(Action::Delete) => "settings.storage.confirm_delete",
         Action::Confirm => "settings.storage.confirm_format",
         Action::Cancel => "settings.storage.cancel",
@@ -347,7 +362,9 @@ impl Settings<'_> {
                 let _ = write!(right, "{} · ", tr(l, kind_key(item.kind)));
             }
             let _ = write!(right, "{}", size_text(item.sectors).as_str());
-            if item.flags & stg::ITEM_SYNCING != 0 {
+            if item.flags & stg::ITEM_OUT != 0 {
+                let _ = write!(right, " · {}", tr(l, "settings.storage.out"));
+            } else if item.flags & stg::ITEM_SYNCING != 0 {
                 let _ = write!(right, " · {}", tr(l, "settings.storage.syncing"));
             } else if item.flags & stg::ITEM_DEGRADED != 0 {
                 let _ = write!(right, " · {}", tr(l, "settings.storage.degraded"));
@@ -473,6 +490,12 @@ impl Settings<'_> {
                     None => return,
                 }
             }
+            (Action::TakeOut, Some(i)) => page.storage.mirror_detach(disk, i.entry).map(|()| {
+                println!("settings: storage: mirror member on disk {} taken out", disk + 1);
+            }),
+            (Action::Repair, Some(i)) => page.storage.mirror_repair(disk, i.entry).map(|()| {
+                println!("settings: storage: repairing the mirror onto disk {}", disk + 1);
+            }),
             (Action::Format | Action::Delete, Some(_)) => {
                 page.confirm = Some(a);
                 page.note = None;

@@ -178,7 +178,9 @@ fn run(s: &Storage) -> Result<bool, i64> {
         let e2 = member(d2)?.entry;
         s.mirror_detach(d2, e2)?;
         s.disk(d)?;
-        let degraded = member(d)?.flags & stg::ITEM_DEGRADED != 0;
+        let degraded = member(d)?.flags & stg::ITEM_DEGRADED != 0
+            && member(d2)?.flags & stg::ITEM_OUT != 0
+            && member(d)?.flags & stg::ITEM_OUT == 0;
         println!("disk-check: mirror {}", if degraded { "degraded" } else { "NOT DEGRADED" });
         write_read(vm, "degraded.txt", "Scritto con un disco solo", 0x6000_0000)?;
         s.mirror_repair(d2, e2)?;

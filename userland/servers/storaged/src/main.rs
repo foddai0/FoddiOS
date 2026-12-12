@@ -281,7 +281,8 @@ impl State {
         for disk in 0..self.count {
             let l = &mut self.layouts[disk];
             for item in l.items[..l.count].iter_mut() {
-                item.flags &= !(stg::ITEM_MOUNTED | stg::ITEM_DEGRADED | stg::ITEM_SYNCING);
+                item.flags &=
+                    !(stg::ITEM_MOUNTED | stg::ITEM_DEGRADED | stg::ITEM_SYNCING | stg::ITEM_OUT);
                 item.volume = 0;
                 if l.system && item.kind == stg::KIND_FAT32 {
                     // Served as /disk or /system.
@@ -300,6 +301,9 @@ impl State {
                         let k = m.members.iter().position(|&p| p == (disk, item.first));
                         if k.is_some_and(|k| filling & (1 << k) != 0) {
                             item.flags |= stg::ITEM_SYNCING;
+                        }
+                        if k.is_some_and(|k| working & (1 << k) == 0) {
+                            item.flags |= stg::ITEM_OUT;
                         }
                     }
                 }

@@ -66,6 +66,8 @@ pub const ITEM_MOUNTED: u64 = 1 << 0;
 pub const ITEM_DEGRADED: u64 = 1 << 1;
 /// A mirror member being filled from the other one.
 pub const ITEM_SYNCING: u64 = 1 << 2;
+/// A mirror member taken out of its mirror (it can be repaired).
+pub const ITEM_OUT: u64 = 1 << 3;
 
 /// Packs up to 24 bytes of text into three message words.
 pub fn pack24(text: &str, words: &mut [u64]) {
