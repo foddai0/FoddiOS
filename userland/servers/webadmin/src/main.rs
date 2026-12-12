@@ -120,7 +120,15 @@ struct Server {
     net: Net,
     disk: Option<Mount>,
     auth: Auth,
+    /// The panel's address, as people type it in a browser.
+    url: [u8; 32],
+    url_len: usize,
 }
+
+/// Where the panel tells the machine's own Settings how to reach it:
+/// `url=...` and, while no password is set, `setup_code=...`. It is in
+/// the system folder, which the panel itself never serves.
+const STATUS_FILE: &str = "FoddiOS/server";
 
 /// The fields of a request the handlers need, copied out of the input
 /// buffer.
@@ -258,6 +266,26 @@ fn safe_path(path: &str) -> bool {
 }
 
 impl Server {
+    /// Writes `STATUS_FILE`.
+    fn publish(&mut self) {
+        let Some(disk) = self.disk.as_mut() else { return };
+        let mut buf = [0u8; 96];
+        let mut o = Out::new(&mut buf);
+        o.str("url=");
+        o.bytes(&self.url[..self.url_len]);
+        o.str("\n");
+        if !self.auth.has_password() {
+            o.str("setup_code=");
+            o.str(self.auth.setup_code());
+            o.str("\n");
+        }
+        let n = o.len;
+        let _ = disk.create("FoddiOS", true).map(|f| disk.close(f));
+        if disk.save(STATUS_FILE, &buf[..n]).is_err() {
+            println!("webadmin: cannot write {STATUS_FILE}");
+        }
+    }
+
     fn status(&mut self) -> pages::Status {
         let address = match self.net.config() {
             Ok(Some(c)) => Some([c.address, c.gateway, c.dns]),
@@ -340,6 +368,7 @@ impl Server {
         }
         let saved = self.auth.set_password(p1, self.disk.as_mut());
         println!("webadmin: administrator password set (saved: {saved})");
+        self.publish();
         self.sign_in(c);
     }
 
@@ -869,7 +898,16 @@ fn main() -> i32 {
     if !auth.has_password() {
         println!("webadmin: setup code {}", auth.setup_code());
     }
-    let mut server = Server { net, disk, auth };
+    let mut server = Server { net, disk, auth, url: [0; 32], url_len: 0 };
+    {
+        use core::fmt::Write;
+        let mut text = foddi_locale::Text::<32>::new();
+        let _ = write!(text, "http://{}{}", address, PortSuffix(port));
+        let url = text.as_str().as_bytes();
+        server.url[..url.len()].copy_from_slice(url);
+        server.url_len = url.len();
+    }
+    server.publish();
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
     loop {
