@@ -14,7 +14,6 @@ const SMB_FILE: &str = "FoddiOS/smb";
 const USER: &str = "admin";
 /// The server's NetBIOS name, also its NTLM domain.
 const NAME: &str = "FODDIOS";
-const SHARE: &str = "Disk";
 
 /// SMB2_NEGOTIATE_SIGNING_ENABLED | SMB2_NEGOTIATE_SIGNING_REQUIRED.
 const SECURITY_MODE: u16 = 0x0003;
@@ -320,7 +319,7 @@ pub fn negotiate_response(server: &Server, dialect: u16, r: &mut Reply) {
 
 /// Reads the administrator's NT hash from the disk.
 fn stored_hash(server: &mut Server) -> Option<[u8; 16]> {
-    let disk = server.disk.as_mut()?;
+    let disk = server.shares.mount(0)?;
     let f = disk.open(SMB_FILE).ok()?;
     let mut buf = [0u8; 256];
     let n = disk.read(&f, 0, &mut buf);
@@ -531,8 +530,8 @@ fn authenticate(
     }
 }
 
-/// TREE_CONNECT: `\\server\Disk` or `\\server\IPC$`.
-pub fn tree_connect(c: &mut Conn, body: &[u8], r: &mut Reply) {
+/// TREE_CONNECT: `\\server\Disk`, a volume or `\\server\IPC$`.
+pub fn tree_connect(server: &Server, c: &mut Conn, body: &[u8], r: &mut Reply) {
     if body.len() < 8 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -542,15 +541,16 @@ pub fn tree_connect(c: &mut Conn, body: &[u8], r: &mut Reply) {
     let path = body.get(off..off + len).and_then(|p| util::utf16_decode(p, &mut pb)).unwrap_or("");
     let share = path.rsplit('\\').next().unwrap_or("");
     let ipc = share.eq_ignore_ascii_case("IPC$");
-    if !ipc && !share.eq_ignore_ascii_case(SHARE) {
+    let index = if ipc { Some(crate::shares::IPC) } else { server.shares.find(share) };
+    let Some(index) = index else {
         return r.error(status::BAD_NETWORK_NAME);
-    }
+    };
     let Some(slot) = c.trees.iter().position(|t| t.is_none()) else {
         return r.error(status::INSUFFICIENT_RESOURCES);
     };
     let id = (slot as u32) + 1 + (c.next_id as u32 & 0xff) * MAX_TREES as u32;
     c.next_id += 1;
-    c.trees[slot] = Some((id, ipc));
+    c.trees[slot] = Some((id, index));
     r.tree_id = Some(id);
     let b = r.body();
     b[..16].fill(0);

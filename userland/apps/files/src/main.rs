@@ -43,6 +43,8 @@ const VFS: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
 const USB_BUF: u64 = 0x1200_0000;
+/// Buffers of the volumes of other disks, 16 MiB apart.
+const VOL_BUF: u64 = 0x1300_0000;
 const SHELL: Handle = 2;
 /// Pages that carry program paths to the shell, one per launch.
 const RUN_PAGES: u64 = 0x3000_0000;
@@ -83,6 +85,19 @@ enum Place {
     System,
     /// The USB disk (a stick or an external disk), when one is plugged in.
     Usb,
+    /// A volume of another disk (`/volN`, ADR-0024): index into
+    /// `Explorer::vols`.
+    Vol(u8),
+}
+
+/// Volumes of other disks shown at most.
+const MAX_VOLS: usize = 4;
+
+/// A volume of another disk: its mount, its name in vfs and its label.
+struct Vol {
+    mount: Mount,
+    name: Text<8>,
+    label: Text<24>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -225,7 +240,7 @@ impl Edit {
     }
 
     fn key(&mut self, code: u32) {
-        match code {
+        match key::plain(code) {
             key::BACKSPACE => {
                 if !self.drop_selection() && self.caret > 0 {
                     self.cut(self.prev(), self.caret);
@@ -269,6 +284,8 @@ struct Explorer<'a> {
     disk: Option<Mount>,
     boot: Option<Mount>,
     usb: Option<Mount>,
+    vols: [Option<Vol>; MAX_VOLS],
+    vol_count: usize,
     here: Location,
     count: usize,
     top_dirs: [Entry; MAX_TOP],
@@ -361,6 +378,7 @@ impl Explorer<'_> {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
             Place::Usb => self.usb.as_mut(),
+            Place::Vol(i) => self.vols.get_mut(i as usize)?.as_mut().map(|v| &mut v.mount),
         }
     }
 
@@ -372,11 +390,16 @@ impl Explorer<'_> {
         self.here.place != Place::System
     }
 
-    fn place_name(&self, place: Place) -> &'static str {
+    fn place_name(&self, place: Place) -> &str {
         match place {
             Place::Disk => tr(self.lang, "files.place.disk"),
             Place::System => tr(self.lang, "files.place.system"),
             Place::Usb => tr(self.lang, "files.place.usb"),
+            Place::Vol(i) => match self.vols.get(i as usize).and_then(|v| v.as_ref()) {
+                Some(v) if !v.label.as_str().is_empty() => v.label.as_str(),
+                Some(v) => v.name.as_str(),
+                None => "?",
+            },
         }
     }
 
@@ -502,6 +525,9 @@ impl Explorer<'_> {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
             Place::Usb => self.usb.as_mut(),
+            Place::Vol(i) => {
+                self.vols.get_mut(i as usize).and_then(|v| v.as_mut()).map(|v| &mut v.mount)
+            }
         }) else {
             return;
         };
@@ -518,6 +544,7 @@ impl Explorer<'_> {
             Place::Disk => "disk",
             Place::System => "boot",
             Place::Usb => "usb",
+            Place::Vol(i) => self.vols[i as usize].as_ref().map_or("", |v| v.name.as_str()),
         };
         if write!(full, "/{mount}/{path}").is_err() || self.runs >= MAX_RUNS {
             return self.set_status("files.err.run", syscall::ENOMEM);
@@ -702,7 +729,12 @@ impl Explorer<'_> {
 
     /// Number of navigation pane rows.
     fn side_rows(&self) -> usize {
-        self.top_count + 3
+        self.top_count + self.vol_count + 3
+    }
+
+    /// The sidebar row of volume `i`.
+    fn vol_row(&self, i: usize) -> usize {
+        1 + self.top_count + i
     }
 
     fn row_rect(&self, i: usize) -> Option<Rect> {
@@ -894,6 +926,7 @@ impl Explorer<'_> {
         let current = match self.here.place {
             Place::System => Some(self.side_rows() - 2),
             Place::Usb => Some(self.side_rows() - 1),
+            Place::Vol(v) => Some(self.vol_row(v as usize)),
             Place::Disk if self.here.path.is_root() => Some(0),
             Place::Disk => {
                 let first = self.here.path.parts().next().unwrap_or("");
@@ -919,6 +952,9 @@ impl Explorer<'_> {
             } else if i == self.side_rows() - 1 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, false);
                 (self.place_name(Place::Usb), 0)
+            } else if i > self.top_count {
+                Self::drive_icon(c, r.x + 12, r.y + 6, false);
+                (self.place_name(Place::Vol((i - 1 - self.top_count) as u8)), 0)
             } else {
                 let e = &self.top_dirs[i - 1];
                 Self::icon(c, r.x + 30, r.y + 6, e);
@@ -1140,6 +1176,11 @@ impl Explorer<'_> {
                     Location { place: Place::System, path: Path::root() }
                 } else if i == self.side_rows() - 1 {
                     Location { place: Place::Usb, path: Path::root() }
+                } else if i > self.top_count {
+                    Location {
+                        place: Place::Vol((i - 1 - self.top_count) as u8),
+                        path: Path::root(),
+                    }
                 } else {
                     let Ok(path) = Path::root().join(self.top_dirs[i - 1].name()) else { return };
                     Location { place: Place::Disk, path }
@@ -1166,7 +1207,29 @@ impl Explorer<'_> {
     }
 
     fn key(&mut self, d: &mut Display, code: u32) {
-        if self.edit.is_some() {
+        if let Some(edit) = self.edit.as_mut() {
+            if code == key::CTRL | 'v' as u32 {
+                // Paste: the clipboard's text, without line breaks.
+                let mut buf = [0u8; 256];
+                if let Ok((len, _)) = d.clipboard(&mut buf) {
+                    let n = len.min(buf.len());
+                    let text = match core::str::from_utf8(&buf[..n]) {
+                        Ok(t) => t,
+                        Err(e) => core::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or(""),
+                    };
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        edit.insert(c);
+                    }
+                }
+                return;
+            }
+            if code == key::CTRL | 'c' as u32 {
+                // Copy: the selected part of the name, or all of it.
+                let text = edit.text();
+                let part = if edit.selected > 0 { &text[..edit.selected] } else { text };
+                let _ = d.set_clipboard(part.as_bytes());
+                return;
+            }
             self.key_edit(code);
             return;
         }
@@ -1186,7 +1249,7 @@ impl Explorer<'_> {
                 Some(s) => (s as isize + by).clamp(0, last as isize) as usize,
             })
         };
-        match code {
+        match key::plain(code) {
             key::DOWN => self.selected = move_to(self.selected, 1),
             key::UP => self.selected = move_to(self.selected, -1),
             key::PAGE_DOWN => self.selected = move_to(self.selected, self.rows() as isize),
@@ -1280,6 +1343,24 @@ fn main() -> i32 {
     }
     let boot = Mount::connect(VFS, "boot", BOOT_BUF).ok();
     let usb = Mount::connect(VFS, "usb", USB_BUF).ok();
+    // Volumes of other disks (storaged mounts them as /volN).
+    let mut vols: [Option<Vol>; MAX_VOLS] = [const { None }; MAX_VOLS];
+    let mut vol_count = 0;
+    let _ = libfoddi::fs::list_mounts(VFS, |name| {
+        if vol_count == MAX_VOLS || !name.starts_with("vol") {
+            return;
+        }
+        let buf = VOL_BUF + vol_count as u64 * 0x100_0000;
+        let Ok(mut mount) = Mount::connect(VFS, name, buf) else { return };
+        let mut raw = [0u8; 16];
+        let mut label = Text::new();
+        let _ = label.write_str(mount.label(&mut raw).unwrap_or(""));
+        let mut n = Text::new();
+        let _ = n.write_str(name);
+        println!("files: volume /{name} '{}'", label.as_str());
+        vols[vol_count] = Some(Vol { mount, name: n, label });
+        vol_count += 1;
+    });
     let place = if disk.is_ok() { Place::Disk } else { Place::System };
     let Ok(mut win) = d.create(
         W,
@@ -1297,6 +1378,8 @@ fn main() -> i32 {
         disk: disk.ok(),
         boot,
         usb,
+        vols,
+        vol_count,
         here: Location { place, path: Path::root() },
         count: 0,
         top_dirs: [Entry::EMPTY; MAX_TOP],

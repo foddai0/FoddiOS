@@ -3,7 +3,10 @@
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory, 8 mouse IRQ, 9 system control. Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
+//! Start argument 3 carries flags in its top bits (63 crash test, 62
+//! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
+//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -11,6 +14,7 @@
 #![no_main]
 
 use libfoddi::display;
+use libfoddi::fs;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
@@ -103,8 +107,13 @@ fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
     let net_test = shifts & (1 << 62) != 0;
-    let vm_net_test = shifts & (1 << 61) != 0;
-    let shifts = shifts & !(7 << 61);
+    let slot = shifts >> 60 & 3;
+    let update_test = shifts >> 59 & 1;
+    // Text mode (`textmode` on the kernel command line): no desktop and no
+    // demos, so the kernel's log on the screen is a short hardware report.
+    let text_mode = shifts >> 58 & 1 != 0;
+    let vm_net_test = shifts >> 57 & 1 != 0;
+    let shifts = shifts & !(0x7f << 57);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -123,7 +132,20 @@ fn main() -> i32 {
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
     let fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // The boot partition of an installed system (bootloader and system
+    // slots), served by a second fat server as /system.
+    let fat_system_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Each block client needs a badge of its own (its shared buffer is
+    // found by badge); the shell keeps the unbadged one to mint more.
+    let block_fat = ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let block_fat_system =
+        ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Disk management (ADR-0024): storaged registers volumes with vfs
+    // under its own badge; Settings and the web panel call it.
+    let storaged_ep = ipc::endpoint_create().expect("init: endpoint");
+    let storaged_vfs = ipc::cap_mint(vfs_ep, rights::SEND | rights::GRANT, fs::VFS_STORAGED_BADGE)
+        .expect("init: mint");
     // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
     let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -138,6 +160,10 @@ fn main() -> i32 {
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
+    let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
+    // updated's endpoint: Settings (through the shell) asks it for the
+    // update status.
+    let updated_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -177,6 +203,18 @@ fn main() -> i32 {
     let procs_exe = text_object(PROCS_EXE, 0x5000_a000);
     const DLLS_EXE: &[u8] = b"/boot/dlls.exe";
     let dlls_exe = text_object(DLLS_EXE, 0x5000_b000);
+    const REGISTRY_EXE: &[u8] = b"/boot/registry.exe";
+    let registry_exe = text_object(REGISTRY_EXE, 0x5000_c000);
+    const GUI_EXE: &[u8] = b"/boot/gui.exe";
+    let gui_exe = text_object(GUI_EXE, 0x5000_d000);
+    const DIALOGS_EXE: &[u8] = b"/boot/dialogs.exe";
+    let dialogs_exe = text_object(DIALOGS_EXE, 0x5000_e000);
+    const MENUS_EXE: &[u8] = b"/boot/menus.exe";
+    let menus_exe = text_object(MENUS_EXE, 0x5000_f000);
+    const LISTS_EXE: &[u8] = b"/boot/lists.exe";
+    let lists_exe = text_object(LISTS_EXE, 0x5001_0000);
+    const FILEDLG_EXE: &[u8] = b"/boot/filedlg.exe";
+    let filedlg_exe = text_object(FILEDLG_EXE, 0x5001_1000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -223,7 +261,7 @@ fn main() -> i32 {
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
             ],
-            [0; 4],
+            [0, u64::from(text_mode), 0, 0],
             false,
         ),
         Service::new(
@@ -235,14 +273,23 @@ fn main() -> i32 {
         // Exits when there is no FAT32 disk; nothing to restart then.
         Service::new(
             "fat",
-            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_ep, rights::SEND)],
+            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_fat, rights::SEND)],
             [0; 4],
             false,
         ),
-        // The USB disk (removable: start argument 1).
+        // The USB disk (removable: start argument 2).
         Service::new(
             "fat",
             &[Grant::only(usb_fat_ep, rights::RECV), Grant::only(usb_block_ep, rights::SEND)],
+            [2, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "fat",
+            &[
+                Grant::only(fat_system_ep, rights::RECV),
+                Grant::only(block_fat_system, rights::SEND),
+            ],
             [1, 0, 0, 0],
             false,
         ),
@@ -252,7 +299,18 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::RECV),
                 Grant::all(initfs_ep),
                 Grant::all(fat_ep),
+                Grant::all(fat_system_ep),
                 Grant::all(usb_fat_ep),
+            ],
+            [0; 4],
+            true,
+        ),
+        Service::new(
+            "storaged",
+            &[
+                Grant::only(storaged_ep, rights::RECV),
+                Grant::only(block_ep, rights::SEND | rights::GRANT),
+                Grant::only(storaged_vfs, rights::SEND),
             ],
             [0; 4],
             true,
@@ -280,6 +338,18 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Installs updates on an installed system (exits when live).
+        Service::new(
+            "updated",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(updated_net),
+                Grant::all(SYSTEM),
+                Grant::only(updated_ep, rights::RECV),
+            ],
+            [slot, update_test, 0, 0],
+            false,
+        ),
         Service::new(
             "shell",
             &[
@@ -294,16 +364,30 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
-                // Power off and restart; passed on to the Task Manager.
+                // Passed on to the installer.
+                Grant::only(block_ep, rights::SEND | rights::GRANT),
+                // Power off and restart; passed on to the Task Manager and
+                // the installer.
                 Grant::all(SYSTEM),
+                // Passed on to Settings.
+                Grant::only(updated_ep, rights::SEND | rights::GRANT),
                 // The browser's network access: the shell mints a badge
                 // for each start.
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                // Disk management, passed on to Settings.
+                Grant::only(storaged_ep, rights::SEND | rights::GRANT),
             ],
-            [0; 4],
+            [slot, 0, 0, 0],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks disk management on a scratch disk (only tests attach one).
+        Service::new(
+            "disk-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(storaged_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
@@ -392,12 +476,58 @@ fn main() -> i32 {
             [DLLS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // The registry (files under C:\FoddiOS\Registry).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(registry_exe, rights::READ)],
+            [REGISTRY_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows and drawing (no display: the windows are drawn in memory).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gui_exe, rights::READ)],
+            [GUI_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Resources, dialogs and controls.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dialogs_exe, rights::READ)],
+            [DIALOGS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Menus and accelerators.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(menus_exe, rights::READ)],
+            [MENUS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Scroll bars, list boxes and combo boxes.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(lists_exe, rights::READ)],
+            [LISTS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The Open and Save As dialogs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filedlg_exe, rights::READ)],
+            [FILEDLG_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
         // The web administration panel (port 80); ends when there is no
         // network.
         Service::new(
             "webadmin",
-            &[Grant::all(webadmin_net), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::all(webadmin_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(storaged_ep, rights::SEND),
+            ],
             [0; 4],
             false,
         ),
@@ -424,6 +554,9 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
+        if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
         if s.start(events, 1 << i) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
@@ -433,6 +566,15 @@ fn main() -> i32 {
     println!("init: all services running");
     if vm_net_test {
         start_test_vms(HYPERVISOR, vfs_ep, netd_ep);
+    }
+    if text_mode {
+        // Give the drivers time to find their devices and the network.
+        libfoddi::syscall::sleep_ms(10_000);
+        println!("init: text mode: this is the hardware report, the desktop is not started.");
+        println!("init:   devmgr lists the disk, network and USB controllers and their drivers;");
+        println!("init:   ahci or virtio-blk show the disk, e1000 or virtio-net the network card,");
+        println!("init:   netd the address the network gave this computer.");
+        println!("init: take a photo of this screen, then switch off with the power button.");
     }
 
     loop {
@@ -465,6 +607,8 @@ fn main() -> i32 {
     }
 }
 
+/// A memory object holding `text`, for programs that take a path. It is
+/// mapped at `at` in init to fill it.
 /// Starts two virtual machines running the test guest, each with its own
 /// port on netd's virtual switch (ADR-0015).
 fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
@@ -484,8 +628,6 @@ fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
     }
 }
 
-/// A memory object holding `text`, for programs that take a path. It is
-/// mapped at `at` in init to fill it.
 fn text_object(text: &[u8], at: u64) -> Handle {
     let mem = ipc::mem_create(4096).expect("init: memory");
     ipc::mem_map(mem, at).expect("init: map");

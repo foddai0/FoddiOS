@@ -1,0 +1,38 @@
+/* Resources of the dialogs test program: strings, raw data, two dialogs. */
+#include <windows.h>
+#include "dialogs.h"
+
+STRINGTABLE
+BEGIN
+    IDS_HELLO "Ciao dalle risorse"
+    IDS_SECOND "Seconda stringa"
+END
+
+DATI RCDATA
+BEGIN
+    "FODDIOS-RCDATA\0"
+END
+
+IDD_FORM DIALOGEX 0, 0, 220, 160
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Modulo"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "&Nome:", IDC_LABEL, 7, 9, 40, 8
+    EDITTEXT IDC_NAME, 50, 7, 160, 14, ES_AUTOHSCROLL
+    EDITTEXT IDC_NOTES, 7, 26, 203, 40, ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL
+    AUTOCHECKBOX "Ricorda", IDC_CHECK, 7, 72, 80, 10
+    AUTORADIOBUTTON "Uno", IDC_R1, 7, 86, 50, 10, WS_GROUP
+    AUTORADIOBUTTON "Due", IDC_R2, 60, 86, 50, 10
+    DEFPUSHBUTTON "OK", IDOK, 106, 139, 50, 14
+    PUSHBUTTON "Annulla", IDCANCEL, 160, 139, 50, 14
+END
+
+IDD_ASK DIALOG 0, 0, 120, 50
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION
+CAPTION "Domanda"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CTEXT "Continuare?", -1, 5, 5, 110, 10
+    DEFPUSHBUTTON "OK", IDOK, 35, 30, 50, 14
+END

@@ -18,9 +18,12 @@ pub mod ipc;
 pub mod net;
 pub mod process;
 pub mod shell;
+pub mod storage;
 pub mod syscall;
+pub mod update;
 pub mod system;
 pub mod vm;
+pub mod volumes;
 
 static mut START_ARGS: [u64; 4] = [0; 4];
 

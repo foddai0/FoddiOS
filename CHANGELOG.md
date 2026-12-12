@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased] — 0.2.0-dev
 
 ### Added
+- Browser: forms (text fields, check boxes, radio buttons, selects, GET and
+  POST) and cookies kept in memory (RFC 6265).
 - TLS 1.2 for servers without TLS 1.3: ECDHE with ECDSA or RSA, AES-128-GCM
   or ChaCha20-Poly1305, extended master secret, downgrade detection.
 - Versioning: the `VERSION` file, this changelog, the `develop` branch for
@@ -18,24 +20,61 @@ release moves it under its version when `develop` is merged into `main`.
   sharing (SMB 2.0.2 to 3.1.1, NTLMv2, signing, AES-CCM and AES-GCM
   encryption) and NFSv3 sharing limited to the local network; the
   `foddi-http` and `foddi-smb` libraries; CMAC and CCM in `foddi-crypto`.
+- Disk management (ADR-0024): `storaged` lists disks and partitions (GPT
+  and MBR), creates, formats and removes FAT32 partitions and mounts them
+  at run time as `/volN`; Settings > System > Storage, volumes in Files,
+  each volume shared over SMB and NFS and listed in the web panel.
+- Disk health from S.M.A.R.T. (temperature, hours on, reallocated sectors)
+  in Settings and the web panel.
+- Mirrored volumes (RAID1, ADR-0025): a `mirror` server keeps two
+  partitions on different disks identical, fills a new member in the
+  background, keeps working when a member is taken out or fails, and
+  repairs it from Settings.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- Windows programs (winrun): the registry (M20); windows, messages and GDI
+  drawing, resources, dialogs and the standard controls (BUTTON, STATIC,
+  EDIT, LISTBOX, COMBOBOX, SCROLLBAR), menus and accelerators, scroll bars,
+  word wrap in multi-line edits, and the Open and Save As dialogs of COMDLG32 (M21, ADR-0020).
+- A system clipboard kept by the display server; Windows programs copy and
+  paste text through it (M21).
+- Shift and Ctrl now reach programs together with the arrows, Home, End,
+  Page Up/Down, Delete and F2 (selection and word moves in Windows edits).
+- Ctrl+V pastes into Claude's key and message fields, the rename field of
+  Files and the browser's address bar.
 - SMEP, SMAP and UMIP are turned on when the processor has them; the Local
   APIC driver works in x2APIC mode (system audit K3, K5).
 - Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
-  gzip-compressed pages, with the new `foddi-image` crate (ADR-0015).
+  gzip-compressed pages, with the new `foddi-image` crate (ADR-0023).
 - TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
   servers without X25519 work.
+- Installation and updates (M19, ADR-0018): the ISO boots from a USB stick
+  in BIOS and UEFI mode and has an installer (choose the disk, GPT, FAT32,
+  Limine) and a text-mode hardware report; installed systems keep two
+  system slots and install Ed25519-signed updates from a configurable
+  server, with a trial boot and rollback (`make release`,
+  `docs/RELEASING.md`); Settings > Updates. New drivers: NVMe, Intel
+  e1000/e1000e/igb, Realtek RTL8169/8168/8111 (untested on hardware), and
+  several disks at once.
 - Virtual machines get their own IP address: the first virtual machine
   monitor (`vmm`: ELF direct boot, serial port, PCI, virtio-net) and an
   external virtual switch in netd (`PORT_OPEN/SEND/RECV`), tested by the
   `vmnettest` boot image with two VMs (ADR-0015).
 
 ### Fixed
+- Desktop boot tests: the test tool sends a step's mouse motion and clicks
+  again when the line the step waits for does not appear (QEMU's emulated
+  PS/2 mouse sometimes loses motion or a button change), and moves the
+  pointer in smaller steps. The desktop boot test may take up to 6 minutes
+  (it ends as soon as every expected line appeared).
 - Title bar double clicks are timed from when the mouse driver read them,
   so a busy display server no longer turns them into two single clicks
   (the intermittent UEFI desktop test failure).
+
+### Changed
+- The browser's decision record is now ADR-0023 (it shared number 0015
+  with the virtual machines ADR).
 
 ## [0.1.0] — 2026-12-12
 

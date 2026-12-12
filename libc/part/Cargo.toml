@@ -1,0 +1,8 @@
+[package]
+name = "foddi-part"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS partition tables: GPT (UEFI specification) and MBR, without a heap"
+publish = false
+
+[dependencies]

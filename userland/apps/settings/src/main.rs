@@ -3,17 +3,21 @@
 //!
 //! Capabilities: 0 = display server endpoint (SEND, system client badge,
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
-//! badge, so it may turn on full control).
+//! badge, so it may turn on full control), 2 = vfs (SEND, to read the
+//! web administration panel's state), 3 = the update service's endpoint
+//! (SEND), 4 = `storaged` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3).
 //!
-//! Pages: System (with Displays), Claude, About, and placeholders for sections
+//! Pages: System (with Displays), Claude, Updates, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
 //! between them.
 
 #![no_std]
 #![no_main]
+
+mod storage;
 
 use core::fmt::Write;
 
@@ -30,6 +34,7 @@ use libfoddi::display::{
 };
 use libfoddi::println;
 use libfoddi::syscall::{EACCES, EINVAL, ENODEV};
+use libfoddi::update::{self, Updates};
 
 libfoddi::entry!(main);
 
@@ -49,7 +54,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 9] = [
+const NAV: [(&str, Icon); 10] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.personalization", icons::PAINTBRUSH),
@@ -58,12 +63,19 @@ const NAV: [(&str, Icon); 9] = [
     ("settings.nav.accounts", icons::USER),
     ("settings.nav.time", icons::GLOBE),
     ("settings.nav.claude", icons::SPARKLES),
+    ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
 const NAV_CLAUDE: usize = 7;
-const NAV_ABOUT: usize = 8;
+const NAV_UPDATES: usize = 8;
+const NAV_ABOUT: usize = 9;
+/// The Updates page: status card and its button.
+const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
+const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
+/// The update service's endpoint.
+const UPDATES: libfoddi::ipc::Handle = 3;
 /// Rows of the "Recommended settings" card on Home: title key, icon and
 /// the page they open.
 const HOME_ROWS: [(&str, Icon, Page); 3] = [
@@ -84,6 +96,8 @@ const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
 const VFS: libfoddi::ipc::Handle = 2;
+/// Disk management (`storaged`).
+const STORAGE: libfoddi::ipc::Handle = 4;
 const DISK_BUF: u64 = 0x2000_0000;
 
 /// How to reach the web administration panel, as `webadmin` publishes it
@@ -126,6 +140,8 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.power", "settings.power.desc", icons::POWER),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Storage row of the System page.
+const SYSTEM_STORAGE: usize = 4;
 const ROW_H: i32 = 64;
 /// Where the System page's rows start (below the device header).
 const ROWS_Y: i32 = 168;
@@ -135,6 +151,8 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
+    /// System > Storage: disks and partitions.
+    Storage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -154,6 +172,12 @@ enum Target {
     Main,
     Ease,
     FullControl,
+    /// "Check now" or "Restart now" on the Updates page.
+    UpdateButton,
+    /// The Storage page: a disk tab, an item of its layout, a button.
+    DiskTab(usize),
+    Item(usize),
+    Storage(storage::Action),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -231,8 +255,15 @@ struct Settings<'a> {
     key_len: usize,
     /// What happened to the last key (catalog key, is an error).
     key_note: Option<(&'static str, bool)>,
+    updates: Updates,
+    /// The update service's last answer; `None` when it did not answer.
+    update_status: Option<update::Status>,
+    /// A check for updates was asked: it runs after the next redraw, so
+    /// the page can say so first.
+    checking: bool,
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
+    storage: storage::Page,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -306,6 +337,18 @@ impl Settings<'_> {
         (row.right() - 20 - ui::TOGGLE_W, row.y + (row.h - ui::TOGGLE_H) / 2)
     }
 
+    /// A page title under System, with the breadcrumb: "System > `page`".
+    fn crumb_title(&self, c: &mut Canvas, page: &str) {
+        let f = self.f;
+        let crumb = self.crumb_rect();
+        let system = tr(self.lang, "settings.nav.system");
+        let crumb_color =
+            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
+        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+    }
+
     fn crumb_rect(&self) -> Rect {
         let w = self.f.medium28.width(tr(self.lang, "settings.nav.system"));
         Rect::new(CONTENT_X, 20, w, 40)
@@ -359,8 +402,37 @@ impl Settings<'_> {
                 }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
+            Page::Storage => self.storage_target(x, y),
+            Page::Section(NAV_UPDATES) => (self.update_action().is_some()
+                && UPDATE_BUTTON.contains(x, y))
+            .then_some(Target::UpdateButton),
             Page::Section(_) => None,
         }
+    }
+
+    /// The label key of the Updates page's button, if it has one.
+    fn update_action(&self) -> Option<&'static str> {
+        use update::State::*;
+        match self.update_status?.state {
+            _ if self.checking => None,
+            Pending => Some("settings.updates.restart"),
+            NotChecked | UpToDate | Failed => Some("settings.updates.check"),
+            Live | NoServer => None,
+        }
+    }
+
+    /// The running version, such as "0.19.0 (build 1765432100)".
+    fn version_text(&self) -> Text<48> {
+        let mut t = Text::<48>::new();
+        match self.update_status {
+            Some(s) if s.build != 0 => {
+                let _ = write!(t, "{} (build {})", libfoddi::VERSION, s.build);
+            }
+            _ => {
+                let _ = t.write_str(libfoddi::VERSION);
+            }
+        }
+        t
     }
 
     fn full_control_row(&self) -> Rect {
@@ -387,8 +459,10 @@ impl Settings<'_> {
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
+            Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
+            Page::Storage => self.draw_storage(c),
         }
     }
 
@@ -404,7 +478,7 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Displays => NAV_SYSTEM,
+            Page::Displays | Page::Storage => NAV_SYSTEM,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -465,8 +539,9 @@ impl Settings<'_> {
             Color::hex(0x3a3034),
         );
         f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::FOREGROUND);
-        let mut buf = [0u8; 48];
-        let version = tr_fmt(self.lang, "settings.device.version", libfoddi::VERSION, &mut buf);
+        let mut vbuf = [0u8; 64];
+        let version =
+            tr_fmt(self.lang, "settings.device.version", self.version_text().as_str(), &mut vbuf);
         f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::MUTED);
         // Quick status on the right: screens and Claude.
         let mut n = Text::<4>::new();
@@ -571,7 +646,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0;
+            let ready = i == 0 || i == SYSTEM_STORAGE;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -628,6 +703,89 @@ impl Settings<'_> {
         f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
         let text = tr(self.lang, "settings.soon.text");
         f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::MUTED);
+    }
+
+    fn draw_updates(&self, c: &mut Canvas) {
+        use update::State::*;
+        let f = self.f;
+        let l = self.lang;
+        self.title(c, tr(l, "settings.nav.updates"));
+        let r = UPDATE_CARD;
+        Self::card(c, r, State::Normal);
+        let (glyph, tint, title) = match self.update_status.map(|s| s.state) {
+            _ if self.checking => (icons::REFRESH_CW, color::PRIMARY, "settings.updates.checking"),
+            None => (icons::CIRCLE_ALERT, color::MUTED, "settings.updates.unavailable"),
+            Some(Live) => (icons::INFO, color::MUTED, "settings.updates.live"),
+            Some(NoServer) => (icons::INFO, color::MUTED, "settings.updates.no_server"),
+            Some(NotChecked) => (icons::REFRESH_CW, color::MUTED, "settings.updates.not_checked"),
+            Some(UpToDate) => (icons::CIRCLE_CHECK, color::SUCCESS, "settings.updates.up_to_date"),
+            Some(Pending) => (icons::DOWNLOAD, color::PRIMARY, "settings.updates.pending"),
+            Some(Failed) => (icons::CIRCLE_ALERT, color::WARNING, "settings.updates.failed"),
+        };
+        let t = Rect::new(r.x + 20, r.y + 34, 40, 40);
+        c.fill_round_rect(t, 10, color::NAV_FILL);
+        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, tint);
+        let mut buf = [0u8; 96];
+        let pending = self.update_status.as_ref().map_or("", |s| s.pending_name());
+        let title = tr_fmt(l, title, pending, &mut buf);
+        f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::FOREGROUND);
+        // "FoddiOS 0.19.0 (build ...)", then "Last checked at 14:05".
+        let mut vbuf = [0u8; 80];
+        let version = self.version_text();
+        let running = tr_fmt(l, "settings.updates.running", version.as_str(), &mut vbuf);
+        f.regular14.draw(c, r.x + 76, r.y + 64, running, color::MUTED);
+        if let Some(s) = self.update_status.filter(|s| s.checked_ms != 0) {
+            let at = foddi_locale::time::local(s.checked_ms);
+            let mut hm = Text::<8>::new();
+            let _ = write!(hm, "{:02}:{:02}", at.hour, at.minute);
+            let mut cbuf = [0u8; 48];
+            let checked = tr_fmt(l, "settings.updates.checked", hm.as_str(), &mut cbuf);
+            f.regular14.draw(c, r.x + 76, r.y + 84, checked, color::MUTED);
+        }
+        if let Some(label) = self.update_action() {
+            let kind = if label == "settings.updates.restart" {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            };
+            ui::button(
+                c,
+                &f.medium14,
+                UPDATE_BUTTON,
+                tr(l, label),
+                kind,
+                self.state(Target::UpdateButton),
+            );
+        }
+        // How updates work.
+        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 148);
+        Self::card(c, info, State::Normal);
+        f.semibold16.draw(
+            c,
+            info.x + 20,
+            info.y + 34,
+            tr(l, "settings.updates.how"),
+            color::FOREGROUND,
+        );
+        f.regular14.draw_wrapped(
+            c,
+            info.x + 20,
+            info.y + 58,
+            info.w - 40,
+            20,
+            tr(l, "settings.updates.how.text"),
+            color::MUTED,
+        );
+    }
+
+    /// Asks the update service for its status (or to check now).
+    fn refresh_updates(&mut self, check: bool) {
+        let result = if check { self.updates.check() } else { self.updates.status() };
+        self.update_status = result.ok();
+        match self.update_status {
+            Some(s) => println!("settings: updates: {:?}, {} build {}", s.state, s.name(), s.build),
+            None => println!("settings: the update service did not answer"),
+        }
     }
 
     fn draw_claude(&self, c: &mut Canvas) {
@@ -733,7 +891,8 @@ impl Settings<'_> {
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
         f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(c, head.x + 84, head.y + 64, libfoddi::VERSION, color::MUTED);
+        let version = self.version_text();
+        f.regular14.draw(c, head.x + 84, head.y + 64, version.as_str(), color::MUTED);
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -741,7 +900,7 @@ impl Settings<'_> {
             let _ = write!(screens, "{sep}{} \u{d7} {}", o.width, o.height);
         }
         let rows = [
-            (tr(self.lang, "about.version"), libfoddi::VERSION),
+            (tr(self.lang, "about.version"), version.as_str()),
             (tr(self.lang, "about.kernel"), tr(self.lang, "about.kernel.value")),
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),
@@ -757,19 +916,7 @@ impl Settings<'_> {
     fn draw_displays(&self, c: &mut Canvas) {
         let f = self.f;
         // Title with breadcrumb: "System > Displays".
-        let crumb = self.crumb_rect();
-        let system = tr(self.lang, "settings.nav.system");
-        let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
-        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(
-            c,
-            crumb.right() + 32,
-            52,
-            tr(self.lang, "settings.displays"),
-            color::FOREGROUND,
-        );
+        self.crumb_title(c, tr(self.lang, "settings.displays"));
 
         // Arrangement.
         Self::card(c, ARRANGE, State::Normal);
@@ -914,9 +1061,20 @@ impl Settings<'_> {
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
+            Page::Storage => {
+                self.storage.item = None;
+                self.storage.confirm = None;
+                self.storage.note = None;
+                self.storage.reload();
+                "storage"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
+            Page::Section(NAV_UPDATES) => {
+                self.refresh_updates(false);
+                "updates"
+            }
             Page::Section(NAV_CLAUDE) => {
                 // Reach claude-d only when needed: it waits for the disk,
                 // which a machine may not have.
@@ -1003,6 +1161,8 @@ impl Settings<'_> {
                 }
             }
             Target::Row(0) => self.open(Page::Displays),
+            Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
+            Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(NAV_SYSTEM)),
             Target::Monitor(i) => self.selected = i,
@@ -1027,6 +1187,16 @@ impl Settings<'_> {
                     self.claude_status = cl.status().ok();
                 }
             }
+            Target::UpdateButton => match self.update_status.map(|s| s.state) {
+                Some(update::State::Pending) => {
+                    println!("settings: restarting into the update");
+                    if let Err(e) = self.updates.restart() {
+                        println!("settings: cannot restart: error {e}");
+                        self.refresh_updates(false);
+                    }
+                }
+                _ => self.checking = true,
+            },
             Target::Ease => {
                 let on = !self.ease();
                 if d.set_pointer_ease(on).is_ok() {
@@ -1182,6 +1352,10 @@ fn main() -> i32 {
         key: [0; KEY_MAX],
         key_len: 0,
         key_note: None,
+        updates: Updates::new(UPDATES),
+        storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
+        update_status: None,
+        checking: false,
         remote: read_remote(),
     };
     if let Some(r) = &s.remote {
@@ -1190,6 +1364,8 @@ fn main() -> i32 {
     // Home shows whether Claude is connected.
     s.claude = Claude::connect(1, CLAUDE_BUF).ok();
     s.claude_status = s.claude.as_mut().and_then(|c| c.status().ok());
+    // Home and About show the running version.
+    s.refresh_updates(false);
     s.reload(&mut d);
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
@@ -1225,6 +1401,12 @@ fn main() -> i32 {
             dirty |= s.event(&mut d, e);
         }
         if dirty {
+            redraw(&s, &mut win, &d);
+        }
+        if s.checking {
+            // The page says "Checking..." while the service checks.
+            s.refresh_updates(true);
+            s.checking = false;
             redraw(&s, &mut win, &d);
         }
     }

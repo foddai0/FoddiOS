@@ -1,0 +1,14 @@
+[package]
+name = "installer"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS app: installs the system from the ISO onto a disk"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }
+foddi-part = { path = "../../../libc/part" }
+foddi-fatfmt = { path = "../../../libc/fatfmt" }
+foddi-slots = { path = "../../../libc/slots" }
