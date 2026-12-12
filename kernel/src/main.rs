@@ -94,12 +94,13 @@ extern "C" fn kmain() -> ! {
         mem.free_frames,
         mm::heap::mapped_bytes() / 1024
     ));
-    let apic_hz = arch::interrupts::start_timer();
+    let apic_hz = arch::interrupts::start_timer(has_flag("nopit"));
     log::ok(format_args!(
-        "Local APIC {} timer at {} Hz (bus {} MHz)",
+        "Local APIC {} timer at {} Hz (bus {} MHz), calibrated from {}",
         arch::apic::id(),
         arch::interrupts::TICK_HZ,
-        apic_hz / 1_000_000
+        apic_hz / 1_000_000,
+        arch::apic::calibration_source()
     ));
     let uptime = arch::interrupts::ticks() * 1000 / arch::interrupts::TICK_HZ as u64;
     let now = rtc::init(uptime);

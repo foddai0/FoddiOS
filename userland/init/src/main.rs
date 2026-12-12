@@ -29,8 +29,11 @@ const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
 const SYSTEM: Handle = 9;
 
-/// Give up on a service after this many restarts.
+/// Give up on a service after this many restarts in a row: a service that
+/// then ran for [`STABLE_MS`] starts counting from zero again, so a rare
+/// crash never adds up to the limit on a machine that stays on for months.
 const MAX_RESTARTS: u32 = 5;
+const STABLE_MS: u64 = 60_000;
 
 struct Service {
     name: &'static str,
@@ -43,6 +46,8 @@ struct Service {
     interactive: bool,
     process: Option<Handle>,
     restarts: u32,
+    /// When it was last started (milliseconds since boot).
+    started: u64,
 }
 
 impl Service {
@@ -51,7 +56,16 @@ impl Service {
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
-        Service { name, grants, args, keep_alive, interactive: false, process: None, restarts: 0 }
+        Service {
+            name,
+            grants,
+            args,
+            keep_alive,
+            interactive: false,
+            process: None,
+            restarts: 0,
+            started: 0,
+        }
     }
 
     fn interactive(mut self) -> Service {
@@ -73,6 +87,7 @@ impl Service {
                     let _ = system::set_priority(SYSTEM, process::pid(p), system::PRIORITY_HIGH);
                 }
                 self.process = Some(p);
+                self.started = libfoddi::syscall::uptime_ms();
                 true
             }
             Err(e) => {
@@ -335,6 +350,9 @@ fn main() -> i32 {
                 continue;
             }
             println!("init: {} (pid {pid}) exited with code {code}", s.name);
+            if libfoddi::syscall::uptime_ms().saturating_sub(s.started) >= STABLE_MS {
+                s.restarts = 0;
+            }
             if s.restarts >= MAX_RESTARTS {
                 println!("init: {} failed too often, giving up", s.name);
                 continue;

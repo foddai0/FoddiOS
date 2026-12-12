@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (M18 in progress)_
+_Last updated: 2026-12-12 (M18 in progress; system audit and stabilisation in `docs/AUDIT-2026-12.md`)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -63,6 +63,14 @@ _Last updated: 2026-12-11 (M18 in progress)_
 
 - **Taskbar** (ADR-0014): the top menu bar and the Dock are replaced by a Windows-style taskbar at the bottom: Start button and app icons in the middle (running and front-app indicators, names on hover), Claude and language icons plus time and date at the right, the Start menu centred above it. Follow-up: shrink the window margins the display server keeps for the old menu bar.
 
+- **System audit and stabilisation** (branch `claude/project-thread-xlwljr`, ADR-0015, `docs/AUDIT-2026-12.md`): Valerio asked for a review of the whole system with stability on desktops and servers as the goal. The audit lists every finding by priority and what is still open. Fixed with it:
+  - kernel: user space ends one page before the top of the lower half (a `sysret` to a non-canonical address could take over the kernel); a reserve of memory only the kernel may use, so programs get `ENOMEM` instead of the kernel panicking; `mem_unmap`; no more leaks of kernel stacks, address spaces and half-mapped objects; dead processes are freed by the idle thread; the timer calibration no longer hangs without a PIT (CPUID fallback, command line flag `nopit` to try it);
+  - system control capability (init's handle 9): `proc_list` (state, CPU time from the time-stamp counter, memory), `proc_kill`, `proc_priority`, `power` (ACPI S5 power off; restart through the FADT reset register, the keyboard controller, port 0xCF9), and `sys_info` for everyone (RAM, processor name and count, uptime, idle time);
+  - the display server gives back the memory of closed windows; the display server, the PS/2 driver and the GPU driver run at high priority; edge-triggered interrupt lines are no longer masked around every interrupt (fewer hypervisor traps per mouse byte: the slow pointer of VirtualBox on Hyper-V, to be confirmed by Valerio);
+  - init counts restarts per minute of stable running, not for ever;
+  - new app **Task Manager** (Start menu): processor and memory meters, the process list with sorting, End task; **Restart** and **Shut down** in the Start menu;
+  - tests: five kernel self tests, `hog` (memory exhaustion) in the user tests, `sys-check` at every boot, a desktop run that ends an app from the Task Manager and shuts down from the Start menu, `reboottest`.
+
 ## In progress
 - **M18 — Windows programs: console** (ADR-0013). Valerio asked for Windows programs in the way Wine runs them, written from scratch from public documentation only. Step 1 is done:
   - kernel: `set_gs_base` (per-thread GS base), `mem_map` flags `MAP_EXECUTE` (W^X) and `MAP_READ_ONLY`, SSE enabled and the x87/SSE state saved per thread (self test `sched::sse_state_per_thread`);
@@ -83,7 +91,10 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
 
 ## Open problems / notes
-- Windows programs: the console window has no colours, cursor positioning or scrollback yet (`SetConsoleTextAttribute`, `SetConsoleCursorPosition` and the VT sequences are missing) and only line input mode; each program started from Files leaves a 4 KiB page mapped in Files (no `mem_unmap`); one thread only, no file sharing modes or locks, no epilog detection in `RtlVirtualUnwind` (only matters for faults inside an epilog), no locales beyond "C", no executable `VirtualAlloc` and no protection changes; `VirtualFree` keeps the memory (no `mem_unmap`). Sections smaller than a page and objects over 16 MiB (one `mem_create`) are not supported yet.
+- From the audit (`docs/AUDIT-2026-12.md`, in its recommended order): no log on the machine after the hand-off to the desktop (serial port only) and no panic record for the next boot; xAPIC only (machines that boot in x2APIC mode stop at the timer); SMEP/SMAP not enabled; the desktop does not recover if the display server crashes; `ipc_call` has no timeout and callers of a dead server wait for ever; one processor core and one thread per process (M20); `virtio-blk` and `virtio-gpu` wait for the device without a timeout; `netd` cannot listen for connections; legacy PCI interrupts (INTx) cannot be routed, so drivers need MSI or polling.
+- Power off needs PM1 registers and a constant `_S5_` package: hardware-reduced ACPI machines cannot be turned off yet. Shutting down does not stop services first (safe while the filesystem writes through).
+- The Task Manager's memory column counts shared memory in full for every process that maps it.
+- Windows programs: the console window has no colours, cursor positioning or scrollback yet (`SetConsoleTextAttribute`, `SetConsoleCursorPosition` and the VT sequences are missing) and only line input mode; each program started from Files leaves a 4 KiB page mapped in Files (it does not call the new `mem_unmap` yet); one thread only, no file sharing modes or locks, no epilog detection in `RtlVirtualUnwind` (only matters for faults inside an epilog), no locales beyond "C", no executable `VirtualAlloc` and no protection changes; `VirtualFree` keeps the memory (to be moved to `mem_unmap`). Sections smaller than a page and objects over 16 MiB (one `mem_create`) are not supported yet.
 - TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
 - Under QEMU without `-cpu` flags there is no RDRAND, so the random seed comes from timing jitter and interrupts only. Real CPUs have RDRAND/RDSEED.
 - The agent sandbox reaches the internet through a TLS-intercepting proxy, so the informative real-internet HTTPS check fails there with "not issued by a trusted authority"; it is expected to work on a normal network.
@@ -93,20 +104,19 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
 - `fs-check` and `net-check` run at every boot as demos; the terminal (M29) replaces them.
 - Keyboard layout is US only; the Italian layout comes with the setup (M28).
-- No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
 - The time zone is fixed to Central Europe; a setting comes with the setup (M28).
 - Bootloader-reclaimable memory is not reclaimed yet (the kernel still runs on Limine's page tables).
 - The heap can lose up to 8 bytes per allocation when a tail is too small to track; fine for now, revisit with a slab allocator.
 - Screen arrangement and pointer options are lost at reboot; M28 saves them with the user account.
 - QEMU shows extra virtio-gpu screens only when its UI opens them (GTK: View menu); VirtualBox multi-monitor (VMSVGA) is not supported yet.
-- Rearranging screens whose sizes differ recreates the shell's surfaces; with no `mem_unmap` each rearrangement leaks their memory.
+- Rearranging screens whose sizes differ recreates the shell's surfaces; the display server now releases its side, the shell still keeps its own mappings of the old surfaces (it should call `mem_unmap`).
 - virtio-gpu polls for command completion; no hardware cursor yet.
 - Typing a whole API key by hand is tedious: there is no clipboard yet, and no way for a phone to send the key over the local network (netd has no listening sockets). Both are planned; meanwhile the key can also be put in `FoddiOS/claude-key` on the disk from another computer.
 - Claude's tools cover files, apps and windows; settings (language, screens) are not tools yet. Earlier answers go back to the API as text only, so Claude does not remember the tool calls of earlier questions.
 - On a machine without a disk, `claude-d` waits forever for it, so the Claude app hangs when opened there (Settings only reaches it on its Claude page).
 - The Claude chat is not saved: it is lost when the app closes. Answers are shown as plain text (headings, bullets and bold marks are simplified).
 - `claude-d` serves one answer at a time and blocks while it waits for the network; the Claude app keeps reading input between pieces of an answer. It connects to netd at the first request that needs the network; without a network card netd never answers, so connecting a key or asking then hangs (status requests still work).
-- Each restart of the Claude app maps a new 64 KiB buffer in `claude-d` (no `mem_unmap`); after 256 restarts it refuses new ones until it is restarted.
+- Each restart of the Claude app maps a new 64 KiB buffer in `claude-d` (it does not call the new `mem_unmap` yet); after 256 restarts it refuses new ones until it is restarted.
 - Git tags cannot be pushed from the agent session; milestones are tracked here instead.
 - The Docker image has not been built in a real Docker environment yet.

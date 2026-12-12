@@ -56,8 +56,15 @@ pub fn id() -> u32 {
     read(REG_ID) >> 24
 }
 
-/// Busy-waits about `ms` milliseconds using PIT channel 2 (gate via port 0x61).
-fn pit_sleep_ms(ms: u32) {
+/// Polls of port 0x61 after which the PIT is taken to be missing. A poll
+/// takes about a microsecond on real hardware and 10 ms are waited for, so
+/// this is hundreds of times more than a working PIT needs.
+const PIT_POLL_LIMIT: u32 = 20_000_000;
+
+/// Busy-waits about `ms` milliseconds using PIT channel 2 (gate via port
+/// 0x61). Returns false if the counter never expired: some recent machines
+/// have no working legacy timer.
+fn pit_sleep_ms(ms: u32) -> bool {
     let count = (1_193_182 * ms / 1000).min(0xffff) as u16;
     // SAFETY: the PIT and port 0x61 are standard PC devices owned by the kernel.
     unsafe {
@@ -71,16 +78,69 @@ fn pit_sleep_ms(ms: u32) {
         outb(0x61, g & !0x01);
         outb(0x61, g | 0x01);
         // Bit 5 of port 0x61 goes high when channel 2 reaches zero.
+        let mut polls = 0;
         while inb(0x61) & 0x20 == 0 {
+            polls += 1;
+            if polls >= PIT_POLL_LIMIT {
+                outb(0x61, gate);
+                return false;
+            }
             core::hint::spin_loop();
         }
         outb(0x61, gate);
+    }
+    true
+}
+
+/// The time-stamp counter frequency as the processor reports it, if it
+/// does (CPUID leaves 0x15 and 0x16; Intel SDM vol. 2, CPUID).
+fn cpuid_tsc_hz() -> Option<u64> {
+    use super::cpu::cpuid;
+    let max = cpuid(0, 0).0;
+    if max >= 0x15 {
+        let (denominator, numerator, crystal_hz, _) = cpuid(0x15, 0);
+        if denominator != 0 && numerator != 0 && crystal_hz != 0 {
+            return Some(crystal_hz as u64 * numerator as u64 / denominator as u64);
+        }
+    }
+    if max >= 0x16 {
+        let base_mhz = cpuid(0x16, 0).0 & 0xffff;
+        if base_mhz != 0 {
+            return Some(base_mhz as u64 * 1_000_000);
+        }
+    }
+    None
+}
+
+/// Busy-waits `ticks` of the time-stamp counter.
+fn tsc_wait(ticks: u64) {
+    let start = super::cpu::rdtsc();
+    while super::cpu::rdtsc().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+}
+
+/// How the timers were calibrated, for the boot log.
+static CALIBRATION: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// "PIT", "CPUID" or "a guess" (see [`init`]).
+pub fn calibration_source() -> &'static str {
+    match CALIBRATION.load(Ordering::Relaxed) {
+        0 => "the PIT",
+        1 => "CPUID (no working PIT)",
+        _ => "a guess (no working PIT, no CPUID frequency): the clock may run wrong",
     }
 }
 
 /// Maps and enables the Local APIC, then starts the timer at `hz` interrupts
 /// per second. Returns the measured APIC timer frequency in Hz.
-pub fn init(hz: u32) -> u64 {
+///
+/// The APIC timer and the time-stamp counter are measured against 10 ms of
+/// the PIT. Without a working PIT (`no_pit` forces that case, for tests)
+/// the 10 ms come from the time-stamp counter at the frequency CPUID
+/// reports, and as a last resort from an assumed 2 GHz: the system then
+/// still starts, with a clock that may run fast or slow.
+pub fn init(hz: u32, no_pit: bool) -> u64 {
     let phys = read_msr(IA32_APIC_BASE) & 0x000f_ffff_ffff_f000;
     let virt = paging::map_mmio(phys, 4096).expect("cannot map the Local APIC");
     BASE.store(virt, Ordering::Relaxed);
@@ -93,11 +153,23 @@ pub fn init(hz: u32) -> u64 {
     write(REG_LVT_TIMER, 1 << 16); // Masked, one-shot.
     write(REG_TIMER_INITIAL, u32::MAX);
     let tsc_before = super::cpu::rdtsc();
-    pit_sleep_ms(10);
-    let elapsed = u32::MAX - read(REG_TIMER_CURRENT);
-    // The same 10 ms also give the time-stamp counter's frequency, used
-    // for CPU time accounting.
-    super::cpu::set_tsc_hz(super::cpu::rdtsc().wrapping_sub(tsc_before) * 100);
+    let pit_ok = !no_pit && pit_sleep_ms(10);
+    let mut elapsed = u32::MAX - read(REG_TIMER_CURRENT);
+    if pit_ok {
+        // The same 10 ms also give the time-stamp counter's frequency,
+        // used for CPU time accounting.
+        super::cpu::set_tsc_hz(super::cpu::rdtsc().wrapping_sub(tsc_before) * 100);
+    } else {
+        let (tsc_hz, source) = match cpuid_tsc_hz() {
+            Some(hz) => (hz, 1),
+            None => (2_000_000_000, 2),
+        };
+        CALIBRATION.store(source, Ordering::Relaxed);
+        write(REG_TIMER_INITIAL, u32::MAX);
+        tsc_wait(tsc_hz / 100);
+        elapsed = u32::MAX - read(REG_TIMER_CURRENT);
+        super::cpu::set_tsc_hz(tsc_hz);
+    }
     write(REG_TIMER_INITIAL, 0);
     let timer_hz = elapsed as u64 * 100;
 
