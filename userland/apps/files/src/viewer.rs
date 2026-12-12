@@ -7,7 +7,8 @@ use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, tr};
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
+    key,
 };
 use libfoddi::fs::Mount;
 use libfoddi::println;
@@ -39,6 +40,9 @@ pub struct Viewer {
     /// First wrapped line shown.
     top: i32,
     lines: i32,
+    /// Window size.
+    w: i32,
+    h: i32,
 }
 
 impl Viewer {
@@ -52,7 +56,30 @@ impl Viewer {
             cut: false,
             top: 0,
             lines: 0,
+            w: W,
+            h: H,
         }
+    }
+
+    /// The viewer window was maximized or restored: wraps the text again
+    /// and shows it `w` x `h`.
+    pub fn resize(&mut self, d: &mut Display, f: &Fonts, w: i32, h: i32) {
+        let Some(mut s) = self.surface.take() else { return };
+        let resized = d.resize(&mut s, w, h);
+        self.surface = Some(s);
+        if resized.is_err() {
+            return;
+        }
+        (self.w, self.h) = (w, h);
+        let mut lines = 0;
+        self.each_line(f, |_, _| lines += 1);
+        self.lines = lines;
+        self.top = self.top.clamp(0, (lines - self.page() + 1).max(0));
+        self.draw(f);
+        if let Some(s) = self.surface.as_mut() {
+            let _ = d.resized(s);
+        }
+        println!("files: viewer resized to {w}x{h}");
     }
 
     pub fn id(&self) -> Option<u32> {
@@ -73,7 +100,7 @@ impl Viewer {
                 n += 1;
                 continue;
             }
-            f.regular14.wrap(line, W - 2 * PAD - 12, |part| {
+            f.regular14.wrap(line, self.w - 2 * PAD - 12, |part| {
                 visit(n, part);
                 n += 1;
             });
@@ -81,7 +108,7 @@ impl Viewer {
     }
 
     fn page(&self) -> i32 {
-        (H - 2 * PAD) / LINE_H
+        (self.h - 2 * PAD) / LINE_H
     }
 
     /// Opens `path` of `m` and shows it with `name` as the window title.
@@ -122,7 +149,14 @@ impl Viewer {
         self.lines = lines;
 
         if self.surface.is_none() {
-            let s = d.create(W, H, PLACE_AUTO, PLACE_AUTO, LAYER_NORMAL | FLAG_DECORATED, name)?;
+            let s = d.create(
+                W,
+                H,
+                PLACE_AUTO,
+                PLACE_AUTO,
+                LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
+                name,
+            )?;
             self.surface = Some(s);
         } else if let Some(s) = &self.surface {
             d.set_title(s, name)?;
@@ -137,14 +171,22 @@ impl Viewer {
     }
 
     pub fn redraw(&mut self, d: &Display, f: &Fonts) {
+        self.draw(f);
+        if let Some(s) = &self.surface {
+            let _ = d.present_all(s);
+        }
+    }
+
+    fn draw(&mut self, f: &Fonts) {
         let (lang, binary, top, page, len, cut, lines) =
             (self.lang, self.binary, self.top, self.page(), self.len, self.cut, self.lines);
+        let (w, h) = (self.w, self.h);
         let Some(s) = self.surface.as_mut() else { return };
-        let mut c = Canvas::new(s.pixels(), W, H, W as usize);
-        c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+        let mut c = Canvas::new(s.pixels(), w, h, w as usize);
+        c.fill_rect(Rect::new(0, 0, w, h), color::CANVAS);
         if binary {
             let msg = tr(lang, "files.viewer.binary");
-            f.regular14.draw_wrapped(&mut c, PAD, PAD + 16, W - 2 * PAD, LINE_H, msg, color::MUTED);
+            f.regular14.draw_wrapped(&mut c, PAD, PAD + 16, w - 2 * PAD, LINE_H, msg, color::MUTED);
         } else {
             let text = core::str::from_utf8(&text_buf()[..len]).unwrap_or("");
             let mut n = 0;
@@ -157,7 +199,7 @@ impl Viewer {
                     n += 1;
                     continue;
                 }
-                f.regular14.wrap(line, W - 2 * PAD - 12, |part| {
+                f.regular14.wrap(line, w - 2 * PAD - 12, |part| {
                     if n >= top && n < top + page {
                         let y = PAD + 15 + (n - top) * LINE_H;
                         f.regular14.draw(&mut c, PAD, y, part, color::FOREGROUND);
@@ -171,14 +213,13 @@ impl Viewer {
             }
             // Scroll bar.
             if lines > page {
-                let track = Rect::new(W - 10, 6, 4, H - 12);
+                let track = Rect::new(w - 10, 6, 4, h - 12);
                 c.fill_round_rect(track, 2, color::SEPARATOR);
                 let h = (track.h * page / lines).max(24);
                 let y = track.y + (track.h - h) * top.min(lines - page) / (lines - page).max(1);
                 c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::MUTED);
             }
         }
-        let _ = d.present_all(s);
     }
 
     fn scroll_to(&mut self, top: i32) -> bool {

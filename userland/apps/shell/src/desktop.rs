@@ -17,7 +17,7 @@ use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
-    Surface, TASKBAR_SPACE, key,
+    Surface, TASKBAR_HEIGHT, TASKBAR_SPACE, key,
 };
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
@@ -32,7 +32,7 @@ use crate::{APP_EXIT_SHIFT, TIMER_CLOCK};
 /// Fully transparent pixels let clicks through to the windows below.
 const STRIP_H: i32 = TASKBAR_SPACE + 34;
 /// Taskbar height.
-const BAR_H: i32 = 48;
+const BAR_H: i32 = TASKBAR_HEIGHT;
 /// The taskbar's top inside the strip.
 const BAR_Y: i32 = STRIP_H - BAR_H;
 /// Centre buttons (Start and the apps): size and gap.
