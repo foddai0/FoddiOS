@@ -1,0 +1,312 @@
+//! AES (FIPS 197) and AES-GCM (NIST SP 800-38D), encryption direction
+//! only (GCM never runs the inverse cipher).
+//!
+//! No lookup tables indexed by secrets: the S-box is computed as the
+//! inverse in GF(2^8) followed by the affine map, for all 16 bytes of the
+//! state at once in the byte lanes of a `u128`; GHASH multiplies bit by
+//! bit with masks. This is slower than table-driven AES but runs in time
+//! independent of keys and data. ChaCha20-Poly1305 stays the preferred
+//! suite; AES-GCM is for servers that do not offer it.
+
+use crate::{ct_eq, wipe};
+
+const ONES: u128 = 0x0101_0101_0101_0101_0101_0101_0101_0101;
+
+/// Multiplies every byte lane by x in GF(2^8) (polynomial 0x11b).
+fn xtime(a: u128) -> u128 {
+    ((a & (ONES * 0x7f)) << 1) ^ (((a >> 7) & ONES) * 0x1b)
+}
+
+/// Multiplies the byte lanes of `a` and `b` in GF(2^8).
+fn gf_mul(mut a: u128, b: u128) -> u128 {
+    let mut r = 0;
+    for i in 0..8 {
+        r ^= a & (((b >> i) & ONES) * 0xff);
+        a = xtime(a);
+    }
+    r
+}
+
+fn rotl_lanes(v: u128, k: u32) -> u128 {
+    ((v << k) & (ONES * (0xffu128 << k & 0xff))) | ((v >> (8 - k)) & (ONES * (0xff >> (8 - k))))
+}
+
+/// The AES S-box on every byte lane: x^254 (the inverse, with 0 -> 0),
+/// then the affine transformation.
+fn sub_bytes(x: u128) -> u128 {
+    let x2 = gf_mul(x, x);
+    let x3 = gf_mul(x2, x);
+    let x6 = gf_mul(x3, x3);
+    let x12 = gf_mul(x6, x6);
+    let x15 = gf_mul(x12, x3);
+    let x30 = gf_mul(x15, x15);
+    let x60 = gf_mul(x30, x30);
+    let x120 = gf_mul(x60, x60);
+    let x126 = gf_mul(x120, x6);
+    let x127 = gf_mul(x126, x);
+    let inv = gf_mul(x127, x127);
+    inv ^ rotl_lanes(inv, 1)
+        ^ rotl_lanes(inv, 2)
+        ^ rotl_lanes(inv, 3)
+        ^ rotl_lanes(inv, 4)
+        ^ (ONES * 0x63)
+}
+
+/// An expanded AES-128 or AES-256 key.
+pub struct Aes {
+    /// Round keys as states (byte i of the block in lane i).
+    round_keys: [u128; 15],
+    rounds: usize,
+}
+
+impl Drop for Aes {
+    fn drop(&mut self) {
+        for k in self.round_keys.iter_mut() {
+            // SAFETY: `k` is a valid, exclusive reference.
+            unsafe { core::ptr::write_volatile(k, 0) };
+        }
+    }
+}
+
+impl Aes {
+    /// Expands a 16-byte or 32-byte key. Panics on other lengths.
+    pub fn new(key: &[u8]) -> Aes {
+        let nk = key.len() / 4;
+        assert!(key.len() == 16 || key.len() == 32, "AES key must be 16 or 32 bytes");
+        let rounds = nk + 6;
+        let mut w = [0u32; 60];
+        for (i, c) in key.chunks(4).enumerate() {
+            w[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        }
+        let sub_word = |v: u32| sub_bytes(v as u128) as u32;
+        let mut rcon = 1u32;
+        for i in nk..4 * (rounds + 1) {
+            let mut t = w[i - 1];
+            if i % nk == 0 {
+                // RotWord (bytes are little-endian in the word), SubWord, Rcon.
+                t = sub_word(t.rotate_right(8)) ^ rcon;
+                rcon = (rcon << 1) ^ (((rcon >> 7) & 1) * 0x11b);
+            } else if nk > 6 && i % nk == 4 {
+                t = sub_word(t);
+            }
+            w[i] = w[i - nk] ^ t;
+        }
+        let mut round_keys = [0u128; 15];
+        for (r, rk) in round_keys.iter_mut().enumerate().take(rounds + 1) {
+            for c in 0..4 {
+                *rk |= (w[4 * r + c] as u128) << (32 * c);
+            }
+        }
+        for v in w.iter_mut() {
+            // SAFETY: `v` is a valid, exclusive reference.
+            unsafe { core::ptr::write_volatile(v, 0) };
+        }
+        Aes { round_keys, rounds }
+    }
+
+    /// Encrypts one block in place.
+    pub fn encrypt_block(&self, block: &mut [u8; 16]) {
+        let mut s = u128::from_le_bytes(*block) ^ self.round_keys[0];
+        for r in 1..=self.rounds {
+            s = shift_rows(sub_bytes(s));
+            if r != self.rounds {
+                s = mix_columns(s);
+            }
+            s ^= self.round_keys[r];
+        }
+        *block = s.to_le_bytes();
+    }
+}
+
+/// Row r of the state (lanes r, r+4, r+8, r+12) rotates left by r columns.
+fn shift_rows(s: u128) -> u128 {
+    let row = |r: u32| (0xffu128 << (8 * r)) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+    let mut out = s & row(0);
+    for r in 1..4 {
+        out |= (s & row(r)).rotate_right(32 * r);
+    }
+    out
+}
+
+/// Each column (a0, a1, a2, a3) becomes 2*a_i + 3*a_{i+1} + a_{i+2} + a_{i+3}.
+fn mix_columns(s: u128) -> u128 {
+    // Rotating the bytes inside each 32-bit column brings a_{i+k} to lane i.
+    let rot = |v: u128, k: u32| {
+        let lo = (0xffff_ffffu128 >> (8 * k)) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+        ((v >> (8 * k)) & lo) | ((v << (32 - 8 * k)) & !lo)
+    };
+    let a1 = rot(s, 1);
+    xtime(s ^ a1) ^ a1 ^ rot(s, 2) ^ rot(s, 3)
+}
+
+/// GHASH (SP 800-38D section 6.4) over the hash key H.
+struct Ghash {
+    h: u128,
+    y: u128,
+}
+
+impl Ghash {
+    /// Multiplies `x` by H in GF(2^128) (bit 0 is the most significant
+    /// bit of the first byte).
+    fn mul(&self, x: u128) -> u128 {
+        let mut z = 0u128;
+        let mut v = self.h;
+        for i in 0..128 {
+            let bit = (x >> (127 - i)) & 1;
+            z ^= v & bit.wrapping_neg();
+            let carry = v & 1;
+            v = (v >> 1) ^ (carry.wrapping_neg() & (0xe1u128 << 120));
+        }
+        z
+    }
+
+    /// Absorbs `data`, zero-padded to whole blocks.
+    fn update(&mut self, data: &[u8]) {
+        for chunk in data.chunks(16) {
+            let mut block = [0u8; 16];
+            block[..chunk.len()].copy_from_slice(chunk);
+            self.y = self.mul(self.y ^ u128::from_be_bytes(block));
+        }
+    }
+}
+
+fn counter_block(nonce: &[u8; 12], counter: u32) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[..12].copy_from_slice(nonce);
+    b[12..].copy_from_slice(&counter.to_be_bytes());
+    b
+}
+
+fn ctr_xor(aes: &Aes, nonce: &[u8; 12], data: &mut [u8]) {
+    let mut counter = 2u32;
+    for chunk in data.chunks_mut(16) {
+        let mut ks = counter_block(nonce, counter);
+        aes.encrypt_block(&mut ks);
+        for (d, k) in chunk.iter_mut().zip(ks) {
+            *d ^= k;
+        }
+        counter = counter.wrapping_add(1);
+    }
+}
+
+fn tag(aes: &Aes, nonce: &[u8; 12], aad: &[u8], cipher: &[u8]) -> [u8; 16] {
+    let mut h = [0u8; 16];
+    aes.encrypt_block(&mut h);
+    let mut g = Ghash { h: u128::from_be_bytes(h), y: 0 };
+    wipe(&mut h);
+    g.update(aad);
+    g.update(cipher);
+    let lens = ((aad.len() as u128 * 8) << 64) | (cipher.len() as u128 * 8);
+    g.update(&lens.to_be_bytes());
+    let mut j0 = counter_block(nonce, 1);
+    aes.encrypt_block(&mut j0);
+    (g.y ^ u128::from_be_bytes(j0)).to_be_bytes()
+}
+
+/// Encrypts `data` in place with AES-GCM (96-bit nonce) and returns the
+/// tag. `key` is 16 or 32 bytes.
+pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+    let aes = Aes::new(key);
+    ctr_xor(&aes, nonce, data);
+    tag(&aes, nonce, aad, data)
+}
+
+/// Checks the tag and decrypts `data` in place. Returns false, leaving
+/// the ciphertext, when the tag is wrong.
+pub fn open(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], expected: &[u8]) -> bool {
+    let aes = Aes::new(key);
+    if !ct_eq(&tag(&aes, nonce, aad, data), expected) {
+        return false;
+    }
+    ctr_xor(&aes, nonce, data);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::testutil::hex;
+    use std::vec::Vec;
+
+    fn block(key: &str, plain: &str) -> Vec<u8> {
+        let mut b: [u8; 16] = hex(plain).try_into().unwrap();
+        Aes::new(&hex(key)).encrypt_block(&mut b);
+        b.to_vec()
+    }
+
+    #[test]
+    fn sbox_values() {
+        // FIPS 197 figure 7: S(00) = 63, S(01) = 7c, S(53) = ed, S(ff) = 16.
+        let s = sub_bytes(0xff53_0100);
+        assert_eq!(s & 0xffff_ffff, 0x16ed_7c63);
+    }
+
+    #[test]
+    fn fips197_blocks() {
+        // Appendix C.1 and C.3.
+        assert_eq!(
+            block("000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff"),
+            hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+        );
+        assert_eq!(
+            block(
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "00112233445566778899aabbccddeeff"
+            ),
+            hex("8ea2b7ca516745bfeafc49904b496089")
+        );
+        // Appendix B.
+        assert_eq!(
+            block("2b7e151628aed2a6abf7158809cf4f3c", "3243f6a8885a308d313198a2e0370734"),
+            hex("3925841d02dc09fbdc118597196a0b32")
+        );
+    }
+
+    /// Test cases of the GCM specification (McGrew and Viega).
+    #[test]
+    fn gcm_vectors() {
+        // Test case 1: empty everything.
+        let t = seal(&[0; 16], &[0; 12], &[], &mut []);
+        assert_eq!(t.to_vec(), hex("58e2fccefa7e3061367f1d57a4e7455a"));
+        // Test case 2: one zero block.
+        let mut d = [0u8; 16];
+        let t = seal(&[0; 16], &[0; 12], &[], &mut d);
+        assert_eq!(d.to_vec(), hex("0388dace60b6a392f328c2b971b2fe78"));
+        assert_eq!(t.to_vec(), hex("ab6e47d42cec13bdf53a67b21257bddf"));
+        // Test case 4: AAD and a partial last block.
+        let key = hex("feffe9928665731c6d6a8f9467308308");
+        let nonce: [u8; 12] = hex("cafebabefacedbaddecaf888").try_into().unwrap();
+        let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+        let plain = hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72
+             1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+        let mut d = plain.clone();
+        let t = seal(&key, &nonce, &aad, &mut d);
+        assert_eq!(
+            d,
+            hex("42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e
+                 21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091")
+        );
+        assert_eq!(t.to_vec(), hex("5bc94fbc3221a5db94fae95ae7121a47"));
+        assert!(open(&key, &nonce, &aad, &mut d, &t));
+        assert_eq!(d, plain);
+        // A changed tag, AAD or ciphertext is refused.
+        let mut c = plain.clone();
+        let t = seal(&key, &nonce, &aad, &mut c);
+        let mut bad = t;
+        bad[0] ^= 1;
+        assert!(!open(&key, &nonce, &aad, &mut c.clone(), &bad));
+        assert!(!open(&key, &nonce, &aad[1..], &mut c.clone(), &t));
+        c[3] ^= 0x80;
+        assert!(!open(&key, &nonce, &aad, &mut c, &t));
+    }
+
+    #[test]
+    fn gcm_aes256() {
+        // Test case 14: 256-bit zero key, one zero block.
+        let mut d = [0u8; 16];
+        let t = seal(&[0; 32], &[0; 12], &[], &mut d);
+        assert_eq!(d.to_vec(), hex("cea7403d4d606b6e074ec5d3baf39d18"));
+        assert_eq!(t.to_vec(), hex("d0d1c8a799996bf0265b98b5d48ab919"));
+    }
+}
