@@ -233,7 +233,9 @@ extern "C" fn kmain() -> ! {
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),
-        slot | (has_flag("updatetest") as u64) << 2 | (has_flag("textmode") as u64) << 3,
+        slot | (has_flag("updatetest") as u64) << 2
+            | (has_flag("textmode") as u64) << 3
+            | (has_flag("vmnettest") as u64) << 4,
     );
 
     kprintln!();
@@ -250,11 +252,13 @@ extern "C" fn kmain() -> ! {
 /// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
 /// device ranges), 5 the initrd (read-only memory), 6 MSI allocation,
 /// 7 device memory (MMIO) creation, 8 mouse IRQ, 9 system control (process
-/// list, ending processes, priorities, power). Start arguments: framebuffer width, height,
+/// list, ending processes, priorities, power), 10 the right to create
+/// virtual machines (ADR-0015). Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test, bit 62 the local
 /// network test; bits 60-61 give the system slot (0 live from the ISO,
-/// 1 slot A, 2 slot B of an installed system), bit 59 the update test.
+/// 1 slot A, 2 slot B of an installed system), bit 59 the update test,
+/// bit 58 text mode, bit 57 the virtual machine network test.
 fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
@@ -282,6 +286,7 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         Capability { object: Object::DeviceMemory, rights: Rights::ALL },
         Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
         Capability { object: Object::System, rights: Rights::ALL },
+        Capability { object: Object::Hypervisor, rights: Rights::ALL },
     ];
     let text_mode = slot_flags >> 3 & 1 != 0;
     // In text mode init is told there is no screen: the kernel keeps it.
@@ -296,8 +301,11 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         args[3] |= 1 << 62;
     }
     // Slot in bits 60-61, the update test flag (bit 2 of slot_flags) in
-    // 59, text mode (bit 3) in 58.
-    args[3] |= (slot_flags & 3) << 60 | (slot_flags >> 2 & 1) << 59 | (slot_flags >> 3 & 1) << 58;
+    // 59, text mode (bit 3) in 58, the VM network test (bit 4) in 57.
+    args[3] |= (slot_flags & 3) << 60
+        | (slot_flags >> 2 & 1) << 59
+        | (slot_flags >> 3 & 1) << 58
+        | (slot_flags >> 4 & 1) << 57;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) if text_mode => {
             log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));
