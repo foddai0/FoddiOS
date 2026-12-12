@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -17,7 +17,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -110,11 +110,11 @@ run-uefi: iso $(DISK)
 # bar, close it with its red dot, hide the welcome window from the taskbar.
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:750,776 press release until:about:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
   move:-2000,-2000 move:415,169 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
   move:-2000,-2000 move:535,269 press release until:about_exited wait:1 \
-  move:-2000,-2000 move:574,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
+  move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
   $(FILES_SCRIPT)
 
 # Files (part of the desktop test): open it from the taskbar, make a folder
@@ -126,7 +126,7 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
-FILES_SCRIPT = move:-2000,-2000 move:618,776 press release until:files:_ready wait:1 \
+FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
@@ -158,12 +158,25 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   g r a z i e shift-1 ret until:claude:_answer_done wait:1 dump:build/screen-claude-chat-$$fw.ppm \
   m e t t i spc i n spc o r d i n e spc l a spc c a r t e l l a ret until:claude:_asking_to_confirm wait:1 \
   dump:build/screen-claude-confirm-$$fw.ppm move:-2000,-2000 move:767,674 press release until:claude:_answer_done wait:0.5 \
-  move:-2000,-2000 move:662,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
-  dump:build/screen-claude-apps-$$fw.ppm
+  dump:build/screen-claude-apps-$$fw.ppm \
+  $(BROWSER_SCRIPT)
+
+# Browser (part of the desktop test, against the test pages of
+# tools/nethelper.py): open it from the taskbar, type the address of the
+# test page over HTTPS, follow its link, scroll the second page with the
+# wheel and go back with the Back button.
+# The window opens at 25,42: the page starts at 26,132, Back is at 53,106.
+BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1 dump:build/screen-browser-home-$$fw.ppm \
+  h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b ret \
+  until:browser:_loaded_https://foddios.test:8443/web/_ wait:1 dump:build/screen-browser-$$fw.ppm \
+  move:-2000,-2000 move:110,157 press release until:browser:_loaded_https://foddios.test:8443/web/due.html wait:0.5 \
+  move:-2000,-2000 move:500,400 wheel:5 until:browser:_scrolled_to wait:0.5 dump:build/screen-browser-due-$$fw.ppm \
+  move:-2000,-2000 move:53,106 press release until:browser:_history_back until:browser:_loaded_https://foddios.test:8443/web/_
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -173,7 +186,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # the window with a key after it ends.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:618,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
@@ -185,13 +198,13 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:618,776 press release until:files:_ready wait:1
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
 
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:662,776 press release until:settings:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:600,350 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
@@ -228,6 +241,11 @@ test: iso test-isos $(DISK)
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" \
+	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
+	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
+	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
+	      "browser: loaded https://foddios.test:8443/web/due.html (status 200" "title 'Pagina due')" \
+	      "browser: scrolled to" "browser: history back" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -277,6 +295,9 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
@@ -295,7 +316,7 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,256=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 745,762=14b8a6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 723,762=14b8a6 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
@@ -311,9 +332,9 @@ test: iso test-isos $(DISK)
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1790,756" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 525,764=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
