@@ -468,7 +468,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "storaged: ready, 2 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
-	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" || exit 1; \
+	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \

@@ -17,6 +17,7 @@ Until now the storage layout was fixed at boot: init starts one `fat` for the da
 - **Clients keep volume connections.** A vfs lookup costs the file system server a client slot, so Files, the web panel and `smbd` connect to each volume once and refresh the list (`libfoddi::volumes`): a name vfs no longer lists, or a server that no longer answers (the volume was formatted again), drops the connection and unmaps its buffer.
 - **SMB shares volumes by label.** `smbd` offers each volume as a share named after its label when the label is a valid share name not already taken, otherwise as `volN`; `volN` is always accepted too. Trees and open files on a volume that goes away are dropped.
 - **NFS exports volumes the same way**: `/<share name>` and `/volN`, next to `/Disk`. Inside nfsd, paths below a volume start with `:volN` (`:` cannot appear in a FAT name) and file ids carry the volume's index in their top byte.
+- **Disk health comes from the block driver.** `BLK_HEALTH` asks the driver for the disk's S.M.A.R.T. verdict and a few attributes (ATA8-ACS: RETURN STATUS, READ DATA); `storaged` passes it on (`STG_HEALTH`) so Settings and the web panel need no block access. Drivers without it answer `EINVAL` and the disk shows as not monitored (virtio-blk, USB; NVMe's health log can be added the same way).
 - **No new filesystem yet.** S1 formats FAT32 only; FoddiOS's own filesystem is S5.
 
 ## Alternatives

@@ -12,6 +12,7 @@ use foddi_gfx::icons;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Text, tr, tr_fmt};
+use libfoddi::fs::Health;
 use libfoddi::println;
 use libfoddi::storage::{self as stg, Disk, Item, Storage};
 
@@ -41,6 +42,8 @@ pub enum Action {
 pub struct Page {
     pub storage: Storage,
     pub disks: [Option<Disk>; MAX_DISKS],
+    /// Each disk's health, when its self-monitoring reports one.
+    pub health: [Option<Health>; MAX_DISKS],
     pub items: [Option<Item>; MAX_ITEMS],
     pub disk: usize,
     pub item: Option<usize>,
@@ -55,6 +58,7 @@ impl Page {
         Page {
             storage,
             disks: [None; MAX_DISKS],
+            health: [None; MAX_DISKS],
             items: [None; MAX_ITEMS],
             disk: 0,
             item: None,
@@ -69,6 +73,7 @@ impl Page {
         let count = self.storage.disks().unwrap_or(0).min(MAX_DISKS);
         for i in 0..count {
             self.disks[i] = self.storage.disk(i).ok();
+            self.health[i] = self.storage.health(i).ok().filter(|h| h.monitored);
         }
         if self.disk >= count {
             self.disk = 0;
@@ -274,6 +279,21 @@ impl Settings<'_> {
             let title = tr_fmt(l, "settings.storage.disk_n", n.as_str(), &mut buf);
             let tint = if chosen { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
             f.medium14.draw(c, r.x + 58, r.y + 26, title, tint);
+            if let Some(h) = page.health[i] {
+                let key = if h.failing {
+                    "settings.storage.health.failing"
+                } else {
+                    "settings.storage.health.good"
+                };
+                let mut text = Text::<48>::new();
+                let _ = write!(text, "{}", tr(l, key));
+                if let Some(t) = h.temperature {
+                    let _ = write!(text, " · {t} °C");
+                }
+                let w = f.regular14.width(text.as_str());
+                let tint = if h.failing { color::WARNING } else { color::MUTED };
+                f.regular14.draw(c, r.right() - 14 - w, r.y + 26, text.as_str(), tint);
+            }
             let mut line = Text::<64>::new();
             let _ = write!(line, "{}", size_text(disk.sectors).as_str());
             if !disk.model().is_empty() {

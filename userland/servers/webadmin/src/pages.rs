@@ -25,7 +25,7 @@ input[type=password],input.wide{width:100%;box-sizing:border-box}\
 .err{background:#4a1f1a;color:#ffb4a6;padding:10px 14px;border-radius:10px;margin-bottom:14px}\
 .narrow{max-width:440px;margin:70px auto}label{display:block;margin:14px 0 4px;color:#a9a7b0}\
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}form.inline{display:inline;margin:0}\
-.muted{color:#a9a7b0}.ok{color:#6fd39a}";
+.muted{color:#a9a7b0}.ok{color:#6fd39a}.bad{color:#ffb4a6;font-weight:600}";
 
 /// The tabs of the navigation bar.
 #[derive(Clone, Copy, PartialEq)]
@@ -143,6 +143,18 @@ pub struct Status {
     pub nfs_len: usize,
     /// Volumes of other disks.
     pub vols: [Vol; MAX_VOLS],
+    /// The disks, as storaged lists them.
+    pub disks: [Option<DiskRow>; MAX_DISKS],
+}
+
+pub const MAX_DISKS: usize = 4;
+
+/// A disk on the overview: size, model, whether FoddiOS runs from it and
+/// its health.
+#[derive(Clone, Copy)]
+pub struct DiskRow {
+    pub disk: libfoddi::storage::Disk,
+    pub health: libfoddi::fs::Health,
 }
 
 pub const MAX_VOLS: usize = 4;
@@ -265,9 +277,50 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
         }
         o.str("</dd></dl></div>");
     }
+    disks(o, lang, s);
     volumes(o, lang, s);
     o.str("</main>");
     end(o);
+}
+
+/// The disks card: each disk with its health.
+fn disks(o: &mut Out, lang: Lang, s: &Status) {
+    if s.disks.iter().all(|d| d.is_none()) {
+        return;
+    }
+    let _ = write!(o, "<div class=\"card\"><h2>{}</h2><dl>", tr(lang, "web.overview.disks"));
+    for (i, row) in s.disks.iter().enumerate() {
+        let Some(row) = row else { continue };
+        let _ = write!(o, "<dt>{} {}</dt><dd>", tr(lang, "web.overview.disk"), i + 1);
+        size(o, lang, row.disk.sectors * 512);
+        if !row.disk.model().is_empty() {
+            o.str(" · ");
+            o.html(row.disk.model());
+        }
+        if row.disk.flags & libfoddi::storage::DISK_SYSTEM != 0 {
+            let _ = write!(o, " · {}", tr(lang, "web.overview.disks.system"));
+        }
+        let h = row.health;
+        if h.monitored {
+            let (class, key) = if h.failing {
+                ("bad", "web.overview.disks.failing")
+            } else {
+                ("ok", "web.overview.disks.good")
+            };
+            let _ = write!(o, "<br><span class=\"{class}\">{}</span>", tr(lang, key));
+            if let Some(t) = h.temperature {
+                let _ = write!(o, " · {t} °C");
+            }
+            if let Some(hours) = h.power_on_hours {
+                let _ = write!(o, " · {hours} {}", tr(lang, "web.overview.disks.hours"));
+            }
+            if let Some(n) = h.reallocated.filter(|&n| n > 0) {
+                let _ = write!(o, " · {n} {}", tr(lang, "web.overview.disks.reallocated"));
+            }
+        }
+        o.str("</dd>");
+    }
+    o.str("</dl></div>");
 }
 
 /// The volumes card: each volume of another disk, its space and where

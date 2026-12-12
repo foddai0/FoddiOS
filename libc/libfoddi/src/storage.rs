@@ -31,6 +31,10 @@ pub const STG_DELETE: u64 = 6;
 /// FAT32, labelled by `data[3..6]` (11 characters at most), and mounts
 /// it. Reply: `data[0]` the volume number (`/volN`).
 pub const STG_FORMAT: u64 = 7;
+/// The health of disk `data[0]` from its self-monitoring. Reply: as
+/// [`crate::fs::BLK_HEALTH`]; a disk whose driver cannot tell is reported
+/// as not monitored.
+pub const STG_HEALTH: u64 = 8;
 
 /// Disk flags ([`STG_DISK`]).
 pub const DISK_SYSTEM: u64 = 1 << 0;
@@ -207,6 +211,12 @@ impl Storage {
         msg.data[0] = disk as u64;
         msg.data[1] = entry as u64;
         self.call(msg).map(|_| ())
+    }
+
+    pub fn health(&self, disk: usize) -> Result<crate::fs::Health, i64> {
+        let mut msg = Message::new(STG_HEALTH);
+        msg.data[0] = disk as u64;
+        Ok(crate::fs::Health::decode(&self.call(msg)?))
     }
 
     /// Formats a partition as FAT32; returns the volume number it is

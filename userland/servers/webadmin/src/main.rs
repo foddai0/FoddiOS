@@ -10,7 +10,7 @@
 //! are built whole in the connection's output buffer; downloads and
 //! uploads stream through it.
 //!
-//! Capabilities: 0 = netd (client), 1 = vfs. Start argument 0: the TCP
+//! Capabilities: 0 = netd (client), 1 = vfs, 2 = storaged. Start argument 0: the TCP
 //! port (0 = 80).
 
 #![no_std]
@@ -34,6 +34,7 @@ libfoddi::entry!(main);
 
 const NETD: Handle = 0;
 const VFS: Handle = 1;
+const STORAGE: Handle = 2;
 const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 
@@ -320,6 +321,15 @@ impl Server {
             let space = v.mount.statfs().ok();
             vols[i] = pages::Vol::new(v.title(), v.share_name(), space);
         }
+        let mut disks = [None; pages::MAX_DISKS];
+        let storage = libfoddi::storage::Storage(STORAGE);
+        let count = storage.disks().unwrap_or(0).min(pages::MAX_DISKS);
+        for (i, row) in disks.iter_mut().enumerate().take(count) {
+            *row = storage
+                .disk(i)
+                .ok()
+                .map(|disk| pages::DiskRow { disk, health: storage.health(i).unwrap_or_default() });
+        }
         pages::Status {
             address,
             uptime_ms: uptime_ms(),
@@ -329,6 +339,7 @@ impl Server {
             nfs,
             nfs_len,
             vols,
+            disks,
         }
     }
 

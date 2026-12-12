@@ -76,6 +76,16 @@ impl Disks {
         fs::disk_info(self.block)
     }
 
+    /// The disk's health; a driver without self-monitoring gives an
+    /// unmonitored report.
+    fn health(&mut self, disk: usize) -> Result<fs::Health, i64> {
+        self.select(disk)?;
+        match fs::disk_health(self.block) {
+            Err(EINVAL) => Ok(fs::Health::default()),
+            r => r,
+        }
+    }
+
     /// Reads `count` sectors (at most a buffer) of `disk` at `lba`.
     pub fn read(&mut self, disk: usize, lba: u64, count: usize) -> Result<&[u8], i64> {
         self.select(disk)?;
@@ -487,6 +497,24 @@ fn mount_disk(name: &str, buf: u64) -> Option<usize> {
     at.ok().flatten().map(|(disk, _)| disk)
 }
 
+/// One line about a disk's health, so failing disks show in the log.
+fn log_health(disk: usize, health: Result<fs::Health, i64>) {
+    let n = disk + 1;
+    match health {
+        Ok(h) if !h.monitored => println!("storaged: disk {n} health: not monitored"),
+        Ok(h) => {
+            let state = if h.failing { "FAILING" } else { "good" };
+            let t = h.temperature.map_or(-1, |t| t as i32);
+            let hours = h.power_on_hours.map_or(-1, |v| v as i64);
+            let moved = h.reallocated.map_or(-1, |v| v as i64);
+            println!(
+                "storaged: disk {n} health: {state} (temperature {t} C, powered on {hours} h, {moved} sectors reallocated)"
+            );
+        }
+        Err(e) => println!("storaged: disk {n} health: error {e}"),
+    }
+}
+
 fn main() -> i32 {
     let mut disks = match Disks::open() {
         Ok(d) => d,
@@ -512,6 +540,9 @@ fn main() -> i32 {
     match system {
         Some(d) => println!("storaged: ready, {count} disk(s), system on disk {}", d + 1),
         None => println!("storaged: ready, {count} disk(s)"),
+    }
+    for disk in 0..count {
+        log_health(disk, s.disks.health(disk));
     }
 
     let mut msg = Message::new(0);
@@ -553,6 +584,7 @@ fn main() -> i32 {
                     None => Err(ENOENT),
                 }
             }
+            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|h| h.encode(&mut reply)),
             stg::STG_NEW_TABLE => s.new_table(disk),
             stg::STG_CREATE => {
                 let name = text(&msg.data[3..6], &mut buf);

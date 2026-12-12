@@ -467,7 +467,11 @@ fn main() -> i32 {
         // network.
         Service::new(
             "webadmin",
-            &[Grant::all(webadmin_net), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::all(webadmin_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(storaged_ep, rights::SEND),
+            ],
             [0; 4],
             false,
         ),

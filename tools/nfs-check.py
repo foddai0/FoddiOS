@@ -243,6 +243,8 @@ def main():
         ok, page = panel_nfs(panel, "on")
         check(ok and b"Volumes on other disks" in page and b"<dt>ALPHA</dt>" in page
               and b"\\\\10.0.2.15\\ALPHA" in page and b"BETA" not in page, "panel lists the volumes")
+        check(b"<h2>Disks</h2>" in page and b"FoddiOS scratch" in page and b"FoddiOS runs from it" in page
+              and b'class="ok">Healthy' in page and b"\xc2\xb0C" in page, "panel lists the disks and their health")
         check_volume(nfs_port)
     else:
         check(False, "disk-check finished")

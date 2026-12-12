@@ -87,6 +87,84 @@ pub const BLK_WRITE: u64 = 4;
 /// BLK: make disk `data[0]` (from 0) the one this client's later
 /// requests use. The client must have attached its buffer.
 pub const BLK_SELECT: u64 = 5;
+/// BLK: the health of the client's disk, from its self-monitoring
+/// (S.M.A.R.T.). Reply: see [`Health::encode`]. Drivers without it
+/// answer `EINVAL`.
+pub const BLK_HEALTH: u64 = 6;
+
+/// A disk's health as its self-monitoring reports it ([`BLK_HEALTH`]).
+/// `None` fields are values the disk does not report.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Health {
+    /// The disk has self-monitoring and it is turned on.
+    pub monitored: bool,
+    /// The disk says an attribute passed its failure threshold.
+    pub failing: bool,
+    pub temperature: Option<u8>,
+    pub power_on_hours: Option<u32>,
+    /// Sectors moved to spare areas (attribute 5).
+    pub reallocated: Option<u32>,
+    /// Sectors waiting to be moved (attribute 197).
+    pub pending: Option<u32>,
+}
+
+impl Health {
+    const NONE: u64 = u64::MAX;
+
+    /// `data[0]`: bit 0 monitored, bit 1 failing; `data[1..5]`:
+    /// temperature (°C), power-on hours, reallocated and pending sectors,
+    /// `u64::MAX` when unknown.
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.monitored as u64 | (self.failing as u64) << 1;
+        let opt = |v: Option<u32>| v.map_or(Health::NONE, |v| v as u64);
+        msg.data[1] = opt(self.temperature.map(|t| t as u32));
+        msg.data[2] = opt(self.power_on_hours);
+        msg.data[3] = opt(self.reallocated);
+        msg.data[4] = opt(self.pending);
+    }
+
+    pub fn decode(msg: &Message) -> Health {
+        let opt = |v: u64| if v == Health::NONE { None } else { Some(v as u32) };
+        Health {
+            monitored: msg.data[0] & 1 != 0,
+            failing: msg.data[0] & 2 != 0,
+            temperature: opt(msg.data[1]).map(|t| t.min(255) as u8),
+            power_on_hours: opt(msg.data[2]),
+            reallocated: opt(msg.data[3]),
+            pending: opt(msg.data[4]),
+        }
+    }
+
+    /// Fills the attribute values from a S.M.A.R.T. READ DATA sector
+    /// (ATA8-ACS: 30 entries of 12 bytes from byte 2; id, flags, value,
+    /// worst, 6 raw bytes, reserved).
+    pub fn read_attributes(&mut self, data: &[u8]) {
+        for entry in data.get(2..2 + 30 * 12).unwrap_or(&[]).chunks_exact(12) {
+            let raw = |n: usize| {
+                entry[5..5 + n].iter().rev().fold(0u64, |a, &b| a << 8 | b as u64)
+            };
+            match entry[0] {
+                5 => self.reallocated = Some(raw(4) as u32),
+                9 => self.power_on_hours = Some(raw(4) as u32),
+                // 194: temperature; 190: airflow temperature, used when
+                // the disk has no 194.
+                194 => self.temperature = Some(entry[5]),
+                190 if self.temperature.is_none() => self.temperature = Some(entry[5]),
+                197 => self.pending = Some(raw(4) as u32),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Asks the block driver behind `block` for the health of the caller's
+/// disk.
+pub fn disk_health(block: Handle) -> Result<Health, i64> {
+    let mut msg = Message::new(BLK_HEALTH);
+    ipc::call(block, &mut msg)?;
+    check(&msg)?;
+    Ok(Health::decode(&msg))
+}
 
 /// What a block driver says about a disk ([`BLK_INFO`]).
 #[derive(Clone, Copy)]

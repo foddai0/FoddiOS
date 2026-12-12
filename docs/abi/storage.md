@@ -16,6 +16,7 @@ zero padded.
 | 5 `CREATE` | `data[0]` disk, `data[1]` first sector of a free area, `data[2]` sectors (0: all of it), `data[3..6]` name | `data[0]` GPT entry |
 | 6 `DELETE` | `data[0]` disk, `data[1]` GPT entry | – |
 | 7 `FORMAT` | `data[0]` disk, `data[1]` GPT entry, `data[3..6]` label (≤ 11 ASCII characters) | `data[0]` volume number (mounted as `/volN`) |
+| 8 `HEALTH` | `data[0]` disk | `data[0]` bit 0 monitored, bit 1 failing; `data[1]` temperature (°C), `data[2]` power-on hours, `data[3]` reallocated sectors, `data[4]` pending sectors (`u64::MAX`: unknown) |
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another
