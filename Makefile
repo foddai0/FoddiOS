@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image libc/http libc/smb
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -357,7 +357,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: asking (3 turns, web search on, round 0)" \
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
-	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
@@ -458,6 +458,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
@@ -496,10 +497,30 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
+	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
-	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
+	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
+	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
+	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
+	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
+	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: deleted 'linux.bin'" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Windows/leggimi.txt" | grep -q "Scritto via SMB" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img "::/Da Windows/copia.bin" >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Linux/leggimi.txt" | grep -q "Scritto via NFS" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/nfs | grep -qx "allow=10.0.2.0/24" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
+	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
@@ -524,14 +545,16 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \
 	      "net-check: https-tls12-ecdsa: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-ecdsa: HTTP 200 with" \
 	      "net-check: https-tls12-rsa: TLS 1.2 handshake ok, certificate valid for www.foddios.test" "net-check: https-tls12-rsa: HTTP 200 with" \
-	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: done" || exit 1; \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \

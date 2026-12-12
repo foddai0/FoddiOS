@@ -686,9 +686,11 @@ impl<'a> Desktop<'a> {
                 Grant::only(crate::SHELL_APPS, rights::SEND),
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
-            Service::ClaudeSettings => {
-                &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
-            }
+            Service::ClaudeSettings => &[
+                Grant::all(cap),
+                Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                Grant::only(crate::VFS, rights::SEND),
+            ],
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start

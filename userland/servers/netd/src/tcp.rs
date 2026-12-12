@@ -1,18 +1,28 @@
-//! TCP, client side (RFC 9293), kept small: active open, in-order receive,
-//! go-back-N retransmission with an exponential timeout, orderly close.
+//! TCP (RFC 9293), kept small: active and passive open, in-order receive,
+//! go-back-N retransmission with an exponential timeout, orderly close,
+//! resets for segments that match no connection.
+//!
+//! Server side: a listening socket accepts connections on a port; each
+//! connection becomes its own socket, owned by the listener's client.
+//! A single-threaded server serves many connections through `wait`, which
+//! reports which of its sockets can be read (or accepted) and written.
 
 use crate::wire::*;
 use crate::{PROTO_TCP, Pending, Stack, reply_err, reply_ok};
 use libfoddi::net::{ECONNREFUSED, ETIMEDOUT};
-use libfoddi::syscall::{EBADF, EINVAL, ENOMEM, EPIPE};
+use libfoddi::syscall::{EAGAIN, EBADF, EEXIST, EINVAL, ENOMEM, EPIPE};
 
-const MAX_SOCKETS: usize = 8;
+pub const MAX_SOCKETS: usize = 32;
 const BUF: usize = 16 * 1024;
 const MSS: usize = 1460;
+/// The segment size a peer may send when it does not say (RFC 9293 3.7.1).
+const DEFAULT_MSS: usize = 536;
 const HEADER: usize = 20;
 const RTO_START: u64 = 500;
 const RTO_MAX: u64 = 8000;
 const MAX_RETRIES: u32 = 8;
+/// Connections waiting to be accepted, per listener.
+const MAX_BACKLOG: usize = 8;
 
 const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
@@ -23,7 +33,9 @@ const ACK: u8 = 0x10;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
     Closed,
+    Listen,
     SynSent,
+    SynReceived,
     Established,
     FinWait1,
     FinWait2,
@@ -46,6 +58,15 @@ struct Socket {
     local_port: u16,
     remote_ip: u32,
     remote_port: u16,
+    /// For a connection made by a listener: the listener's index, until
+    /// the client accepts it.
+    listener: Option<usize>,
+    /// Accepted from a listener: the slot stays the client's after the
+    /// connection ends, until the client closes it (so it can read the
+    /// last data and learn that the peer is gone).
+    server_side: bool,
+    /// Largest segment the peer accepts.
+    mss: usize,
     iss: u32,
     /// Oldest unacknowledged sequence number.
     snd_una: u32,
@@ -68,6 +89,8 @@ struct Socket {
     rto: u64,
     retransmit_at: u64,
     retries: u32,
+    /// A connect call waiting for the handshake, or (listeners) an accept
+    /// call waiting for a connection.
     connect: Option<Pending>,
     waiting: Option<Waiting>,
 }
@@ -80,6 +103,9 @@ impl Socket {
             local_port: 0,
             remote_ip: 0,
             remote_port: 0,
+            listener: None,
+            server_side: false,
+            mss: DEFAULT_MSS,
             iss: 0,
             snd_una: 0,
             snd_nxt: 0,
@@ -103,6 +129,42 @@ impl Socket {
         }
     }
 
+    /// Clears the socket for a new use (in place: the buffers are large).
+    fn reset(&mut self) {
+        self.state = State::Closed;
+        self.owner = 0;
+        self.local_port = 0;
+        self.remote_ip = 0;
+        self.remote_port = 0;
+        self.listener = None;
+        self.server_side = false;
+        self.mss = DEFAULT_MSS;
+        self.iss = 0;
+        self.snd_una = 0;
+        self.snd_nxt = 0;
+        self.snd_wnd = 0;
+        self.rcv_nxt = 0;
+        self.tx_len = 0;
+        self.tx_seq = 0;
+        self.rx_start = 0;
+        self.rx_len = 0;
+        self.fin_received = false;
+        self.close_requested = false;
+        self.fin_sent = false;
+        self.fin_seq = 0;
+        self.rto = RTO_START;
+        self.retransmit_at = 0;
+        self.retries = 0;
+        self.connect = None;
+        self.waiting = None;
+    }
+
+    /// True while the slot is taken (by a connection, a listener, or a
+    /// finished server-side connection the client has not closed yet).
+    fn in_use(&self) -> bool {
+        self.state != State::Closed || self.server_side
+    }
+
     fn window(&self) -> u16 {
         (BUF - self.rx_len).min(u16::MAX as usize) as u16
     }
@@ -110,6 +172,12 @@ impl Socket {
     /// Bytes sent but not yet acknowledged (counting SYN and FIN).
     fn in_flight(&self) -> u32 {
         self.snd_nxt.wrapping_sub(self.snd_una)
+    }
+
+    /// A read would not wait: data, the end of the stream, or a dead
+    /// connection.
+    fn readable(&self) -> bool {
+        self.rx_len > 0 || self.fin_received || self.state == State::Closed
     }
 }
 
@@ -124,19 +192,30 @@ impl Sockets {
     }
 }
 
-/// Sends one segment of socket `i`.
+/// An initial sequence number: random, as RFC 6528 asks.
+fn new_iss() -> u32 {
+    let mut b = [0u8; 4];
+    libfoddi::syscall::random(&mut b);
+    u32::from_le_bytes(b)
+}
+
+/// Sends one segment of socket `i`. SYN segments carry our MSS option.
 fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data_len: usize) {
     let s = &st.tcp.list[i];
-    let mut p = [0u8; HEADER + MSS];
+    let mut p = [0u8; HEADER + 4 + MSS];
+    let header = if flags & SYN != 0 { HEADER + 4 } else { HEADER };
     put16(&mut p, 0, s.local_port);
     put16(&mut p, 2, s.remote_port);
     put32(&mut p, 4, seq);
     put32(&mut p, 8, if flags & ACK != 0 { s.rcv_nxt } else { 0 });
-    p[12] = 5 << 4;
+    p[12] = ((header / 4) as u8) << 4;
     p[13] = flags;
     put16(&mut p, 14, s.window());
-    p[HEADER..HEADER + data_len].copy_from_slice(&s.tx[data_from..data_from + data_len]);
-    let len = HEADER + data_len;
+    if flags & SYN != 0 {
+        p[20..24].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8]);
+    }
+    p[header..header + data_len].copy_from_slice(&s.tx[data_from..data_from + data_len]);
+    let len = header + data_len;
     let c = finish(sum(pseudo(st.ip, s.remote_ip, PROTO_TCP, len), &p[..len]));
     put16(&mut p, 16, c);
     let dst = s.remote_ip;
@@ -148,42 +227,69 @@ fn send_ack(st: &mut Stack, i: usize) {
     segment(st, i, seq, ACK, 0, 0);
 }
 
+/// Answers a segment that belongs to no connection with a reset
+/// (RFC 9293 3.10.7.1).
+fn send_reset(st: &mut Stack, src: u32, seg: &[u8], data_len: usize) {
+    let (sport, dport) = (be16(seg, 0), be16(seg, 2));
+    let (seq, ack, flags) = (be32(seg, 4), be32(seg, 8), seg[13]);
+    let mut p = [0u8; HEADER];
+    put16(&mut p, 0, dport);
+    put16(&mut p, 2, sport);
+    if flags & ACK != 0 {
+        put32(&mut p, 4, ack);
+        p[13] = RST;
+    } else {
+        let len = data_len as u32 + u32::from(flags & SYN != 0) + u32::from(flags & FIN != 0);
+        put32(&mut p, 8, seq.wrapping_add(len));
+        p[13] = RST | ACK;
+    }
+    p[12] = 5 << 4;
+    let c = finish(sum(pseudo(st.ip, src, PROTO_TCP, HEADER), &p));
+    put16(&mut p, 16, c);
+    st.send_ip(src, PROTO_TCP, &p);
+}
+
 /// Sends what the window allows: SYN, new data, FIN.
 fn output(st: &mut Stack, i: usize, now: u64) {
     let s = &st.tcp.list[i];
-    if s.state == State::SynSent {
-        if s.snd_nxt == s.iss {
-            let iss = s.iss;
-            segment(st, i, iss, SYN, 0, 0);
-            st.tcp.list[i].snd_nxt = iss.wrapping_add(1);
+    match s.state {
+        State::SynSent | State::SynReceived => {
+            if s.snd_nxt == s.iss {
+                let (iss, flags) = (s.iss, if s.state == State::SynSent { SYN } else { SYN | ACK });
+                segment(st, i, iss, flags, 0, 0);
+                st.tcp.list[i].snd_nxt = iss.wrapping_add(1);
+            }
         }
-    } else {
-        loop {
+        State::Closed | State::Listen => return,
+        _ => {
+            loop {
+                let s = &st.tcp.list[i];
+                let offset = s.snd_nxt.wrapping_sub(s.tx_seq) as usize;
+                if s.fin_sent || offset >= s.tx_len {
+                    break;
+                }
+                let window = (s.snd_wnd.max(1) as usize).min(8 * MSS);
+                let room = window.saturating_sub(s.in_flight() as usize);
+                let n = (s.tx_len - offset).min(s.mss).min(room);
+                if n == 0 {
+                    break;
+                }
+                let seq = s.snd_nxt;
+                segment(st, i, seq, ACK | PSH, offset, n);
+                st.tcp.list[i].snd_nxt = seq.wrapping_add(n as u32);
+            }
             let s = &st.tcp.list[i];
-            let offset = s.snd_nxt.wrapping_sub(s.tx_seq) as usize;
-            if s.fin_sent || offset >= s.tx_len {
-                break;
+            let all_sent = s.snd_nxt == s.tx_seq.wrapping_add(s.tx_len as u32);
+            if s.close_requested && !s.fin_sent && all_sent {
+                let seq = s.snd_nxt;
+                segment(st, i, seq, FIN | ACK, 0, 0);
+                let s = &mut st.tcp.list[i];
+                s.fin_sent = true;
+                s.fin_seq = seq;
+                s.snd_nxt = seq.wrapping_add(1);
+                s.state =
+                    if s.state == State::CloseWait { State::LastAck } else { State::FinWait1 };
             }
-            let window = (s.snd_wnd.max(1) as usize).min(8 * MSS);
-            let room = window.saturating_sub(s.in_flight() as usize);
-            let n = (s.tx_len - offset).min(MSS).min(room);
-            if n == 0 {
-                break;
-            }
-            let seq = s.snd_nxt;
-            segment(st, i, seq, ACK | PSH, offset, n);
-            st.tcp.list[i].snd_nxt = seq.wrapping_add(n as u32);
-        }
-        let s = &st.tcp.list[i];
-        let all_sent = s.snd_nxt == s.tx_seq.wrapping_add(s.tx_len as u32);
-        if s.close_requested && !s.fin_sent && all_sent {
-            let seq = s.snd_nxt;
-            segment(st, i, seq, FIN | ACK, 0, 0);
-            let s = &mut st.tcp.list[i];
-            s.fin_sent = true;
-            s.fin_seq = seq;
-            s.snd_nxt = seq.wrapping_add(1);
-            s.state = if s.state == State::CloseWait { State::LastAck } else { State::FinWait1 };
         }
     }
     let s = &mut st.tcp.list[i];
@@ -192,6 +298,7 @@ fn output(st: &mut Stack, i: usize, now: u64) {
     }
 }
 
+/// Ends the connection of socket `i`, answering whatever waits on it.
 fn release(st: &mut Stack, i: usize, error: i64) {
     let s = &mut st.tcp.list[i];
     if let Some(p) = s.connect.take() {
@@ -200,35 +307,128 @@ fn release(st: &mut Stack, i: usize, error: i64) {
     if let Some(w) = s.waiting.take() {
         if error == 0 { reply_ok(w.pending, &[0]) } else { reply_err(w.pending, error) }
     }
-    s.state = State::Closed;
+    if s.listener.is_some() {
+        // Never accepted: nobody knows it, free it now.
+        s.reset();
+    } else {
+        // A server-side socket keeps its slot (and unread data) until the
+        // client closes it.
+        s.state = State::Closed;
+        s.retransmit_at = 0;
+        if !s.server_side {
+            s.reset();
+        }
+    }
 }
 
 /// Completes a waiting receive if data (or the end of the stream) is there.
 fn deliver(st: &mut Stack, i: usize) {
     let s = &mut st.tcp.list[i];
     let Some(w) = s.waiting else { return };
-    if s.rx_len == 0 && !s.fin_received && s.state != State::Closed {
+    if !s.readable() {
         return;
     }
     s.waiting = None;
-    let n = s.rx_len.min(w.max).min(w.buf_len);
+    let n = take(s, w.buf, w.buf_len.min(w.max));
+    reply_ok(w.pending, &[n as u64]);
+    window_update(st, i, n);
+}
+
+/// Copies up to `max` received bytes of `s` to `buf`; returns the count.
+fn take(s: &mut Socket, buf: *mut u8, max: usize) -> usize {
+    let n = s.rx_len.min(max);
     // SAFETY: `buf` is the client's shared buffer, mapped for the life of
-    // netd; `n` is within its length.
-    let out = unsafe { core::slice::from_raw_parts_mut(w.buf, n) };
+    // netd, and `max` is within its length.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, n) };
     for (k, b) in out.iter_mut().enumerate() {
         *b = s.rx[(s.rx_start + k) % BUF];
     }
-    let before = s.window() as usize;
     s.rx_start = (s.rx_start + n) % BUF;
     s.rx_len -= n;
-    reply_ok(w.pending, &[n as u64]);
-    // Tell the peer there is room again once the window has grown past two
-    // segments: senders avoid sending into a small window ("silly window
-    // syndrome") and would otherwise wait for their persist timer.
+    n
+}
+
+/// After the client read `n` bytes: tell the peer there is room again
+/// once the window has grown past two segments. Senders avoid sending into
+/// a small window ("silly window syndrome") and would otherwise wait for
+/// their persist timer.
+fn window_update(st: &mut Stack, i: usize, n: usize) {
+    let s = &st.tcp.list[i];
     let after = s.window() as usize;
+    let before = after - n.min(after);
     if before < 2 * MSS && after >= 2 * MSS && s.state != State::Closed {
         send_ack(st, i);
     }
+}
+
+/// The MSS option of a SYN segment, if present.
+fn mss_option(seg: &[u8], header: usize) -> Option<usize> {
+    let mut o = HEADER;
+    while o < header {
+        match seg[o] {
+            0 => return None,
+            1 => o += 1,
+            kind => {
+                let len = *seg.get(o + 1)? as usize;
+                if len < 2 || o + len > header {
+                    return None;
+                }
+                if kind == 2 && len == 4 {
+                    return Some(be16(seg, o + 2) as usize);
+                }
+                o += len;
+            }
+        }
+    }
+    None
+}
+
+/// A SYN for listening socket `l`: starts a connection (SYN-RECEIVED).
+fn passive_open(st: &mut Stack, l: usize, src: u32, seg: &[u8], header: usize) {
+    let backlog = st.tcp.list.iter().filter(|s| s.listener == Some(l)).count();
+    if backlog >= MAX_BACKLOG {
+        // The peer retries its SYN later.
+        return;
+    }
+    let Some(i) = st.tcp.list.iter().position(|s| !s.in_use()) else { return };
+    let (owner, port) = (st.tcp.list[l].owner, st.tcp.list[l].local_port);
+    let iss = new_iss();
+    let s = &mut st.tcp.list[i];
+    s.reset();
+    s.state = State::SynReceived;
+    s.owner = owner;
+    s.local_port = port;
+    s.remote_ip = src;
+    s.remote_port = be16(seg, 0);
+    s.listener = Some(l);
+    s.mss = mss_option(seg, header).unwrap_or(DEFAULT_MSS).clamp(64, MSS);
+    s.iss = iss;
+    s.snd_una = iss;
+    s.snd_nxt = iss;
+    s.rcv_nxt = be32(seg, 4).wrapping_add(1);
+    s.snd_wnd = be16(seg, 14) as u32;
+    output(st, i, libfoddi::syscall::uptime_ms());
+    // The SYN-ACK may not have left if the peer's MAC is unknown yet.
+    let s = &mut st.tcp.list[i];
+    if s.retransmit_at == 0 {
+        s.retransmit_at = libfoddi::syscall::uptime_ms() + 200;
+    }
+}
+
+/// Hands connection `i` (just established) to its listener's waiting
+/// accept call, if there is one.
+fn offer(st: &mut Stack, i: usize) {
+    let Some(l) = st.tcp.list[i].listener else { return };
+    if let Some(p) = st.tcp.list[l].connect.take() {
+        accept_into(st, i, p);
+    }
+}
+
+fn accept_into(st: &mut Stack, i: usize, p: Pending) {
+    let s = &mut st.tcp.list[i];
+    s.listener = None;
+    s.server_side = true;
+    reply_ok(p, &[i as u64, s.remote_ip as u64, s.remote_port as u64]);
 }
 
 pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
@@ -244,12 +444,25 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
     let flags = seg[13];
     let window = be16(seg, 14) as u32;
     let data = &seg[off..];
-    let Some(i) = st.tcp.list.iter().position(|s| {
-        s.state != State::Closed
+    let found = st.tcp.list.iter().position(|s| {
+        !matches!(s.state, State::Closed | State::Listen)
             && s.local_port == dport
             && s.remote_port == sport
             && s.remote_ip == src
-    }) else {
+    });
+    let Some(i) = found else {
+        if flags & RST != 0 {
+            return;
+        }
+        let listener =
+            st.tcp.list.iter().position(|s| s.state == State::Listen && s.local_port == dport);
+        match listener {
+            Some(l) if flags & (SYN | ACK) == SYN => passive_open(st, l, src, seg, off),
+            // A SYN the backlog has no room for is dropped (above); anything
+            // else is for a connection that does not exist.
+            Some(_) if flags & SYN != 0 => {}
+            _ => send_reset(st, src, seg, data.len()),
+        }
         return;
     };
     let now = libfoddi::syscall::uptime_ms();
@@ -258,10 +471,40 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
         release(st, i, if refused { ECONNREFUSED } else { EPIPE });
         return;
     }
-    if st.tcp.list[i].state == State::SynSent {
-        let s = &mut st.tcp.list[i];
-        if flags & (SYN | ACK) == SYN | ACK && ack == s.iss.wrapping_add(1) {
-            s.rcv_nxt = seq.wrapping_add(1);
+    match st.tcp.list[i].state {
+        State::SynSent => {
+            let s = &mut st.tcp.list[i];
+            if flags & (SYN | ACK) == SYN | ACK && ack == s.iss.wrapping_add(1) {
+                s.rcv_nxt = seq.wrapping_add(1);
+                s.snd_una = ack;
+                s.snd_wnd = window;
+                s.tx_seq = ack;
+                s.mss = mss_option(seg, off).unwrap_or(DEFAULT_MSS).clamp(64, MSS);
+                s.state = State::Established;
+                s.retransmit_at = 0;
+                s.retries = 0;
+                s.rto = RTO_START;
+                if let Some(p) = s.connect.take() {
+                    reply_ok(p, &[i as u64]);
+                }
+                send_ack(st, i);
+                output(st, i, now);
+            }
+            return;
+        }
+        State::SynReceived => {
+            let s = &mut st.tcp.list[i];
+            if flags & SYN != 0 {
+                // Our SYN-ACK was lost: send it again.
+                if seq.wrapping_add(1) == s.rcv_nxt {
+                    s.snd_nxt = s.iss;
+                    output(st, i, now);
+                }
+                return;
+            }
+            if flags & ACK == 0 || ack != s.iss.wrapping_add(1) {
+                return;
+            }
             s.snd_una = ack;
             s.snd_wnd = window;
             s.tx_seq = ack;
@@ -269,13 +512,10 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
             s.retransmit_at = 0;
             s.retries = 0;
             s.rto = RTO_START;
-            if let Some(p) = s.connect.take() {
-                reply_ok(p, &[i as u64]);
-            }
-            send_ack(st, i);
-            output(st, i, now);
+            offer(st, i);
+            // Data may ride on the handshake's last ACK: go on.
         }
-        return;
+        _ => {}
     }
 
     // Acknowledgements.
@@ -310,7 +550,7 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
     let mut accepted_all = true;
     if !data.is_empty() {
         must_ack = true;
-        if seq == s.rcv_nxt {
+        if seq == s.rcv_nxt && !s.fin_received {
             let n = data.len().min(BUF - s.rx_len);
             for (k, &b) in data[..n].iter().enumerate() {
                 s.rx[(s.rx_start + s.rx_len + k) % BUF] = b;
@@ -347,7 +587,10 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
 pub fn tick(st: &mut Stack, now: u64) {
     for i in 0..MAX_SOCKETS {
         let s = &mut st.tcp.list[i];
-        if s.state == State::Closed || s.retransmit_at == 0 || now < s.retransmit_at {
+        if matches!(s.state, State::Closed | State::Listen)
+            || s.retransmit_at == 0
+            || now < s.retransmit_at
+        {
             continue;
         }
         s.retries += 1;
@@ -359,7 +602,9 @@ pub fn tick(st: &mut Stack, now: u64) {
         s.rto = (s.rto * 2).min(RTO_MAX);
         s.retransmit_at = 0;
         s.snd_nxt = s.snd_una;
-        if s.fin_sent && s.snd_una == s.fin_seq {
+        // Data still unacknowledged before the FIN is resent first, then
+        // the FIN again (output() sends nothing after a FIN went out).
+        if s.fin_sent && (s.snd_una.wrapping_sub(s.fin_seq) as i32) <= 0 {
             s.fin_sent = false;
             if s.state == State::FinWait1 {
                 s.state = State::Established;
@@ -372,7 +617,7 @@ pub fn tick(st: &mut Stack, now: u64) {
 }
 
 pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
-    let Some(i) = st.tcp.list.iter().position(|s| s.state == State::Closed) else {
+    let Some(i) = st.tcp.list.iter().position(|s| !s.in_use()) else {
         return reply_err(pending, ENOMEM);
     };
     if ip == 0 || port == 0 {
@@ -381,9 +626,9 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
     let local_port = st.tcp.next_port;
     st.tcp.next_port = if local_port >= 65000 { 49152 } else { local_port + 1 };
     let now = libfoddi::syscall::uptime_ms();
-    let iss = (now as u32).wrapping_mul(2_654_435_761) ^ (local_port as u32) << 16;
+    let iss = new_iss();
     let s = &mut st.tcp.list[i];
-    *s = Socket::new();
+    s.reset();
     s.state = State::SynSent;
     s.owner = pending.badge;
     s.local_port = local_port;
@@ -402,10 +647,46 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
     }
 }
 
+/// Starts listening on `port`. Reply: the listener's socket id.
+pub fn listen(st: &mut Stack, pending: Pending, port: u16) {
+    if port == 0 {
+        return reply_err(pending, EINVAL);
+    }
+    if st.tcp.list.iter().any(|s| s.state == State::Listen && s.local_port == port) {
+        return reply_err(pending, EEXIST);
+    }
+    let Some(i) = st.tcp.list.iter().position(|s| !s.in_use()) else {
+        return reply_err(pending, ENOMEM);
+    };
+    let s = &mut st.tcp.list[i];
+    s.reset();
+    s.state = State::Listen;
+    s.owner = pending.badge;
+    s.local_port = port;
+    reply_ok(pending, &[i as u64]);
+}
+
+/// Takes the next established connection of listener `id`; waits for one
+/// unless `nowait`. Reply: socket id, peer address, peer port.
+pub fn accept(st: &mut Stack, pending: Pending, id: u64, nowait: bool) {
+    let Some(l) = owned(st, id, pending.badge) else { return reply_err(pending, EBADF) };
+    if st.tcp.list[l].state != State::Listen || st.tcp.list[l].connect.is_some() {
+        return reply_err(pending, EINVAL);
+    }
+    let ready = st.tcp.list.iter().position(|s| {
+        s.listener == Some(l) && !matches!(s.state, State::SynReceived | State::Closed)
+    });
+    match ready {
+        Some(i) => accept_into(st, i, pending),
+        None if nowait => reply_err(pending, EAGAIN),
+        None => st.tcp.list[l].connect = Some(pending),
+    }
+}
+
 fn owned(st: &Stack, id: u64, badge: u64) -> Option<usize> {
     let i = id as usize;
     let s = st.tcp.list.get(i)?;
-    (s.state != State::Closed && s.owner == badge).then_some(i)
+    (s.in_use() && s.listener.is_none() && s.owner == badge).then_some(i)
 }
 
 pub fn send(st: &mut Stack, pending: Pending, id: u64, data: &[u8]) {
@@ -421,11 +702,21 @@ pub fn send(st: &mut Stack, pending: Pending, id: u64, data: &[u8]) {
     output(st, i, libfoddi::syscall::uptime_ms());
 }
 
-pub fn recv(st: &mut Stack, pending: Pending, id: u64, max: usize, buf: &'static mut [u8]) {
+pub fn recv(
+    st: &mut Stack,
+    pending: Pending,
+    id: u64,
+    max: usize,
+    nowait: bool,
+    buf: &'static mut [u8],
+) {
     let Some(i) = owned(st, id, pending.badge) else { return reply_err(pending, EBADF) };
     let s = &mut st.tcp.list[i];
-    if s.waiting.is_some() {
+    if s.waiting.is_some() || s.state == State::Listen {
         return reply_err(pending, EINVAL);
+    }
+    if nowait && !s.readable() {
+        return reply_err(pending, EAGAIN);
     }
     s.waiting = Some(Waiting { pending, max, buf: buf.as_mut_ptr(), buf_len: buf.len() });
     deliver(st, i);
@@ -433,10 +724,71 @@ pub fn recv(st: &mut Stack, pending: Pending, id: u64, max: usize, buf: &'static
 
 pub fn close(st: &mut Stack, pending: Pending, id: u64) {
     let Some(i) = owned(st, id, pending.badge) else { return reply_err(pending, EBADF) };
-    st.tcp.list[i].close_requested = true;
-    if let Some(w) = st.tcp.list[i].waiting.take() {
+    let s = &mut st.tcp.list[i];
+    if let Some(w) = s.waiting.take() {
         reply_ok(w.pending, &[0]);
     }
+    match s.state {
+        State::Listen => {
+            if let Some(p) = s.connect.take() {
+                reply_err(p, EBADF);
+            }
+            s.reset();
+            // Connections nobody accepted are reset.
+            for c in 0..MAX_SOCKETS {
+                if st.tcp.list[c].listener == Some(i) {
+                    abort(st, c);
+                }
+            }
+        }
+        State::Closed => s.reset(),
+        _ => {
+            s.close_requested = true;
+            // The slot is freed when the close handshake ends.
+            s.server_side = false;
+            output(st, i, libfoddi::syscall::uptime_ms());
+        }
+    }
     reply_ok(pending, &[]);
-    output(st, i, libfoddi::syscall::uptime_ms());
+}
+
+/// Resets connection `i` and frees it.
+fn abort(st: &mut Stack, i: usize) {
+    let s = &st.tcp.list[i];
+    if !matches!(s.state, State::Closed | State::Listen) {
+        let seq = s.snd_nxt;
+        segment(st, i, seq, RST | ACK, 0, 0);
+    }
+    st.tcp.list[i].reset();
+}
+
+/// The sockets of `badge` that are ready: (readable or acceptable,
+/// writable among `want_write`). Bit n stands for socket n.
+pub fn ready(st: &Stack, badge: u64, want_write: u64) -> (u64, u64) {
+    let (mut r, mut w) = (0u64, 0u64);
+    for (n, s) in st.tcp.list.iter().enumerate() {
+        if !s.in_use() || s.owner != badge || s.listener.is_some() {
+            continue;
+        }
+        let bit = 1u64 << n;
+        let readable = if s.state == State::Listen {
+            st.tcp.list.iter().any(|c| {
+                c.listener == Some(n) && !matches!(c.state, State::SynReceived | State::Closed)
+            })
+        } else {
+            s.readable()
+        };
+        if readable {
+            r |= bit;
+        }
+        let writable = match s.state {
+            State::Established | State::CloseWait => BUF - s.tx_len >= MSS,
+            State::Closed => true,
+            _ => false,
+        };
+        if want_write & bit != 0 && writable && !s.close_requested {
+            w |= bit;
+        }
+    }
+    (r, w)
 }
