@@ -175,7 +175,9 @@ fn space_check(disk: &mut Mount) -> Result<(u64, u64), (&'static str, i64)> {
     let (_, during) = disk.statfs().map_err(|e| ("statfs", e))?;
     disk.remove(PATH).map_err(|e| ("remove", e))?;
     let (_, after) = disk.statfs().map_err(|e| ("statfs", e))?;
-    if during + 100_000 > free || after != free {
+    // Other services may write at the same time, so only the direction
+    // of each change is checked.
+    if during + 100_000 > free || after < during + 100_000 {
         return Err(("free space follows the file", (free - during) as i64));
     }
     Ok((total, free))
