@@ -14,6 +14,7 @@ members = [
     "apps/about",
     "apps/settings",
     "apps/files",
+    "apps/installer",
     "drivers/virtio-blk",
     "drivers/ahci",
     "drivers/virtio-net",

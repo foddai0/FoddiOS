@@ -3,7 +3,9 @@
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory, 8 mouse IRQ. Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ, 9 power (restart). Start argument 3
+//! carries flags in its top bits (63 crash test, 62 network test, 60-61
+//! the system slot: 0 live from the ISO, 1 A, 2 B). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -26,6 +28,7 @@ const INITRD: Handle = 5;
 const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
+const POWER: Handle = 9;
 
 /// Give up on a service after this many restarts.
 const MAX_RESTARTS: u32 = 5;
@@ -74,7 +77,8 @@ fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
     let net_test = shifts & (1 << 62) != 0;
-    let shifts = shifts & !(3 << 62);
+    let slot = shifts >> 60 & 3;
+    let shifts = shifts & !(0xf << 60);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -93,6 +97,14 @@ fn main() -> i32 {
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
     let fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // The boot partition of an installed system (bootloader and system
+    // slots), served by a second fat server as /system.
+    let fat_system_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Each block client needs a badge of its own (its shared buffer is
+    // found by badge); the shell keeps the unbadged one to mint more.
+    let block_fat = ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let block_fat_system =
+        ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
@@ -179,13 +191,27 @@ fn main() -> i32 {
         // Exits when there is no FAT32 disk; nothing to restart then.
         Service::new(
             "fat",
-            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_ep, rights::SEND)],
+            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_fat, rights::SEND)],
             [0; 4],
             false,
         ),
         Service::new(
+            "fat",
+            &[
+                Grant::only(fat_system_ep, rights::RECV),
+                Grant::only(block_fat_system, rights::SEND),
+            ],
+            [1, 0, 0, 0],
+            false,
+        ),
+        Service::new(
             "vfs",
-            &[Grant::only(vfs_ep, rights::RECV), Grant::all(initfs_ep), Grant::all(fat_ep)],
+            &[
+                Grant::only(vfs_ep, rights::RECV),
+                Grant::all(initfs_ep),
+                Grant::all(fat_ep),
+                Grant::all(fat_system_ep),
+            ],
             [0; 4],
             true,
         ),
@@ -226,8 +252,11 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
+                // Passed on to the installer.
+                Grant::only(block_ep, rights::SEND | rights::GRANT),
+                Grant::all(POWER),
             ],
-            [0; 4],
+            [slot, 0, 0, 0],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),

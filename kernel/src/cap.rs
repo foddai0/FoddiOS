@@ -61,6 +61,9 @@ pub enum Object {
     /// Root right to wrap device registers (physical ranges outside RAM)
     /// in memory objects (held by the device manager).
     DeviceMemory,
+    /// Root right to restart the machine (held by init, passed to the
+    /// programs that install or update the system).
+    Power,
     /// A process started by the holder (to watch it or read its exit code).
     Process(Arc<crate::proc::ProcessStatus>),
 }

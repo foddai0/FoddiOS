@@ -435,8 +435,13 @@ impl Gpt {
 
     /// The primary (LBA 1) or backup (last LBA) header sector.
     pub fn header(&self, backup: bool) -> [u8; SECTOR] {
-        let mut array = [0u8; MAX_ENTRIES * ENTRY_SIZE];
-        self.entries_bytes(&mut array);
+        // CRC of the entry array, one entry at a time (small stacks).
+        let mut array_crc = 0;
+        let mut one = [0u8; ENTRY_SIZE];
+        for e in &self.entries {
+            e.write(&mut one);
+            array_crc = crc32_update(array_crc, &one);
+        }
         let (mine, other, entries) = if backup {
             (self.backup_header_lba(), 1, self.backup_entries_lba())
         } else {
@@ -454,7 +459,7 @@ impl Gpt {
         h[72..80].copy_from_slice(&entries.to_le_bytes());
         h[80..84].copy_from_slice(&(MAX_ENTRIES as u32).to_le_bytes());
         h[84..88].copy_from_slice(&(ENTRY_SIZE as u32).to_le_bytes());
-        h[88..92].copy_from_slice(&crc32(&array).to_le_bytes());
+        h[88..92].copy_from_slice(&array_crc.to_le_bytes());
         let crc = crc32(&h[..92]);
         h[16..20].copy_from_slice(&crc.to_le_bytes());
         h

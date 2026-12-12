@@ -7,7 +7,10 @@
 //! shell's own endpoint (RECV): claude-d calls it to open apps and bring
 //! windows to the front for Claude, 5 = a capability to call the shell's
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
-//! asks the shell to run Windows programs).
+//! asks the shell to run Windows programs), 6 = the block endpoint (SEND
+//! and GRANT) and 7 = power, both passed on to the installer. Start
+//! argument 0: the system slot (0 when running live from the ISO, which
+//! offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -41,6 +44,14 @@ pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 pub const SHELL_EP: ipc::Handle = 4;
 /// The shell's endpoint with the apps badge, passed on to Files.
 pub const SHELL_APPS: ipc::Handle = 5;
+/// The block endpoint and the power capability, for the installer.
+pub const BLOCK: ipc::Handle = 6;
+pub const POWER: ipc::Handle = 7;
+
+/// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
+pub fn live() -> bool {
+    libfoddi::start_args()[0] == 0
+}
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

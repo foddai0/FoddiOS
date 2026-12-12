@@ -72,6 +72,10 @@ fn entry(archive: &'static [u8], index: usize) -> Option<Entry> {
 }
 
 const ROOT: usize = usize::MAX;
+/// The whole archive, readable as `/boot/.initrd.tar` (not listed): the
+/// installer and the updater copy it to the disk.
+const ARCHIVE: usize = usize::MAX - 1;
+const ARCHIVE_NAME: &[u8] = b".initrd.tar";
 const MAX_OPEN: usize = 64;
 
 /// Open files: (owner badge, entry index or ROOT).
@@ -128,6 +132,8 @@ fn main() -> i32 {
                     let path = path.strip_prefix(b"/").unwrap_or(path);
                     let (what, size, dir) = if path.is_empty() {
                         (ROOT, 0, true)
+                    } else if path == ARCHIVE_NAME {
+                        (ARCHIVE, archive.len() as u64, false)
                     } else {
                         let i = (0..files)
                             .find(|&i| entry(archive, i).is_some_and(|e| e.name == path))
@@ -143,7 +149,11 @@ fn main() -> i32 {
                     if what == ROOT {
                         return Err(EISDIR);
                     }
-                    let data = entry(archive, what).ok_or(EBADF)?.data;
+                    let data = if what == ARCHIVE {
+                        archive
+                    } else {
+                        entry(archive, what).ok_or(EBADF)?.data
+                    };
                     let start = (msg.data[1] as usize).min(data.len());
                     let n = (msg.data[2] as usize).min(buf.len()).min(data.len() - start);
                     buf[..n].copy_from_slice(&data[start..start + n]);

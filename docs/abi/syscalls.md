@@ -49,6 +49,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
 | 43 | `proc_pid` | `process` | the process id |
+| 44 | `power` | `power`, `action` (0 = restart) | does not return on success; needs the power capability (held by init; `EPERM` otherwise) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|

@@ -142,8 +142,12 @@ impl Mount {
         pack_name(name, &mut msg)?;
         ipc::call(vfs, &mut msg)?;
         check(&msg)?;
-        let server = msg.cap as Handle;
+        Mount::attach(msg.cap as Handle, buf_addr)
+    }
 
+    /// Connects to a filesystem server directly (a capability with a
+    /// badge of its own), with a buffer mapped at `buf_addr`.
+    pub fn attach(server: Handle, buf_addr: u64) -> Result<Mount, i64> {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
         ipc::mem_map(mem, buf_addr)?;
         let mut msg = Message::new(FS_ATTACH);

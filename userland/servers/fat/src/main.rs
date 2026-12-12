@@ -2,7 +2,10 @@
 //! specification. It reads and writes the disk through a block driver and
 //! serves the FS protocol of `libfoddi::fs`; vfs mounts it as `/disk`.
 //!
-//! The volume is either the whole disk or the first MBR partition. Short
+//! The volume is the whole disk, the first MBR partition, or on a GPT
+//! disk the partition picked by start argument 0: 0 the data partition
+//! ("FoddiOS data", served as `/disk`), 1 the EFI system partition
+//! (bootloader and system slots, served as `/system`). Short
 //! (8.3) and long (VFAT) names are supported; lookups ignore case. Files
 //! and directories can be created, written, shortened, renamed, moved and
 //! removed; every change is written to the disk at once.
@@ -20,7 +23,7 @@ use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENODEV, ENOMEM, ENOTDIR};
-use volume::{Disk, Volume};
+use volume::{Disk, Volume, Which};
 
 libfoddi::entry!(main);
 
@@ -105,7 +108,17 @@ fn serve_no_volume() {
     }
 }
 
+/// The name in log lines: "fat" for the data volume (as before
+/// partitions), "fat-system" for the boot partition.
+fn name(which: Which) -> &'static str {
+    match which {
+        Which::Data => "fat",
+        Which::Boot => "fat-system",
+    }
+}
+
 fn main() -> i32 {
+    let which = if libfoddi::start_args()[0] == 1 { Which::Boot } else { Which::Data };
     // Share a buffer with the block driver.
     let setup = (|| {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
@@ -116,12 +129,12 @@ fn main() -> i32 {
         fs::check(&msg)?;
         // SAFETY: the buffer was just mapped there, writable, BUF_SIZE bytes.
         let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) };
-        Volume::mount(Disk { buf, start: 0, block: BLOCK })
+        Volume::mount(Disk { buf, start: 0, block: BLOCK }, which)
     })();
     let mut vol = match setup {
         Ok(v) => v,
         Err(e) => {
-            println!("fat: no FAT32 volume on the disk: error {e}");
+            println!("{}: no FAT32 volume on the disk: error {e}", name(which));
             // Stay and answer: exiting would leave clients waiting on a
             // dead endpoint (and init would restart us for nothing).
             serve_no_volume();
@@ -129,7 +142,8 @@ fn main() -> i32 {
         }
     };
     println!(
-        "fat: FAT32 volume mounted, {} clusters of {} bytes",
+        "{}: FAT32 volume mounted, {} clusters of {} bytes",
+        name(which),
         vol.cluster_count,
         vol.cluster_bytes()
     );

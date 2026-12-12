@@ -56,6 +56,7 @@ pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
 pub const PROC_PID: u64 = 43;
+pub const POWER: u64 = 44;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
@@ -309,6 +310,16 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         PROC_STATUS => process_status(a0)?.exit_code().ok_or(EAGAIN),
         PROC_PID => Ok(process_status(a0)?.pid as i64),
+        POWER => {
+            root_cap(a0, |o| matches!(o, Object::Power))?;
+            match a1 {
+                0 => {
+                    crate::log::ok(format_args!("Restart requested"));
+                    crate::arch::reset()
+                }
+                _ => Err(EINVAL),
+            }
+        }
         IRQ_BIND => {
             let source = irq_source(a0)?;
             let n = notification(a1, Rights::SEND)?;

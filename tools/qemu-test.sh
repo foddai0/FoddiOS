@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO; QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -15,9 +15,15 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 # early once the expected lines are all in the log.
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
-QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d
-    -serial "file:$LOG" -display none -no-reboot
+QEMU_ARGS=(-M q35 -m 256M -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+if [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
+    # An installed system: no CD, boot from the disk (the ISO path still
+    # names the log).
+    QEMU_ARGS+=(-boot c)
+else
+    QEMU_ARGS+=(-cdrom "$ISO" -boot d)
+fi
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
     # snapshot=on: writes (e.g. OVMF saving its variables) never reach the

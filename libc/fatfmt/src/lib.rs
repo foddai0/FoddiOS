@@ -12,8 +12,8 @@ pub const SECTOR: usize = 512;
 const RESERVED: u32 = 32;
 const FATS: u32 = 2;
 const BACKUP_BOOT: u32 = 6;
-/// Sectors zeroed per write.
-const CHUNK: usize = 64;
+/// Sectors zeroed per write by the default `Sectors::zero`.
+const CHUNK: usize = 8;
 /// The smallest volume the specification allows for FAT32 (65,525
 /// clusters of one sector, plus the tables).
 pub const MIN_SECTORS: u64 = 66_600;
@@ -23,6 +23,20 @@ pub trait Sectors {
     type Error;
     /// Writes whole sectors (`data.len()` is a multiple of 512) at `lba`.
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), Self::Error>;
+
+    /// Writes `count` sectors of zeroes at `lba`. The default writes a
+    /// few sectors at a time from a small buffer; devices that can do
+    /// better (bigger requests) should provide their own.
+    fn zero(&mut self, mut lba: u64, mut count: u64) -> Result<(), Self::Error> {
+        let zero = [0u8; SECTOR * CHUNK];
+        while count > 0 {
+            let n = count.min(CHUNK as u64);
+            self.write(lba, &zero[..n as usize * SECTOR])?;
+            lba += n;
+            count -= n;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,18 +193,8 @@ fn label(text: &[u8]) -> [u8; 11] {
 /// data area is left as it is).
 pub fn format<S: Sectors>(dev: &mut S, o: &Options) -> Result<Layout, Error<S::Error>> {
     let l = layout(o.sectors, o.cluster_sectors).ok_or(Error::BadSize)?;
-    let zero = [0u8; SECTOR * CHUNK];
-    let zero_run = |dev: &mut S, mut lba: u64, mut count: u64| -> Result<(), Error<S::Error>> {
-        while count > 0 {
-            let n = count.min(CHUNK as u64);
-            dev.write(lba, &zero[..n as usize * SECTOR]).map_err(Error::Io)?;
-            lba += n;
-            count -= n;
-        }
-        Ok(())
-    };
     // Reserved area, tables and root cluster start out zeroed.
-    zero_run(dev, 0, l.data_start as u64 + l.cluster_sectors as u64)?;
+    dev.zero(0, l.data_start as u64 + l.cluster_sectors as u64).map_err(Error::Io)?;
 
     let boot = boot_sector(o, &l);
     let info = fsinfo(&l);

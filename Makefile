@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
                  virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -17,7 +17,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -26,7 +26,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
-.PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: all iso test-isos test-install disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -36,11 +36,20 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-initrd: userland $(WIN_FIXTURES)
+# What the installer and the updater copy to a disk, besides the initrd
+# itself: the kernel (without debug information), the Limine files and
+# the version.
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version
+
+initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
 	mkdir -p build/initrd
 	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
-	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES))
+	llvm-objcopy --strip-debug $(KERNEL) build/initrd/foddios-kernel
+	cp $(LIMINE)/share/limine/limine-bios.sys $(LIMINE)/share/limine/BOOTX64.EFI build/initrd/
+	tools/mkbootcode.sh build/initrd >/dev/null
+	tools/version.sh > build/initrd/version
+	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
 WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
 
@@ -330,7 +339,38 @@ test: iso test-isos $(DISK)
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
+	@$(MAKE) --no-print-directory test-install
 	@echo "==> all boot tests passed"
+
+# Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
+# the welcome window's "Install FoddiOS" button and the installer's two
+# pages (Enter on each); then the installed disk must boot without the
+# ISO under BIOS and UEFI, from slot A, with both partitions mounted.
+INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
+
+test-install:
+	mkdir -p build/test
+	cp $(ISO) build/test/install.iso
+	cp $(ISO) build/test/installed.iso
+	rm -f build/install.img && truncate -s 2G build/install.img
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/install.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
+	    "installer: partitions: boot 4096..1052671, data 1052672..4194270" "fat-system: FAT32 volume mounted" \
+	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
+	python3 tools/check-screen.py build/screen-installed.ppm has=ec7a32 has=27262b
+	sgdisk -v build/install.img | grep -q "No problems found"
+	dd if=build/install.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none
+	fsck.fat -n build/install-esp.img
+	mtype -i build/install-esp.img ::/boot/limine/limine.conf | grep -q "cmdline: slot=a"
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current a"
+	for fw in bios uefi; do \
+	  cp build/install.img build/install-$$fw.img; \
+	  QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/install-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/installed.iso $$fw timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
+	      "fat: FAT32 volume mounted" "init: all services running" "shell: ready" || exit 1; \
+	done
 
 lint:
 	@for ws in $(WORKSPACES); do \
