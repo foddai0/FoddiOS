@@ -274,7 +274,9 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
-/// Writes a status line and the common headers into `out`. `extra` holds
+/// Writes a status line and the common headers into `out`. The referrer
+/// policy is `same-origin`: with `no-referrer` browsers send `Origin: null`
+/// on form posts, and servers could no longer check where a form came from. `extra` holds
 /// more header lines, each ending in CRLF. The caller writes the body
 /// after it (exactly `length` bytes).
 pub fn head(out: &mut Out, status: u16, content_type: &str, length: u64, extra: &str) {
@@ -283,7 +285,7 @@ pub fn head(out: &mut Out, status: u16, content_type: &str, length: u64, extra: 
         out,
         "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\n\
          Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
-         Referrer-Policy: no-referrer\r\n{extra}\r\n",
+         Referrer-Policy: same-origin\r\n{extra}\r\n",
         reason(status)
     );
 }

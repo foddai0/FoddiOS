@@ -120,8 +120,8 @@ pub fn login(o: &mut Out, lang: Lang, error: Option<&'static str>) {
 }
 
 /// A simple message page with a link back.
-pub fn message(o: &mut Out, lang: Lang, key: &'static str, back: &str) {
-    start(o, lang, Some(Tab::Files));
+pub fn message(o: &mut Out, lang: Lang, key: &'static str, back: &str, signed_in: bool) {
+    start(o, lang, signed_in.then_some(Tab::Files));
     let _ =
         write!(o, "<main><div class=\"card\"><div class=\"err\">{}</div><a href=\"", tr(lang, key));
     o.url(back);

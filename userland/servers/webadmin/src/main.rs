@@ -71,6 +71,8 @@ struct Conn {
     phase: Phase,
     keep_alive: bool,
     lang: Lang,
+    /// The current request carries a valid session.
+    signed_in: bool,
     file: Option<FileInfo>,
     offset: u64,
     remaining: u64,
@@ -92,6 +94,7 @@ impl Conn {
             phase: Phase::Head,
             keep_alive: true,
             lang: Lang::English,
+            signed_in: false,
             file: None,
             offset: 0,
             remaining: 0,
@@ -197,11 +200,11 @@ fn page(
     status: u16,
     extra: &str,
     head_only: bool,
-    build: impl FnOnce(&mut Out, Lang),
+    build: impl FnOnce(&mut Out, Lang, bool),
 ) {
-    let lang = c.lang;
+    let (lang, signed_in) = (c.lang, c.signed_in);
     let mut o = body_out(c);
-    build(&mut o, lang);
+    build(&mut o, lang, signed_in);
     let len = if o.overflow { o.len.min(OUT_SIZE - HEAD_ROOM) } else { o.len };
     finish(c, status, "text/html; charset=utf-8", len, extra, head_only);
 }
@@ -268,23 +271,24 @@ impl Server {
     fn handle(&mut self, c: &mut Conn, r: &Req, body: &str) {
         let path = r.path();
         let signed_in = self.auth.session_ok(r.token());
+        c.signed_in = signed_in;
         let head_only = r.method == Method::Head;
         let get = matches!(r.method, Method::Get | Method::Head);
         // Forms must come from the panel's own pages.
         if matches!(r.method, Method::Post | Method::Put) && !r.same_origin {
-            return page(c, 403, "", false, |o, l| {
-                pages::message(o, l, "web.error.forbidden", "/")
+            return page(c, 403, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.forbidden", "/", s)
             });
         }
         match (path, r.method) {
             ("/", _) if get => {
                 if !self.auth.has_password() {
-                    page(c, 200, "", head_only, |o, l| pages::setup(o, l, None));
+                    page(c, 200, "", head_only, |o, l, _s| pages::setup(o, l, None));
                 } else if !signed_in {
-                    page(c, 200, "", head_only, |o, l| pages::login(o, l, None));
+                    page(c, 200, "", head_only, |o, l, _s| pages::login(o, l, None));
                 } else {
                     let status = self.status();
-                    page(c, 200, "", head_only, |o, l| pages::overview(o, l, &status));
+                    page(c, 200, "", head_only, |o, l, _s| pages::overview(o, l, &status));
                 }
             }
             ("/setup", Method::Post) => self.setup(c, body),
@@ -301,15 +305,15 @@ impl Server {
                 }
                 let rel = p.strip_prefix("/files").unwrap_or("").trim_matches('/');
                 if !safe_path(rel) {
-                    return page(c, 403, "", head_only, |o, l| {
-                        pages::message(o, l, "web.error.forbidden", "/files/")
+                    return page(c, 403, "", head_only, |o, l, s| {
+                        pages::message(o, l, "web.error.forbidden", "/files/", s)
                     });
                 }
                 self.files(c, r, rel, body);
             }
-            _ => {
-                page(c, 404, "", head_only, |o, l| pages::message(o, l, "web.error.not_found", "/"))
-            }
+            _ => page(c, 404, "", head_only, |o, l, s| {
+                pages::message(o, l, "web.error.not_found", "/", s)
+            }),
         }
     }
 
@@ -332,7 +336,7 @@ impl Server {
         };
         if let Some(e) = error {
             println!("webadmin: setup refused ({e})");
-            return page(c, 400, "", false, |o, l| pages::setup(o, l, Some(e)));
+            return page(c, 400, "", false, |o, l, _s| pages::setup(o, l, Some(e)));
         }
         let saved = self.auth.set_password(p1, self.disk.as_mut());
         println!("webadmin: administrator password set (saved: {saved})");
@@ -349,10 +353,10 @@ impl Server {
             }
             Login::Wrong => {
                 println!("webadmin: wrong password");
-                page(c, 401, "", false, |o, l| pages::login(o, l, Some("web.login.wrong")))
+                page(c, 401, "", false, |o, l, _s| pages::login(o, l, Some("web.login.wrong")))
             }
             Login::Locked => {
-                page(c, 429, "", false, |o, l| pages::login(o, l, Some("web.login.locked")))
+                page(c, 429, "", false, |o, l, _s| pages::login(o, l, Some("web.login.locked")))
             }
         }
     }
@@ -374,8 +378,8 @@ impl Server {
     fn files(&mut self, c: &mut Conn, r: &Req, rel: &str, body: &str) {
         let head_only = r.method == Method::Head;
         let Some(disk) = self.disk.as_mut() else {
-            return page(c, 503, "", head_only, |o, l| {
-                pages::message(o, l, "web.error.no_disk", "/")
+            return page(c, 503, "", head_only, |o, l, s| {
+                pages::message(o, l, "web.error.no_disk", "/", s)
             });
         };
         let mut back = [0u8; 1100];
@@ -408,8 +412,8 @@ impl Server {
                         c.phase = Phase::Download;
                     }
                 }
-                Err(e) => page(c, status_of(e), "", head_only, |o, l| {
-                    pages::message(o, l, fs_error(e), back)
+                Err(e) => page(c, status_of(e), "", head_only, |o, l, s| {
+                    pages::message(o, l, fs_error(e), back, s)
                 }),
             },
             Method::Post => {
@@ -454,18 +458,18 @@ impl Server {
                         let mut here = [0u8; 1100];
                         redirect(c, dir_url(rel, &mut here), "")
                     }
-                    Err(-22) => page(c, 400, "", false, |o, l| {
-                        pages::message(o, l, "web.error.bad_name", back)
+                    Err(-22) => page(c, 400, "", false, |o, l, s| {
+                        pages::message(o, l, "web.error.bad_name", back, s)
                     }),
-                    Err(e) => page(c, status_of(e), "", false, |o, l| {
-                        pages::message(o, l, fs_error(e), back)
+                    Err(e) => page(c, status_of(e), "", false, |o, l, s| {
+                        pages::message(o, l, fs_error(e), back, s)
                     }),
                 }
             }
             Method::Put => {
                 if !r.upload_header || rel.is_empty() {
-                    return page(c, 403, "", false, |o, l| {
-                        pages::message(o, l, "web.error.forbidden", "/files/")
+                    return page(c, 403, "", false, |o, l, s| {
+                        pages::message(o, l, "web.error.forbidden", "/files/", s)
                     });
                 }
                 let file = match disk.create(rel, false) {
@@ -493,8 +497,8 @@ impl Server {
                 }
                 println!("webadmin: receiving '{rel}' ({} bytes)", c.remaining);
             }
-            Method::Other => page(c, 405, "", false, |o, l| {
-                pages::message(o, l, "web.error.forbidden", "/files/")
+            Method::Other => page(c, 405, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.forbidden", "/files/", s)
             }),
         }
     }
@@ -529,7 +533,7 @@ impl Server {
             }
             Some(key) => {
                 println!("webadmin: upload failed ({key})");
-                page(c, 507, "", false, |o, l| pages::message(o, l, key, "/files/"));
+                page(c, 507, "", false, |o, l, s| pages::message(o, l, key, "/files/", s));
             }
         }
     }
@@ -590,14 +594,16 @@ impl Server {
                 c.keep_alive = false;
                 let status = if e == web::Error::TooLarge { 431 } else { 400 };
                 c.in_len = 0;
-                page(c, status, "", false, |o, l| pages::message(o, l, "web.error.forbidden", "/"));
+                page(c, status, "", false, |o, l, s| {
+                    pages::message(o, l, "web.error.forbidden", "/", s)
+                });
                 return false;
             }
         };
         let Some(length) = request.content_length() else {
             c.keep_alive = false;
             c.in_len = 0;
-            page(c, 400, "", false, |o, l| pages::message(o, l, "web.error.forbidden", "/"));
+            page(c, 400, "", false, |o, l, s| pages::message(o, l, "web.error.forbidden", "/", s));
             return false;
         };
         let mut r = Req {
@@ -634,6 +640,7 @@ impl Server {
             let origin_host = origin.split_once("://").map(|(_, h)| h).unwrap_or("");
             r.same_origin = !host.is_empty() && origin_host == host;
         }
+        c.signed_in = false;
         c.lang = if request.prefers_italian() { Lang::Italian } else { Lang::English };
         c.keep_alive = request.keep_alive();
         let head_len = request.head_len;
@@ -645,7 +652,9 @@ impl Server {
             if path_ok {
                 self.handle(c, &r, "");
             } else {
-                page(c, 400, "", false, |o, l| pages::message(o, l, "web.error.not_found", "/"));
+                page(c, 400, "", false, |o, l, s| {
+                    pages::message(o, l, "web.error.not_found", "/", s)
+                });
             }
             if c.phase != Phase::Upload {
                 // Refused before the body: do not try to read it.
@@ -657,7 +666,7 @@ impl Server {
         if length > MAX_FORM as u64 {
             c.keep_alive = false;
             c.in_len = 0;
-            page(c, 413, "", false, |o, l| pages::message(o, l, "web.error.forbidden", "/"));
+            page(c, 413, "", false, |o, l, s| pages::message(o, l, "web.error.forbidden", "/", s));
             return false;
         }
         let total = head_len + length as usize;
@@ -669,7 +678,7 @@ impl Server {
         c.consume(total);
         let body = core::str::from_utf8(&form[..length as usize]).unwrap_or("");
         if !path_ok {
-            page(c, 400, "", false, |o, l| pages::message(o, l, "web.error.not_found", "/"));
+            page(c, 400, "", false, |o, l, s| pages::message(o, l, "web.error.not_found", "/", s));
             return true;
         }
         self.handle(c, &r, body);
