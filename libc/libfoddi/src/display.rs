@@ -156,6 +156,15 @@ pub mod key {
     /// The system shortcut that opens Claude (Ctrl+Space). The display
     /// server sends it to the shell instead of the focused window.
     pub const ASK_CLAUDE: u32 = CTRL | ' ' as u32;
+
+    /// A navigation key (arrows, Home, End, Delete, Page Up and Down, F2)
+    /// arrives with [`SHIFT`] and [`CTRL`] when those are held. This drops
+    /// them, for programs that treat such keys alike; other codes are
+    /// returned unchanged.
+    pub const fn plain(code: u32) -> u32 {
+        let base = code & !(SHIFT | CTRL);
+        if base >= LEFT && base <= F2 { base } else { code }
+    }
 }
 
 /// What happened.

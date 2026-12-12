@@ -892,6 +892,8 @@ fn edit_key(h: u64, key: u32) {
         (starts[to] + col).min(line_end(&c, &starts, to))
     };
     let to = match key {
+        vk::LEFT if ctrl => word_start(&c, caret),
+        vk::RIGHT if ctrl => word_end(&c, caret),
         vk::LEFT => {
             if !shift && e.anchor != e.caret {
                 e.anchor.min(e.caret)
@@ -946,6 +948,31 @@ fn edit_key(h: u64, key: u32) {
         _ => return,
     };
     move_caret(h, to, shift);
+}
+
+/// Ctrl+Left: the start of the word before `pos` (skipping spaces).
+fn word_start(c: &[char], pos: usize) -> usize {
+    let mut p = pos;
+    while p > 0 && c[p - 1].is_whitespace() {
+        p -= 1;
+    }
+    while p > 0 && !c[p - 1].is_whitespace() {
+        p -= 1;
+    }
+    p
+}
+
+/// Ctrl+Right: the start of the next word (after the spaces that follow
+/// the current one).
+fn word_end(c: &[char], pos: usize) -> usize {
+    let mut p = pos;
+    while p < c.len() && !c[p].is_whitespace() {
+        p += 1;
+    }
+    while p < c.len() && c[p].is_whitespace() {
+        p += 1;
+    }
+    p
 }
 
 fn edit_char(h: u64, ch: char) {

@@ -520,6 +520,26 @@ impl App<'_> {
         if self.editing {
             match k {
                 key::ENTER => self.submit_address(d),
+                k if k == key::CTRL | 'v' as u32 => {
+                    // Paste the clipboard's text (a link, usually).
+                    let mut buf = [0u8; 2000];
+                    let Ok((len, _)) = d.clipboard(&mut buf) else { return };
+                    let n = len.min(buf.len());
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    if self.select_all {
+                        self.address.clear();
+                        self.select_all = false;
+                    }
+                    for c in text.trim().chars().filter(|c| !c.is_control()) {
+                        if self.address.len() < 2000 {
+                            self.address.push(c);
+                        }
+                    }
+                    self.present_parts(d, TOOLBAR);
+                }
+                k if k == key::CTRL | 'c' as u32 => {
+                    let _ = d.set_clipboard(self.address.as_bytes());
+                }
                 key::ESCAPE => {
                     self.editing = false;
                     self.address =
@@ -553,7 +573,7 @@ impl App<'_> {
             return;
         }
         let page = VIEW.h - 40;
-        let y = match k {
+        let y = match key::plain(k) {
             key::UP => self.scroll - 40,
             key::DOWN => self.scroll + 40,
             key::PAGE_UP => self.scroll - page,

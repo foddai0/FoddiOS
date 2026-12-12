@@ -247,7 +247,7 @@ impl Viewer {
         }
         if e.is(EventKind::Key) {
             let page = self.page();
-            let top = match e.code {
+            let top = match key::plain(e.code) {
                 key::UP => self.top - 1,
                 key::DOWN => self.top + 1,
                 key::PAGE_UP => self.top - page,

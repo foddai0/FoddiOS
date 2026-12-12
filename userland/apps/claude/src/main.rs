@@ -560,6 +560,9 @@ impl<'f> App<'f> {
     }
 
     fn key(&mut self, d: &mut Display, k: u32) {
+        if k == key::CTRL | 'v' as u32 {
+            return self.paste(d);
+        }
         let changed = match self.screen {
             Screen::Connect => {
                 if k == key::ENTER {
@@ -571,7 +574,7 @@ impl<'f> App<'f> {
                 }
                 changed
             }
-            Screen::Chat => match k {
+            Screen::Chat => match key::plain(k) {
                 key::ENTER if self.busy == Busy::Idle => return self.send(d),
                 key::PAGE_UP => {
                     self.scroll += chat_layout::list().h - 40;
@@ -585,6 +588,38 @@ impl<'f> App<'f> {
             },
         };
         if changed {
+            self.caret = true;
+            self.present(d);
+        }
+    }
+
+    /// Ctrl+V: types the system clipboard's text into the field in use
+    /// (line breaks and other control characters are left out).
+    fn paste(&mut self, d: &mut Display) {
+        let mut buf = [0u8; INPUT_MAX];
+        let Ok((len, _)) = d.clipboard(&mut buf) else { return };
+        let n = len.min(buf.len());
+        // A text cut in the middle of a character keeps its whole part.
+        let text = match core::str::from_utf8(&buf[..n]) {
+            Ok(t) => t,
+            Err(e) => core::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or(""),
+        };
+        let mut changed = false;
+        let mut count = 0;
+        for c in text.chars().filter(|c| !c.is_control()) {
+            count += 1;
+            let typed = match self.screen {
+                Screen::Connect if self.key_status != KeyStatus::Checking => self.key.key(c as u32),
+                Screen::Chat => self.input.key(c as u32),
+                _ => false,
+            };
+            changed |= typed;
+        }
+        if changed {
+            if self.screen == Screen::Connect {
+                self.key_status = KeyStatus::None;
+            }
+            println!("claude: pasted {count} characters");
             self.caret = true;
             self.present(d);
         }

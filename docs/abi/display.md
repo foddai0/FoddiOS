@@ -52,8 +52,10 @@ notification after queueing.
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
-End, Delete, Page Up, Page Down, `0xE012` for F2; `0x100000` is added for
-Shift+Tab.
+End, Delete, Page Up, Page Down, `0xE012` for F2; `0x100000` (Shift) is added for
+Shift+Tab, and Shift (`0x100000`) and Ctrl (`0x200000`) are added to the
+navigation keys `0xE000`–`0xE012` while held (`key::plain` drops them for
+programs that do not care).
 
 ## Surfaces
 
