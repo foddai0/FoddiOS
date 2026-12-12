@@ -67,9 +67,12 @@ impl Disks {
         ipc::mem_map(mem, BLK_BUF)?;
         let mut msg = Message::new(fs::BLK_ATTACH);
         msg.cap = mem as u64;
-        ipc::call(own, &mut msg)?;
-        fs::check(&msg)?;
-        let fixed = fs::disk_info(own).map(|i| i.disks).unwrap_or(0).min(MAX_DISKS - 1);
+        // Without fixed disks storaged still runs: USB disks may come.
+        let attached = ipc::call(own, &mut msg).is_ok() && fs::check(&msg).is_ok();
+        let fixed = match attached {
+            true => fs::disk_info(own).map(|i| i.disks).unwrap_or(0).min(MAX_DISKS - 1),
+            false => 0,
+        };
         // The USB driver shares the same buffer (one request at a time).
         let mut msg = Message::new(fs::BLK_ATTACH);
         msg.cap = mem as u64;
