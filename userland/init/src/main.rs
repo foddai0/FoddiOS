@@ -175,6 +175,8 @@ fn main() -> i32 {
     let gui_exe = text_object(GUI_EXE, 0x5000_d000);
     const DIALOGS_EXE: &[u8] = b"/boot/dialogs.exe";
     let dialogs_exe = text_object(DIALOGS_EXE, 0x5000_e000);
+    const MENUS_EXE: &[u8] = b"/boot/menus.exe";
+    let menus_exe = text_object(MENUS_EXE, 0x5000_f000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -394,6 +396,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dialogs_exe, rights::READ)],
             [DIALOGS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Menus and accelerators.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(menus_exe, rights::READ)],
+            [MENUS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

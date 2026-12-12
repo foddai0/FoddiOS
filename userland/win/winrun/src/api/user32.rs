@@ -11,6 +11,7 @@ use super::exports;
 use super::printf::variadic;
 use crate::controls;
 use crate::gdi::{self, Object};
+use crate::menus;
 use crate::process;
 use crate::resources::{self, Id};
 use crate::user::{self, Class, Create, Filter, Msg, read_text, wm, ws};
@@ -20,6 +21,14 @@ use foddi_gfx::Rect;
 use libfoddi::println;
 
 exports! {
+    AppendMenuA, AppendMenuW, CheckMenuItem, CheckMenuRadioItem, CreateAcceleratorTableA,
+    CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyAcceleratorTable,
+    DestroyMenu, DrawMenuBar, EnableMenuItem, GetMenu, GetMenuItemCount, GetMenuItemID,
+    GetMenuItemInfoA, GetMenuItemInfoW, GetMenuState, GetMenuStringA, GetMenuStringW,
+    GetSubMenu, GetSystemMenu, InsertMenuA, InsertMenuItemA, InsertMenuItemW, InsertMenuW, IsMenu,
+    LoadAcceleratorsA, LoadAcceleratorsW, LoadMenuA, LoadMenuIndirectA, LoadMenuIndirectW,
+    LoadMenuW, ModifyMenuA, ModifyMenuW, RemoveMenu, SetMenu, SetMenuItemInfoA, SetMenuItemInfoW,
+    TrackPopupMenu, TrackPopupMenuEx, TranslateAcceleratorA, TranslateAcceleratorW,
     AdjustWindowRect, AdjustWindowRectEx, BeginPaint, CheckDlgButton, CheckRadioButton,
     CloseClipboard, CountClipboardFormats, CreateDialogIndirectParamA, CreateDialogIndirectParamW,
     CreateDialogParamA, CreateDialogParamW, DefDlgProcA, DefDlgProcW, DialogBoxIndirectParamA,
@@ -320,6 +329,17 @@ fn create_window(
         return 0;
     };
     let text = if name == 0 { String::new() } else { name_or_atom(name, unicode) };
+    // A top-level window without a menu of its own gets its class's.
+    let mut menu = menu;
+    if style & ws::CHILD == 0
+        && menu == 0
+        && let Some(c) = user::class(class_index)
+        && c.menu_name != 0
+    {
+        let (name, cls_unicode) = (c.menu_name, c.unicode);
+        let inst = if instance != 0 { instance } else { c.instance };
+        menu = load_menu(inst, name, cls_unicode);
+    }
     let h = user::create(Create {
         ex_style,
         class: class_index,
@@ -859,9 +879,12 @@ fn insets(style: u32, ex_style: u32) -> (i32, i32, i32, i32) {
     }
 }
 
-extern "win64" fn AdjustWindowRectEx(p: u64, style: u32, _menu: BOOL, ex_style: u32) -> BOOL {
+extern "win64" fn AdjustWindowRectEx(p: u64, style: u32, menu: BOOL, ex_style: u32) -> BOOL {
     let (l, t, r, b) = ltrb(p);
-    let (il, it, ir, ib) = insets(style, ex_style);
+    let (il, mut it, ir, ib) = insets(style, ex_style);
+    if menu != 0 && style & ws::CHILD == 0 {
+        it += menus::BAR_HEIGHT;
+    }
     put_ltrb(p, l - il, t - it, r + ir, b + ib);
     TRUE
 }
@@ -2182,4 +2205,490 @@ extern "win64" fn GetClipboardOwner() -> u64 {
 
 extern "win64" fn GetOpenClipboardWindow() -> u64 {
     if clipboard::is_open() { clipboard::owner() } else { 0 }
+}
+
+// ---- Menus -----------------------------------------------------------------------------
+
+const MF_BITMAP: u32 = 0x4;
+const MF_OWNERDRAW: u32 = 0x100;
+const TPM_RETURNCMD: u32 = 0x100;
+const RT_MENU: u16 = 4;
+const RT_ACCELERATOR: u16 = 9;
+/// What an item's flags keep (`MF_*` state and kind bits).
+const MF_KEEP: u32 = menus::MF_GRAYED
+    | menus::MF_DISABLED
+    | menus::MF_CHECKED
+    | menus::MF_POPUP
+    | menus::MF_SEPARATOR;
+
+extern "win64" fn CreateMenu() -> u64 {
+    menus::create()
+}
+
+extern "win64" fn CreatePopupMenu() -> u64 {
+    menus::create()
+}
+
+extern "win64" fn DestroyMenu(h: u64) -> BOOL {
+    menus::destroy(h) as BOOL
+}
+
+extern "win64" fn IsMenu(h: u64) -> BOOL {
+    menus::is_menu(h) as BOOL
+}
+
+/// The item that `AppendMenu`, `InsertMenu` and `ModifyMenu` describe.
+fn new_item(flags: u32, id: u64, item: u64, unicode: bool) -> menus::Item {
+    let text = if flags & (menus::MF_SEPARATOR | MF_BITMAP | MF_OWNERDRAW) != 0 || item == 0 {
+        String::new()
+    } else {
+        read_text(item, unicode)
+    };
+    menus::Item { flags: flags & MF_KEEP, id, text, data: 0 }
+}
+
+fn insert_menu(h: u64, pos: u32, flags: u32, id: u64, item: u64, unicode: bool) -> BOOL {
+    let new = new_item(flags, id, item, unicode);
+    if pos == u32::MAX {
+        let Some(m) = menus::get(h) else { return FALSE };
+        m.items.push(new);
+        return TRUE;
+    }
+    let by_position = flags & menus::MF_BYPOSITION != 0;
+    if by_position {
+        let Some(m) = menus::get(h) else { return FALSE };
+        let at = (pos as usize).min(m.items.len());
+        m.items.insert(at, new);
+        return TRUE;
+    }
+    let Some((menu, i)) = menus::find(h, pos, false) else { return FALSE };
+    let Some(m) = menus::get(menu) else { return FALSE };
+    m.items.insert(i, new);
+    TRUE
+}
+
+extern "win64" fn AppendMenuA(h: u64, flags: u32, id: u64, item: u64) -> BOOL {
+    insert_menu(h, u32::MAX, flags, id, item, false)
+}
+
+extern "win64" fn AppendMenuW(h: u64, flags: u32, id: u64, item: u64) -> BOOL {
+    insert_menu(h, u32::MAX, flags, id, item, true)
+}
+
+extern "win64" fn InsertMenuA(h: u64, pos: u32, flags: u32, id: u64, item: u64) -> BOOL {
+    insert_menu(h, pos, flags, id, item, false)
+}
+
+extern "win64" fn InsertMenuW(h: u64, pos: u32, flags: u32, id: u64, item: u64) -> BOOL {
+    insert_menu(h, pos, flags, id, item, true)
+}
+
+/// The item `item` names (`MF_BYPOSITION` in `flags`, else a command id).
+fn menu_item(h: u64, item: u32, flags: u32) -> Option<&'static mut menus::Item> {
+    let (menu, i) = menus::find(h, item, flags & menus::MF_BYPOSITION != 0)?;
+    menus::get(menu)?.items.get_mut(i)
+}
+
+fn modify_menu(h: u64, pos: u32, flags: u32, id: u64, item: u64, unicode: bool) -> BOOL {
+    let new = new_item(flags, id, item, unicode);
+    let Some(it) = menu_item(h, pos, flags) else { return FALSE };
+    let data = it.data;
+    *it = menus::Item { data, ..new };
+    TRUE
+}
+
+extern "win64" fn ModifyMenuA(h: u64, pos: u32, flags: u32, id: u64, item: u64) -> BOOL {
+    modify_menu(h, pos, flags, id, item, false)
+}
+
+extern "win64" fn ModifyMenuW(h: u64, pos: u32, flags: u32, id: u64, item: u64) -> BOOL {
+    modify_menu(h, pos, flags, id, item, true)
+}
+
+fn remove_menu(h: u64, pos: u32, flags: u32, destroy: bool) -> BOOL {
+    let Some((menu, i)) = menus::find(h, pos, flags & menus::MF_BYPOSITION != 0) else {
+        return FALSE;
+    };
+    let Some(m) = menus::get(menu) else { return FALSE };
+    let it = m.items.remove(i);
+    if destroy && it.flags & menus::MF_POPUP != 0 {
+        menus::destroy(it.id);
+    }
+    TRUE
+}
+
+extern "win64" fn RemoveMenu(h: u64, pos: u32, flags: u32) -> BOOL {
+    remove_menu(h, pos, flags, false)
+}
+
+extern "win64" fn DeleteMenu(h: u64, pos: u32, flags: u32) -> BOOL {
+    remove_menu(h, pos, flags, true)
+}
+
+extern "win64" fn GetMenu(h: u64) -> u64 {
+    user::window(h).filter(|w| w.parent == 0 && menus::is_menu(w.id)).map_or(0, |w| w.id)
+}
+
+extern "win64" fn SetMenu(h: u64, menu: u64) -> BOOL {
+    if menu != 0 && !menus::is_menu(menu) {
+        return FALSE;
+    }
+    user::set_menu(h, menu) as BOOL
+}
+
+extern "win64" fn DrawMenuBar(h: u64) -> BOOL {
+    menus::draw_bar(h);
+    TRUE
+}
+
+extern "win64" fn GetSystemMenu(_h: u64, _revert: BOOL) -> u64 {
+    0
+}
+
+extern "win64" fn GetSubMenu(h: u64, pos: i32) -> u64 {
+    let Some(m) = menus::get(h) else { return 0 };
+    m.items.get(pos as usize).filter(|i| i.flags & menus::MF_POPUP != 0).map_or(0, |i| i.id)
+}
+
+extern "win64" fn GetMenuItemCount(h: u64) -> i32 {
+    menus::get(h).map_or(-1, |m| m.items.len() as i32)
+}
+
+extern "win64" fn GetMenuItemID(h: u64, pos: i32) -> u32 {
+    let Some(m) = menus::get(h) else { return u32::MAX };
+    match m.items.get(pos as usize) {
+        Some(i) if i.flags & menus::MF_POPUP == 0 => i.id as u32,
+        _ => u32::MAX,
+    }
+}
+
+extern "win64" fn EnableMenuItem(h: u64, item: u32, flags: u32) -> i32 {
+    let Some(it) = menu_item(h, item, flags) else { return -1 };
+    let mask = menus::MF_GRAYED | menus::MF_DISABLED;
+    let old = it.flags & mask;
+    it.flags = it.flags & !mask | flags & mask;
+    old as i32
+}
+
+extern "win64" fn CheckMenuItem(h: u64, item: u32, flags: u32) -> u32 {
+    let Some(it) = menu_item(h, item, flags) else { return u32::MAX };
+    let old = it.flags & menus::MF_CHECKED;
+    it.flags = it.flags & !menus::MF_CHECKED | flags & menus::MF_CHECKED;
+    old
+}
+
+extern "win64" fn CheckMenuRadioItem(
+    h: u64,
+    first: u32,
+    last: u32,
+    check: u32,
+    flags: u32,
+) -> BOOL {
+    let mut found = false;
+    for item in first..=last {
+        if let Some(it) = menu_item(h, item, flags) {
+            if item == check {
+                it.flags |= menus::MF_CHECKED;
+                found = true;
+            } else {
+                it.flags &= !menus::MF_CHECKED;
+            }
+        }
+    }
+    found as BOOL
+}
+
+extern "win64" fn GetMenuState(h: u64, item: u32, flags: u32) -> u32 {
+    let Some(it) = menu_item(h, item, flags) else { return u32::MAX };
+    if it.flags & menus::MF_POPUP != 0 {
+        let count = menus::get(it.id).map_or(0, |m| m.items.len() as u32);
+        return count << 8 | it.flags & 0xff;
+    }
+    it.flags
+}
+
+fn get_menu_string(h: u64, item: u32, buf: u64, cap: i32, flags: u32, unicode: bool) -> i32 {
+    let Some(it) = menu_item(h, item, flags) else { return 0 };
+    let text = it.text.clone();
+    if buf == 0 || cap <= 0 {
+        return if unicode { text.encode_utf16().count() as i32 } else { text.len() as i32 };
+    }
+    user::write_text(&text, buf, cap as usize, unicode) as i32
+}
+
+extern "win64" fn GetMenuStringA(h: u64, item: u32, buf: u64, cap: i32, flags: u32) -> i32 {
+    get_menu_string(h, item, buf, cap, flags, false)
+}
+
+extern "win64" fn GetMenuStringW(h: u64, item: u32, buf: u64, cap: i32, flags: u32) -> i32 {
+    get_menu_string(h, item, buf, cap, flags, true)
+}
+
+// MENUITEMINFO (80 bytes): cbSize, fMask, fType, fState, wID, hSubMenu at
+// 24, hbmpChecked, hbmpUnchecked, dwItemData at 48, dwTypeData at 56, cch at
+// 64, hbmpItem.
+const MIIM_STATE: u32 = 0x1;
+const MIIM_ID: u32 = 0x2;
+const MIIM_SUBMENU: u32 = 0x4;
+const MIIM_TYPE: u32 = 0x10;
+const MIIM_DATA: u32 = 0x20;
+const MIIM_STRING: u32 = 0x40;
+const MIIM_FTYPE: u32 = 0x100;
+const MFT_KIND: u32 = MF_BITMAP | MF_OWNERDRAW | menus::MF_SEPARATOR;
+
+/// Applies a `MENUITEMINFO` to `it`.
+fn set_item_info(it: &mut menus::Item, p: u64, unicode: bool) {
+    let mask = rd32(p, 4);
+    if mask & (MIIM_TYPE | MIIM_FTYPE) != 0 {
+        it.flags = it.flags & !menus::MF_SEPARATOR | rd32(p, 8) & menus::MF_SEPARATOR;
+    }
+    if mask & MIIM_STATE != 0 {
+        let st = rd32(p, 12);
+        it.flags = it.flags & !(menus::MF_GRAYED | menus::MF_DISABLED | menus::MF_CHECKED)
+            | st & (menus::MF_GRAYED | menus::MF_DISABLED | menus::MF_CHECKED);
+    }
+    if mask & MIIM_ID != 0 && it.flags & menus::MF_POPUP == 0 {
+        it.id = rd32(p, 16) as u64;
+    }
+    if mask & MIIM_SUBMENU != 0 {
+        let sub = rd64(p, 24);
+        if sub != 0 {
+            it.flags |= menus::MF_POPUP;
+            it.id = sub;
+        } else if it.flags & menus::MF_POPUP != 0 {
+            it.flags &= !menus::MF_POPUP;
+            it.id = rd32(p, 16) as u64;
+        }
+    }
+    if mask & MIIM_DATA != 0 {
+        it.data = rd64(p, 48);
+    }
+    let text = rd64(p, 56);
+    let string = mask & MIIM_STRING != 0 || mask & MIIM_TYPE != 0 && rd32(p, 8) & MFT_KIND == 0;
+    if string {
+        it.text = if text == 0 { String::new() } else { read_text(text, unicode) };
+    }
+}
+
+fn insert_menu_item(h: u64, item: u32, by_position: bool, p: u64, unicode: bool) -> BOOL {
+    if p == 0 {
+        return FALSE;
+    }
+    let mut new = menus::Item { flags: 0, id: 0, text: String::new(), data: 0 };
+    set_item_info(&mut new, p, unicode);
+    let (menu, at) = if by_position {
+        (h, item as usize)
+    } else {
+        match menus::find(h, item, false) {
+            Some(x) => x,
+            None => (h, usize::MAX),
+        }
+    };
+    let Some(m) = menus::get(menu) else { return FALSE };
+    let at = at.min(m.items.len());
+    m.items.insert(at, new);
+    TRUE
+}
+
+extern "win64" fn InsertMenuItemA(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    insert_menu_item(h, item, by_position != 0, p, false)
+}
+
+extern "win64" fn InsertMenuItemW(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    insert_menu_item(h, item, by_position != 0, p, true)
+}
+
+fn set_menu_item_info(h: u64, item: u32, by_position: bool, p: u64, unicode: bool) -> BOOL {
+    let flags = if by_position { menus::MF_BYPOSITION } else { 0 };
+    let Some(it) = menu_item(h, item, flags) else { return FALSE };
+    set_item_info(it, p, unicode);
+    TRUE
+}
+
+extern "win64" fn SetMenuItemInfoA(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    set_menu_item_info(h, item, by_position != 0, p, false)
+}
+
+extern "win64" fn SetMenuItemInfoW(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    set_menu_item_info(h, item, by_position != 0, p, true)
+}
+
+fn get_menu_item_info(h: u64, item: u32, by_position: bool, p: u64, unicode: bool) -> BOOL {
+    let flags = if by_position { menus::MF_BYPOSITION } else { 0 };
+    let Some(it) = menu_item(h, item, flags) else { return FALSE };
+    let it = it.clone();
+    let mask = rd32(p, 4);
+    if mask & (MIIM_TYPE | MIIM_FTYPE) != 0 {
+        wr32(p, 8, it.flags & menus::MF_SEPARATOR);
+    }
+    if mask & MIIM_STATE != 0 {
+        wr32(p, 12, it.flags & (menus::MF_GRAYED | menus::MF_DISABLED | menus::MF_CHECKED));
+    }
+    let popup = it.flags & menus::MF_POPUP != 0;
+    if mask & MIIM_ID != 0 {
+        wr32(p, 16, if popup { 0 } else { it.id as u32 });
+    }
+    if mask & MIIM_SUBMENU != 0 {
+        wr64(p, 24, if popup { it.id } else { 0 });
+    }
+    if mask & MIIM_DATA != 0 {
+        wr64(p, 48, it.data);
+    }
+    if mask & (MIIM_STRING | MIIM_TYPE) != 0 {
+        let len = if unicode { it.text.encode_utf16().count() } else { it.text.len() };
+        let buf = rd64(p, 56);
+        let cap = rd32(p, 64) as usize;
+        if buf != 0 && cap > 0 {
+            let n = user::write_text(&it.text, buf, cap, unicode);
+            wr32(p, 64, n as u32);
+        } else {
+            wr32(p, 64, len as u32);
+        }
+    }
+    TRUE
+}
+
+extern "win64" fn GetMenuItemInfoA(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    get_menu_item_info(h, item, by_position != 0, p, false)
+}
+
+extern "win64" fn GetMenuItemInfoW(h: u64, item: u32, by_position: BOOL, p: u64) -> BOOL {
+    get_menu_item_info(h, item, by_position != 0, p, true)
+}
+
+fn load_menu(instance: u64, name: u64, unicode: bool) -> u64 {
+    let id = Id::from_arg(name, unicode);
+    let Some(at) = resources::find(instance, &Id::Num(RT_MENU), &id, None)
+        .and_then(|r| resources::data(r, instance))
+        .map(|(at, _)| at)
+    else {
+        process::set_last_error(1814); // ERROR_RESOURCE_NAME_NOT_FOUND
+        return 0;
+    };
+    menus::load(at)
+}
+
+extern "win64" fn LoadMenuA(instance: u64, name: u64) -> u64 {
+    load_menu(instance, name, false)
+}
+
+extern "win64" fn LoadMenuW(instance: u64, name: u64) -> u64 {
+    load_menu(instance, name, true)
+}
+
+extern "win64" fn LoadMenuIndirectA(template: u64) -> u64 {
+    if template == 0 { 0 } else { menus::load(template) }
+}
+
+extern "win64" fn LoadMenuIndirectW(template: u64) -> u64 {
+    LoadMenuIndirectA(template)
+}
+
+/// `TrackPopupMenu(Ex)`: (x, y) on the screen.
+fn track_popup(menu: u64, flags: u32, x: i32, y: i32, h: u64) -> i64 {
+    let (cx, cy) = user::client_to_screen(h);
+    let cmd = menus::track(h, menu, x - cx, y - cy, flags & TPM_RETURNCMD != 0);
+    if flags & TPM_RETURNCMD != 0 { cmd as i64 } else { (cmd != 0) as i64 }
+}
+
+extern "win64" fn TrackPopupMenu(
+    menu: u64,
+    flags: u32,
+    x: i32,
+    y: i32,
+    _r: i32,
+    h: u64,
+    _rect: u64,
+) -> i64 {
+    track_popup(menu, flags, x, y, h)
+}
+
+extern "win64" fn TrackPopupMenuEx(
+    menu: u64,
+    flags: u32,
+    x: i32,
+    y: i32,
+    h: u64,
+    _params: u64,
+) -> i64 {
+    track_popup(menu, flags, x, y, h)
+}
+
+// ---- Accelerators ----------------------------------------------------------------------
+
+fn load_accelerators(instance: u64, name: u64, unicode: bool) -> u64 {
+    let id = Id::from_arg(name, unicode);
+    let Some((at, size)) = resources::find(instance, &Id::Num(RT_ACCELERATOR), &id, None)
+        .and_then(|r| resources::data(r, instance))
+    else {
+        process::set_last_error(1814); // ERROR_RESOURCE_NAME_NOT_FOUND
+        return 0;
+    };
+    // ACCELTABLEENTRY: fFlags, wAnsi, wId, padding; the last has 0x80.
+    let mut entries = Vec::new();
+    for i in 0..size as u64 / 8 {
+        let e = at + i * 8;
+        // SAFETY: inside the mapped resource.
+        let (flags, key, cmd) = unsafe {
+            (
+                (e as *const u16).read_unaligned(),
+                ((e + 2) as *const u16).read_unaligned(),
+                ((e + 4) as *const u16).read_unaligned(),
+            )
+        };
+        entries.push((flags & 0x7f, key, cmd));
+        if flags & 0x80 != 0 {
+            break;
+        }
+    }
+    menus::load_accelerators(&entries)
+}
+
+extern "win64" fn LoadAcceleratorsA(instance: u64, name: u64) -> u64 {
+    load_accelerators(instance, name, false)
+}
+
+extern "win64" fn LoadAcceleratorsW(instance: u64, name: u64) -> u64 {
+    load_accelerators(instance, name, true)
+}
+
+/// `CreateAcceleratorTable`: from an array of `ACCEL` (fVirt BYTE, key and
+/// cmd WORDs; 6 bytes).
+extern "win64" fn CreateAcceleratorTableW(p: u64, n: i32) -> u64 {
+    if p == 0 || n <= 0 {
+        return 0;
+    }
+    let entries: Vec<(u16, u16, u16)> = (0..n as u64)
+        .map(|i| {
+            let e = p + i * 6;
+            // SAFETY: the program's array of `n` ACCEL entries.
+            unsafe {
+                (
+                    (e as *const u8).read() as u16,
+                    ((e + 2) as *const u16).read_unaligned(),
+                    ((e + 4) as *const u16).read_unaligned(),
+                )
+            }
+        })
+        .collect();
+    menus::load_accelerators(&entries)
+}
+
+extern "win64" fn CreateAcceleratorTableA(p: u64, n: i32) -> u64 {
+    CreateAcceleratorTableW(p, n)
+}
+
+extern "win64" fn DestroyAcceleratorTable(h: u64) -> BOOL {
+    menus::destroy_accelerators(h) as BOOL
+}
+
+extern "win64" fn TranslateAcceleratorW(h: u64, table: u64, p: u64) -> i32 {
+    if p == 0 || !user::is_window(h) {
+        return 0;
+    }
+    menus::translate(h, table, &get_msg(p)) as i32
+}
+
+extern "win64" fn TranslateAcceleratorA(h: u64, table: u64, p: u64) -> i32 {
+    TranslateAcceleratorW(h, table, p)
 }

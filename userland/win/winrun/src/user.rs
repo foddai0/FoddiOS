@@ -180,13 +180,37 @@ pub struct Window {
 }
 
 impl Window {
+    /// The decorations the display server draws around a top-level
+    /// window (left, top, right, bottom): none for a child.
+    pub fn deco(&self) -> (i32, i32, i32, i32) {
+        if self.parent == 0 && self.style & ws::CAPTION == ws::CAPTION {
+            (1, TITLE_HEIGHT, 1, 1)
+        } else {
+            (0, 0, 0, 0)
+        }
+    }
+
+    /// Height of the menu bar winrun draws at the top of a top-level
+    /// window's pixels.
+    pub fn menu_height(&self) -> i32 {
+        if self.parent == 0 && crate::menus::is_menu(self.id) {
+            crate::menus::BAR_HEIGHT
+        } else {
+            0
+        }
+    }
+
+    /// Size of a top-level window's pixels: menu bar and client area.
+    pub fn buffer_size(&self) -> (i32, i32) {
+        let (l, t, r, b) = self.deco();
+        ((self.rect.w - l - r).max(1), (self.rect.h - t - b).max(1))
+    }
+
     /// The non-client insets (left, top, right, bottom).
     pub fn insets(&self) -> (i32, i32, i32, i32) {
         if self.parent == 0 {
-            if self.style & ws::CAPTION == ws::CAPTION {
-                return (1, TITLE_HEIGHT, 1, 1);
-            }
-            return (0, 0, 0, 0);
+            let (l, t, r, b) = self.deco();
+            return (l, t + self.menu_height(), r, b);
         }
         if self.ex_style & ws::EX_CLIENTEDGE != 0 {
             (2, 2, 2, 2)
@@ -338,7 +362,7 @@ pub fn top_of(mut h: u64) -> Option<u64> {
 pub fn client_origin(h: u64) -> Option<(i32, i32)> {
     let w = window(h)?;
     if w.parent == 0 {
-        return Some((0, 0));
+        return Some((0, w.menu_height()));
     }
     let (px, py) = client_origin(w.parent)?;
     let (l, t, _, _) = w.insets();
@@ -348,7 +372,7 @@ pub fn client_origin(h: u64) -> Option<(i32, i32)> {
 /// Screen position of `h`'s client area.
 pub fn client_to_screen(h: u64) -> (i32, i32) {
     let Some(top) = top_of(h).and_then(window) else { return (0, 0) };
-    let (l, t, _, _) = top.insets();
+    let (l, t, _, _) = top.deco();
     let (tx, ty) = (top.rect.x + l, top.rect.y + t);
     let (ox, oy) = client_origin(h).unwrap_or((0, 0));
     (tx + ox, ty + oy)
@@ -721,9 +745,8 @@ pub fn create(c: Create) -> u64 {
         props: Vec::new(),
     });
     if !child {
-        let (cw, ch) = win.client_size();
-        let (cw, ch) = (cw.max(1), ch.max(1));
-        let (l, t, _, _) = win.insets();
+        let (cw, ch) = win.buffer_size();
+        let (l, t, _, _) = win.deco();
         let auto = x == PLACE_AUTO;
         let backing = match display() {
             Some(d) => {
@@ -955,9 +978,10 @@ pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
     }
     let (rect, unicode, parent) = (w.rect, w.unicode, w.parent);
     let (cw, ch) = w.client_size();
-    let (l, t, _, _) = w.insets();
+    let (bw, bh) = w.buffer_size();
+    let (l, t, _, _) = w.deco();
     if let Some(top) = w.top.as_mut() {
-        let (cw, ch) = (cw.max(1), ch.max(1));
+        let (cw, ch) = (bw, bh);
         if (cw, ch) != (top.width, top.height) {
             match &mut top.backing {
                 Backing::Surface(sf) => {
@@ -981,6 +1005,7 @@ pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
     }
     if rect.w != old.w || rect.h != old.h {
         deliver(h, wm::SIZE, 0, make_lparam(cw, ch), unicode);
+        crate::menus::draw_bar(h);
         invalidate(h, None, true);
     }
     if rect.x != old.x || rect.y != old.y {
@@ -989,6 +1014,24 @@ pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
     if parent != 0 {
         invalidate(parent, None, true);
     }
+}
+
+/// `SetMenu`: gives top-level window `h` a menu bar (0 for none); the
+/// client area shrinks or grows by the bar's height.
+pub fn set_menu(h: u64, menu: u64) -> bool {
+    let Some(w) = window(h) else { return false };
+    if w.parent != 0 {
+        return false;
+    }
+    let old = w.client_size();
+    w.id = menu;
+    let (new, unicode) = (w.client_size(), w.unicode);
+    if new != old {
+        deliver(h, wm::SIZE, 0, make_lparam(new.0, new.1), unicode);
+    }
+    invalidate(h, None, true);
+    crate::menus::draw_bar(h);
+    true
 }
 
 // ---- Painting --------------------------------------------------------------
@@ -1078,7 +1121,11 @@ pub fn update_now(h: u64) {
 fn paint_frame(h: u64) {
     let Some(w) = window(h) else { return };
     let (l, _, _, _) = w.insets();
-    if w.parent == 0 || l == 0 {
+    if w.parent == 0 {
+        crate::menus::draw_bar(h);
+        return;
+    }
+    if l == 0 {
         return;
     }
     let (ww, wh) = (w.rect.w, w.rect.h);
@@ -1112,6 +1159,10 @@ pub fn view(h: u64, whole: bool) -> Option<gdi::View> {
     if whole && w.parent != 0 {
         let (l, t, _, _) = w.insets();
         (x, y, cw, ch) = (ox - l, oy - t, w.rect.w, w.rect.h);
+    } else if whole {
+        // A top-level window's pixels: its menu bar and client area.
+        (x, y) = (0, 0);
+        (cw, ch) = w.buffer_size();
     }
     // Clipped by every parent's client area.
     let mut clip = Rect::new(x, y, cw, ch);
@@ -1150,6 +1201,11 @@ pub fn damage(h: u64, r: Rect) {
 fn present_window(h: u64) {
     let Some(w) = window(h) else { return };
     let visible = w.visible;
+    if w.top.as_ref().is_some_and(|t| t.dirty.is_some()) && crate::menus::is_open(h) {
+        // The program drew over the open menu.
+        crate::menus::redraw();
+    }
+    let Some(w) = window(h) else { return };
     let Some(top) = w.top.as_mut() else { return };
     let Some(r) = top.dirty.take() else { return };
     if let Backing::Surface(sf) = &top.backing
@@ -1468,6 +1524,10 @@ fn input(top: u64, e: &libfoddi::display::Event) {
     let kind = e.kind;
     let mods = |s: &State| s.buttons;
     if kind == EventKind::Key as u32 {
+        if crate::menus::is_open(top) {
+            crate::menus::key(top, translate_key(e.code).0);
+            return;
+        }
         let target = if s.focus != 0 && is_window(s.focus) { s.focus } else { top };
         let (vk, ch) = translate_key(e.code);
         let shift = e.code & key::SHIFT != 0;
@@ -1508,22 +1568,29 @@ fn input(top: u64, e: &libfoddi::display::Event) {
     }
     if kind == EventKind::Resize as u32 {
         let Some(w) = window(top) else { return };
-        let (l, t, r, b) = w.insets();
+        let (l, t, r, b) = w.deco();
         set_rect(top, None, Some((e.x + l + r, e.y + t + b)));
         update_now(top);
         present_window(top);
         return;
     }
+    let mh = window(top).map_or(0, |w| w.menu_height());
     let screen = {
         let (sx, sy) = client_to_screen(top);
-        (sx + e.x, sy + e.y)
+        (sx + e.x, sy + e.y - mh)
     };
     s.cursor = screen;
+    if kind != EventKind::Scroll as u32
+        && s.capture == 0
+        && crate::menus::mouse(top, kind, e.x, e.y)
+    {
+        return;
+    }
     let (target, x, y) = if s.capture != 0 && is_window(s.capture) {
         let (cx, cy) = client_to_screen(s.capture);
         (s.capture, screen.0 - cx, screen.1 - cy)
     } else {
-        hit(top, e.x, e.y)
+        hit(top, e.x, e.y - mh)
     };
     let lparam = make_lparam(x, y);
     if kind == EventKind::MouseMove as u32 {

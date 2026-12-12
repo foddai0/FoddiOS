@@ -32,6 +32,7 @@ mod gdi;
 mod layout;
 mod loader;
 mod memory;
+mod menus;
 mod modules;
 mod pipe;
 mod process;

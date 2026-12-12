@@ -85,7 +85,15 @@ presented to the display when the thread runs out of messages (and on
   answered with their first button, so programs started by init never
   wait for a user. The clipboard is per process until FoddiOS has a
   system clipboard service.
-- Not yet: menus, accelerators, list boxes, combo boxes, scroll bars, word
+- Step 3 adds menus and accelerators. The menu bar is not part of the
+  display's decorations: winrun draws it at the top of the window's own
+  pixels, so a top-level window's surface holds the menu bar and the
+  client area, and the client area starts below the bar. Open menus are
+  drawn over the window's pixels and take the mouse and keyboard until
+  they close (surfaces cannot yet show anything past their own edges);
+  what they covered is repainted by the program. `menus.exe` checks the
+  menu and accelerator functions (exit code 46).
+- Not yet: list boxes, combo boxes, scroll bars, word
   wrap in multi-line edits, icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred
   base is in the display's surface area (from 0x2_0000_0000) is not yet
