@@ -2,6 +2,14 @@
 
 Read `CLAUDE.md` (working rules), `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md` first.
 
+## Branches and versions (ADR-0022)
+
+- Open pull requests against **`develop`**. `main` only receives release merges from `develop`,
+  tagged `vX.Y.Z`.
+- The version lives in `VERSION` (now `0.2.0-dev`), mirrored in `kernel/Cargo.toml` and
+  `libfoddi::VERSION`; `make lint` checks they agree.
+- Add a line for your change under "Unreleased" in `CHANGELOG.md`.
+
 ## The merge gate is local
 
 The project uses GitHub's free plan and does not spend Actions minutes: the workflow in

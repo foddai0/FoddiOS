@@ -4,6 +4,7 @@ _Last updated: 2026-12-12 (M18 in progress; first web browser and USB added; sys
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
+- **Versions and branches** (ADR-0022): version `0.2.0-dev` in `VERSION`; feature PRs go to `develop`, `main` gets release merges tagged `vX.Y.Z`; `CHANGELOG.md`.
 - **Local merge gate** (2026-12-12, Valerio's decision): the project stays on GitHub's free plan, so the Actions workflow runs only by hand (`workflow_dispatch`). A PR is merged when `tools/local-gate.sh` (`make lint` + full `make test`, BIOS and UEFI) passed on its exact head commit; the PR says so. See CONTRIBUTING.md.
 - **M1 — Boot and "Hello"**: kernel split into modules (`arch`, `boot`, `serial`, `console`, `log`, `panic`, `selftest`, `sync`); Limine requests for framebuffer, command line and bootloader info; framebuffer text console with an 8x16 font covering ASCII + Latin-1 (Italian accents); readable panic screen; in-kernel self tests.
 
