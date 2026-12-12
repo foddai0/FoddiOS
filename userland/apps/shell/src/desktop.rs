@@ -68,16 +68,17 @@ struct App {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
-    None,
     /// The vfs (reads and writes files).
     Files,
     /// claude-d (talks to Claude).
     Claude,
-    /// claude-d with the Settings badge.
+    /// claude-d with the Settings badge, and the update service.
     ClaudeSettings,
     /// The shell's app endpoint, only when running live (the welcome app
     /// asks the shell for the installer).
     Installer,
+    /// The update service (About shows the running version).
+    Updates,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -127,7 +128,7 @@ const APPS: [App; 5] = [
         glyph: icons::INFO,
         color: Color::hex(0x14b8a6),
         system: false,
-        service: Service::None,
+        service: Service::Updates,
     },
 ];
 
@@ -616,22 +617,24 @@ impl<'a> Desktop<'a> {
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         let grants = match app.service {
-            Service::None => &[Grant::all(cap)][..],
             Service::Installer if crate::live() => {
                 // Bit 16: running live, offer the installer.
                 args[0] |= 1 << 16;
                 &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
             }
-            Service::Installer => &[Grant::all(cap)][..],
+            Service::Installer => &[Grant::all(cap)],
             Service::Files => &[
                 Grant::all(cap),
                 Grant::only(crate::VFS, rights::SEND),
                 Grant::only(crate::SHELL_APPS, rights::SEND),
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
-            Service::ClaudeSettings => {
-                &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
-            }
+            Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
+            Service::ClaudeSettings => &[
+                Grant::all(cap),
+                Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                Grant::only(crate::UPDATES, rights::SEND),
+            ],
         };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {

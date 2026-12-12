@@ -8,7 +8,9 @@
 //! windows to the front for Claude, 5 = a capability to call the shell's
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
 //! asks the shell to run Windows programs), 6 = the block endpoint (SEND
-//! and GRANT) and 7 = power, both passed on to the installer. Start
+//! and GRANT) and 7 = power, both passed on to the installer, 8 = the
+//! update service's endpoint (SEND and GRANT, passed on to Settings and
+//! About). Start
 //! argument 0: the system slot (0 when running live from the ISO, which
 //! offers the installer).
 //!
@@ -47,6 +49,8 @@ pub const SHELL_APPS: ipc::Handle = 5;
 /// The block endpoint and the power capability, for the installer.
 pub const BLOCK: ipc::Handle = 6;
 pub const POWER: ipc::Handle = 7;
+/// The update service's endpoint, passed on to Settings.
+pub const UPDATES: ipc::Handle = 8;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

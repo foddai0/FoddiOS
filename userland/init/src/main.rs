@@ -35,7 +35,7 @@ const MAX_RESTARTS: u32 = 5;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 8],
+    grants: [Option<Grant>; 10],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -45,7 +45,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 8];
+        let mut grants = [None; 10];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -53,7 +53,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 8];
+        let mut grants = [Grant::all(0); 10];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -116,6 +116,9 @@ fn main() -> i32 {
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
+    // updated's endpoint: Settings (through the shell) asks it for the
+    // update status.
+    let updated_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -243,7 +246,12 @@ fn main() -> i32 {
         // Installs updates on an installed system (exits when live).
         Service::new(
             "updated",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::all(updated_net), Grant::all(POWER)],
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(updated_net),
+                Grant::all(POWER),
+                Grant::only(updated_ep, rights::RECV),
+            ],
             [slot, update_test, 0, 0],
             false,
         ),
@@ -264,6 +272,8 @@ fn main() -> i32 {
                 // Passed on to the installer.
                 Grant::only(block_ep, rights::SEND | rights::GRANT),
                 Grant::all(POWER),
+                // Passed on to Settings.
+                Grant::only(updated_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

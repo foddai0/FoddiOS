@@ -15,7 +15,11 @@
 //! (one line); `<path>/manifest` and the package file named in it are
 //! fetched from there.
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = netd (client badge), 2 = power.
+//! Settings asks it for the status, to check now and to restart into a
+//! waiting update (`libfoddi::update`).
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = netd (client badge), 2 = power,
+//! 3 = its endpoint (RECV).
 //! Start arguments: 0 = the running slot (1 A, 2 B; 0 live: nothing to
 //! do), 1 = 1 under the boot tests (`updatetest` on the kernel command
 //! line: the test server and the test key, short delays).
@@ -32,9 +36,10 @@ use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::x509;
 use foddi_update::{Manifest, RELEASE_KEY, TEST_KEY, TarMember};
 use libfoddi::fs::{FileInfo, Mount};
-use libfoddi::ipc::Handle;
+use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
+use libfoddi::update::{State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS};
 use libfoddi::{println, process};
 
 libfoddi::entry!(main);
@@ -42,6 +47,7 @@ libfoddi::entry!(main);
 const VFS: Handle = 0;
 const NETD: Handle = 1;
 const POWER: Handle = 2;
+const ENDPOINT: Handle = 3;
 
 const SYS_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
@@ -231,15 +237,16 @@ fn save_state(sys: &mut Mount, state: &State, boot_first: Slot) -> Result<(), i6
     sys.save(LIMINE_CONF_PATH, conf.as_bytes())
 }
 
-/// Settles a trial boot (see the top of the file).
+/// Settles a trial boot (see the top of the file). Returns true when
+/// this boot is on trial and must be confirmed later ([`confirm_trial`]).
 fn settle_trial(
     sys: &mut Mount,
     state: &mut State,
     running: Slot,
     delays: (u64, u64, u64),
-) -> Result<(), i64> {
+) -> Result<bool, i64> {
     if !state.trial {
-        return Ok(());
+        return Ok(false);
     }
     if running == state.current {
         // Until this boot is confirmed, a restart goes back to the old slot.
@@ -251,10 +258,7 @@ fn settle_trial(
             v.as_ref().map_or("?", |v| v.name()),
             delays.0 / 1000
         );
-        syscall::sleep_ms(delays.0);
-        state.trial = false;
-        save_state(sys, state, running)?;
-        println!("updated: slot {} confirmed", running.letter());
+        Ok(true)
     } else {
         // The new slot did not start: the machine came back to this one.
         let bad = state.version(state.current).map_or(0, |v| v.build);
@@ -267,7 +271,15 @@ fn settle_trial(
         state.current = running;
         state.trial = false;
         save_state(sys, state, running)?;
+        Ok(false)
     }
+}
+
+/// Makes the slot of a trial boot permanent.
+fn confirm_trial(sys: &mut Mount, state: &mut State, running: Slot) -> Result<(), i64> {
+    state.trial = false;
+    save_state(sys, state, running)?;
+    println!("updated: slot {} confirmed", running.letter());
     Ok(())
 }
 
@@ -306,7 +318,7 @@ fn extract_kernel(sys: &mut Mount, pkg: &FileInfo, kernel: &str) -> Result<u64, 
 enum Outcome {
     UpToDate,
     /// Installed into the other slot; restart to use it.
-    Installed,
+    Installed(Version),
 }
 
 /// One check: manifest, then (when newer) download and install.
@@ -395,53 +407,154 @@ fn check(
         m.version.build,
         target.letter()
     );
-    Ok(Outcome::Installed)
+    Ok(Outcome::Installed(m.version))
 }
 
-/// Waits until DHCP has given an address (up to a minute).
-fn wait_network() -> Result<(), i64> {
-    for _ in 0..60 {
-        if net()?.config()?.is_some() {
-            return Ok(());
+/// True once DHCP has given an address.
+fn network_up() -> bool {
+    net().and_then(|n| n.config()).is_ok_and(|c| c.is_some())
+}
+
+/// The notification bit of the service's timer.
+const TICK: u64 = 1;
+
+/// The service on an installed system.
+struct Updater {
+    sys: Mount,
+    state: State,
+    running: Slot,
+    current: Version,
+    server: Option<Server>,
+    keys: &'static [[u8; 32]],
+    test: bool,
+    delays: (u64, u64, u64),
+    status: Status,
+    /// Uptime (ms) of the next check; `None` when there is nothing to check.
+    next_check: Option<u64>,
+    /// Uptime (ms) at which a trial boot is confirmed.
+    confirm_at: Option<u64>,
+}
+
+impl Updater {
+    /// Checks for an update now (the network must be up).
+    fn run_check(&mut self) {
+        let Some(server) = self.server.as_ref() else { return };
+        let now = syscall::uptime_ms();
+        let result =
+            check(&mut self.sys, &mut self.state, self.running, &self.current, server, self.keys);
+        self.status.checked_ms = syscall::time_now_ms();
+        match result {
+            Ok(Outcome::UpToDate) => {
+                self.status.state = UpdateState::UpToDate;
+                self.next_check = Some(now + self.delays.1);
+            }
+            Ok(Outcome::Installed(v)) => {
+                self.status.state = UpdateState::Pending;
+                self.status.set_pending(v.build, v.name());
+                self.next_check = None;
+                if self.test {
+                    println!("updated: restarting into the update");
+                    process::restart(POWER);
+                }
+            }
+            Err(e) => {
+                println!(
+                    "updated: check failed: error {e}; trying again in {} s",
+                    self.delays.2 / 1000
+                );
+                self.status.state = UpdateState::Failed;
+                self.next_check = Some(now + self.delays.2);
+            }
         }
-        syscall::sleep_ms(1000);
     }
-    Err(EIO)
+
+    /// Does what is due and returns how long to sleep (ms).
+    fn tick(&mut self) -> u64 {
+        let now = syscall::uptime_ms();
+        if self.confirm_at.is_some_and(|t| now >= t) {
+            self.confirm_at = None;
+            if let Err(e) = confirm_trial(&mut self.sys, &mut self.state, self.running) {
+                println!("updated: cannot confirm the trial boot: error {e}");
+            }
+        }
+        if self.status.state == UpdateState::Pending {
+            let hour = foddi_locale::time::local(syscall::time_now_ms()).hour;
+            if (3..5).contains(&hour) {
+                println!("updated: restarting into the update ({hour}:00)");
+                process::restart(POWER);
+            }
+        } else if self.confirm_at.is_none() && self.next_check.is_some_and(|t| now >= t) {
+            // Checks wait for the trial boot's confirmation and the network.
+            if network_up() {
+                self.run_check();
+            } else {
+                self.next_check = Some(now + if now < 120_000 { 1_000 } else { 10_000 });
+            }
+        }
+        let mut wake = now + 60_000;
+        for t in [self.confirm_at, self.next_check].into_iter().flatten() {
+            wake = wake.min(t);
+        }
+        wake.saturating_sub(syscall::uptime_ms()).max(10)
+    }
+
+    /// Answers a request from Settings; returns the reply label.
+    fn request(&mut self, label: u64) -> i64 {
+        match label {
+            UPDATE_STATUS => 0,
+            UPDATE_CHECK => {
+                println!("updated: check asked by the user");
+                if self.status.state != UpdateState::Pending && self.confirm_at.is_none() {
+                    self.run_check();
+                }
+                0
+            }
+            UPDATE_RESTART if self.status.state == UpdateState::Pending => {
+                println!("updated: restarting into the update (asked by the user)");
+                process::restart(POWER)
+            }
+            _ => EINVAL,
+        }
+    }
 }
 
-fn main() -> i32 {
-    let [slot, test, ..] = libfoddi::start_args();
-    let test = test != 0;
+/// Sets up the service on an installed system; `None` (after logging
+/// why) when there is nothing to keep up to date.
+fn installed(
+    slot: u64,
+    test: bool,
+    current: Option<Version>,
+    status: &mut Status,
+) -> Option<Updater> {
     let running = match slot {
         1 => Slot::A,
         2 => Slot::B,
         _ => {
             println!("updated: running live, nothing to update");
-            return 0;
+            return None;
         }
     };
     let delays = if test { TEST_DELAYS } else { REAL_DELAYS };
+    status.state = UpdateState::Failed;
     let mut sys = match Mount::connect(VFS, "system", SYS_BUF) {
         Ok(m) => m,
         Err(e) => {
             println!("updated: no boot partition: error {e}");
-            return 1;
+            return None;
         }
     };
-    let current = Mount::connect(VFS, "boot", BOOT_BUF)
-        .and_then(|mut boot| read_text::<128>(&mut boot, "version"))
-        .ok()
-        .and_then(|b| Version::parse(b.as_str().trim()));
     let Some(current) = current else {
         println!("updated: no version in /boot");
-        return 1;
+        return None;
     };
+    status.state = UpdateState::NoServer;
     let mut state =
         match read_text::<1024>(&mut sys, STATE_PATH).ok().and_then(|b| State::parse(b.as_str())) {
             Some(s) => s,
             None => {
                 println!("updated: no slot state on the boot partition");
-                return 1;
+                status.state = UpdateState::Failed;
+                return None;
             }
         };
     println!(
@@ -450,61 +563,80 @@ fn main() -> i32 {
         current.build,
         running.letter()
     );
-    if let Err(e) = settle_trial(&mut sys, &mut state, running, delays) {
-        println!("updated: cannot record the trial boot: error {e}");
-    }
-
+    let confirm_at = match settle_trial(&mut sys, &mut state, running, delays) {
+        Ok(true) => Some(syscall::uptime_ms() + delays.0),
+        Ok(false) => None,
+        Err(e) => {
+            println!("updated: cannot record the trial boot: error {e}");
+            None
+        }
+    };
     let server = if test {
         Some(Server::test())
     } else {
         read_text::<256>(&mut sys, SERVER_PATH).ok().and_then(|b| Server::parse(b.as_str()))
     };
-    let Some(server) = server else {
-        println!("updated: no update server set (/system{SERVER_PATH}); not checking");
-        return 0;
-    };
-    let keys: &[[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
-    println!(
-        "updated: update server {}:{}{}",
-        server.host.as_str(),
-        server.port,
-        server.path.as_str()
-    );
-    let mut pending = false;
-    loop {
-        let wait = if pending {
-            delays.1
-        } else {
-            match wait_network()
-                .and_then(|_| check(&mut sys, &mut state, running, &current, &server, keys))
-            {
-                Ok(Outcome::UpToDate) => delays.1,
-                Ok(Outcome::Installed) => {
-                    pending = true;
-                    if test {
-                        println!("updated: restarting into the update");
-                        process::restart(POWER);
-                    }
-                    delays.1
-                }
-                Err(e) => {
-                    println!(
-                        "updated: check failed: error {e}; trying again in {} s",
-                        delays.2 / 1000
-                    );
-                    delays.2
-                }
-            }
-        };
-        // Sleep in steps, restarting at night when an update waits.
-        let until = syscall::uptime_ms() + wait;
-        while syscall::uptime_ms() < until {
-            syscall::sleep_ms(60_000.min(wait));
-            let hour = foddi_locale::time::local(syscall::time_now_ms()).hour;
-            if pending && (3..5).contains(&hour) {
-                println!("updated: restarting into the update ({hour}:00)");
-                process::restart(POWER);
-            }
+    match &server {
+        Some(s) => {
+            println!("updated: update server {}:{}{}", s.host.as_str(), s.port, s.path.as_str());
+            status.state = UpdateState::NotChecked;
         }
+        None => println!("updated: no update server set (/system{SERVER_PATH}); not checking"),
+    }
+    let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
+    let next_check = server.as_ref().map(|_| 0);
+    Some(Updater {
+        sys,
+        state,
+        running,
+        current,
+        server,
+        keys,
+        test,
+        delays,
+        status: *status,
+        next_check,
+        confirm_at,
+    })
+}
+
+fn main() -> i32 {
+    let [slot, test, ..] = libfoddi::start_args();
+    // The running version (live as well).
+    let current = Mount::connect(VFS, "boot", BOOT_BUF)
+        .and_then(|mut boot| read_text::<128>(&mut boot, "version"))
+        .ok()
+        .and_then(|b| Version::parse(b.as_str().trim()));
+    let mut status = match &current {
+        Some(v) => Status::new(UpdateState::Live, v.build, v.name()),
+        None => Status::new(UpdateState::Live, 0, "?"),
+    };
+    let mut updater = installed(slot, test != 0, current, &mut status);
+
+    let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
+    let Ok(timer) = timer else {
+        println!("updated: cannot set up the timer");
+        return 1;
+    };
+    if let Some(u) = updater.as_mut() {
+        let _ = ipc::notify_after(timer, TICK, u.tick());
+    }
+    let mut msg = Message::new(0);
+    loop {
+        let Ok(token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+        if msg.label == ipc::NOTIFICATION {
+            if let Some(u) = updater.as_mut() {
+                let _ = ipc::notify_after(timer, TICK, u.tick());
+            }
+            continue;
+        }
+        let label = match updater.as_mut() {
+            Some(u) => u.request(msg.label),
+            None if msg.label == UPDATE_STATUS || msg.label == UPDATE_CHECK => 0,
+            None => EINVAL,
+        };
+        let mut reply = Message::new(label as u64);
+        updater.as_ref().map_or(status, |u| u.status).encode(&mut reply);
+        let _ = ipc::reply(token, &reply);
     }
 }

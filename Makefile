@@ -362,6 +362,13 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
 
+# Settings > Updates on the installed system: first-run profile, then open
+# the page and check now.
+UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:662,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
+  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+
 test-install:
 	mkdir -p build/test
 	cp $(ISO) build/test/install.iso
@@ -401,8 +408,10 @@ test-install:
 	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
 	cp build/install-bios.img build/install-uefi.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.19.1" "updated: up to date (0.19.1" "shell: ready" || exit 1
+	    "fat: FAT32 volume mounted" "updated: running 0.19.1" "updated: up to date (0.19.1" "shell: ready" \
+	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.19.1" || exit 1
 
 lint:
 	@for ws in $(WORKSPACES); do \

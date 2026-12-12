@@ -67,7 +67,10 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - **M19 — Installation and updates** (ADR-0016, branch `claude/project-thread-d1d3to`, done ahead of the rest of M18 at Valerio's request: he wants to install FoddiOS on an old server). Done so far:
   - step 1: `libc/part` (GPT read/edit/write, protective MBR, CRC-32, MBR entries) and `libc/fatfmt` (FAT32 formatter), host-tested against `sgdisk` and `fsck.fat`;
   - step 2: the installer. The welcome window of a live system offers "Install FoddiOS…"; `apps/installer` shows the disk, asks twice, writes the GPT (BIOS boot, EFI system "FoddiOS boot", "FoddiOS data"), Limine's BIOS code (`tools/mkbootcode.sh`), formats both partitions and copies the system into slot A (`libc/slots` writes the state and `limine.conf`). fat picks a GPT partition (`/disk` = data, new `/system` = boot partition); block clients have their own badges; `power` system call (restart); the kernel passes `slot=` to init and the shell; initfs serves `/boot/.initrd.tar`; the initrd carries the stripped kernel, the Limine files and `version` (`VERSION` + commit time). `make test-install` (part of `make test`) installs on an empty SATA disk and boots it without the ISO under BIOS and UEFI.
-  - next: Ed25519 verification in `libc/crypto`, the update service (`updated`: manifest, download, slot B, trial boot and fallback), a Settings page, `tools/release.sh` to build and sign packages, the test update server in `tools/nethelper.py`; then real-hardware drivers (multi-port AHCI, NVMe, Intel/Realtek NICs) once Valerio reports his server's hardware. The update URL will be on Valerio's domain (he sets it up).
+  - step 3: `libc/crypto` verifies Ed25519 (RFC 8032 vectors); `libc/update` parses signed manifests and tar headers; `servers/updated` settles trial boots, checks the server (`/system/foddios/server`, `https://host[:port]/path`), downloads into the other slot, verifies size, SHA-256 and signature, switches to a trial boot and restarts at night. `tools/release.py` builds and signs a release; the test key (`tools/keys/test-update.key`) is trusted only with `updatetest` on the kernel command line, the release key's private half is outside the repository. `make test-install` serves a tampered manifest (refused), then a real update: slot A installs it into slot B and restarts, slot B confirms its trial;
+  - step 4: `drivers/e1000` for Intel gigabit cards (8254x as in QEMU and VirtualBox, e1000e, igb), polled; `make test-nics` runs the HTTPS network test on each;
+  - step 5: Settings > Updates (status, check now, restart into the update) and the real version in Settings and About, through `updated`'s endpoint; `make test-install` opens the page on the installed system and checks now;
+  - next: publish releases to Valerio's update server (he is setting up the domain; the URL then goes into the image as the default), more real-hardware drivers once he reports his server (multi-port AHCI, NVMe, Realtek NICs).
 - **M18 — Windows programs: console** (ADR-0013). Valerio asked for Windows programs in the way Wine runs them, written from scratch from public documentation only. Step 1 is done:
   - kernel: `set_gs_base` (per-thread GS base), `mem_map` flags `MAP_EXECUTE` (W^X) and `MAP_READ_ONLY`, SSE enabled and the x87/SSE state saved per thread (self test `sched::sse_state_per_thread`);
   - `libc/pe` (`foddi-pe`): PE32+ reader (headers, sections, imports, exports, base relocations), host-tested with damaged files;
@@ -83,7 +86,6 @@ _Last updated: 2026-12-11 (M18 in progress)_
 
 ## Next
 - **M18, rest**: `__CxxFrameHandler4` (the compressed exception data of Visual C++ 2019 and later) and `/GS` support (`__security_check_cookie`, `__GSHandlerCheck_EH`), `kernel32` growth driven by real programs (see the plan in ADR-0013).
-- **M19 — Installation and updates** (after M18, at Valerio's request): install FoddiOS on a disk and update it over the internet with signed packages, so a new ISO is no longer needed for each version. Valerio has to choose where updates are published (GitHub Releases of a public repository, or a server of his).
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
 
 ## Open problems / notes
@@ -92,7 +94,7 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - Under QEMU without `-cpu` flags there is no RDRAND, so the random seed comes from timing jitter and interrupts only. Real CPUs have RDRAND/RDSEED.
 - The agent sandbox reaches the internet through a TLS-intercepting proxy, so the informative real-internet HTTPS check fails there with "not issued by a trusted authority"; it is expected to work on a normal network.
 - virtio-blk still polls; it can move to MSI-X like virtio-net.
-- AHCI polls like virtio-blk and uses only the first SATA disk. VirtualBox's default network cards (PCnet, Intel PRO/1000) have no driver: use virtio-net (docs/BUILDING.md).
+- AHCI polls like virtio-blk and uses only the first SATA disk. VirtualBox's PCnet cards have no driver; its default Intel PRO/1000 works (docs/BUILDING.md). The Intel driver polls every 10 ms (no interrupts yet).
 - `fat` has no cache: every write goes straight to the disk (slow for big files, safe on power loss). No locks between clients writing the same file.
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
 - `fs-check` and `net-check` run at every boot as demos; the terminal (M29) replaces them.
