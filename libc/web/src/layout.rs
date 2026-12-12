@@ -1,0 +1,819 @@
+//! Layout (after the CSS 2.1 visual formatting model, simplified): block
+//! boxes stacked vertically with margins (adjacent vertical margins
+//! collapse), borders, padding, `width`/`max-width` and `margin: auto`
+//! centring; inline content broken into lines at spaces, with alignment,
+//! `white-space: pre`, list markers and line breaks. Table rows are
+//! blocks and cells sit side by side on a line. The result is a
+//! [`Page`]: rectangles and text runs in page coordinates, plus the
+//! rectangles of links and the positions of named anchors.
+
+use crate::html::{Document, Kind, ROOT};
+use crate::style::{Align, Display, Len, ListStyle, Style, Styler};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Which font a run of text uses. The browser maps it to the closest font
+/// it has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FontKey {
+    /// Pixels.
+    pub size: u8,
+    pub bold: bool,
+    pub mono: bool,
+}
+
+/// Font measurements, provided by the browser.
+pub trait Metrics {
+    /// Width of `text` in pixels.
+    fn width(&self, font: FontKey, text: &str) -> i32;
+    /// Pixels from the top of a line of this font to its baseline.
+    fn ascent(&self, font: FontKey) -> i32;
+    /// Height of a line of this font.
+    fn line_height(&self, font: FontKey) -> i32;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A filled rectangle (backgrounds, borders, rules).
+    Rect { x: i32, y: i32, w: i32, h: i32, color: u32 },
+    /// A run of text with its baseline at `y`.
+    Text { x: i32, y: i32, font: FontKey, color: u32, text: String, underline: bool },
+    /// An outlined box for a form control or a missing image.
+    Frame { x: i32, y: i32, w: i32, h: i32, color: u32 },
+}
+
+/// A link's area on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Index into [`Page::links`].
+    pub link: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Page {
+    pub items: Vec<Item>,
+    /// The `href` of each link, as written in the page.
+    pub links: Vec<String>,
+    pub areas: Vec<LinkArea>,
+    /// Element ids and `<a name>` with the top of their box.
+    pub anchors: Vec<(String, i32)>,
+    pub width: i32,
+    pub height: i32,
+    /// The page background (from `html` or `body`).
+    pub background: u32,
+}
+
+impl Page {
+    /// The link under the point, if any.
+    pub fn link_at(&self, x: i32, y: i32) -> Option<&str> {
+        self.areas
+            .iter()
+            .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
+            .map(|a| self.links[a.link as usize].as_str())
+    }
+
+    pub fn anchor(&self, name: &str) -> Option<i32> {
+        self.anchors.iter().find(|(n, _)| n == name).map(|&(_, y)| y)
+    }
+}
+
+/// Most items a page may produce (protects memory on huge pages).
+const MAX_ITEMS: usize = 300_000;
+
+/// A piece of a line before the line is placed.
+struct Frag {
+    x: i32,
+    w: i32,
+    font: FontKey,
+    color: u32,
+    text: String,
+    underline: bool,
+    link: Option<u32>,
+    /// A form control box of this height instead of plain text.
+    boxed: Option<i32>,
+}
+
+/// The content box of the block being filled.
+#[derive(Clone, Copy)]
+struct Container {
+    x: i32,
+    width: i32,
+    align: Align,
+}
+
+struct Layouter<'a> {
+    doc: &'a Document,
+    styler: &'a Styler,
+    m: &'a dyn Metrics,
+    page: Page,
+    y: i32,
+    /// Bottom margin not yet added (collapses with the next top margin).
+    margin: i32,
+    boxes: Vec<Container>,
+    line: Vec<Frag>,
+    /// The font of the block, for empty lines.
+    line_font: FontKey,
+    /// The pen position on the current line, relative to the container.
+    pen: i32,
+    /// The last thing on the line was white space (collapse the next).
+    space: bool,
+    /// A list marker waiting for the first line of its item.
+    marker: Option<(String, FontKey, u32)>,
+    link: Option<u32>,
+}
+
+fn font_of(s: &Style) -> FontKey {
+    FontKey { size: s.font_size.clamp(6, 96) as u8, bold: s.bold, mono: s.mono }
+}
+
+impl Layouter<'_> {
+    fn container(&self) -> Container {
+        *self.boxes.last().unwrap()
+    }
+
+    fn push(&mut self, item: Item) {
+        if self.page.items.len() < MAX_ITEMS {
+            self.page.items.push(item);
+        }
+    }
+
+    /// Adds the pending margin before content.
+    fn settle(&mut self) {
+        self.y += self.margin;
+        self.margin = 0;
+    }
+
+    /// Places the current line and starts a new one.
+    fn flush(&mut self, force_empty: bool) {
+        if self.line.is_empty() && !force_empty && self.marker.is_none() {
+            self.pen = 0;
+            self.space = true;
+            return;
+        }
+        // Drop the trailing space of the last fragment.
+        if let Some(last) = self.line.last_mut()
+            && last.boxed.is_none()
+            && last.text.ends_with(' ')
+        {
+            last.text.pop();
+            last.w = self.m.width(last.font, &last.text);
+        }
+        self.settle();
+        let c = self.container();
+        let mut ascent = self.m.ascent(self.line_font);
+        let mut height = self.m.line_height(self.line_font);
+        for f in &self.line {
+            let (a, h) = match f.boxed {
+                Some(h) => (self.m.ascent(f.font) + (h - self.m.line_height(f.font)) / 2, h),
+                None => (self.m.ascent(f.font), self.m.line_height(f.font)),
+            };
+            ascent = ascent.max(a);
+            height = height.max(h + (ascent - a));
+        }
+        let used = self.line.last().map_or(0, |f| f.x + f.w);
+        let shift = match c.align {
+            Align::Left => 0,
+            Align::Center => (c.width - used).max(0) / 2,
+            Align::Right => (c.width - used).max(0),
+        };
+        let top = self.y;
+        let baseline = top + ascent;
+        if let Some((text, font, color)) = self.marker.take() {
+            let w = self.m.width(font, &text);
+            let x = c.x - w - 6;
+            self.push(Item::Text { x, y: baseline, font, color, text, underline: false });
+        }
+        let line = core::mem::take(&mut self.line);
+        let mut prev: Option<Item> = None;
+        let mut prev_link: Option<(u32, i32, i32)> = None;
+        for f in line {
+            let x = c.x + shift + f.x;
+            if let Some(h) = f.boxed {
+                let y = baseline - self.m.ascent(f.font) - (h - self.m.line_height(f.font)) / 2;
+                self.push(Item::Frame { x, y, w: f.w, h, color: 0x8a8a8a });
+                if !f.text.is_empty() {
+                    self.push(Item::Text {
+                        x: x + 6,
+                        y: baseline,
+                        font: f.font,
+                        color: f.color,
+                        text: f.text,
+                        underline: false,
+                    });
+                }
+                continue;
+            }
+            if let Some(link) = f.link {
+                match &mut prev_link {
+                    Some((l, _, end)) if *l == link && *end == x => *end = x + f.w,
+                    _ => {
+                        if let Some((l, start, end)) = prev_link.take() {
+                            self.page.areas.push(LinkArea {
+                                x: start,
+                                y: top,
+                                w: end - start,
+                                h: height,
+                                link: l,
+                            });
+                        }
+                        prev_link = Some((link, x, x + f.w));
+                    }
+                }
+            } else if let Some((l, start, end)) = prev_link.take() {
+                self.page.areas.push(LinkArea {
+                    x: start,
+                    y: top,
+                    w: end - start,
+                    h: height,
+                    link: l,
+                });
+            }
+            // Merge runs that continue each other in the same style.
+            if let Some(Item::Text { x: px, font, color, text, underline, .. }) = &mut prev
+                && *font == f.font
+                && *color == f.color
+                && *underline == f.underline
+                && *px + self.m.width(*font, text) == x
+            {
+                text.push_str(&f.text);
+                continue;
+            }
+            if let Some(p) = prev.take() {
+                self.push(p);
+            }
+            prev = Some(Item::Text {
+                x,
+                y: baseline,
+                font: f.font,
+                color: f.color,
+                text: f.text,
+                underline: f.underline,
+            });
+        }
+        if let Some(p) = prev {
+            self.push(p);
+        }
+        if let Some((l, start, end)) = prev_link {
+            self.page.areas.push(LinkArea { x: start, y: top, w: end - start, h: height, link: l });
+        }
+        self.y += height;
+        self.pen = 0;
+        self.space = true;
+    }
+
+    /// Adds a word (with its trailing space, if any) to the line.
+    fn word(&mut self, s: &Style, word: &str) {
+        let font = font_of(s);
+        let c = self.container();
+        let mut w = self.m.width(font, word);
+        let visible = word.trim_end_matches(' ');
+        if !s.nowrap && !self.line.is_empty() && self.pen + self.m.width(font, visible) > c.width {
+            self.flush(false);
+        }
+        let mut text = String::from(word);
+        // A word wider than the whole line is cut at the edge.
+        if self.line.is_empty() && w > c.width && c.width > 20 && !s.nowrap {
+            let mut fit = String::new();
+            for ch in word.chars() {
+                fit.push(ch);
+                if self.m.width(font, &fit) > c.width {
+                    fit.pop();
+                    let rest = &word[fit.len()..];
+                    let fw = self.m.width(font, &fit);
+                    self.frag(s, font, fit, fw, None);
+                    self.flush(false);
+                    return self.word(s, rest);
+                }
+            }
+            text = fit;
+            w = self.m.width(font, &text);
+        }
+        self.frag(s, font, text, w, None);
+    }
+
+    fn frag(&mut self, s: &Style, font: FontKey, text: String, w: i32, boxed: Option<i32>) {
+        let color = if s.hidden { u32::MAX } else { s.color };
+        self.line.push(Frag {
+            x: self.pen,
+            w,
+            font,
+            color,
+            text,
+            underline: s.underline,
+            link: if s.hidden { None } else { self.link },
+            boxed,
+        });
+        if s.hidden {
+            // Hidden content takes space but draws nothing.
+            if let Some(f) = self.line.last_mut() {
+                f.text.clear();
+                f.boxed = None;
+            }
+        }
+        self.pen += w;
+    }
+
+    fn text(&mut self, s: &Style, t: &str) {
+        if s.pre {
+            let mut first = true;
+            for line in t.split('\n') {
+                if !first {
+                    self.flush(true);
+                }
+                first = false;
+                let line = line.strip_suffix('\r').unwrap_or(line).replace('\t', "    ");
+                if !line.is_empty() {
+                    let font = font_of(s);
+                    let w = self.m.width(font, &line);
+                    self.frag(s, font, line, w, None);
+                }
+            }
+            self.space = false;
+            return;
+        }
+        let mut word = String::new();
+        let chars = t.chars().peekable();
+        for ch in chars {
+            if ch.is_whitespace() && ch != '\u{a0}' {
+                if !word.is_empty() {
+                    word.push(' ');
+                    let w = core::mem::take(&mut word);
+                    self.word(s, &w);
+                    self.space = true;
+                } else if !self.space && !self.line.is_empty() {
+                    // Space after an inline element: attach it to the
+                    // previous fragment.
+                    if let Some(last) = self.line.last_mut()
+                        && last.boxed.is_none()
+                    {
+                        last.text.push(' ');
+                        let nw = self.m.width(last.font, &last.text);
+                        self.pen += nw - last.w;
+                        last.w = nw;
+                    }
+                    self.space = true;
+                }
+                continue;
+            }
+            if ch == '\u{ad}' || ch == '\u{200b}' {
+                continue;
+            }
+            word.push(if ch == '\u{a0}' { ' ' } else { ch });
+            self.space = false;
+        }
+        if !word.is_empty() {
+            self.word(s, &word);
+            self.space = false;
+        }
+    }
+
+    fn element(&mut self, n: usize, parent: &Style) {
+        let doc = self.doc;
+        let Kind::Element(e) = &doc.nodes[n].kind else { return };
+        let s = self.styler.compute(doc, n, parent);
+        if s.display == Display::None {
+            return;
+        }
+        if let Some(id) = e.id().or_else(|| if e.name == "a" { e.attr("name") } else { None })
+            && self.page.anchors.len() < 10_000
+        {
+            self.page.anchors.push((String::from(id), self.y + self.margin));
+        }
+        let saved_link = self.link;
+        if e.name == "a"
+            && let Some(href) = e.attr("href")
+        {
+            self.link = Some(self.page.links.len() as u32);
+            self.page.links.push(String::from(href));
+        }
+        match e.name.as_str() {
+            "br" => {
+                self.flush(true);
+                self.link = saved_link;
+                return;
+            }
+            "img" => {
+                if let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty()) {
+                    let mut st = s.clone();
+                    st.color = 0x6b6b6b;
+                    self.text(&st, alt);
+                    self.text(&st, " ");
+                }
+                self.link = saved_link;
+                return;
+            }
+            "input" | "textarea" | "select" | "button" => {
+                self.control(n, &s);
+                self.link = saved_link;
+                return;
+            }
+            _ => {}
+        }
+        match s.display {
+            Display::Block | Display::ListItem => self.block(n, &s),
+            Display::TableCell => {
+                if !self.line.is_empty() {
+                    self.pen += 16;
+                }
+                self.children(n, &s);
+                self.space = true;
+            }
+            _ => self.children(n, &s),
+        }
+        self.link = saved_link;
+    }
+
+    /// A form control: a frame with its text (not interactive yet).
+    fn control(&mut self, n: usize, s: &Style) {
+        let doc = self.doc;
+        let Some(e) = doc.element(n) else { return };
+        let font = font_of(s);
+        let kind = e.attr("type").unwrap_or("text").to_ascii_lowercase();
+        let (label, min_w, muted) = match e.name.as_str() {
+            "button" => (collapse(&doc.text_of(n)), 0, false),
+            "select" => {
+                let first = doc.descendants(n).into_iter().find(|&i| doc.nodes[i].is("option"));
+                (first.map(|o| collapse(&doc.text_of(o))).unwrap_or_default(), 80, false)
+            }
+            "textarea" => (collapse(&doc.text_of(n)), 240, false),
+            _ => match kind.as_str() {
+                "submit" | "button" | "reset" => {
+                    let v = e.attr("value").map(String::from).unwrap_or_else(|| {
+                        String::from(if kind == "reset" { "Reset" } else { "Submit" })
+                    });
+                    (v, 0, false)
+                }
+                "checkbox" | "radio" => (String::new(), 13, false),
+                "image" | "file" | "range" | "color" => return,
+                _ => match e.attr("value").filter(|v| !v.is_empty()) {
+                    Some(v) => (String::from(v), 180, false),
+                    None => (String::from(e.attr("placeholder").unwrap_or("")), 180, true),
+                },
+            },
+        };
+        let w = (self.m.width(font, &label) + 12).max(min_w);
+        let h =
+            if kind == "checkbox" || kind == "radio" { 13 } else { self.m.line_height(font) + 6 };
+        let c = self.container();
+        if !self.line.is_empty() && self.pen + w > c.width {
+            self.flush(false);
+        }
+        let mut st = s.clone();
+        if muted {
+            st.color = 0x767676;
+        }
+        let label = if kind == "password" { label.chars().map(|_| '•').collect() } else { label };
+        self.frag(&st, font, label, w, Some(h));
+        self.pen += 4;
+        self.space = false;
+    }
+
+    fn children(&mut self, n: usize, s: &Style) {
+        let doc = self.doc;
+        for &c in &doc.nodes[n].children {
+            match &doc.nodes[c].kind {
+                Kind::Text(t) => self.text(s, t),
+                Kind::Element(_) => self.element(c, s),
+                Kind::Document => {}
+            }
+        }
+    }
+
+    fn block(&mut self, n: usize, s: &Style) {
+        self.flush(false);
+        let outer = self.container();
+        let [mt, mr, mb, ml] = s.margin;
+        let (bt, br, bb, bl) = (s.border[0], s.border[1], s.border[2], s.border[3]);
+        let [pt, pr, pb, pl] = s.padding;
+        // Horizontal geometry.
+        let avail = outer.width - ml.px() - mr.px();
+        let mut width = s.width.map_or(avail - bl - br - pl - pr, |w| w.of(outer.width));
+        if let Some(max) = s.max_width {
+            width = width.min(max.of(outer.width));
+        }
+        width = width.clamp(0, (avail - bl - br - pl - pr).max(0).max(width.min(outer.width)));
+        let border_w = width + bl + br + pl + pr;
+        let mut x = outer.x + ml.px();
+        if ml == Len::Auto && mr == Len::Auto {
+            x = outer.x + (outer.width - border_w).max(0) / 2;
+        } else if ml == Len::Auto {
+            x = outer.x + (outer.width - border_w - mr.px()).max(0);
+        }
+        // Vertical: margins collapse unless a border, padding or
+        // background separates them.
+        let separated = bt > 0 || pt > 0 || s.background.is_some();
+        self.margin = self.margin.max(mt.px());
+        if separated {
+            self.settle();
+        }
+        let top = self.y + if separated { 0 } else { self.margin };
+        let slot = self.page.items.len();
+        if s.background.is_some() {
+            self.push(Item::Rect { x: 0, y: 0, w: 0, h: 0, color: 0 });
+        }
+        self.y += bt + pt;
+        let saved = (self.line_font, self.pen);
+        self.line_font = font_of(s);
+        self.boxes.push(Container { x: x + bl + pl, width: width.max(1), align: s.align });
+        if s.display == Display::ListItem && s.list_style != ListStyle::None {
+            let marker = match s.list_style {
+                ListStyle::Decimal => alloc::format!("{}.", self.ordinal(n)),
+                ListStyle::Circle => String::from("◦"),
+                ListStyle::Square => String::from("▪"),
+                _ => String::from("•"),
+            };
+            self.marker = Some((marker, font_of(s), s.color));
+        }
+        self.children(n, s);
+        self.flush(false);
+        self.marker = None;
+        self.boxes.pop();
+        (self.line_font, self.pen) = saved;
+        let closed = bb > 0 || pb > 0 || s.background.is_some();
+        if closed {
+            self.settle();
+        }
+        self.y += pb + bb;
+        let bottom = self.y;
+        if let Some(bg) = s.background
+            && slot < self.page.items.len()
+        {
+            self.page.items[slot] =
+                Item::Rect { x, y: top, w: border_w, h: bottom - top, color: bg };
+        }
+        let bc = s.border_color;
+        for (i, &(bw, rx, ry, rw, rh)) in [
+            (bt, x, top, border_w, bt),
+            (bb, x, bottom - bb, border_w, bb),
+            (bl, x, top, bl, bottom - top),
+            (br, x + border_w - br, top, br, bottom - top),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let _ = i;
+            if bw > 0 && rw > 0 && rh > 0 {
+                self.push(Item::Rect { x: rx, y: ry, w: rw, h: rh, color: bc });
+            }
+        }
+        self.margin = if closed { mb.px() } else { self.margin.max(mb.px()) };
+        self.space = true;
+    }
+
+    /// The number of list item `n` in its list.
+    fn ordinal(&self, n: usize) -> i32 {
+        let doc = self.doc;
+        let parent = doc.nodes[n].parent;
+        let start = doc
+            .element(parent)
+            .and_then(|e| e.attr("start"))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1);
+        let before = doc.nodes[parent]
+            .children
+            .iter()
+            .take_while(|&&c| c != n)
+            .filter(|&&c| doc.nodes[c].is("li"))
+            .count();
+        start + before as i32
+    }
+}
+
+/// Collapses white space.
+fn collapse(s: &str) -> String {
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// Lays out `doc` for a viewport `width` pixels wide, with the page's
+/// style sheets `styler`.
+pub fn layout(doc: &Document, styler: &Styler, width: i32, metrics: &dyn Metrics) -> Page {
+    let root = Style { display: Display::Block, ..Style::initial() };
+    let mut l = Layouter {
+        doc,
+        styler,
+        m: metrics,
+        page: Page { width, background: 0xffffff, ..Page::default() },
+        y: 0,
+        margin: 0,
+        boxes: alloc::vec![Container { x: 0, width, align: Align::Left }],
+        line: Vec::new(),
+        line_font: font_of(&root),
+        pen: 0,
+        space: true,
+        marker: None,
+        link: None,
+    };
+    // The page background comes from html, or from body (CSS 2.1,
+    // section 14.2), even when the page leaves those tags out.
+    let html_el = doc.nodes[ROOT].children.iter().copied().find(|&c| doc.nodes[c].is("html"));
+    let hs = html_el.map(|h| styler.compute(doc, h, &root));
+    if let Some(bg) = hs.as_ref().and_then(|s| s.background) {
+        l.page.background = bg;
+    } else if let Some(&b) = doc.elements_named("body").first() {
+        let parent = hs.unwrap_or_else(|| root.clone());
+        if let Some(bg) = styler.compute(doc, b, &parent).background {
+            l.page.background = bg;
+        }
+    }
+    l.children(ROOT, &root);
+    l.flush(false);
+    l.settle();
+    l.page.height = l.y;
+    // The body's background fills the whole page: drop its own rectangle.
+    let bg = l.page.background;
+    l.page
+        .items
+        .retain(|i| !matches!(i, Item::Rect { w, color, .. } if *color == bg && *w >= width - 16));
+    // Hidden text (visibility: hidden) was given the colour u32::MAX.
+    l.page.items.retain(|i| !matches!(i, Item::Text { color: u32::MAX, .. }));
+    l.page
+}
+
+/// The style sheets a page uses, in document order.
+pub enum StyleSource {
+    /// The text of a `<style>` element.
+    Inline(String),
+    /// The `href` of a `<link rel="stylesheet">`.
+    External(String),
+}
+
+/// Lists the style sheets of `doc` (those whose `media` matches a screen
+/// `width` pixels wide).
+pub fn style_sources(doc: &Document, width: i32) -> Vec<StyleSource> {
+    let mut out = Vec::new();
+    for n in doc.descendants(ROOT) {
+        let Some(e) = doc.element(n) else { continue };
+        if e.attr("media").is_some_and(|m| !crate::css::media_matches(m, width)) {
+            continue;
+        }
+        match e.name.as_str() {
+            "style" => out.push(StyleSource::Inline(doc.text_of(n))),
+            "link" => {
+                let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
+                if rel.split_ascii_whitespace().any(|r| r == "stylesheet")
+                    && !rel.contains("alternate")
+                    && let Some(h) = e.attr("href")
+                {
+                    out.push(StyleSource::External(String::from(h)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The `href` of the page's `<base>` element, if any.
+pub fn base_href(doc: &Document) -> Option<String> {
+    doc.elements_named("base")
+        .into_iter()
+        .find_map(|b| doc.element(b)?.attr("href").map(String::from))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{css, html};
+
+    /// Every character is `size / 2` pixels wide; lines are `size * 5/4`.
+    struct Fixed;
+
+    impl Metrics for Fixed {
+        fn width(&self, f: FontKey, t: &str) -> i32 {
+            t.chars().count() as i32 * f.size as i32 / 2
+        }
+        fn ascent(&self, f: FontKey) -> i32 {
+            f.size as i32
+        }
+        fn line_height(&self, f: FontKey) -> i32 {
+            f.size as i32 * 5 / 4
+        }
+    }
+
+    fn page(src: &str, sheet: &str, width: i32) -> Page {
+        let doc = html::parse(src);
+        let styler = Styler::new(alloc::vec![css::parse(sheet, width)], width);
+        layout(&doc, &styler, width, &Fixed)
+    }
+
+    fn texts(p: &Page) -> Vec<(i32, i32, String)> {
+        p.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { x, y, text, .. } => Some((*x, *y, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wraps_and_collapses() {
+        // 16 px font: 8 px per character; 80 px fit 10 characters.
+        let p = page("<p>aaa   bbb\n ccc dddd</p>", "body { margin: 0 } p { margin: 0 }", 80);
+        assert_eq!(
+            texts(&p),
+            alloc::vec![(0, 16, String::from("aaa bbb")), (0, 36, String::from("ccc dddd"))]
+        );
+        assert_eq!(p.height, 40);
+    }
+
+    #[test]
+    fn margins_collapse() {
+        let p = page("<p>a</p><p>b</p>", "body { margin: 0 } p { margin: 10px 0 }", 200);
+        let t = texts(&p);
+        assert_eq!(t[0].1, 10 + 16);
+        // 10 + 20 (line) + 10 (collapsed margin) + 16 (ascent).
+        assert_eq!(t[1].1, 56);
+        assert_eq!(p.height, 10 + 20 + 10 + 20 + 10);
+    }
+
+    #[test]
+    fn links_and_anchors() {
+        let p = page(
+            "<p id=top>go <a href='/x'>there now</a> ok</p>",
+            "body { margin: 0 } p { margin: 0 }",
+            400,
+        );
+        assert_eq!(p.links, alloc::vec![String::from("/x")]);
+        assert_eq!(p.link_at(30, 5), Some("/x"));
+        assert_eq!(p.link_at(5, 5), None);
+        assert_eq!(p.anchor("top"), Some(0));
+        let underlined = p.items.iter().any(
+            |i| matches!(i, Item::Text { underline: true, text, .. } if text.starts_with("there")),
+        );
+        assert!(underlined);
+    }
+
+    #[test]
+    fn lists_headings_and_pre() {
+        let p = page(
+            "<h1>T</h1><ol><li>one<li>two</ol><pre>a  b\n\nc</pre><script>x()</script>",
+            "",
+            600,
+        );
+        let t: Vec<String> = texts(&p).into_iter().map(|x| x.2).collect();
+        assert_eq!(t, ["T", "1.", "one", "2.", "two", "a  b", "c"]);
+        let h1 = p.items.iter().find_map(|i| match i {
+            Item::Text { font, text, .. } if text == "T" => Some(*font),
+            _ => None,
+        });
+        assert_eq!(h1, Some(FontKey { size: 32, bold: true, mono: false }));
+    }
+
+    #[test]
+    fn centred_and_backgrounds() {
+        let p = page(
+            "<div class=box>hi</div>",
+            "body { margin: 0 } .box { max-width: 100px; margin: 0 auto; background: #eee; padding: 4px; text-align: center }",
+            400,
+        );
+        // Box: 108 px wide at (400 - 108) / 2 = 146; text centred in it.
+        assert!(p.items.contains(&Item::Rect { x: 146, y: 0, w: 108, h: 28, color: 0xeeeeee }));
+        let t = texts(&p);
+        assert_eq!(t[0].0, 146 + 4 + (100 - 16) / 2);
+    }
+
+    #[test]
+    fn table_cells_share_a_line() {
+        let p = page("<table><tr><td>a<td>b</table>", "body { margin: 0 } td { padding: 0 }", 400);
+        let t = texts(&p);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].1, t[1].1);
+        assert!(t[1].0 > t[0].0);
+    }
+
+    #[test]
+    fn page_background_and_sources() {
+        let src = "<html><head><style>body{background:#123456}</style><link rel=stylesheet href=a.css>\
+                   <link rel=stylesheet media=print href=p.css><base href='https://x.org/'></head><body>x</body></html>";
+        let doc = html::parse(src);
+        let sources = style_sources(&doc, 800);
+        assert_eq!(sources.len(), 2);
+        assert!(matches!(&sources[1], StyleSource::External(h) if h == "a.css"));
+        assert_eq!(base_href(&doc).as_deref(), Some("https://x.org/"));
+        // The browser passes the <style> text as a sheet.
+        let p = page(src, "body{background:#123456}", 800);
+        assert_eq!(p.background, 0x123456);
+        let p = page("<body style='background: #fef3c7'><p>x</p>", "", 800);
+        assert_eq!(p.background, 0xfef3c7);
+        assert!(!p.items.iter().any(|i| matches!(i, Item::Rect { .. })));
+    }
+
+    #[test]
+    fn long_words_are_cut() {
+        let p = page("<p>abcdefghijklmnopqrstuvwxyz</p>", "body { margin: 0 } p { margin: 0 }", 80);
+        let t: Vec<String> = texts(&p).into_iter().map(|x| x.2).collect();
+        assert_eq!(t, ["abcdefghij", "klmnopqrst", "uvwxyz"]);
+    }
+}
