@@ -89,6 +89,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/smaptest.iso smaptest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
@@ -96,6 +97,10 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+
+# A processor model with the supervisor protections (SMEP, SMAP, UMIP),
+# which the default qemu64 model lacks.
+PROTECTED_CPU := qemu64,+smep,+smap,+umip
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
                   -device virtio-blk-pci,drive=disk0,disable-legacy=off \
@@ -213,7 +218,8 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
 
-# Task Manager and power (no disk, so the first-boot setup runs): open the
+# Task Manager and power (no disk, so the first-boot setup runs; on a
+# processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
@@ -351,8 +357,8 @@ test: iso test-isos $(DISK)
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
-	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
@@ -386,6 +392,10 @@ test: iso test-isos $(DISK)
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
+	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
+	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \

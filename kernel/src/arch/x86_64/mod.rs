@@ -29,4 +29,5 @@ pub fn init_cpu() {
     idt::init();
     syscall::init();
     fpu::init();
+    cpu::enable_protections();
 }
