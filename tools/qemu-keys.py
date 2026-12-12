@@ -16,6 +16,15 @@ Actions:
                   point where the previous until matched; _ is a space)
   wait:SECONDS    pause
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
+
+Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
+button change, so a click lands in the wrong place or a double click
+counts as one. When an `until` waits in vain, and the actions since the
+last pointer reset (`move:-2000,-2000`, which pins the pointer to the top
+left corner) are only mouse motion, clicks, waits and screenshots, those
+actions are sent again, up to RETRIES times. Keys, wheel steps and
+monitor commands are never repeated: sending them twice would change
+what the test checks.
 """
 import os
 import socket
@@ -24,13 +33,21 @@ import time
 
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
+# How long an `until` waits before its mouse actions are sent again, and
+# how often. The last attempt waits the full UNTIL_SECONDS.
+FIRST_TRY_SECONDS = 30
+RETRIES = 2
+UNTIL_SECONDS = 60
+# Moves larger than this are split; each part is one monitor command.
+MOVE_STEP = 100
 
 # Each wait looks only at the log after the previous match, so a line
 # that appears several times (such as "created folder") is waited for anew.
 seen = 0
 
 
-def wait_for(text, seconds=60):
+def wait_for(text, seconds):
+    """Waits for `text` after the previous match; True if it appeared."""
     global seen
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -40,14 +57,15 @@ def wait_for(text, seconds=60):
             at = log.find(text.encode(), seen)
             if at >= 0:
                 seen = at + len(text)
-                return
+                return True
         except FileNotFoundError:
             pass
         time.sleep(0.2)
-    sys.exit(f"qemu-keys: {text!r} never appeared")
+    return False
 
 
-wait_for(marker)
+if not wait_for(marker, UNTIL_SECONDS):
+    sys.exit(f"qemu-keys: {marker!r} never appeared")
 s = socket.socket(socket.AF_UNIX)
 for _ in range(50):
     try:
@@ -62,13 +80,14 @@ def monitor(cmd, pause=0.15):
     time.sleep(pause)
 
 
-for action in actions:
+def run(action):
     if action.startswith("move:"):
         dx, dy = (int(v) for v in action[5:].split(","))
-        # PS/2 packets carry at most 255 per axis; move in steps.
+        # PS/2 packets carry at most 255 per axis, and QEMU drops motion
+        # when many large moves come quickly: move in small steps.
         while dx or dy:
-            sx = max(-200, min(200, dx))
-            sy = max(-200, min(200, dy))
+            sx = max(-MOVE_STEP, min(MOVE_STEP, dx))
+            sy = max(-MOVE_STEP, min(MOVE_STEP, dy))
             monitor(f"mouse_move {sx} {sy}", 0.1)
             dx -= sx
             dy -= sy
@@ -88,7 +107,7 @@ for action in actions:
             monitor("mouse_move 0 0", 0.1)
     elif action == "dclick":
         for state in (1, 0, 1, 0):
-            monitor(f"mouse_button {state}", 0.02)
+            monitor(f"mouse_button {state}", 0.04)
         time.sleep(0.3)
     elif action == "press":
         monitor("mouse_button 1", 0.3)
@@ -104,12 +123,50 @@ for action in actions:
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 break
             time.sleep(0.1)
-    elif action.startswith("until:"):
-        wait_for(action[6:].replace("_", " "))
     elif action.startswith("mon:"):
         monitor(action[4:].replace("+", " "), 0.5)
     elif action.startswith("wait:"):
         time.sleep(float(action[5:]))
     else:
         monitor(f"sendkey {action}")
+
+
+def repeatable(action):
+    """Actions that can be sent again without changing what is tested."""
+    return (
+        action.startswith(("move:", "wait:", "dump:", "dump@"))
+        or action in ("press", "release", "dclick")
+    )
+
+
+# Index of the first action since the last pointer reset, or None when
+# something that must not be repeated came after it.
+replay_from = None
+for i, action in enumerate(actions):
+    if action.startswith("until:"):
+        text = action[6:].replace("_", " ")
+        mouse = replay_from is not None and any(
+            a in ("press", "release", "dclick") for a in actions[replay_from:i]
+        )
+        tries = RETRIES if mouse else 0
+        while not wait_for(text, FIRST_TRY_SECONDS if tries else UNTIL_SECONDS):
+            if not tries:
+                sys.exit(f"qemu-keys: {text!r} never appeared")
+            tries -= 1
+            print(
+                f"qemu-keys: {text!r} did not appear, sending again: "
+                + " ".join(actions[replay_from:i]),
+                file=sys.stderr,
+            )
+            # Let a press that did arrive end before the replay starts.
+            monitor("mouse_button 0", 0.3)
+            for a in actions[replay_from:i]:
+                run(a)
+        replay_from = None
+        continue
+    if action == "move:-2000,-2000":
+        replay_from = i
+    elif replay_from is not None and not repeatable(action):
+        replay_from = None
+    run(action)
 s.close()
