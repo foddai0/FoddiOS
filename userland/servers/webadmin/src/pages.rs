@@ -145,6 +145,8 @@ pub struct Status {
     pub vols: [Vol; MAX_VOLS],
     /// The disks, as storaged lists them.
     pub disks: [Option<DiskRow>; MAX_DISKS],
+    /// The HTTPS address and the certificate's fingerprint.
+    pub secure: Option<([u8; 32], usize, [u8; 95])>,
 }
 
 pub const MAX_DISKS: usize = 4;
@@ -238,10 +240,21 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
     }
     let _ = write!(
         o,
-        "</dd><dt>{}</dt><dd>{}</dd></dl></div>",
+        "</dd><dt>{}</dt><dd>{}",
         tr(lang, "web.overview.services"),
         tr(lang, "web.overview.panel")
     );
+    if let Some((url, len, fp)) = &s.secure {
+        let url = core::str::from_utf8(&url[..*len]).unwrap_or("");
+        let fp = core::str::from_utf8(fp).unwrap_or("");
+        let _ = write!(
+            o,
+            "<br>{}: <a href=\"{url}/\">{url}</a><br><span class=\"muted\">{} {fp}</span>",
+            tr(lang, "web.overview.secure"),
+            tr(lang, "web.overview.fingerprint")
+        );
+    }
+    o.str("</dd></dl></div>");
     if let (Some([ip, _, _]), true) = (s.address, s.disk) {
         let _ = write!(
             o,

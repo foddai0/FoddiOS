@@ -35,6 +35,9 @@ release moves it under its version when `develop` is merged into `main`.
   starts failing or needs attention.
 - USB disks show up in Settings > Storage when they are plugged in and
   disappear when they are pulled out.
+- HTTPS for the web panel on port 443 (ADR-0027): a TLS 1.3 server in
+  `foddi-tls`, ECDSA P-256 signing (RFC 6979) in `foddi-crypto`, and a
+  self-signed certificate whose fingerprint the panel shows.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).

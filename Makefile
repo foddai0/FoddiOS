@@ -552,12 +552,12 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
 	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" \
-	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
-	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
-	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set (saved: true)" \
 	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
 	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
@@ -593,6 +593,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/nfs | grep -qx "allow=10.0.2.0/24" || exit 1; \
 	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "secure=https://10.0.2.15" || exit 1; \
 	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \

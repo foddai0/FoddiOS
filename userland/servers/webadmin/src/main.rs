@@ -17,17 +17,22 @@
 #![no_main]
 
 mod auth;
+mod https;
 mod pages;
 
 use auth::{Auth, Login};
 use core::fmt::Write;
 use foddi_http::{self as web, Out};
 use foddi_locale::{Lang, tr};
+use foddi_tls::server::Server as Tls;
+use https::Https;
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
-use libfoddi::syscall::{EAGAIN, EEXIST, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms};
+use libfoddi::syscall::{
+    self, EAGAIN, EEXIST, EIO, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms,
+};
 use libfoddi::volumes::Volumes;
 
 libfoddi::entry!(main);
@@ -82,6 +87,8 @@ struct Conn {
     /// An upload hit an error: the rest of its body is read and dropped.
     failed: Option<&'static str>,
     last: u64,
+    /// HTTPS: the connection's TLS state is `TLS[its index]`.
+    tls: bool,
 }
 
 impl Conn {
@@ -103,6 +110,7 @@ impl Conn {
             remaining: 0,
             failed: None,
             last: 0,
+            tls: false,
         }
     }
 
@@ -118,6 +126,7 @@ impl Conn {
 }
 
 static mut CONNS: [Conn; MAX_CONNS] = [const { Conn::new() }; MAX_CONNS];
+static mut TLS: [Tls; MAX_CONNS] = [const { Tls::new() }; MAX_CONNS];
 
 struct Server {
     net: Net,
@@ -128,6 +137,11 @@ struct Server {
     /// The panel's address, as people type it in a browser.
     url: [u8; 32],
     url_len: usize,
+    /// The HTTPS certificate and key, when HTTPS runs.
+    https: Option<Https>,
+    /// The HTTPS address.
+    secure: [u8; 32],
+    secure_len: usize,
 }
 
 /// Where the panel tells the machine's own Settings how to reach it:
@@ -276,11 +290,20 @@ impl Server {
     /// Writes `STATUS_FILE`.
     fn publish(&mut self) {
         let Some(disk) = self.disk.as_mut() else { return };
-        let mut buf = [0u8; 96];
+        let mut buf = [0u8; 256];
         let mut o = Out::new(&mut buf);
         o.str("url=");
         o.bytes(&self.url[..self.url_len]);
         o.str("\n");
+        if let Some(h) = &self.https {
+            o.str("secure=");
+            o.bytes(&self.secure[..self.secure_len]);
+            o.str("\nfingerprint=");
+            let mut f = [0u8; 95];
+            h.fingerprint(&mut f);
+            o.bytes(&f);
+            o.str("\n");
+        }
         if !self.auth.has_password() {
             o.str("setup_code=");
             o.str(self.auth.setup_code());
@@ -340,6 +363,13 @@ impl Server {
             nfs_len,
             vols,
             disks,
+            secure: self.https.as_ref().map(|h| {
+                let mut f = [0u8; 95];
+                h.fingerprint(&mut f);
+                let mut url = [0u8; 32];
+                url[..self.secure_len].copy_from_slice(&self.secure[..self.secure_len]);
+                (url, self.secure_len, f)
+            }),
         }
     }
 
@@ -977,11 +1007,46 @@ fn main() -> i32 {
         }
     };
     println!("webadmin: ready at http://{}{}", address, PortSuffix(port));
+    // HTTPS on 443 (or start argument 1), with a self-signed certificate.
+    let tls_port = match libfoddi::start_args()[1] {
+        0 => 443,
+        p => p as u16,
+    };
+    let https = Https::load_or_make(disk.as_mut(), address);
+    let secure_listener = match (&https, net.tcp_listen(tls_port)) {
+        (Some(h), Ok(l)) => {
+            let mut f = [0u8; 95];
+            h.fingerprint(&mut f);
+            let f = core::str::from_utf8(&f).unwrap_or("");
+            println!("webadmin: HTTPS ready at https://{address}{}", TlsPortSuffix(tls_port));
+            println!("webadmin: certificate SHA-256 {f}");
+            Some(l)
+        }
+        (None, _) => {
+            println!("webadmin: no certificate, HTTPS off");
+            None
+        }
+        (_, Err(e)) => {
+            println!("webadmin: cannot listen on port {tls_port}: error {e}");
+            None
+        }
+    };
+    let https = if secure_listener.is_some() { https } else { None };
     if !auth.has_password() {
         println!("webadmin: setup code {}", auth.setup_code());
     }
     let vols = Volumes::new(FS_BUF + libfoddi::volumes::WINDOW);
-    let mut server = Server { net, disk, vols, auth, url: [0; 32], url_len: 0 };
+    let mut server = Server {
+        net,
+        disk,
+        vols,
+        auth,
+        url: [0; 32],
+        url_len: 0,
+        https,
+        secure: [0; 32],
+        secure_len: 0,
+    };
     {
         use core::fmt::Write;
         let mut text = foddi_locale::Text::<32>::new();
@@ -989,14 +1054,21 @@ fn main() -> i32 {
         let url = text.as_str().as_bytes();
         server.url[..url.len()].copy_from_slice(url);
         server.url_len = url.len();
+        let mut text = foddi_locale::Text::<32>::new();
+        let _ = write!(text, "https://{}{}", address, TlsPortSuffix(tls_port));
+        let url = text.as_str().as_bytes();
+        server.secure[..url.len()].copy_from_slice(url);
+        server.secure_len = url.len();
     }
     server.publish();
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
+    // SAFETY: as above; TLS[i] belongs to CONNS[i].
+    let tls = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
     loop {
         let mut want_write = 0u64;
-        for c in conns.iter().filter(|c| c.used) {
-            if c.pending_out() {
+        for (c, t) in conns.iter().zip(tls.iter()).filter(|(c, _)| c.used) {
+            if c.pending_out() || (c.tls && !t.output().is_empty()) {
                 want_write |= 1 << c.socket;
             }
         }
@@ -1008,10 +1080,14 @@ fn main() -> i32 {
                 continue;
             }
         };
-        if readable & 1 << listener != 0 {
-            while let Some(c) = conns.iter_mut().find(|c| !c.used) {
-                match server.net.tcp_accept(listener, false) {
+        for (l, secure) in [(Some(listener), false), (secure_listener, true)] {
+            let Some(l) = l.filter(|&l| readable & 1 << l != 0) else { continue };
+            while let Some(i) = conns.iter().position(|c| !c.used) {
+                let c = &mut conns[i];
+                match server.net.tcp_accept(l, false) {
                     Ok((socket, _, _)) => {
+                        c.tls = secure;
+                        tls[i].reset();
                         c.used = true;
                         c.socket = socket;
                         c.in_len = 0;
@@ -1028,14 +1104,16 @@ fn main() -> i32 {
             }
         }
         let now = uptime_ms();
-        for c in conns.iter_mut().filter(|c| c.used) {
+        for (c, t) in conns.iter_mut().zip(tls.iter_mut()).filter(|(c, _)| c.used) {
+            let mut t = c.tls.then_some(t);
             let bit = 1u64 << c.socket;
             let mut alive = true;
             if writable & bit != 0 || (!c.pending_out() && c.phase != Phase::Head) {
-                alive = flush(&mut server, c);
+                alive = flush(&mut server, c, t.as_deref_mut());
             }
-            if alive && readable & bit != 0 && c.in_len < IN_SIZE {
-                match server.net.tcp_recv_now(c.socket, &mut c.inbuf[c.in_len..]) {
+            let buffered = t.as_ref().is_some_and(|t| t.has_input());
+            if alive && (readable & bit != 0 || buffered) && c.in_len < IN_SIZE {
+                match receive(&mut server, c, t.as_deref_mut()) {
                     Ok(0) => alive = false,
                     Ok(n) => {
                         c.in_len += n;
@@ -1049,7 +1127,7 @@ fn main() -> i32 {
                 server.pump(c);
                 // A response may be ready to go out right away.
                 if c.pending_out() || c.phase != Phase::Head {
-                    alive = flush(&mut server, c);
+                    alive = flush(&mut server, c, t.as_deref_mut());
                 }
             }
             if alive && now.saturating_sub(c.last) > IDLE_MS {
@@ -1058,6 +1136,10 @@ fn main() -> i32 {
             if !alive {
                 if let (Some(f), Some(disk)) = (c.file.take(), server.disk.as_mut()) {
                     disk.close(f);
+                }
+                if let Some(t) = t {
+                    t.close();
+                    let _ = send_tls(&mut server.net, c.socket, t);
                 }
                 server.net.tcp_close(c.socket);
                 c.used = false;
@@ -1068,10 +1150,19 @@ fn main() -> i32 {
 
 /// Sends what fits of the output; moves to the next phase when it is all
 /// out. Returns false when the connection should close.
-fn flush(server: &mut Server, c: &mut Conn) -> bool {
+fn flush(server: &mut Server, c: &mut Conn, mut t: Option<&mut Tls>) -> bool {
     loop {
+        // Encrypted bytes go out before more are made.
+        if let Some(t) = t.as_deref_mut() {
+            if send_tls(&mut server.net, c.socket, t).is_err() {
+                return false;
+            }
+            if !t.output().is_empty() {
+                return true;
+            }
+        }
         if c.pending_out() {
-            match server.net.tcp_send_some(c.socket, &c.out[c.out_pos..c.out_len]) {
+            match send_some(server, c.socket, t.as_deref_mut(), &c.out[c.out_pos..c.out_len]) {
                 Ok(0) => return true,
                 Ok(n) => {
                     c.out_pos += n;
@@ -1104,6 +1195,73 @@ fn flush(server: &mut Server, c: &mut Conn) -> bool {
             Phase::Close => return false,
             Phase::Head | Phase::Upload => return true,
         }
+    }
+}
+
+/// Sends plain bytes: straight to the socket, or encrypted through TLS.
+/// Returns how many it took.
+fn send_some(
+    server: &mut Server,
+    socket: u64,
+    t: Option<&mut Tls>,
+    data: &[u8],
+) -> Result<usize, i64> {
+    let Some(t) = t else { return server.net.tcp_send_some(socket, data) };
+    let n = t.write(data);
+    send_tls(&mut server.net, socket, t)?;
+    Ok(n)
+}
+
+/// Sends what TLS has ready, as far as the socket takes it.
+fn send_tls(net: &mut Net, socket: u64, t: &mut Tls) -> Result<(), i64> {
+    while !t.output().is_empty() {
+        let n = net.tcp_send_some(socket, t.output())?;
+        if n == 0 {
+            break;
+        }
+        t.sent(n);
+    }
+    Ok(())
+}
+
+/// Receives into the connection's input: from the socket, or decrypted
+/// through TLS (which may first need handshake bytes from the socket).
+fn receive(server: &mut Server, c: &mut Conn, t: Option<&mut Tls>) -> Result<usize, i64> {
+    let Some(t) = t else { return server.net.tcp_recv_now(c.socket, &mut c.inbuf[c.in_len..]) };
+    let Some(https) = server.https.as_ref() else { return Err(EIO) };
+    let id = https.identity();
+    loop {
+        // Records already here first.
+        let r = t.process(&id, syscall::random);
+        let n = t.read(&mut c.inbuf[c.in_len..]);
+        let sent = send_tls(&mut server.net, c.socket, t);
+        if r.is_err() {
+            return Err(EIO);
+        }
+        sent?;
+        if n > 0 {
+            return Ok(n);
+        }
+        if t.is_closed() {
+            return Ok(0);
+        }
+        let space = t.input_space();
+        if space.is_empty() {
+            return Err(EAGAIN);
+        }
+        match server.net.tcp_recv_now(c.socket, space)? {
+            0 => return Ok(0),
+            got => t.received(got),
+        }
+    }
+}
+
+/// ":port" unless it is 443.
+struct TlsPortSuffix(u16);
+
+impl core::fmt::Display for TlsPortSuffix {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if self.0 == 443 { Ok(()) } else { write!(f, ":{}", self.0) }
     }
 }
 

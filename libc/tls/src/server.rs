@@ -121,6 +121,12 @@ impl Server {
         self.state == State::Closed && self.plain.0 == self.plain.1
     }
 
+    /// Bytes received and not handed over yet: decrypted data, or more
+    /// records than the one being read.
+    pub fn has_input(&self) -> bool {
+        self.plain.0 < self.plain.1 || self.rx_len > self.rec_end.max(5)
+    }
+
     /// Where to put bytes from the socket (may be empty while decrypted
     /// data waits to be read).
     pub fn input_space(&mut self) -> &mut [u8] {

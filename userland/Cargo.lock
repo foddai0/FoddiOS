@@ -344,6 +344,7 @@ dependencies = [
  "foddi-http",
  "foddi-locale",
  "foddi-smb",
+ "foddi-tls",
  "libfoddi",
 ]
 
