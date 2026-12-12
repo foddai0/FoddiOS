@@ -244,6 +244,9 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
+                // The browser's network access: the shell mints a badge
+                // for each start.
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
             ],
             [0; 4],
             true,

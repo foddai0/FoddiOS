@@ -1,0 +1,203 @@
+//! Fetching pages: DNS through netd, a TCP connection, TLS 1.3 for
+//! `https`, an HTTP/1.1 GET, and redirects.
+//!
+//! Hosts under `.test` (a name reserved for testing, RFC 6761) are looked
+//! up with the boot test's DNS helper and trusted only with the test root
+//! of `tools/tls-test`; every other host uses the DHCP DNS server and the
+//! bundled roots.
+
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use foddi_tls::http::{self, Stream};
+use foddi_tls::tls::{Buffers, Client, Config, Transport};
+use foddi_tls::{Error, x509};
+use foddi_web::url::Url;
+use libfoddi::ipc::Handle;
+use libfoddi::net::{Ipv4, Net};
+use libfoddi::syscall;
+
+const NETD: Handle = 1;
+/// Where the buffer shared with netd is mapped.
+const NET_BUF: u64 = 0x1000_0000;
+/// Largest body read; the rest of a page is cut.
+pub const MAX_BODY: usize = 3 << 20;
+const MAX_REDIRECTS: usize = 8;
+
+static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
+
+static mut NET: Option<Net> = None;
+static mut TLS: Buffers = Buffers::new();
+
+#[derive(Debug)]
+pub enum FetchError {
+    /// netd has no network card.
+    NoNetwork,
+    /// The name could not be resolved.
+    NotFound,
+    /// TCP failed (connection refused, timeout...).
+    Connect(i64),
+    /// The TLS handshake or a record failed.
+    Tls(Error),
+    /// The response is not valid HTTP.
+    Protocol,
+    TooManyRedirects,
+}
+
+pub struct Fetched {
+    /// The URL the body came from (after redirects).
+    pub url: Url,
+    pub status: u16,
+    /// Lower case, without parameters ("text/html").
+    pub mime: String,
+    pub charset: Option<String>,
+    pub body: Vec<u8>,
+    /// The body was longer than `MAX_BODY`.
+    pub truncated: bool,
+}
+
+fn net() -> Result<&'static mut Net, FetchError> {
+    // SAFETY: one thread; NET is only touched here, and each caller uses
+    // the reference only for the duration of one call.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
+    if slot.is_none() {
+        *slot = Some(Net::connect(NETD, NET_BUF).map_err(|_| FetchError::NoNetwork)?);
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+struct Tcp {
+    socket: u64,
+}
+
+impl Transport for Tcp {
+    fn send(&mut self, data: &[u8]) -> Result<(), i64> {
+        net().map_err(|_| syscall::ENODEV)?.tcp_send(self.socket, data)
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        net().map_err(|_| syscall::ENODEV)?.tcp_recv(self.socket, buf)
+    }
+}
+
+impl Stream for Tcp {
+    fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.send(data).map_err(Error::Io)
+    }
+
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        self.recv(out).map_err(Error::Io)
+    }
+}
+
+impl Drop for Tcp {
+    fn drop(&mut self) {
+        if let Ok(n) = net() {
+            n.tcp_close(self.socket);
+        }
+    }
+}
+
+fn random(out: &mut [u8]) {
+    syscall::random(out);
+}
+
+fn is_test_host(host: &str) -> bool {
+    host == "test" || host.ends_with(".test")
+}
+
+fn connect(url: &Url) -> Result<Tcp, FetchError> {
+    let n = net()?;
+    if n.config().ok().flatten().is_none() {
+        return Err(FetchError::NoNetwork);
+    }
+    let dns = is_test_host(&url.host).then_some((Ipv4::new(10, 0, 2, 2), 5353));
+    let ip = n.resolve(&url.host, dns).map_err(|_| FetchError::NotFound)?;
+    let socket = n.tcp_connect(ip, url.port).map_err(FetchError::Connect)?;
+    Ok(Tcp { socket })
+}
+
+/// One request, no redirects. Returns the response and its head.
+fn get_once(
+    url: &Url,
+    body: &mut [u8],
+    head: &mut [u8],
+) -> Result<(http::Response, usize), FetchError> {
+    let headers: [(&str, &str); 3] = [
+        ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5"),
+        ("Accept-Language", "en,it;q=0.8"),
+        ("Accept-Encoding", "identity"),
+    ];
+    let host = url.host_port();
+    let tcp = connect(url)?;
+    if !url.is_https() {
+        let mut tcp = tcp;
+        return http::request_with_head(
+            &mut tcp,
+            "GET",
+            &host,
+            &url.path,
+            &headers,
+            &[],
+            body,
+            head,
+        )
+        .map_err(|e| match e {
+            Error::Io(code) => FetchError::Connect(code),
+            _ => FetchError::Protocol,
+        });
+    }
+    let roots = if is_test_host(&url.host) { TEST_ROOT } else { x509::ROOTS };
+    let cfg = Config {
+        host: &url.host,
+        now: (syscall::time_now_ms() / 1000) as i64,
+        random,
+        roots,
+        alpn: Some(b"http/1.1"),
+    };
+    // SAFETY: one thread, and one connection at a time: the client holding
+    // this borrow is dropped before this function returns.
+    let bufs = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
+    let mut tls = Client::connect(tcp, bufs, &cfg).map_err(FetchError::Tls)?;
+    let result =
+        http::request_with_head(&mut tls, "GET", &host, &url.path, &headers, &[], body, head);
+    tls.close();
+    result.map_err(|e| match e {
+        Error::Protocol => FetchError::Protocol,
+        e => FetchError::Tls(e),
+    })
+}
+
+/// Fetches `url`, following redirects.
+pub fn fetch(url: &Url) -> Result<Fetched, FetchError> {
+    let mut url = url.clone();
+    let mut body = vec![0u8; MAX_BODY];
+    let mut head = vec![0u8; 16 * 1024];
+    for _ in 0..MAX_REDIRECTS {
+        let (resp, head_len) = get_once(&url, &mut body, &mut head)?;
+        let head = &head[..head_len];
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+            && let Some(next) = http::header(head, "location").and_then(|l| url.join(l))
+        {
+            let fragment = url.fragment.take();
+            url = next;
+            if url.fragment.is_none() {
+                url.fragment = fragment;
+            }
+            continue;
+        }
+        let ctype = http::header(head, "content-type").unwrap_or("text/html").to_ascii_lowercase();
+        let mime = ctype.split(';').next().unwrap_or("").trim().to_string();
+        let charset = foddi_web::text::charset_in(&ctype);
+        body.truncate(resp.body_len);
+        return Ok(Fetched {
+            url,
+            status: resp.status,
+            mime,
+            charset,
+            body,
+            truncated: resp.truncated,
+        });
+    }
+    Err(FetchError::TooManyRedirects)
+}

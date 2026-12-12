@@ -1,0 +1,29 @@
+//! foddi-web: the web engine of the FoddiOS browser (ADR-0015).
+//!
+//! Written from the WHATWG HTML and URL standards and the CSS 2.1
+//! specification; no code from other engines. It is small on purpose:
+//!
+//! - [`url`]: absolute URLs and resolving links against a base;
+//! - [`html`]: a tokenizer and a forgiving tree builder (the parts of the
+//!   HTML parsing algorithm that real pages rely on most);
+//! - [`css`]: a parser for a subset of CSS (type, class, id and
+//!   descendant/child selectors; colours, fonts, boxes, `display`);
+//! - [`style`]: the cascade, inheritance and the built-in style sheet;
+//! - [`layout`]: block and inline layout into a [`layout::Page`], a list of
+//!   rectangles and text runs with the link areas, which the browser draws.
+//!
+//! No JavaScript. Fonts are measured through [`layout::Metrics`], so the
+//! engine does not depend on the drawing library and can be tested on the
+//! host.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod css;
+pub mod entity;
+pub mod html;
+pub mod layout;
+pub mod style;
+pub mod text;
+pub mod url;
