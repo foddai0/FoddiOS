@@ -92,8 +92,12 @@ pub fn init(hz: u32) -> u64 {
     write(REG_TIMER_DIVIDE, 0b0011);
     write(REG_LVT_TIMER, 1 << 16); // Masked, one-shot.
     write(REG_TIMER_INITIAL, u32::MAX);
+    let tsc_before = super::cpu::rdtsc();
     pit_sleep_ms(10);
     let elapsed = u32::MAX - read(REG_TIMER_CURRENT);
+    // The same 10 ms also give the time-stamp counter's frequency, used
+    // for CPU time accounting.
+    super::cpu::set_tsc_hz(super::cpu::rdtsc().wrapping_sub(tsc_before) * 100);
     write(REG_TIMER_INITIAL, 0);
     let timer_hz = elapsed as u64 * 100;
 

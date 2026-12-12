@@ -174,9 +174,15 @@ pub fn map_in(root: u64, virt: u64, phys: u64, flags: Flags) -> Result<(), MapEr
 /// Removes the mapping of the 4 KiB page at `virt` and returns its frame.
 /// Intermediate tables are kept.
 pub fn unmap(virt: u64) -> Option<u64> {
+    unmap_in(read_cr3(), virt)
+}
+
+/// Removes the mapping of the 4 KiB page at `virt` in the hierarchy rooted
+/// at `root` and returns its frame. Intermediate tables are kept.
+pub fn unmap_in(root: u64, virt: u64) -> Option<u64> {
     let _guard = LOCK.lock();
     let idx = indices(virt);
-    let mut table_phys = read_cr3();
+    let mut table_phys = root;
     for &i in &idx[..3] {
         // SAFETY: `table_phys` is a page table of the active hierarchy.
         let entry = unsafe { table(table_phys) }[i];

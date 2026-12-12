@@ -22,7 +22,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Timer ticks a thread may run before being preempted (20 ms at 100 Hz).
 pub const QUANTUM_TICKS: u32 = 2;
@@ -72,6 +72,14 @@ struct Thread {
     fault_handler: u64,
 }
 
+/// CPU time of the idle thread and of the other kernel threads, in
+/// time-stamp counter ticks (processes keep their own count).
+static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+static KERNEL_TSC: AtomicU64 = AtomicU64::new(0);
+/// True once some process was asked to end; lets the interrupt path skip
+/// the check when nothing is pending.
+static KILL_PENDING: AtomicBool = AtomicBool::new(false);
+
 impl Thread {
     /// Page-table root to load when this thread runs.
     fn root(&self) -> u64 {
@@ -91,6 +99,10 @@ struct Scheduler {
     quantum_left: u32,
     /// Stacks of exited threads, freed later from another thread's context.
     graveyard: Vec<Box<Thread>>,
+    /// The idle thread (0 until it exists).
+    idle: ThreadId,
+    /// Time-stamp counter value when the running thread got the CPU.
+    slice_start: u64,
 }
 
 impl Scheduler {
@@ -105,6 +117,19 @@ impl Scheduler {
         // Capacity was reserved at spawn time: this never allocates, which
         // matters because it can run inside the timer interrupt.
         self.ready[level].push_back(id);
+    }
+
+    /// Charges the CPU time since the last switch to the running thread.
+    fn account(&mut self) {
+        let now = crate::arch::cpu::rdtsc();
+        let used = now.wrapping_sub(self.slice_start);
+        self.slice_start = now;
+        let (current, idle) = (self.current, self.idle);
+        match &self.thread_mut(current).process {
+            Some(p) => p.cpu_tsc.fetch_add(used, Ordering::Relaxed),
+            None if current == idle => IDLE_TSC.fetch_add(used, Ordering::Relaxed),
+            None => KERNEL_TSC.fetch_add(used, Ordering::Relaxed),
+        };
     }
 
     fn pick_next(&mut self) -> Option<ThreadId> {
@@ -154,17 +179,23 @@ pub fn init() {
             next_id: 1,
             quantum_left: QUANTUM_TICKS,
             graveyard: Vec::new(),
+            idle: 0,
+            slice_start: crate::arch::cpu::rdtsc(),
         };
         sched.reserve_queues();
         *SCHED.lock() = Some(sched);
     });
     // The idle thread runs only when nothing else can, and halts the CPU
     // until the next interrupt.
-    spawn("idle", Priority::Idle, || {
+    let idle = spawn("idle", Priority::Idle, || {
         loop {
+            // Free what exited threads and processes held, so their
+            // memory comes back as soon as the processor has a free moment.
+            reap();
             interrupts::wait();
         }
     });
+    without_interrupts(|| SCHED.lock().as_mut().unwrap().idle = idle);
 }
 
 /// Creates a new kernel thread running `f`.
@@ -172,7 +203,7 @@ pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
 where
     F: FnOnce() + Send + 'static,
 {
-    spawn_in(name, priority, None, f)
+    spawn_in(name, priority, None, f).expect("out of memory for a kernel thread")
 }
 
 /// Creates a thread of a user process. It starts in the kernel and drops to
@@ -183,7 +214,7 @@ pub fn spawn_user(
     user_rsp: u64,
     args: [u64; 4],
     priority: Priority,
-) -> ThreadId {
+) -> Option<ThreadId> {
     spawn_in("user", priority, Some(process), move || {
         // SAFETY: the scheduler loaded this process's address space and
         // registered our kernel stack before switching to this thread.
@@ -196,12 +227,12 @@ fn spawn_in<F>(
     priority: Priority,
     process: Option<Arc<Process>>,
     f: F,
-) -> ThreadId
+) -> Option<ThreadId>
 where
     F: FnOnce() + Send + 'static,
 {
     reap();
-    let stack = KernelStack::new().expect("out of memory for a kernel stack");
+    let stack = KernelStack::new()?;
     // Double box: a thin pointer to a fat `dyn FnOnce` fits in one register.
     let closure: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
     let arg = Box::into_raw(closure) as u64;
@@ -233,7 +264,7 @@ where
         id
     });
     preempt_if_needed();
-    id
+    Some(id)
 }
 
 /// Entry point of every new thread, called by the context-switch trampoline.
@@ -290,7 +321,11 @@ pub fn sleep_ms(ms: u64) {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
         let current = sched.current;
-        sched.thread_mut(current).state = State::Sleeping { until_tick };
+        let t = sched.thread_mut(current);
+        // A process asked to end does not go to sleep any more.
+        if !t.process.as_ref().is_some_and(|p| p.killed.load(Ordering::Relaxed)) {
+            t.state = State::Sleeping { until_tick };
+        }
     });
     schedule();
 }
@@ -317,11 +352,120 @@ pub fn join(id: ThreadId) {
 /// Marks the current thread as blocked. The caller must then release its
 /// locks and call [`schedule`] with interrupts still disabled, so that no
 /// wake-up can be lost in between (single CPU).
+///
+/// A thread whose process was asked to end ([`crate::proc::kill`]) is not
+/// blocked: `schedule` then returns at once and the caller must give up
+/// (see [`current_killed`]).
 pub fn prepare_block() {
     let mut guard = SCHED.lock();
     let sched = guard.as_mut().unwrap();
     let current = sched.current;
-    sched.thread_mut(current).state = State::Blocked;
+    let t = sched.thread_mut(current);
+    if !t.process.as_ref().is_some_and(|p| p.killed.load(Ordering::Relaxed)) {
+        t.state = State::Blocked;
+    }
+}
+
+/// True if the running thread's process was asked to end. Blocking
+/// operations stop waiting when this is set, and the thread exits on its
+/// way back to user mode.
+pub fn current_killed() -> bool {
+    if !KILL_PENDING.load(Ordering::Relaxed) {
+        return false;
+    }
+    without_interrupts(|| {
+        let guard = SCHED.lock();
+        guard.as_ref().is_some_and(|s| {
+            s.threads
+                .iter()
+                .find(|t| t.id == s.current)
+                .and_then(|t| t.process.as_ref())
+                .is_some_and(|p| p.killed.load(Ordering::Relaxed))
+        })
+    })
+}
+
+/// Wakes the threads of process `pid` that sleep or wait, after its
+/// `killed` flag was set, so that they notice it.
+pub fn interrupt_process(pid: Pid) {
+    KILL_PENDING.store(true, Ordering::Relaxed);
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let mut woken = [0; 8];
+        let mut count = 0;
+        for t in sched.threads.iter() {
+            let waiting = matches!(t.state, State::Blocked | State::Sleeping { .. });
+            if waiting && t.process.as_ref().is_some_and(|p| p.pid == pid) && count < woken.len() {
+                woken[count] = t.id;
+                count += 1;
+            }
+        }
+        for &id in &woken[..count] {
+            sched.make_ready(id);
+        }
+    })
+}
+
+/// Changes the priority of the threads of process `pid`. Returns false if
+/// the process has no thread.
+pub fn set_process_priority(pid: Pid, priority: Priority) -> bool {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return false };
+        let mut found = false;
+        for i in 0..sched.threads.len() {
+            let t = &mut sched.threads[i];
+            if !t.process.as_ref().is_some_and(|p| p.pid == pid) || t.priority == priority {
+                found |= t.process.as_ref().is_some_and(|p| p.pid == pid);
+                continue;
+            }
+            found = true;
+            let (id, old, ready) = (t.id, t.priority as usize, t.state == State::Ready);
+            t.priority = priority;
+            if ready {
+                // Move it to the queue of its new level (capacity for every
+                // thread is reserved in each queue).
+                sched.ready[old].retain(|&q| q != id);
+                sched.ready[priority as usize].push_back(id);
+            }
+        }
+        let current = sched.current;
+        if sched.highest_ready().is_some_and(|p| p > sched.thread_mut(current).priority) {
+            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+        }
+        found
+    })
+}
+
+/// State and priority of the first thread of each process: (pid, state,
+/// priority).
+pub fn process_states() -> Vec<(Pid, State, Priority)> {
+    without_interrupts(|| {
+        let guard = SCHED.lock();
+        let Some(sched) = guard.as_ref() else { return Vec::new() };
+        sched
+            .threads
+            .iter()
+            .filter_map(|t| t.process.as_ref().map(|p| (p.pid, t.state, t.priority)))
+            .collect()
+    })
+}
+
+/// CPU time accounting so far, in time-stamp counter ticks: (idle thread,
+/// other kernel threads, ticks the running thread used since it got the CPU).
+pub fn cpu_times() -> (u64, u64, u64) {
+    without_interrupts(|| {
+        let guard = SCHED.lock();
+        let running =
+            guard.as_ref().map_or(0, |s| crate::arch::cpu::rdtsc().wrapping_sub(s.slice_start));
+        (IDLE_TSC.load(Ordering::Relaxed), KERNEL_TSC.load(Ordering::Relaxed), running)
+    })
+}
+
+/// Number of threads (kernel threads included).
+pub fn thread_count() -> usize {
+    without_interrupts(|| SCHED.lock().as_ref().map_or(0, |s| s.threads.len()))
 }
 
 /// Makes a blocked thread runnable again. Does nothing for other states.
@@ -490,6 +634,7 @@ pub fn schedule() {
                 );
                 return;
             };
+            sched.account();
             if cur_state == State::Running {
                 sched.make_ready(current);
             }

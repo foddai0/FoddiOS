@@ -3,7 +3,7 @@
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory, 8 mouse IRQ. Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ, 9 system control. Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -14,6 +14,7 @@ use libfoddi::display;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
+use libfoddi::system;
 
 libfoddi::entry!(main);
 
@@ -26,31 +27,40 @@ const INITRD: Handle = 5;
 const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
+const SYSTEM: Handle = 9;
 
 /// Give up on a service after this many restarts.
 const MAX_RESTARTS: u32 = 5;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 8],
+    grants: [Option<Grant>; 10],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
+    /// Runs before ordinary programs whenever it has work (input and the
+    /// screen), so the pointer and the keys answer at once under load.
+    interactive: bool,
     process: Option<Handle>,
     restarts: u32,
 }
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 8];
+        let mut grants = [None; 10];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
-        Service { name, grants, args, keep_alive, process: None, restarts: 0 }
+        Service { name, grants, args, keep_alive, interactive: false, process: None, restarts: 0 }
+    }
+
+    fn interactive(mut self) -> Service {
+        self.interactive = true;
+        self
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 8];
+        let mut grants = [Grant::all(0); 10];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -59,6 +69,9 @@ impl Service {
         match process::spawn(self.name, &grants[..n], self.args) {
             Ok(p) => {
                 let _ = process::watch(p, events, bit);
+                if self.interactive {
+                    let _ = system::set_priority(SYSTEM, process::pid(p), system::PRIORITY_HIGH);
+                }
                 self.process = Some(p);
                 true
             }
@@ -142,7 +155,8 @@ fn main() -> i32 {
             ],
             [width, height, pitch, shifts],
             true,
-        ),
+        )
+        .interactive(),
         Service::new(
             "ps2",
             &[
@@ -154,7 +168,8 @@ fn main() -> i32 {
             // In the crash test the first keyboard driver crashes on purpose.
             [u64::from(crash_test), 0, 0, 0],
             true,
-        ),
+        )
+        .interactive(),
         Service::new(
             "devmgr",
             &[
@@ -166,6 +181,8 @@ fn main() -> i32 {
                 Grant::all(nic_ep),
                 Grant::only(net_events, rights::SEND | rights::GRANT),
                 Grant::only(display_gpu, rights::SEND | rights::GRANT),
+                // To raise the priority of the screen's driver.
+                Grant::all(SYSTEM),
             ],
             [0; 4],
             false,
@@ -226,11 +243,15 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
+                // Power off and restart; passed on to the Task Manager.
+                Grant::all(SYSTEM),
             ],
             [0; 4],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks system information, the process list and ending processes.
+        Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.

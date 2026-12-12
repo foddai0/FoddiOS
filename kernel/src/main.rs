@@ -21,6 +21,7 @@ mod irq;
 mod log;
 mod mm;
 mod panic;
+mod power;
 mod proc;
 mod qemu;
 mod random;
@@ -38,6 +39,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static TEST_MODE: AtomicBool = AtomicBool::new(false);
+static CPU_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// Processors the firmware reports (only the boot processor is used so far).
+pub fn cpu_count() -> u32 {
+    CPU_COUNT.load(Ordering::Relaxed)
+}
 
 /// True when the kernel runs under the automated test harness.
 pub fn test_mode() -> bool {
@@ -143,6 +150,30 @@ extern "C" fn kmain() -> ! {
         madt.io_apics.len(),
         madt.overrides.len()
     ));
+    CPU_COUNT.store(madt.cpus.max(1), Ordering::Relaxed);
+    let brand = arch::cpu::brand();
+    let brand_len = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
+    log::ok(format_args!(
+        "Processor: {} ({} detected, 1 in use{})",
+        core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
+        madt.cpus.max(1),
+        if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }
+    ));
+    match power::init() {
+        Some(f) => log::ok(format_args!(
+            "ACPI power: power off {}, restart {}",
+            if f.s5.is_some() && f.pm1a_control != 0 { "through S5" } else { "not available" },
+            if f.reset.is_some() {
+                "through the reset register"
+            } else {
+                "through the keyboard controller"
+            }
+        )),
+        None => log::warn(format_args!("ACPI power: no FADT, power off is not available")),
+    }
+    if has_flag("reboottest") {
+        power::reboot();
+    }
 
     let files = initrd::entries().count();
     if files == 0 {
@@ -171,7 +202,8 @@ extern "C" fn kmain() -> ! {
 /// 0 framebuffer memory, 1 keyboard I/O ports, 2 keyboard IRQ,
 /// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
 /// device ranges), 5 the initrd (read-only memory), 6 MSI allocation,
-/// 7 device memory (MMIO) creation. Start arguments: framebuffer width, height,
+/// 7 device memory (MMIO) creation, 8 mouse IRQ, 9 system control (process
+/// list, ending processes, priorities, power). Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test, bit 62 the local
 /// network test.
@@ -201,6 +233,7 @@ fn start_init(crash_test: bool, net_test: bool) {
         Capability { object: Object::IrqControl, rights: Rights::ALL },
         Capability { object: Object::DeviceMemory, rights: Rights::ALL },
         Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
+        Capability { object: Object::System, rights: Rights::ALL },
     ];
     let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
     if crash_test {

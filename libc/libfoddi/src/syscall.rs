@@ -168,3 +168,12 @@ pub const MSI_INFO: u64 = 36;
 pub const MEM_DEVICE: u64 = 37;
 pub const NOTIFY_TIMER: u64 = 38;
 pub const NOTIFY_BIND: u64 = 39;
+
+pub const MEM_UNMAP: u64 = 44;
+pub const SYS_INFO: u64 = 45;
+pub const PROC_LIST: u64 = 46;
+pub const PROC_KILL: u64 = 47;
+pub const PROC_PRIORITY: u64 = 48;
+pub const POWER: u64 = 49;
+/// No such process.
+pub const ESRCH: i64 = -3;

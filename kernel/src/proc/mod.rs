@@ -14,8 +14,9 @@ use crate::sched::{self, Priority, ThreadId};
 use crate::sync::SpinLock;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::sync::Weak;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub type Pid = u64;
 
@@ -89,12 +90,53 @@ pub struct Process {
     /// Physical address of the PML4.
     pub root: u64,
     pub caps: SpinLock<CapTable>,
-    /// Memory objects mapped into this address space (kept alive while mapped).
-    pub mappings: SpinLock<Vec<Arc<MemoryObject>>>,
+    /// Memory objects mapped into this address space, with the address of
+    /// each mapping (kept alive while mapped).
+    pub mappings: SpinLock<Vec<(u64, Arc<MemoryObject>)>>,
+    /// Pages of its own the process holds (program image and stack).
+    pub private_pages: AtomicU64,
+    /// CPU time used so far, in time-stamp counter ticks.
+    pub cpu_tsc: AtomicU64,
+    /// Set by `proc_kill`: the process ends as soon as it would return to
+    /// user mode or block.
+    pub killed: AtomicBool,
+}
+
+impl Process {
+    /// RAM the process holds: its own pages plus the memory objects it has
+    /// mapped (shared objects count in full for every process mapping them).
+    pub fn memory_bytes(&self) -> u64 {
+        let mapped: u64 = self.mappings.lock().iter().map(|(_, o)| o.ram_bytes()).sum();
+        self.private_pages.load(Ordering::Relaxed) * PAGE_SIZE + mapped
+    }
+}
+
+/// Every live process, for the process list and `proc_kill`.
+static TABLE: SpinLock<Vec<Weak<Process>>> = SpinLock::new(Vec::new());
+
+/// The live processes.
+pub fn all() -> Vec<Arc<Process>> {
+    TABLE.lock().iter().filter_map(Weak::upgrade).collect()
+}
+
+/// The live process with this id.
+pub fn find(pid: Pid) -> Option<Arc<Process>> {
+    TABLE.lock().iter().filter_map(Weak::upgrade).find(|p| p.pid == pid)
+}
+
+/// Asks process `pid` to end: it exits with [`KILLED`] at its next return
+/// to user mode, and is woken if it is waiting. Returns false if there is
+/// no such process.
+pub fn kill(pid: Pid) -> bool {
+    let Some(process) = find(pid) else { return false };
+    process.killed.store(true, Ordering::SeqCst);
+    sched::interrupt_process(pid);
+    true
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
+        TABLE.lock().retain(|w| w.strong_count() > 0);
         // Shared frames are skipped by `free_root` (SHARED bit); the objects
         // in `mappings` are released after the page tables are gone.
         // SAFETY: the last reference is gone, so no thread runs in this
@@ -139,12 +181,13 @@ pub fn spawn_with_status(
     caps: Vec<Capability>,
     args: [u64; 4],
 ) -> Result<(Pid, ThreadId, Arc<ProcessStatus>), SpawnError> {
-    let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let mut table = CapTable::default();
     for cap in caps {
         table.insert(cap).ok_or(SpawnError::OutOfMemory)?;
     }
+    let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    // From here on, dropping `process` on an error frees the address space.
     let process = Arc::new(Process {
         pid,
         status: Arc::new(ProcessStatus { pid, state: SpinLock::new(StatusState::default()) }),
@@ -152,20 +195,33 @@ pub fn spawn_with_status(
         root,
         caps: SpinLock::new(table),
         mappings: SpinLock::new(Vec::new()),
+        private_pages: AtomicU64::new(0),
+        cpu_tsc: AtomicU64::new(0),
+        killed: AtomicBool::new(false),
     });
 
-    let entry = elf::load(root, image).map_err(SpawnError::BadExecutable)?;
+    let (entry, image_pages) = elf::load(root, image).map_err(|e| match e {
+        elf::ElfError::OutOfMemory => SpawnError::OutOfMemory,
+        e => SpawnError::BadExecutable(e),
+    })?;
     let stack_flags =
         Flags::PRESENT.union(Flags::USER).union(Flags::WRITABLE).union(Flags::NO_EXECUTE);
     let mut page = USER_STACK_TOP - USER_STACK_SIZE;
     while page < USER_STACK_TOP {
-        let phys = frame::alloc_zeroed().ok_or(SpawnError::OutOfMemory)?;
-        paging::map_in(root, page, phys, stack_flags).map_err(|_| SpawnError::OutOfMemory)?;
+        let phys = frame::alloc_user_zeroed().ok_or(SpawnError::OutOfMemory)?;
+        if paging::map_in(root, page, phys, stack_flags).is_err() {
+            // SAFETY: the frame was never mapped.
+            unsafe { frame::free(phys) };
+            return Err(SpawnError::OutOfMemory);
+        }
         page += PAGE_SIZE;
     }
+    process.private_pages.store(image_pages + USER_STACK_SIZE / PAGE_SIZE, Ordering::Relaxed);
 
     let status = process.status.clone();
-    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal);
+    TABLE.lock().push(Arc::downgrade(&process));
+    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal)
+        .ok_or(SpawnError::OutOfMemory)?;
     Ok((pid, tid, status))
 }
 

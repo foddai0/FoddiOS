@@ -183,6 +183,11 @@ pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
         }
         v => crate::serial_println!("unexpected interrupt vector {v}"),
     }
+    // A process that was asked to end (`proc_kill`) stops on its way back
+    // to user mode.
+    if frame.cs & 3 == 3 && crate::sched::current_killed() {
+        crate::syscall::end_killed_process();
+    }
 }
 
 /// Size of the fault record written on the user stack: vector, error
@@ -256,16 +261,23 @@ fn deliver_user_fault(frame: &mut InterruptFrame) -> bool {
 
 fn kill_user_process(frame: &InterruptFrame) -> ! {
     let pid = crate::sched::current_pid().unwrap_or(0);
-    let name = crate::sched::current_name();
-    let what = EXCEPTION_NAMES[frame.vector as usize];
-    if frame.vector == PAGE_FAULT {
-        crate::kprintln!(
-            "[kernel] process {pid} ({name}) killed: {what} at address {:#x}, rip {:#x}",
-            read_cr2(),
-            frame.rip
-        );
-    } else {
-        crate::kprintln!("[kernel] process {pid} ({name}) killed: {what}, rip {:#x}", frame.rip);
+    {
+        // In a block: `sched::exit` never returns, so the name must be
+        // dropped before it.
+        let name = crate::sched::current_name();
+        let what = EXCEPTION_NAMES[frame.vector as usize];
+        if frame.vector == PAGE_FAULT {
+            crate::kprintln!(
+                "[kernel] process {pid} ({name}) killed: {what} at address {:#x}, rip {:#x}",
+                read_cr2(),
+                frame.rip
+            );
+        } else {
+            crate::kprintln!(
+                "[kernel] process {pid} ({name}) killed: {what}, rip {:#x}",
+                frame.rip
+            );
+        }
     }
     crate::proc::record_exit(crate::proc::KILLED);
     // Interrupts are re-enabled by the next thread's saved RFLAGS.

@@ -36,13 +36,18 @@ impl KernelStack {
                 s
             })
         };
-        // The first page of the slot is the guard page.
-        let bottom = slot + PAGE_SIZE;
+        // The first page of the slot is the guard page. If memory runs out
+        // half way, dropping `stack` unmaps what was mapped and frees the slot.
+        let stack = KernelStack { slot };
         for i in 0..STACK_SIZE / PAGE_SIZE {
             let phys = frame::alloc()?;
-            paging::map(bottom + i * PAGE_SIZE, phys, Flags::KERNEL_DATA).ok()?;
+            if paging::map(stack.bottom() + i * PAGE_SIZE, phys, Flags::KERNEL_DATA).is_err() {
+                // SAFETY: the frame was never mapped.
+                unsafe { frame::free(phys) };
+                return None;
+            }
         }
-        Some(KernelStack { slot })
+        Some(stack)
     }
 
     /// Highest address of the stack (the initial stack pointer), 16-byte aligned.
