@@ -1,10 +1,10 @@
 //! The TLS 1.3 client (RFC 8446).
 
 use crate::{Error, x509};
-use foddi_crypto::chacha;
 use foddi_crypto::hash::{Hash, Hmac, Sha256, hkdf_expand, hkdf_extract};
 use foddi_crypto::sig::{self, Curve, HashAlg};
 use foddi_crypto::x25519;
+use foddi_crypto::{aes, chacha};
 
 /// A reliable byte stream (a TCP connection).
 pub trait Transport {
@@ -37,6 +37,7 @@ const CERTIFICATE_VERIFY: u8 = 15;
 const FINISHED: u8 = 20;
 const KEY_UPDATE: u8 = 24;
 
+const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 const X25519: u16 = 0x001d;
 
@@ -119,18 +120,42 @@ fn transcript_hash(t: &Sha256) -> [u8; 32] {
 /// Keys and sequence number for one direction.
 struct Direction {
     secret: [u8; 32],
+    /// 32 bytes for ChaCha20-Poly1305, the first 16 for AES-128-GCM.
     key: [u8; 32],
+    /// The suite is TLS_AES_128_GCM_SHA256.
+    aes: bool,
     iv: [u8; 12],
     seq: u64,
 }
 
 impl Direction {
-    fn new(secret: [u8; 32]) -> Self {
+    fn new(secret: [u8; 32], aes: bool) -> Self {
         let mut key = [0u8; 32];
         let mut iv = [0u8; 12];
-        expand_label(&secret, b"key", b"", &mut key);
+        let key_len = if aes { 16 } else { 32 };
+        expand_label(&secret, b"key", b"", &mut key[..key_len]);
         expand_label(&secret, b"iv", b"", &mut iv);
-        Direction { secret, key, iv, seq: 0 }
+        Direction { secret, key, aes, iv, seq: 0 }
+    }
+
+    /// Encrypts a record body in place and returns its tag.
+    fn seal(&mut self, header: &[u8], data: &mut [u8]) -> [u8; 16] {
+        let nonce = self.nonce();
+        if self.aes {
+            aes::seal(&self.key[..16], &nonce, header, data)
+        } else {
+            chacha::seal(&self.key, &nonce, header, data)
+        }
+    }
+
+    /// Checks and decrypts a record body in place.
+    fn open(&mut self, header: &[u8], data: &mut [u8], tag: &[u8]) -> bool {
+        let nonce = self.nonce();
+        if self.aes {
+            aes::open(&self.key[..16], &nonce, header, data, tag)
+        } else {
+            chacha::open(&self.key, &nonce, header, data, tag)
+        }
     }
 
     fn nonce(&mut self) -> [u8; 12] {
@@ -146,7 +171,7 @@ impl Direction {
     fn update(&mut self) {
         let mut next = [0u8; 32];
         expand_label(&self.secret, b"traffic upd", b"", &mut next);
-        *self = Direction::new(next);
+        *self = Direction::new(next, self.aes);
     }
 }
 
@@ -417,9 +442,8 @@ impl<'b, T: Transport> Client<'b, T> {
             }
             let mut header = [0u8; 5];
             header.copy_from_slice(&self.b.rx[..5]);
-            let nonce = dir.nonce();
             let (body, tag) = self.b.rx[5..5 + len].split_at_mut(len - 16);
-            if !chacha::open(&dir.key, &nonce, &header, body, tag) {
+            if !dir.open(&header, body, tag) {
                 return Err(Error::BadRecord);
             }
             // Strip the zero padding; the last non-zero byte is the type.
@@ -503,8 +527,7 @@ impl<'b, T: Transport> Client<'b, T> {
                     tx[..5].copy_from_slice(&header);
                     tx[5..5 + n].copy_from_slice(chunk);
                     tx[5 + n] = typ;
-                    let nonce = dir.nonce();
-                    let tag = chacha::seal(&dir.key, &nonce, &header, &mut tx[5..6 + n]);
+                    let tag = dir.seal(&header, &mut tx[5..6 + n]);
                     tx[6 + n..6 + n + 16].copy_from_slice(&tag);
                     5 + len
                 }
@@ -531,8 +554,10 @@ impl<'b, T: Transport> Client<'b, T> {
         w.put(client_random);
         w.u8(32);
         w.put(session_id);
-        w.u16(2);
+        // ChaCha20 first: our AES is constant-time but slower.
+        w.u16(4);
         w.u16(TLS_CHACHA20_POLY1305_SHA256);
+        w.u16(TLS_AES_128_GCM_SHA256);
         w.put(&[1, 0]); // compression: null only
         let exts = w.open(2);
         // server_name
@@ -596,6 +621,7 @@ impl<'b, T: Transport> Client<'b, T> {
             return Err(Error::Protocol);
         }
         let mut server_key = [0u8; 32];
+        let aes;
         {
             let mut r = Reader { data: &self.b.hs[4..len] };
             if r.u16()? != 0x0303 {
@@ -608,7 +634,12 @@ impl<'b, T: Transport> Client<'b, T> {
             if r.vec8()? != session_id {
                 return Err(Error::Protocol);
             }
-            if r.u16()? != TLS_CHACHA20_POLY1305_SHA256 || r.u8()? != 0 {
+            aes = match r.u16()? {
+                TLS_CHACHA20_POLY1305_SHA256 => false,
+                TLS_AES_128_GCM_SHA256 => true,
+                _ => return Err(Error::Unsupported),
+            };
+            if r.u8()? != 0 {
                 return Err(Error::Unsupported);
             }
             let mut exts = Reader { data: r.vec16()? };
@@ -658,7 +689,7 @@ impl<'b, T: Transport> Client<'b, T> {
         let th = transcript_hash(&transcript);
         let client_hs = derive_secret(&hs_secret, b"c hs traffic", &th);
         let server_hs = derive_secret(&hs_secret, b"s hs traffic", &th);
-        self.read = Some(Direction::new(server_hs));
+        self.read = Some(Direction::new(server_hs, aes));
 
         // EncryptedExtensions, [CertificateRequest], Certificate,
         // CertificateVerify, Finished.
@@ -732,7 +763,7 @@ impl<'b, T: Transport> Client<'b, T> {
         // Our flight: ChangeCipherSpec (compatibility), [empty
         // Certificate], Finished.
         self.write_record(CHANGE_CIPHER_SPEC, &[1])?;
-        self.write = Some(Direction::new(client_hs));
+        self.write = Some(Direction::new(client_hs, aes));
         if let Some((ctx, ctx_len)) = cert_request {
             let mut msg = [0u8; 4 + 1 + 255 + 3];
             let mut w = Writer { buf: &mut msg, len: 0 };
@@ -753,8 +784,8 @@ impl<'b, T: Transport> Client<'b, T> {
         self.write_record(HANDSHAKE, &fin)?;
         foddi_crypto::wipe(&mut finished_key);
 
-        self.write = Some(Direction::new(client_ap));
-        self.read = Some(Direction::new(server_ap));
+        self.write = Some(Direction::new(client_ap, aes));
+        self.read = Some(Direction::new(server_ap, aes));
         Ok(())
     }
 

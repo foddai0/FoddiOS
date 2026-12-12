@@ -8,19 +8,24 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
+- HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
+  TLS_AES_128_GCM_SHA256 (the other servers pick ChaCha20-Poly1305).
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
 
 Usage: tools/nethelper.py   (runs until killed)
 """
+import ctypes
 import http.server
 import json
 import time
 import os
 import ssl
+import signal
 import socket
 import struct
+import subprocess
 import threading
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
@@ -309,6 +314,24 @@ def https_server(port, kind, handler=Handler):
     server.serve_forever()
 
 
+def aes_server():
+    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 (Python's ssl
+    module cannot restrict TLS 1.3 suites, so this one is OpenSSL's own
+    test server; "-www" answers every GET with a status page that names
+    the cipher). The child dies with this helper."""
+    def die_with_parent():
+        ctypes.CDLL("libc.so.6").prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+
+    subprocess.Popen(
+        ["openssl", "s_server", "-accept", "127.0.0.1:8446", "-tls1_3",
+         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-www", "-quiet",
+         "-cert", os.path.join(CERTS, "server-ec.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
+         "-key", os.path.join(CERTS, "server-ec.key")],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=die_with_parent)
+
+
+aes_server()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
