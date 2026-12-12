@@ -35,7 +35,7 @@ const MAX_RESTARTS: u32 = 5;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 10],
+    grants: [Option<Grant>; 12],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -45,7 +45,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 10];
+        let mut grants = [None; 12];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -53,7 +53,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 10];
+        let mut grants = [Grant::all(0); 12];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -277,6 +277,9 @@ fn main() -> i32 {
                 Grant::all(POWER),
                 // Passed on to Settings.
                 Grant::only(updated_ep, rights::SEND | rights::GRANT),
+                // The browser's network access: the shell mints a badge
+                // for each start.
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

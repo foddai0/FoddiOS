@@ -10,7 +10,8 @@
 //! asks the shell to run Windows programs), 6 = the block endpoint (SEND
 //! and GRANT) and 7 = power, both passed on to the installer, 8 = the
 //! update service's endpoint (SEND and GRANT, passed on to Settings and
-//! About). Start
+//! About), 9 = netd's endpoint without a badge (SEND and GRANT): the shell
+//! mints a new badge from it for each start of the browser. Start
 //! argument 0: the system slot (0 when running live from the ISO, which
 //! offers the installer).
 //!
@@ -56,6 +57,8 @@ pub const UPDATES: ipc::Handle = 8;
 pub fn live() -> bool {
     libfoddi::start_args()[0] == 0
 }
+/// netd's endpoint, unbadged: the shell mints a badge for each browser.
+pub const NET: ipc::Handle = 9;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

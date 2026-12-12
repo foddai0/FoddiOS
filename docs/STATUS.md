@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (M18 in progress)_
+_Last updated: 2026-12-12 (M18 in progress; first web browser added)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -64,6 +64,8 @@ _Last updated: 2026-12-11 (M18 in progress)_
 
 - **Taskbar** (ADR-0014): the top menu bar and the Dock are replaced by a Windows-style taskbar at the bottom: Start button and app icons in the middle (running and front-app indicators, names on hover), Claude and language icons plus time and date at the right, the Start menu centred above it. Follow-up: shrink the window margins the display server keeps for the old menu bar.
 
+- **Web browser, first version** (ADR-0015, at Valerio's request, outside the milestone order): new host-tested crate `libc/web` (`foddi-web`): URLs, encodings and character references, an HTML tokenizer and forgiving tree builder, a CSS subset with `@media`, the cascade with a built-in style sheet, block/inline layout into a display list with link areas. New app `userland/apps/browser` (globe icon, last on the taskbar): Back, Forward, Reload, address field (addresses or DuckDuckGo Lite searches), wheel/keyboard scrolling, link under the pointer in the status line, `about:home` and translated error pages; HTTP and HTTPS with redirects and external style sheets; own heap. The shell gets netd's endpoint unbadged and mints a badge per browser start. `foddi-tls` gained `request_with_head` and `header`. The desktop boot test opens the browser, loads `https://foddios.test:8443/web` (redirect, external CSS), follows a link, scrolls and goes back; the taskbar app buttons moved 22 px left (test coordinates updated). No images, forms or JavaScript yet; full compatibility comes with real Windows browsers at M25.
+
 ## In progress
 - **M19 — Installation and updates** (ADR-0016, branch `claude/project-thread-d1d3to`, done ahead of the rest of M18 at Valerio's request: he wants to install FoddiOS on an old server). Done so far:
   - step 1: `libc/part` (GPT read/edit/write, protective MBR, CRC-32, MBR entries) and `libc/fatfmt` (FAT32 formatter), host-tested against `sgdisk` and `fsck.fat`;
@@ -89,10 +91,13 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - Step 2 (C runtime programs) is done: `api/msvcrt.rs` (about 100 functions: start-up (`__getmainargs`, `_initterm`, `_onexit`, `exit`), memory, strings, ctype tables, `qsort`, `strtol`, stdio to the console) with the printf family in `api/printf.rs` (own formatter; variadic entry stubs that spill the argument registers to their home slots), imported variables (`_fmode`, `_iob`, `__initenv`...), static TLS with TLS callbacks, `VirtualQuery`. `crt.exe`, built with MinGW-w64 GCC in CI (`gcc-mingw-w64-x86-64-win32`), runs at boot: arguments, printf of integers and floats, SSE arithmetic, heap, `qsort`, `__thread` variables, stderr, `atexit`, exit code 7.
 
 ## Next
+- **Work queue**: `docs/BACKLOG.md` lists every next item in priority order. Tier 0 (asked on 2026-12-12): Windows-style window buttons (UI1), network drivers and TCP (NET1–NET5), firewall and security (SEC1–SEC6). When an item is blocked, take the next one: the Windows track (W1–W9) never needs Valerio.
 - **M18, rest**: `__CxxFrameHandler4` (the compressed exception data of Visual C++ 2019 and later) and `/GS` support (`__security_check_cookie`, `__GSHandlerCheck_EH`), `kernel32` growth driven by real programs (see the plan in ADR-0013).
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
+- **Browser, next steps** (ADR-0015): AES-GCM, secp256r1 and TLS 1.2 so more sites open; gzip; PNG/JPEG/GIF images; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
 
 ## Open problems / notes
+- Browser: many real sites fail the TLS handshake (only TLS 1.3 + ChaCha20 + X25519), and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).
 - Windows programs: the console window has no colours, cursor positioning or scrollback yet (`SetConsoleTextAttribute`, `SetConsoleCursorPosition` and the VT sequences are missing) and only line input mode; each program started from Files leaves a 4 KiB page mapped in Files (no `mem_unmap`); one thread only, no file sharing modes or locks, no epilog detection in `RtlVirtualUnwind` (only matters for faults inside an epilog), no locales beyond "C", no executable `VirtualAlloc` and no protection changes; `VirtualFree` keeps the memory (no `mem_unmap`). Sections smaller than a page and objects over 16 MiB (one `mem_create`) are not supported yet.
 - TLS offers only TLS_CHACHA20_POLY1305_SHA256 and X25519. Servers that insist on AES-GCM or another group fail the handshake; AES-128-GCM (the suite every TLS 1.3 server must support) is the next addition if one shows up. No certificate revocation checks; name constraints are not enforced.
 - Under QEMU without `-cpu` flags there is no RDRAND, so the random seed comes from timing jitter and interrupts only. Real CPUs have RDRAND/RDSEED.

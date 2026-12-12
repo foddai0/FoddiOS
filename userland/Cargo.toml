@@ -25,6 +25,7 @@ members = [
     "servers/updated",
     "apps/claude",
     "win/winrun",
+    "apps/browser",
 ]
 
 [profile.dev]

@@ -55,6 +55,28 @@ CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tls-test")
 
 TEST_KEY = "sk-ant-api03-foddios-test"
 
+# Pages for the browser test (ADR-0015): an external style sheet (the
+# blue bar and the orange heading prove it applied), a link at the top
+# left, Latin-1 bytes declared by the header, and a long second page.
+WEB = {
+    "/web/": ("text/html; charset=utf-8", """<!doctype html>
+<html><head><meta charset="utf-8"><title>Pagina di prova</title>
+<link rel="stylesheet" href="style.css"></head>
+<body><p class="nav"><a href="due.html">Vai alla pagina due</a></p>
+<div class="main"><h1>Benvenuto nel browser di FoddiOS</h1>
+<p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
+<ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
+<script>document.write("not shown")</script></div></body></html>""".encode()),
+    "/web/style.css": ("text/css", b"""body { margin: 0 }
+.nav { margin: 0; padding: 12px 16px; background: #1e3a8a }
+.nav a { color: #ffffff; text-decoration: none }
+.main { padding: 0 16px } h1 { color: #b45309 } @media print { body { display: none } }"""),
+    "/web/due.html": ("text/html; charset=iso-8859-1",
+        b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
+        + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
+        + b"<p id=fine>Fine.</p>"),
+}
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -64,6 +86,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_GET(self):
+        if self.path in WEB:
+            ctype, body = WEB[self.path]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+            return
+        if self.path == "/web":
+            self.send_response(301)
+            self.send_header("Location", "/web/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path == "/chunked":
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
