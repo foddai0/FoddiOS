@@ -35,3 +35,4 @@ Until now nothing on FoddiOS listened on the network, so no port was open, but t
 - A new service is reachable only once it has a rule; its rule should be added to the defaults or made by the user in Settings.
 - Not covered yet: outbound rules per program, rate limiting of accepted connections (SYN floods against an open port), IPv6 (not implemented at all, so nothing to filter), DHCP renewal, and protection against a hostile device on the same local network answering ARP directly (a directed forged ARP reply is still believed).
 - The firewall's log is not written to disk.
+- Frames that netd's virtual switch passes between the network and virtual machines (ADR-0015) are not filtered: a VM has its own address, as a computer behind a bridge would, and protects itself.

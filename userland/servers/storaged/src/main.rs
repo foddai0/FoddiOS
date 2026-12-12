@@ -1,0 +1,1034 @@
+//! `storaged`: disk management (ADR-0024, protocol in `docs/abi/storage.md`).
+//!
+//! It lists the disks of the block driver and their partitions, creates
+//! and deletes GPT partitions, formats them as FAT32, and mounts the FAT32
+//! volumes of every disk but the system one: for each it starts a `fat`
+//! server bound to that partition and registers it with vfs as `/volN`.
+//!
+//! The disk FoddiOS runs from (the one holding `/disk` or `/system`) is
+//! never changed, and MBR disks are only listed. Every change is logged.
+//!
+//! Capabilities: 0 = the storaged endpoint (receive), 1 = the block
+//! endpoint (send + grant, unbadged: each volume's fat gets a badge of its
+//! own), 2 = vfs (send, badged as storaged's).
+
+#![no_std]
+#![no_main]
+
+mod layout;
+
+use foddi_part::{ENTRY_SECTORS, ENTRY_SIZE, Entry, Gpt, Guid, MAX_ENTRIES, SECTOR, mirror};
+use layout::{Layout, Table};
+use libfoddi::fs::{self, BUF_SIZE, Mount};
+use libfoddi::ipc::{self, Handle, Message, rights};
+use libfoddi::println;
+use libfoddi::process::{self, Grant};
+use libfoddi::storage as stg;
+use libfoddi::syscall::{self, EINVAL, EIO, ENOENT, ENOSPC, EPERM};
+
+libfoddi::entry!(main);
+
+const ENDPOINT: Handle = 0;
+const BLOCK: Handle = 1;
+const VFS: Handle = 2;
+
+const MAX_DISKS: usize = 16;
+const MAX_VOLUMES: usize = 15;
+/// Block badges: storaged's own, then one per volume slot (the installer
+/// uses 0x10-0x12, init 1 and 2).
+const BADGE_SELF: u64 = 0x20;
+const BADGE_VOLUME: u64 = 0x21;
+/// Badges of the mirror servers (one per volume slot).
+const BADGE_MIRROR: u64 = 0x40;
+
+const BLK_BUF: u64 = 0x1000_0000;
+const MOUNT_BUF: u64 = 0x2000_0000;
+
+/// The block driver, through our shared buffer.
+pub struct Disks {
+    block: Handle,
+    buf: &'static mut [u8],
+    selected: usize,
+}
+
+impl Disks {
+    fn open() -> Result<Disks, i64> {
+        let own = ipc::cap_mint(BLOCK, rights::SEND, BADGE_SELF)?;
+        let mem = ipc::mem_create(BUF_SIZE as u64)?;
+        ipc::mem_map(mem, BLK_BUF)?;
+        let mut msg = Message::new(fs::BLK_ATTACH);
+        msg.cap = mem as u64;
+        ipc::call(own, &mut msg)?;
+        fs::check(&msg)?;
+        // SAFETY: mapped just above, writable, BUF_SIZE bytes, used only here.
+        let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF as *mut u8, BUF_SIZE) };
+        Ok(Disks { block: own, buf, selected: 0 })
+    }
+
+    fn select(&mut self, disk: usize) -> Result<(), i64> {
+        if self.selected != disk {
+            fs::disk_select(self.block, disk)?;
+            self.selected = disk;
+        }
+        Ok(())
+    }
+
+    fn info(&mut self, disk: usize) -> Result<fs::DiskInfo, i64> {
+        self.select(disk)?;
+        fs::disk_info(self.block)
+    }
+
+    /// The disk's health; a driver without self-monitoring gives an
+    /// unmonitored report.
+    fn health(&mut self, disk: usize) -> Result<fs::Health, i64> {
+        self.select(disk)?;
+        match fs::disk_health(self.block) {
+            Err(EINVAL) => Ok(fs::Health::default()),
+            r => r,
+        }
+    }
+
+    /// Reads `count` sectors (at most a buffer) of `disk` at `lba`.
+    pub fn read(&mut self, disk: usize, lba: u64, count: usize) -> Result<&[u8], i64> {
+        self.select(disk)?;
+        let mut msg = Message::new(fs::BLK_READ);
+        msg.data[0] = lba;
+        msg.data[1] = count as u64;
+        ipc::call(self.block, &mut msg)?;
+        fs::check(&msg)?;
+        Ok(&self.buf[..count * SECTOR])
+    }
+
+    fn write(&mut self, disk: usize, lba: u64, data: &[u8]) -> Result<(), i64> {
+        self.select(disk)?;
+        for (i, chunk) in data.chunks(BUF_SIZE).enumerate() {
+            if !chunk.len().is_multiple_of(SECTOR) {
+                return Err(EINVAL);
+            }
+            self.buf[..chunk.len()].copy_from_slice(chunk);
+            let mut msg = Message::new(fs::BLK_WRITE);
+            msg.data[0] = lba + (i * BUF_SIZE / SECTOR) as u64;
+            msg.data[1] = (chunk.len() / SECTOR) as u64;
+            ipc::call(self.block, &mut msg)?;
+            fs::check(&msg)?;
+        }
+        Ok(())
+    }
+
+    fn zero(&mut self, disk: usize, mut lba: u64, mut count: u64) -> Result<(), i64> {
+        self.select(disk)?;
+        self.buf.fill(0);
+        let per = (BUF_SIZE / SECTOR) as u64;
+        while count > 0 {
+            let n = count.min(per);
+            let mut msg = Message::new(fs::BLK_WRITE);
+            msg.data[0] = lba;
+            msg.data[1] = n;
+            ipc::call(self.block, &mut msg)?;
+            fs::check(&msg)?;
+            lba += n;
+            count -= n;
+        }
+        Ok(())
+    }
+}
+
+/// A partition of a disk seen by the FAT32 formatter.
+struct Partition<'a> {
+    disks: &'a mut Disks,
+    disk: usize,
+    start: u64,
+}
+
+impl foddi_fatfmt::Sectors for Partition<'_> {
+    type Error = i64;
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
+        self.disks.write(self.disk, self.start + lba, data)
+    }
+
+    fn zero(&mut self, lba: u64, count: u64) -> Result<(), i64> {
+        self.disks.zero(self.disk, self.start + lba, count)
+    }
+}
+
+/// A volume storaged serves: where it is and the fat server behind it.
+/// A mirrored volume is found by either member's partition and has a
+/// `mirror` server between `fat` and the disks.
+#[derive(Clone, Copy)]
+struct Volume {
+    disk: usize,
+    first: u64,
+    /// The other member of a mirror.
+    other: Option<(usize, u64)>,
+    number: u32,
+    process: Handle,
+    endpoint: Handle,
+    /// A mirror's server.
+    mirror: Option<MirrorRef>,
+}
+
+/// The `mirror` server of a mirrored volume and where its members are
+/// (`NOWHERE` for a member that was never found).
+#[derive(Clone, Copy)]
+struct MirrorRef {
+    process: Handle,
+    endpoint: Handle,
+    members: [(usize, u64); 2],
+}
+
+const NOWHERE: (usize, u64) = (usize::MAX, 0);
+
+// Requests of the `mirror` server (see its documentation).
+const MIRROR_FAIL: u64 = 0x100;
+const MIRROR_STATUS: u64 = 0x101;
+const MIRROR_ADD: u64 = 0x102;
+const PACER: u64 = 1 << 63;
+
+impl Volume {
+    fn at(&self, disk: usize, first: u64) -> bool {
+        (self.disk, self.first) == (disk, first) || self.other == Some((disk, first))
+    }
+}
+
+/// Both members of a mirror seen by the FAT32 formatter.
+struct Mirrored<'a> {
+    disks: &'a mut Disks,
+    /// (disk, first data sector) of each member.
+    members: [(usize, u64); 2],
+}
+
+impl foddi_fatfmt::Sectors for Mirrored<'_> {
+    type Error = i64;
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
+        for (disk, start) in self.members {
+            self.disks.write(disk, start + lba, data)?;
+        }
+        Ok(())
+    }
+
+    fn zero(&mut self, lba: u64, count: u64) -> Result<(), i64> {
+        for (disk, start) in self.members {
+            self.disks.zero(disk, start + lba, count)?;
+        }
+        Ok(())
+    }
+}
+
+/// A mirror member found on a disk: (disk, partition's first sector, its
+/// header).
+type Found = (usize, u64, mirror::Header);
+
+struct State {
+    disks: Disks,
+    count: usize,
+    /// The disk FoddiOS runs from, if known.
+    system: Option<usize>,
+    layouts: &'static mut [Layout; MAX_DISKS],
+    volumes: [Option<Volume>; MAX_VOLUMES],
+}
+
+/// Working memory for GPT edits, kept off the stack.
+struct Scratch {
+    gpt: Gpt,
+    array: [u8; MAX_ENTRIES * ENTRY_SIZE],
+}
+
+static mut SCRATCH: Scratch = Scratch { gpt: Gpt::EMPTY, array: [0; MAX_ENTRIES * ENTRY_SIZE] };
+static mut LAYOUTS: [Layout; MAX_DISKS] = [Layout::EMPTY; MAX_DISKS];
+
+fn scratch() -> &'static mut Scratch {
+    // SAFETY: single-threaded; each request finishes with it before the next.
+    unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }
+}
+
+fn random_guid() -> Guid {
+    let mut b = [0u8; 16];
+    syscall::random(&mut b);
+    Guid::random(b)
+}
+
+/// Text from three message words.
+fn text<'a>(words: &[u64], out: &'a mut [u8; 32]) -> &'a str {
+    stg::unpack(words, out)
+}
+
+impl State {
+    /// Reads every disk's layout again and mounts the FAT32 volumes that
+    /// are not mounted yet.
+    fn scan(&mut self) {
+        for disk in 0..self.count {
+            let sectors = self.disks.info(disk).map(|i| i.sectors).unwrap_or(0);
+            let mut l = layout::read(&mut self.disks, disk, sectors);
+            l.system = self.system == Some(disk);
+            self.layouts[disk] = l;
+        }
+        for disk in 0..self.count {
+            if self.layouts[disk].system {
+                continue;
+            }
+            for i in 0..self.layouts[disk].count {
+                let item = self.layouts[disk].items[i];
+                if item.kind == stg::KIND_FAT32 && self.volume_at(disk, item.first).is_none() {
+                    let _ = self.mount(disk, item.first);
+                }
+            }
+        }
+        self.assemble();
+        self.mark_mounted();
+    }
+
+    fn mark_mounted(&mut self) {
+        for disk in 0..self.count {
+            let l = &mut self.layouts[disk];
+            for item in l.items[..l.count].iter_mut() {
+                item.flags &=
+                    !(stg::ITEM_MOUNTED | stg::ITEM_DEGRADED | stg::ITEM_SYNCING | stg::ITEM_OUT);
+                item.volume = 0;
+                if l.system && item.kind == stg::KIND_FAT32 {
+                    // Served as /disk or /system.
+                    item.flags |= stg::ITEM_MOUNTED;
+                }
+                let found = self.volumes.iter().flatten().find(|v| v.at(disk, item.first));
+                if let Some(v) = found {
+                    item.flags |= stg::ITEM_MOUNTED;
+                    item.volume = v.number;
+                    if let Some(m) = v.mirror {
+                        let (working, _) = mirror_status(&m);
+                        let filling = working >> 2 & 3;
+                        if working & 3 != 3 || filling != 0 {
+                            item.flags |= stg::ITEM_DEGRADED;
+                        }
+                        let k = m.members.iter().position(|&p| p == (disk, item.first));
+                        if k.is_some_and(|k| filling & (1 << k) != 0) {
+                            item.flags |= stg::ITEM_SYNCING;
+                        }
+                        if k.is_some_and(|k| working & (1 << k) == 0) {
+                            item.flags |= stg::ITEM_OUT;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn volume_at(&self, disk: usize, first: u64) -> Option<usize> {
+        self.volumes.iter().position(|v| v.is_some_and(|v| v.at(disk, first)))
+    }
+
+    /// Starts a fat server for the FAT32 volume at `first` on `disk` and
+    /// mounts it as `/volN`.
+    fn mount(&mut self, disk: usize, first: u64) -> Result<u32, i64> {
+        let slot = self.volumes.iter().position(Option::is_none).ok_or(ENOSPC)?;
+        let number = (1..=MAX_VOLUMES as u32)
+            .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
+            .ok_or(ENOSPC)?;
+        let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
+        let volume =
+            Volume { disk, first, other: None, number, process: 0, endpoint: 0, mirror: None };
+        self.start_volume(slot, volume, blk, disk as u64 + 1, first)
+    }
+
+    /// Starts `fat` on the block device `blk` (disk `fat_disk` from 1,
+    /// volume at `fat_first`), checks it, and registers it with vfs.
+    fn start_volume(
+        &mut self,
+        slot: usize,
+        mut volume: Volume,
+        blk: Handle,
+        fat_disk: u64,
+        fat_first: u64,
+    ) -> Result<u32, i64> {
+        let (disk, first, number) = (volume.disk, volume.first, volume.number);
+        let endpoint = match ipc::endpoint_create() {
+            Ok(e) => e,
+            Err(e) => {
+                let _ = ipc::cap_close(blk);
+                stop(&volume);
+                return Err(e);
+            }
+        };
+        let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
+        let spawned = process::spawn("fat", &grants, [3, fat_disk, fat_first, 0]);
+        let _ = ipc::cap_close(blk);
+        match spawned {
+            Ok(p) => volume.process = p,
+            Err(e) => {
+                let _ = ipc::cap_close(endpoint);
+                stop(&volume);
+                return Err(e);
+            }
+        }
+        volume.endpoint = endpoint;
+        // Check that it mounted before telling vfs.
+        let checked = ipc::cap_mint(endpoint, fs::CLIENT_RIGHTS, 1).and_then(|client| {
+            let r = Mount::attach(client, MOUNT_BUF).and_then(|mut m| {
+                let root = m.open("")?;
+                m.close(root);
+                Ok(())
+            });
+            let _ = ipc::mem_unmap(MOUNT_BUF);
+            let _ = ipc::cap_close(client);
+            r
+        });
+        let mut name = [0u8; 8];
+        let name = volume_name(number, &mut name);
+        let registered = checked.and_then(|()| {
+            let mut msg = Message::new(fs::VFS_MOUNT);
+            fs::pack_name(name, &mut msg)?;
+            msg.cap = ipc::cap_dup(endpoint, rights::SEND | rights::GRANT)? as u64;
+            let sent = msg.cap as Handle;
+            let r = ipc::call(VFS, &mut msg).and_then(|()| fs::check(&msg));
+            let _ = ipc::cap_close(sent);
+            r
+        });
+        if let Err(e) = registered {
+            println!(
+                "storaged: cannot mount the volume at sector {first} of disk {}: error {e}",
+                disk + 1
+            );
+            stop(&volume);
+            return Err(e);
+        }
+        self.volumes[slot] = Some(volume);
+        println!("storaged: volume at sector {first} of disk {} mounted as /{name}", disk + 1);
+        Ok(number)
+    }
+
+    /// Starts the mirrors whose members are on the disks and not served
+    /// yet. When the members disagree, the one with the higher generation
+    /// wins; a member its partner recorded as failed stays out.
+    fn assemble(&mut self) {
+        let mut found: [Option<Found>; 8] = [None; 8];
+        let mut n = 0;
+        for disk in 0..self.count {
+            if self.layouts[disk].system {
+                continue;
+            }
+            for i in 0..self.layouts[disk].count {
+                let item = self.layouts[disk].items[i];
+                if item.kind != stg::KIND_MIRROR || self.volume_at(disk, item.first).is_some() {
+                    continue;
+                }
+                let header = self.disks.read(disk, item.first, 1).ok().map(mirror::Header::decode);
+                if let (Some(Ok(h)), true) = (header, n < found.len()) {
+                    found[n] = Some((disk, item.first, h));
+                    n += 1;
+                }
+            }
+        }
+        for i in 0..n {
+            let Some((disk, first, h)) = found[i].take() else { continue };
+            let mut members: [Option<Found>; 2] = [None, None];
+            if (h.member as usize) < 2 {
+                members[h.member as usize] = Some((disk, first, h));
+            }
+            for other in found[i + 1..n].iter_mut() {
+                if other.is_some_and(|o| o.2.mirror == h.mirror)
+                    && let Some(o) = other.take()
+                    && (o.2.member as usize) < 2
+                {
+                    members[o.2.member as usize] = Some(o);
+                }
+            }
+            let newest = members.iter().flatten().map(|m| m.2.generation).max().unwrap_or(0);
+            let mut present = 0u64;
+            for (k, m) in members.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let dropped = members.iter().flatten().any(|o| {
+                    o.2.generation == newest
+                        && o.2.state == mirror::State::Degraded { missing: k as u32 }
+                });
+                if m.2.generation == newest && !dropped {
+                    present |= 1 << k;
+                }
+            }
+            let mut filling = 0u64;
+            for (k, m) in members.iter().enumerate() {
+                if present & (1 << k) != 0
+                    && m.is_some_and(|m| matches!(m.2.state, mirror::State::Resyncing { .. }))
+                {
+                    filling |= 1 << k;
+                }
+            }
+            if filling == present {
+                // No complete copy to fill from.
+                present = 0;
+            }
+            if present != 0 {
+                let _ = self.start_mirror(&members, present, filling);
+            }
+        }
+    }
+
+    /// Starts a `mirror` server for the members in `present` and mounts
+    /// the volume it serves.
+    fn start_mirror(
+        &mut self,
+        members: &[Option<Found>; 2],
+        present: u64,
+        filling: u64,
+    ) -> Result<u32, i64> {
+        let slot = self.volumes.iter().position(Option::is_none).ok_or(ENOSPC)?;
+        let number = (1..=MAX_VOLUMES as u32)
+            .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
+            .ok_or(ENOSPC)?;
+        let at = |k: usize| members[k].map_or((0, 0), |m| (m.0, m.1));
+        let sectors = members.iter().flatten().map(|m| m.2.sectors).min().unwrap_or(0);
+        let (main, other) = if present & 1 != 0 { (at(0), at(1)) } else { (at(1), at(0)) };
+        let endpoint = ipc::endpoint_create()?;
+        let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_MIRROR + slot as u64)?;
+        let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
+        let args = [
+            at(0).0 as u64 | (at(1).0 as u64) << 8 | present << 16 | filling << 18,
+            at(0).1,
+            at(1).1,
+            sectors,
+        ];
+        let spawned = process::spawn("mirror", &grants, args);
+        let _ = ipc::cap_close(blk);
+        let process = match spawned {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ipc::cap_close(endpoint);
+                return Err(e);
+            }
+        };
+        let both = present == 3;
+        let volume = Volume {
+            disk: main.0,
+            first: main.1,
+            other: members.iter().flatten().count().eq(&2).then_some(other),
+            number,
+            process: 0,
+            endpoint: 0,
+            mirror: Some(MirrorRef {
+                process,
+                endpoint,
+                members: [
+                    members[0].map_or(NOWHERE, |m| (m.0, m.1)),
+                    members[1].map_or(NOWHERE, |m| (m.0, m.1)),
+                ],
+            }),
+        };
+        let fat_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
+        let n = self.start_volume(slot, volume, fat_blk, 1, 0)?;
+        if filling != 0 {
+            start_pacer(endpoint)?;
+            println!("storaged: mirror /vol{n}: copying onto its second disk");
+        }
+        if both {
+            println!(
+                "storaged: mirror on disks {} and {} mounted as /vol{n}",
+                at(0).0 + 1,
+                at(1).0 + 1
+            );
+        } else {
+            println!(
+                "storaged: mirror on disk {} mounted as /vol{n}, DEGRADED (one disk missing)",
+                main.0 + 1
+            );
+        }
+        Ok(n)
+    }
+
+    /// The mirrored volume one of whose members is GPT entry `entry` of
+    /// `disk`, with the member's index.
+    fn mirror_of(&self, disk: usize, entry: usize) -> Result<(usize, usize), i64> {
+        let l = self.layouts.get(disk).ok_or(EINVAL)?;
+        let item = l.items[..l.count]
+            .iter()
+            .find(|i| i.kind == stg::KIND_MIRROR && i.entry == entry)
+            .ok_or(ENOENT)?;
+        self.volumes
+            .iter()
+            .enumerate()
+            .find_map(|(slot, v)| {
+                let m = v.as_ref()?.mirror?;
+                let k = m.members.iter().position(|&p| p == (disk, item.first))?;
+                Some((slot, k))
+            })
+            .ok_or(ENOENT)
+    }
+
+    /// Takes a member out of its mirror (to replace its disk): the
+    /// mirror goes on with the other one.
+    fn mirror_detach(&mut self, disk: usize, entry: usize) -> Result<(), i64> {
+        self.editable(disk)?;
+        let (slot, k) = self.mirror_of(disk, entry)?;
+        let m = self.volumes[slot].and_then(|v| v.mirror).ok_or(ENOENT)?;
+        let mut msg = Message::new(MIRROR_FAIL);
+        msg.data[0] = k as u64;
+        ipc::call(m.endpoint, &mut msg)?;
+        fs::check(&msg)?;
+        println!("storaged: member {} of the mirror taken out (disk {})", k + 1, disk + 1);
+        Ok(())
+    }
+
+    /// Puts a member back into its mirror and starts copying into it.
+    fn mirror_repair(&mut self, disk: usize, entry: usize) -> Result<(), i64> {
+        self.editable(disk)?;
+        let (slot, k) = self.mirror_of(disk, entry)?;
+        let m = self.volumes[slot].and_then(|v| v.mirror).ok_or(ENOENT)?;
+        let (disk, first) = m.members[k];
+        let mut msg = Message::new(MIRROR_ADD);
+        msg.data[0] = k as u64;
+        msg.data[1] = disk as u64;
+        msg.data[2] = first;
+        ipc::call(m.endpoint, &mut msg)?;
+        fs::check(&msg)?;
+        start_pacer(m.endpoint)?;
+        println!("storaged: repairing the mirror: copying onto disk {}", disk + 1);
+        Ok(())
+    }
+
+    /// Makes a mirrored volume from the largest free area of disks `a` and
+    /// `b` (ADR-0025), formats it and mounts it.
+    fn make_mirror(&mut self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+        self.editable(a)?;
+        self.editable(b)?;
+        if a == b {
+            return Err(EINVAL);
+        }
+        // The largest free area of each disk, from a 1 MiB boundary.
+        let area = |l: &Layout| {
+            l.items[..l.count]
+                .iter()
+                .filter(|i| i.kind == stg::KIND_FREE)
+                .map(|i| {
+                    let start = i.first.div_ceil(2048) * 2048;
+                    (start, (i.first + i.sectors).saturating_sub(start))
+                })
+                .max_by_key(|&(_, n)| n)
+        };
+        let (Some((sa, na)), Some((sb, nb))) = (area(&self.layouts[a]), area(&self.layouts[b]))
+        else {
+            return Err(ENOSPC);
+        };
+        let size = na.min(nb) / 2048 * 2048;
+        if size < 2 * 2048 {
+            return Err(ENOSPC);
+        }
+        let id = random_guid();
+        let data = mirror::Header::data_sectors(size);
+        for (k, disk, start) in [(0u32, a, sa), (1, b, sb)] {
+            let gpt = self.load_gpt(disk)?;
+            gpt.add(Entry::new(
+                mirror::MEMBER,
+                random_guid(),
+                start,
+                start + size - 1,
+                "FoddiOS mirror",
+            ))
+            .map_err(|_| ENOSPC)?;
+            self.store_gpt(disk)?;
+            let header = mirror::Header {
+                member: k,
+                mirror: id,
+                sectors: data,
+                generation: 1,
+                // Member 1 is filled from member 0 in the background, so
+                // the copies match in unused sectors too.
+                state: if k == 0 {
+                    mirror::State::Clean
+                } else {
+                    mirror::State::Resyncing { next: 0 }
+                },
+            };
+            self.disks.write(disk, start, &header.encode())?;
+        }
+        let mut serial = [0u8; 4];
+        syscall::random(&mut serial);
+        let upper = label_bytes(label);
+        let opts = foddi_fatfmt::Options {
+            sectors: data,
+            hidden: 0,
+            label: &upper,
+            serial: u32::from_le_bytes(serial),
+            cluster_sectors: 0,
+        };
+        let members = [(a, sa + mirror::DATA_OFFSET), (b, sb + mirror::DATA_OFFSET)];
+        let mut dev = Mirrored { disks: &mut self.disks, members };
+        foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
+            foddi_fatfmt::Error::BadSize => ENOSPC,
+            foddi_fatfmt::Error::Io(e) => e,
+        })?;
+        println!(
+            "storaged: mirror '{label}' created on disks {} and {}: {data} sectors",
+            a + 1,
+            b + 1
+        );
+        self.scan();
+        let slot = self.volume_at(a, sa).ok_or(EIO)?;
+        Ok(self.volumes[slot].map_or(0, |v| v.number))
+    }
+
+    /// Unmounts the volume in `slot`: vfs forgets the name, then its fat
+    /// server stops.
+    fn unmount(&mut self, slot: usize) {
+        let Some(v) = self.volumes[slot].take() else { return };
+        let mut name = [0u8; 8];
+        let name = volume_name(v.number, &mut name);
+        let mut msg = Message::new(fs::VFS_UNMOUNT);
+        if fs::pack_name(name, &mut msg).is_ok() {
+            let _ = ipc::call(VFS, &mut msg);
+        }
+        stop(&v);
+        println!("storaged: /{name} unmounted");
+    }
+
+    /// The disk can be changed: known, not the system disk, GPT.
+    fn editable(&self, disk: usize) -> Result<(), i64> {
+        if disk >= self.count {
+            return Err(EINVAL);
+        }
+        if self.layouts[disk].system {
+            println!("storaged: refused: disk {} holds the running system", disk + 1);
+            return Err(EPERM);
+        }
+        Ok(())
+    }
+
+    /// Loads the disk's GPT into the scratch space.
+    fn load_gpt(&mut self, disk: usize) -> Result<&'static mut Gpt, i64> {
+        if self.layouts[disk].table != Table::Gpt {
+            return Err(EINVAL);
+        }
+        let sectors = self.layouts[disk].sectors;
+        let s = scratch();
+        let mut header = [0u8; SECTOR];
+        header.copy_from_slice(self.disks.read(disk, 1, 1)?);
+        let info = foddi_part::parse_header(&header).map_err(|_| EIO)?;
+        if info.entries_bytes() > BUF_SIZE {
+            return Err(EIO);
+        }
+        let entries = self.disks.read(disk, info.entries_lba, info.entries_sectors() as usize)?;
+        s.gpt.parse_in(sectors, &header, entries).map_err(|_| EIO)?;
+        Ok(&mut s.gpt)
+    }
+
+    /// Writes both copies of the GPT in the scratch space, and the
+    /// protective MBR.
+    fn store_gpt(&mut self, disk: usize) -> Result<(), i64> {
+        let s = scratch();
+        let gpt = &s.gpt;
+        gpt.entries_bytes(&mut s.array);
+        self.disks.write(disk, 2, &s.array)?;
+        self.disks.write(disk, gpt.backup_entries_lba(), &s.array)?;
+        self.disks.write(disk, 1, &gpt.header(false))?;
+        self.disks.write(disk, gpt.backup_header_lba(), &gpt.header(true))?;
+        let mut mbr = [0u8; SECTOR];
+        gpt.protective_mbr(&mut mbr);
+        self.disks.write(disk, 0, &mbr)
+    }
+
+    fn new_table(&mut self, disk: usize) -> Result<(), i64> {
+        self.editable(disk)?;
+        let l = &self.layouts[disk];
+        let has_parts = l.items[..l.count].iter().any(|i| i.kind != stg::KIND_FREE);
+        if l.table != Table::None || has_parts {
+            println!("storaged: refused: disk {} is not empty", disk + 1);
+            return Err(EPERM);
+        }
+        let sectors = l.sectors;
+        scratch().gpt.reset(sectors, random_guid()).map_err(|_| ENOSPC)?;
+        // Clear what may be left at both ends.
+        self.disks.zero(disk, 0, 2 + ENTRY_SECTORS)?;
+        self.disks.zero(disk, sectors - 1 - ENTRY_SECTORS, ENTRY_SECTORS + 1)?;
+        self.store_gpt(disk)?;
+        println!("storaged: new GPT on disk {} ({sectors} sectors)", disk + 1);
+        Ok(())
+    }
+
+    fn create(&mut self, disk: usize, first: u64, sectors: u64, name: &str) -> Result<usize, i64> {
+        self.editable(disk)?;
+        let l = &self.layouts[disk];
+        let area = l.items[..l.count]
+            .iter()
+            .find(|i| i.kind == stg::KIND_FREE && i.first == first)
+            .copied()
+            .ok_or(ENOENT)?;
+        // Partitions start on 1 MiB boundaries.
+        let start = first.div_ceil(2048) * 2048;
+        let end = area.first + area.sectors;
+        if start >= end {
+            return Err(ENOSPC);
+        }
+        let count = if sectors == 0 { end - start } else { sectors.min(end - start) };
+        let gpt = self.load_gpt(disk)?;
+        let id = random_guid();
+        let entry = gpt
+            .add(Entry::new(Guid::BASIC_DATA, id, start, start + count - 1, name))
+            .map_err(|_| ENOSPC)?;
+        // Nothing old may look like a volume at its start.
+        self.disks.zero(disk, start, 1)?;
+        self.store_gpt(disk)?;
+        println!(
+            "storaged: created partition {} '{name}' on disk {}: sectors {start}..{}",
+            entry + 1,
+            disk + 1,
+            start + count - 1
+        );
+        Ok(entry)
+    }
+
+    /// The GPT entry `entry` of the disk, after unmounting its volume.
+    fn take_partition(
+        &mut self,
+        disk: usize,
+        entry: usize,
+    ) -> Result<(&'static mut Gpt, Entry), i64> {
+        self.editable(disk)?;
+        let gpt = self.load_gpt(disk)?;
+        let part = *gpt.entries.get(entry).filter(|e| e.is_used()).ok_or(ENOENT)?;
+        if let Some(slot) = self.volume_at(disk, part.first_lba) {
+            self.unmount(slot);
+        }
+        Ok((gpt, part))
+    }
+
+    fn delete(&mut self, disk: usize, entry: usize) -> Result<(), i64> {
+        let (gpt, part) = self.take_partition(disk, entry)?;
+        gpt.remove(entry).map_err(|_| ENOENT)?;
+        self.store_gpt(disk)?;
+        println!(
+            "storaged: deleted partition {} on disk {}: sectors {}..{}",
+            entry + 1,
+            disk + 1,
+            part.first_lba,
+            part.last_lba
+        );
+        Ok(())
+    }
+
+    fn format(&mut self, disk: usize, entry: usize, label: &str) -> Result<u32, i64> {
+        let l = self.layouts.get(disk).ok_or(EINVAL)?;
+        if l.items[..l.count].iter().any(|i| i.kind == stg::KIND_MIRROR && i.entry == entry) {
+            // Formatting one member would break the mirror.
+            return Err(EINVAL);
+        }
+        let (_, part) = self.take_partition(disk, entry)?;
+        let mut serial = [0u8; 4];
+        syscall::random(&mut serial);
+        let upper = label_bytes(label);
+        let opts = foddi_fatfmt::Options {
+            sectors: part.sectors(),
+            hidden: u32::try_from(part.first_lba).unwrap_or(u32::MAX),
+            label: &upper,
+            serial: u32::from_le_bytes(serial),
+            cluster_sectors: 0,
+        };
+        let mut dev = Partition { disks: &mut self.disks, disk, start: part.first_lba };
+        foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
+            foddi_fatfmt::Error::BadSize => ENOSPC,
+            foddi_fatfmt::Error::Io(e) => e,
+        })?;
+        println!(
+            "storaged: formatted partition {} on disk {} as FAT32 '{}'",
+            entry + 1,
+            disk + 1,
+            label
+        );
+        self.mount(disk, part.first_lba)
+    }
+}
+
+fn stop(v: &Volume) {
+    if v.process != 0 {
+        let _ = process::terminate(v.process, 0);
+        let _ = ipc::cap_close(v.process);
+        let _ = ipc::cap_close(v.endpoint);
+    }
+    if let Some(m) = v.mirror {
+        let _ = process::terminate(m.process, 0);
+        let _ = ipc::cap_close(m.process);
+        let _ = ipc::cap_close(m.endpoint);
+    }
+}
+
+/// Starts a `mirror` process in pacer mode for the mirror at `endpoint`:
+/// it sends copy steps until the member being filled is complete.
+fn start_pacer(endpoint: Handle) -> Result<(), i64> {
+    let pacer = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 0x7ace)?;
+    let spawned = process::spawn("mirror", &[Grant::only(pacer, rights::SEND)], [PACER, 0, 0, 0]);
+    let _ = ipc::cap_close(pacer);
+    let _ = ipc::cap_close(spawned?);
+    Ok(())
+}
+
+/// A mirror server's members: bit K when member K works, bit K + 2 when
+/// it is being filled; and the copy's progress.
+fn mirror_status(m: &MirrorRef) -> (u64, u64) {
+    let mut msg = Message::new(MIRROR_STATUS);
+    match ipc::call(m.endpoint, &mut msg).and_then(|()| fs::check(&msg)) {
+        Ok(()) => (msg.data[0], msg.data[1]),
+        Err(_) => (0, 0),
+    }
+}
+
+/// A FAT32 label: up to 11 ASCII characters, upper case, space padded.
+fn label_bytes(label: &str) -> [u8; 11] {
+    let mut upper = [b' '; 11];
+    for (u, c) in upper.iter_mut().zip(label.bytes().filter(|c| c.is_ascii_graphic() || *c == b' '))
+    {
+        *u = c.to_ascii_uppercase();
+    }
+    upper
+}
+
+fn volume_name(number: u32, out: &mut [u8; 8]) -> &str {
+    out[..3].copy_from_slice(b"vol");
+    let mut n = 3;
+    if number >= 10 {
+        out[n] = b'0' + (number / 10) as u8;
+        n += 1;
+    }
+    out[n] = b'0' + (number % 10) as u8;
+    n += 1;
+    core::str::from_utf8(&out[..n]).unwrap_or("vol")
+}
+
+/// The disk a fixed mount (`disk`, `system`) lies on, if it has a volume.
+fn mount_disk(name: &str, buf: u64) -> Option<usize> {
+    let mut msg = Message::new(fs::VFS_LOOKUP);
+    fs::pack_name(name, &mut msg).ok()?;
+    ipc::call(VFS, &mut msg).ok()?;
+    fs::check(&msg).ok()?;
+    let client = msg.cap as Handle;
+    let at = Mount::attach(client, buf).and_then(|mut m| m.location());
+    let _ = ipc::mem_unmap(buf);
+    let _ = ipc::cap_close(client);
+    at.ok().flatten().map(|(disk, _)| disk)
+}
+
+/// One line about a disk's health, so failing disks show in the log.
+fn log_health(disk: usize, health: Result<fs::Health, i64>) {
+    let n = disk + 1;
+    match health {
+        Ok(h) if !h.monitored => println!("storaged: disk {n} health: not monitored"),
+        Ok(h) => {
+            let state = if h.failing { "FAILING" } else { "good" };
+            let t = h.temperature.map_or(-1, |t| t as i32);
+            let hours = h.power_on_hours.map_or(-1, |v| v as i64);
+            let moved = h.reallocated.map_or(-1, |v| v as i64);
+            println!(
+                "storaged: disk {n} health: {state} (temperature {t} C, powered on {hours} h, {moved} sectors reallocated)"
+            );
+        }
+        Err(e) => println!("storaged: disk {n} health: error {e}"),
+    }
+}
+
+fn main() -> i32 {
+    let mut disks = match Disks::open() {
+        Ok(d) => d,
+        Err(e) => {
+            println!("storaged: no block driver: error {e}");
+            return 1;
+        }
+    };
+    // After a restart, the names of the previous run are taken: free them.
+    for number in 1..=MAX_VOLUMES as u32 {
+        let mut name = [0u8; 8];
+        let mut msg = Message::new(fs::VFS_UNMOUNT);
+        if fs::pack_name(volume_name(number, &mut name), &mut msg).is_ok() {
+            let _ = ipc::call(VFS, &mut msg);
+        }
+    }
+    let count = disks.info(0).map(|i| i.disks.min(MAX_DISKS)).unwrap_or(0);
+    let system = mount_disk("disk", MOUNT_BUF).or_else(|| mount_disk("system", MOUNT_BUF));
+    // SAFETY: the only reference to LAYOUTS, taken once (single thread).
+    let layouts = unsafe { &mut *core::ptr::addr_of_mut!(LAYOUTS) };
+    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES] };
+    s.scan();
+    match system {
+        Some(d) => println!("storaged: ready, {count} disk(s), system on disk {}", d + 1),
+        None => println!("storaged: ready, {count} disk(s)"),
+    }
+    for disk in 0..count {
+        log_health(disk, s.disks.health(disk));
+    }
+
+    let mut msg = Message::new(0);
+    let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+    loop {
+        let mut reply = Message::new(0);
+        let disk = msg.data[0] as usize;
+        let mut buf = [0u8; 32];
+        let result: Result<(), i64> = match msg.label {
+            stg::STG_DISKS => {
+                reply.data[0] = s.count as u64;
+                Ok(())
+            }
+            stg::STG_DISK if disk < s.count => s.disks.info(disk).map(|info| {
+                // Mirror states change without a scan.
+                s.mark_mounted();
+                let l = &s.layouts[disk];
+                reply.data[0] = info.sectors;
+                reply.data[1] = match l.table {
+                    Table::Gpt => stg::DISK_GPT,
+                    Table::Mbr => stg::DISK_MBR,
+                    Table::None => 0,
+                } | if l.system { stg::DISK_SYSTEM } else { 0 };
+                let mut words = [0u64; 4];
+                let model = info.model();
+                let mut raw = [0u8; 32];
+                raw[..model.len().min(32)]
+                    .copy_from_slice(&model.as_bytes()[..model.len().min(32)]);
+                for (w, c) in words.iter_mut().zip(raw.chunks_exact(8)) {
+                    *w = u64::from_le_bytes(c.try_into().unwrap());
+                }
+                reply.data[2..6].copy_from_slice(&words);
+            }),
+            stg::STG_ITEM if disk < s.count => {
+                let l = &s.layouts[disk];
+                match l.items[..l.count].get(msg.data[1] as usize) {
+                    Some(item) => {
+                        item.encode(&mut reply);
+                        Ok(())
+                    }
+                    None => Err(ENOENT),
+                }
+            }
+            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|h| h.encode(&mut reply)),
+            stg::STG_MIRROR => {
+                let label = text(&msg.data[3..6], &mut buf);
+                let label = if label.is_empty() { "MIRROR" } else { label };
+                s.make_mirror(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
+            }
+            stg::STG_MIRROR_DETACH => s.mirror_detach(disk, msg.data[1] as usize),
+            stg::STG_MIRROR_REPAIR => s.mirror_repair(disk, msg.data[1] as usize),
+            stg::STG_NEW_TABLE => s.new_table(disk),
+            stg::STG_CREATE => {
+                let name = text(&msg.data[3..6], &mut buf);
+                let name = if name.is_empty() { "Data" } else { name };
+                s.create(disk, msg.data[1], msg.data[2], name).map(|e| reply.data[0] = e as u64)
+            }
+            stg::STG_DELETE => s.delete(disk, msg.data[1] as usize),
+            stg::STG_FORMAT => {
+                let label = text(&msg.data[3..6], &mut buf);
+                s.format(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
+            }
+            _ => Err(EINVAL),
+        };
+        if matches!(
+            msg.label,
+            stg::STG_NEW_TABLE
+                | stg::STG_CREATE
+                | stg::STG_DELETE
+                | stg::STG_FORMAT
+                | stg::STG_MIRROR
+                | stg::STG_MIRROR_DETACH
+                | stg::STG_MIRROR_REPAIR
+        ) {
+            s.scan();
+        }
+        if let Err(e) = result {
+            reply = Message::new(e as u64);
+        }
+        let _ = ipc::reply(token, &reply);
+        match ipc::recv(ENDPOINT, &mut msg) {
+            Ok(t) => token = t,
+            Err(_) => return 1,
+        }
+    }
+}

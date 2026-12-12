@@ -70,13 +70,17 @@ struct App {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
-    None,
     /// The vfs (reads and writes files).
     Files,
     /// claude-d (talks to Claude).
     Claude,
-    /// claude-d with the Settings badge.
+    /// claude-d with the Settings badge, and the update service.
     ClaudeSettings,
+    /// The shell's app endpoint, only when running live (the welcome app
+    /// asks the shell for the installer).
+    Installer,
+    /// The update service (About shows the running version).
+    Updates,
     /// System control (the process list, ending processes).
     System,
     /// netd, with a badge of its own for each start (the browser).
@@ -85,6 +89,8 @@ enum Service {
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
 const WINDOWS_PROGRAM: usize = usize::MAX;
+/// `Running::app` of the installer, which is not in `APPS` either.
+const INSTALLER: usize = usize::MAX - 1;
 
 /// netd badges for apps start above this (init uses 1 and 2).
 const NET_BADGE_BASE: u64 = 0x1000;
@@ -103,7 +109,7 @@ const APPS: [App; 7] = [
         glyph: icons::HAND,
         color: Color::hex(0xec7a32),
         system: false,
-        service: Service::None,
+        service: Service::Installer,
     },
     App {
         program: "files",
@@ -135,7 +141,7 @@ const APPS: [App; 7] = [
         glyph: icons::INFO,
         color: Color::hex(0x14b8a6),
         system: false,
-        service: Service::None,
+        service: Service::Updates,
     },
     App {
         program: "browser",
@@ -675,18 +681,24 @@ impl<'a> Desktop<'a> {
         let mut name = [0u8; 24];
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
-        let args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
+        let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         let mut net_cap = None;
         let net_grants;
         let settings_grants;
         let grants = match app.service {
-            Service::None => &[Grant::all(cap)][..],
+            Service::Installer if crate::live() => {
+                // Bit 16: running live, offer the installer.
+                args[0] |= 1 << 16;
+                &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
+            }
+            Service::Installer => &[Grant::all(cap)],
             Service::Files => &[
                 Grant::all(cap),
                 Grant::only(crate::VFS, rights::SEND),
                 Grant::only(crate::SHELL_APPS, rights::SEND),
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+            Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
             Service::ClaudeSettings => {
                 // Settings may change the firewall: a netd badge with the
                 // administrator bit, a new one for each start.
@@ -699,6 +711,8 @@ impl<'a> Desktop<'a> {
                             Grant::all(cap),
                             Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
                             Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(crate::UPDATES, rights::SEND),
+                            Grant::only(crate::STORAGE, rights::SEND),
                             Grant::only(h, rights::SEND),
                         ];
                         &settings_grants[..]
@@ -709,6 +723,8 @@ impl<'a> Desktop<'a> {
                             Grant::all(cap),
                             Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
                             Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(crate::UPDATES, rights::SEND),
+                            Grant::only(crate::STORAGE, rights::SEND),
                         ][..]
                     }
                 }
@@ -776,12 +792,50 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Starts the installer (only when running live): it gets the vfs (for
+    /// the system files in /boot), the block endpoint and the power
+    /// capability (to restart at the end).
+    fn start_installer(&mut self, d: &Display) -> Result<(), i64> {
+        if !crate::live() {
+            return Err(syscall::EPERM);
+        }
+        if self.running.iter().flatten().any(|r| r.app == INSTALLER) {
+            return Ok(());
+        }
+        let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
+        let (cap, client) = d.new_client(false)?;
+        let grants = [
+            Grant::all(cap),
+            Grant::only(crate::VFS, rights::SEND),
+            Grant::only(crate::BLOCK, rights::SEND | rights::GRANT),
+            Grant::all(crate::SYSTEM),
+        ];
+        let result = process::spawn("installer", &grants, [self.lang.index(), 0, 0, 0]);
+        let _ = ipc::cap_close(cap);
+        match result {
+            Ok(p) => {
+                let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
+                println!("shell: started installer (pid {})", process::pid(p));
+                self.running[slot] = Some(Running { process: p, client, app: INSTALLER });
+                Ok(())
+            }
+            Err(e) => {
+                println!("shell: cannot start the installer: error {e}");
+                let _ = d.client_gone(client);
+                Err(e)
+            }
+        }
+    }
+
     fn app_exited(&mut self, d: &Display, slot: usize) {
         let Some(r) = self.running[slot].take() else { return };
         let code = process::exit_code(r.process).unwrap_or(0);
         let _ = ipc::cap_close(r.process);
         let _ = d.client_gone(r.client);
-        let program = APPS.get(r.app).map_or("winrun", |a| a.program);
+        let program = match r.app {
+            INSTALLER => "installer",
+            _ => APPS.get(r.app).map_or("winrun", |a| a.program),
+        };
         println!("shell: {program} exited with code {code}");
     }
 
@@ -937,6 +991,7 @@ impl<'a> Desktop<'a> {
                 let _ = ipc::cap_close(path);
                 result
             }
+            SHELL_INSTALL if badge == BADGE_APPS => self.start_installer(d),
             _ if badge != 0 => Err(syscall::EPERM),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];

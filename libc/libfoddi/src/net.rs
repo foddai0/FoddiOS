@@ -63,6 +63,18 @@ pub const NET_WAIT: u64 = 11;
 /// `EAGAIN` at once instead of waiting.
 pub const NOWAIT: u64 = 1;
 
+/// netd, virtual switch: connect a virtual machine's network card to the
+/// switch as a port with MAC address `data[0]` (low 48 bits, like
+/// `NIC_INFO`). `cap` is a notification (send right) that netd signals
+/// with bit 0 when frames wait for the port. One port per client badge.
+pub const PORT_OPEN: u64 = 16;
+/// netd, virtual switch: send the Ethernet frame of `data[0]` bytes held
+/// in the buffer from the port.
+pub const PORT_SEND: u64 = 17;
+/// netd, virtual switch: copy the next frame for the port into the buffer.
+/// Reply: `data[0]` its length, 0 when none is waiting.
+pub const PORT_RECV: u64 = 18;
+
 /// netd: firewall state. Reply: `data[0]` packets dropped since start,
 /// `data[1]` new inbound packets accepted, `data[2]` whose pings are
 /// answered (`Scope`), `data[3]` number of allow rules.

@@ -18,8 +18,9 @@ const FALSE: BOOL = 0;
 
 exports! {
     DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
-    GetTimeZoneInformation, LocalAlloc, LocalFree,
-    GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+    GetTimeZoneInformation, GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
+    GlobalUnlock, LocalAlloc, LocalFree, LocalLock, LocalReAlloc, LocalSize, LocalUnlock,
+    GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
     GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
@@ -64,6 +65,23 @@ extern "win64" fn GetCurrentThreadId() -> u32 {
 
 extern "win64" fn GetCommandLineA() -> *const u8 {
     process::get().command_line.as_ptr()
+}
+
+/// `GetStartupInfo`: nothing was asked of the program's window or
+/// standard handles (`STARTUPINFO` is 104 bytes, `cb` first).
+extern "win64" fn GetStartupInfoA(info: *mut u8) {
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: the program's STARTUPINFO.
+    unsafe {
+        core::ptr::write_bytes(info, 0, 104);
+        (info as *mut u32).write_unaligned(104);
+    }
+}
+
+extern "win64" fn GetStartupInfoW(info: *mut u8) {
+    GetStartupInfoA(info)
 }
 
 extern "win64" fn GetCommandLineW() -> *const u16 {
@@ -753,6 +771,54 @@ extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
 /// Null on success, the handle itself on failure.
 extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
     if mem.is_null() || HEAP.free(mem) { core::ptr::null_mut() } else { mem }
+}
+
+// Global and local memory: there is no movable memory, so a handle is
+// the block's address and locking it returns the same address.
+
+extern "win64" fn GlobalAlloc(flags: u32, size: usize) -> *mut u8 {
+    // GMEM_ZEROINIT is 0x40, like LMEM_ZEROINIT.
+    LocalAlloc(flags, size.max(1))
+}
+
+extern "win64" fn GlobalFree(mem: *mut u8) -> *mut u8 {
+    LocalFree(mem)
+}
+
+extern "win64" fn GlobalLock(mem: *mut u8) -> *mut u8 {
+    mem
+}
+
+extern "win64" fn GlobalUnlock(mem: *mut u8) -> BOOL {
+    // FALSE with no error: the block is no longer locked.
+    let _ = mem;
+    process::set_last_error(0);
+    FALSE
+}
+
+extern "win64" fn GlobalSize(mem: *mut u8) -> usize {
+    HEAP.size(mem).map_or(0, |s| s as usize)
+}
+
+extern "win64" fn GlobalReAlloc(mem: *mut u8, size: usize, flags: u32) -> *mut u8 {
+    let zero = if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 };
+    HeapReAlloc(0, zero, mem, size.max(1))
+}
+
+extern "win64" fn LocalLock(mem: *mut u8) -> *mut u8 {
+    mem
+}
+
+extern "win64" fn LocalUnlock(mem: *mut u8) -> BOOL {
+    GlobalUnlock(mem)
+}
+
+extern "win64" fn LocalSize(mem: *mut u8) -> usize {
+    GlobalSize(mem)
+}
+
+extern "win64" fn LocalReAlloc(mem: *mut u8, size: usize, flags: u32) -> *mut u8 {
+    GlobalReAlloc(mem, size, flags)
 }
 
 const FORMAT_MESSAGE_ALLOCATE_BUFFER: u32 = 0x100;

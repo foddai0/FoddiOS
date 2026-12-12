@@ -8,6 +8,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
+- HTTPS on TCP 127.0.0.1:8449: the update server of the update test
+  (ADR-0018): files from build/updates/ under /stable/. The first request
+  for the manifest gets a copy with one changed byte, which FoddiOS must
+  refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -92,13 +96,29 @@ def image_fixture(name):
         return f.read()
 
 
-# Pages for the browser test (ADR-0015): an external style sheet (the
+# Pages for the browser test (ADR-0023): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
 # left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
 # Latin-1 bytes
 # declared by the header, and a long second page. The first page is
 # always sent gzip-compressed (see GZIP), as some servers do.
 GZIP = {"/web/"}
+
+# Forms and cookies (browser test): form.html sets a cookie; its text
+# field sends a GET to echo, whose button sends a POST to echo. The echo
+# page names the method, the fields and the cookie in its title, which
+# the browser logs.
+FORM_PAGE = b"""<!doctype html><title>Modulo</title><body style="margin:0">
+<form action="echo"><input name="q" size="20"> <input type="checkbox" name="ok" value="si" checked>
+<input type="submit" value="Cerca"></form>"""
+
+
+def echo_page(method, data, cookie):
+    import html as h
+    title = f"Eco {method} {data} {cookie}".strip()
+    return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
+            f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
+            f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -130,7 +150,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def send_page(self, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path == "/web/echo" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+            self.send_page(echo_page("POST", data, self.headers.get("Cookie", "")))
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
     def do_GET(self):
+        if self.path == "/web/form.html":
+            self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
+                                             ("Set-Cookie", "altro=1; Path=/elsewhere")])
+            return
+        if self.path.startswith("/web/echo"):
+            query = self.path.partition("?")[2]
+            self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
+            return
         if self.path in WEB:
             ctype, body = WEB[self.path]
             self.send_response(200)
@@ -352,6 +403,35 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+UPDATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "updates")
+update_requests = {"manifest": 0}
+
+
+class UpdateHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        name = self.path.removeprefix("/stable/")
+        path = os.path.join(UPDATES, name)
+        if "/" in name or name.startswith(".") or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = open(path, "rb").read()
+        if name == "manifest":
+            update_requests["manifest"] += 1
+            if update_requests["manifest"] == 1:
+                data = data.replace(b"size ", b"size 1", 1)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -406,4 +486,5 @@ threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

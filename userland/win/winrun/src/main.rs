@@ -24,16 +24,25 @@
 extern crate alloc;
 
 mod api;
+mod clipboard;
 mod console;
+mod controls;
 mod files;
+mod gdi;
 mod layout;
+mod lists;
 mod loader;
 mod memory;
+mod menus;
 mod modules;
 mod pipe;
 mod process;
+mod registry;
+mod resources;
+mod scroll;
 mod sync;
 mod threads;
+mod user;
 mod window;
 
 use alloc::string::String;
@@ -145,9 +154,6 @@ fn main() -> i32 {
         }
     };
     drop(data);
-    if loaded.gui {
-        println!("winrun: {name} is a graphical program; windows are not supported yet");
-    }
     if let Err(e) = memory::map_fresh(STACK_TOP - loaded.stack_size, loaded.stack_size, 0, None) {
         println!("winrun: {path}: out of memory ({e})");
         return 3;

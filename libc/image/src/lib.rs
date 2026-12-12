@@ -1,5 +1,5 @@
 //! foddi-image: decompression and image decoding for the browser
-//! (ADR-0015), written from the specifications:
+//! (ADR-0023), written from the specifications:
 //!
 //! - [`inflate`]: DEFLATE (RFC 1951) with the zlib (RFC 1950) and gzip
 //!   (RFC 1952) containers and their checksums;
