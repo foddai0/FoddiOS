@@ -97,7 +97,14 @@ presented to the display when the thread runs out of messages (and on
   first check of a GUI program through the display: the persistence test
   drives it with keys and the mouse, checks a screenshot of its open menu
   and the file it saved.
-- Not yet: list boxes, combo boxes, scroll bars, word
+- Step 5 adds scroll bars, list boxes and combo boxes. Scroll bars are
+  non-client parts drawn by winrun. A combo box's drop-down list cannot
+  be a top-level pop-up as in Windows (a surface cannot be placed
+  relative to another yet), so it is a list box made as a child of the
+  top-level window while it is open, painted again after anything that
+  paints under it, and holding the mouse until it closes. `lists.exe`
+  checks them (exit code 47).
+- Not yet: word
   wrap in multi-line edits, icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred
   base is in the display's surface area (from 0x2_0000_0000) is not yet

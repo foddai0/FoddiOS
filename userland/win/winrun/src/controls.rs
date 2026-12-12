@@ -11,6 +11,7 @@
 
 use crate::api::user32::{brush_colour, def_window_proc, sys_colour};
 use crate::gdi::{self, Object, Target};
+use crate::scroll;
 use crate::user::{self, Class, Create, Filter, Msg, vk, wm, ws};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -73,12 +74,12 @@ const ES_READONLY: u32 = 0x800;
 const ES_WANTRETURN: u32 = 0x1000;
 const ES_NUMBER: u32 = 0x2000;
 
-const DLGC_WANTARROWS: i64 = 0x1;
+pub(crate) const DLGC_WANTARROWS: i64 = 0x1;
 const DLGC_WANTALLKEYS: i64 = 0x4;
 const DLGC_HASSETSEL: i64 = 0x8;
 const DLGC_DEFPUSHBUTTON: i64 = 0x10;
 const DLGC_UNDEFPUSHBUTTON: i64 = 0x20;
-const DLGC_WANTCHARS: i64 = 0x80;
+pub(crate) const DLGC_WANTCHARS: i64 = 0x80;
 const DLGC_BUTTON: i64 = 0x2000;
 
 pub const WS_TABSTOP: u32 = 0x0001_0000;
@@ -95,13 +96,13 @@ const DIALOG_EXTRA: usize = 48;
 
 // ---- Colours (pixels, 0x00RRGGBB) ------------------------------------------
 
-const FACE: u32 = 0xf0f0f0;
-const BORDER: u32 = 0xadadad;
-const PRESSED: u32 = 0xcce4f7;
-const ACCENT: u32 = 0x0078d7;
-const TEXT: u32 = 0x000000;
-const GRAY_TEXT: u32 = 0x6d6d6d;
-const WHITE: u32 = 0xffffff;
+pub(crate) const FACE: u32 = 0xf0f0f0;
+pub(crate) const BORDER: u32 = 0xadadad;
+pub(crate) const PRESSED: u32 = 0xcce4f7;
+pub(crate) const ACCENT: u32 = 0x0078d7;
+pub(crate) const TEXT: u32 = 0x000000;
+pub(crate) const GRAY_TEXT: u32 = 0x6d6d6d;
+pub(crate) const WHITE: u32 = 0xffffff;
 
 // ---- Per-control state -----------------------------------------------------
 
@@ -153,6 +154,9 @@ pub fn class_by_ordinal(n: u16) -> Option<&'static str> {
         0x80 => "Button",
         0x81 => "Edit",
         0x82 => "Static",
+        0x83 => "ListBox",
+        0x84 => "ScrollBar",
+        0x85 => "ComboBox",
         _ => return None,
     })
 }
@@ -186,24 +190,27 @@ pub fn ensure_registered() {
     reg("Static", static_proc as *const () as u64, 0, 0);
     reg("Edit", edit_proc as *const () as u64, 0, user::CS_DBLCLKS);
     reg("#32770", dialog_proc as *const () as u64, DIALOG_EXTRA, 0);
+    reg("ScrollBar", crate::scroll::scrollbar_proc as *const () as u64, 0, 0);
+    reg("ListBox", crate::lists::listbox_proc as *const () as u64, 0, user::CS_DBLCLKS);
+    reg("ComboBox", crate::lists::combobox_proc as *const () as u64, 0, user::CS_DBLCLKS);
 }
 
 // ---- Helpers ---------------------------------------------------------------
 
-fn style(h: u64) -> u32 {
+pub(crate) fn style(h: u64) -> u32 {
     user::window(h).map_or(0, |w| w.style)
 }
 
-fn unicode(h: u64) -> bool {
+pub(crate) fn unicode(h: u64) -> bool {
     user::window(h).is_some_and(|w| w.unicode)
 }
 
-fn text(h: u64) -> String {
+pub(crate) fn text(h: u64) -> String {
     user::window(h).map_or(String::new(), |w| w.text.clone())
 }
 
 /// Sends `WM_COMMAND` with a notification code to the control's parent.
-fn notify(h: u64, code: u32) {
+pub(crate) fn notify(h: u64, code: u32) {
     let Some(w) = user::window(h) else { return };
     let (parent, id) = (w.parent, w.id);
     if parent == 0 {
@@ -214,7 +221,7 @@ fn notify(h: u64, code: u32) {
 }
 
 /// A DC for painting `h` with its font selected; validates the window.
-fn begin_paint(h: u64) -> u64 {
+pub(crate) fn begin_paint(h: u64) -> u64 {
     let font = user::window(h).map_or(0, |w| {
         w.update = None;
         w.erase = false;
@@ -230,7 +237,7 @@ fn begin_paint(h: u64) -> u64 {
 
 /// The background colour the parent asks for with `WM_CTLCOLOR*`, or
 /// `default`. The parent may also set the text colour in the DC.
-fn ctl_colour(h: u64, dc: u64, msg: u32, default: u32) -> u32 {
+pub(crate) fn ctl_colour(h: u64, dc: u64, msg: u32, default: u32) -> u32 {
     let parent = user::window(h).map_or(0, |w| w.parent);
     if parent == 0 {
         return default;
@@ -256,43 +263,48 @@ fn strip_mnemonic(s: &str) -> String {
     out
 }
 
-fn line_height(dc: u64) -> i32 {
-    gdi::dc(dc).map_or(16, |d| gdi::face(d.face()).line_height)
+/// The height of a line of text in a control: the font's cell (ascent
+/// and descent), which packs lines as closely as Windows controls do.
+pub(crate) fn line_height(dc: u64) -> i32 {
+    gdi::dc(dc).map_or(16, |d| {
+        let f = gdi::face(d.face());
+        f.ascent + f.descent.abs()
+    })
 }
 
-fn width_of(dc: u64, s: &str) -> i32 {
+pub(crate) fn width_of(dc: u64, s: &str) -> i32 {
     gdi::dc(dc).map_or(0, |d| gdi::text_width(d.face(), s))
 }
 
-fn draw(dc: u64, x: i32, y: i32, s: &str, colour: u32) {
+pub(crate) fn draw(dc: u64, x: i32, y: i32, s: &str, colour: u32) {
     if let Some(d) = gdi::dc(dc) {
         d.text_colour = gdi::colorref(colour);
         d.text_out(x, y, s, None);
     }
 }
 
-fn fill(dc: u64, r: Rect, colour: u32) {
+pub(crate) fn fill(dc: u64, r: Rect, colour: u32) {
     if let Some(d) = gdi::dc(dc) {
         d.fill_rect(r.x, r.y, r.right(), r.bottom(), colour);
     }
 }
 
-fn frame(dc: u64, r: Rect, colour: u32) {
+pub(crate) fn frame(dc: u64, r: Rect, colour: u32) {
     fill(dc, Rect::new(r.x, r.y, r.w, 1), colour);
     fill(dc, Rect::new(r.x, r.bottom() - 1, r.w, 1), colour);
     fill(dc, Rect::new(r.x, r.y, 1, r.h), colour);
     fill(dc, Rect::new(r.right() - 1, r.y, 1, r.h), colour);
 }
 
-fn client(h: u64) -> Rect {
+pub(crate) fn client(h: u64) -> Rect {
     user::window(h).map_or(Rect::default(), |w| w.client())
 }
 
-fn lo(v: u64) -> i32 {
+pub(crate) fn lo(v: u64) -> i32 {
     v as u16 as i16 as i32
 }
 
-fn hi(v: u64) -> i32 {
+pub(crate) fn hi(v: u64) -> i32 {
     (v >> 16) as u16 as i16 as i32
 }
 
@@ -655,6 +667,50 @@ fn scroll_to_caret(h: u64) {
     } else if x < e.x_scroll {
         e.x_scroll = (x - room / 3).max(0);
     }
+    update_scroll(h);
+}
+
+/// How many lines a multi-line edit shows.
+fn edit_rows(h: u64) -> usize {
+    let dc = edit_dc(h);
+    let lh = line_height(dc);
+    gdi::delete(dc);
+    ((client(h).h - 2) / lh.max(1)).max(1) as usize
+}
+
+/// Shows line `to` (clamped) at the top of a multi-line edit.
+fn scroll_lines(h: u64, to: i64) {
+    if style(h) & ES_MULTILINE == 0 {
+        return;
+    }
+    let lines = line_starts(&chars(h)).len();
+    let rows = edit_rows(h);
+    let last = lines.saturating_sub(rows) as i64;
+    let to = to.clamp(0, last.max(0)) as usize;
+    let e = edit(h);
+    if e.first_line != to {
+        e.first_line = to;
+        user::invalidate(h, None, true);
+    }
+    update_scroll(h);
+}
+
+/// Sets a multi-line edit's vertical scroll bar from its text and view.
+fn update_scroll(h: u64) {
+    if style(h) & scroll::WS_VSCROLL == 0 || style(h) & ES_MULTILINE == 0 {
+        return;
+    }
+    let lines = line_starts(&chars(h)).len() as i32;
+    let rows = edit_rows(h) as u32;
+    let first = edit(h).first_line as i32;
+    let mask = scroll::SIF_RANGE | scroll::SIF_PAGE | scroll::SIF_POS | scroll::SIF_DISABLENOSCROLL;
+    scroll::set(
+        h,
+        scroll::SB_VERT,
+        mask,
+        scroll::Values { min: 0, max: lines - 1, page: rows, pos: first },
+        true,
+    );
 }
 
 /// The text position under the client point (x, y).
@@ -897,6 +953,12 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
             let e = edit(h);
             (e.caret, e.anchor, e.first_line, e.x_scroll, e.modified) = (0, 0, 0, 0, false);
             user::invalidate(h, None, true);
+            update_scroll(h);
+            // Single-line edits tell the parent (multi-line ones do not).
+            if style(h) & ES_MULTILINE == 0 {
+                notify(h, EN_UPDATE);
+                notify(h, EN_CHANGE);
+            }
             1
         }
         wm::CHAR => {
@@ -979,6 +1041,42 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
                 unsafe { (lparam as *mut u32).write_unaligned(b) };
             }
             ((a & 0xffff) | (b & 0xffff) << 16) as i64
+        }
+        // EM_GETFIRSTVISIBLELINE
+        0x00ce => edit(h).first_line as i64,
+        // EM_LINESCROLL: lparam lines down.
+        0x00b6 => {
+            let first = edit(h).first_line as i64;
+            scroll_lines(h, first + lparam as i32 as i64);
+            1
+        }
+        wm::VSCROLL => {
+            let rows = edit_rows(h);
+            let lines = line_starts(&chars(h)).len();
+            let e = edit(h);
+            let first = e.first_line as i64;
+            let to = match (wparam & 0xffff) as u32 {
+                scroll::SB_LINEUP => first - 1,
+                scroll::SB_LINEDOWN => first + 1,
+                scroll::SB_PAGEUP => first - rows as i64,
+                scroll::SB_PAGEDOWN => first + rows as i64,
+                scroll::SB_THUMBTRACK | scroll::SB_THUMBPOSITION => (wparam >> 16) as u16 as i64,
+                scroll::SB_TOP => 0,
+                scroll::SB_BOTTOM => lines as i64,
+                _ => first,
+            };
+            scroll_lines(h, to);
+            0
+        }
+        wm::MOUSEWHEEL => {
+            let notches = hi(wparam) / 120;
+            let first = edit(h).first_line as i64;
+            scroll_lines(h, first - 3 * notches as i64);
+            0
+        }
+        wm::SIZE => {
+            update_scroll(h);
+            0
         }
         // WM_CUT, WM_COPY, WM_PASTE, WM_CLEAR: as Ctrl+X, Ctrl+C, Ctrl+V and
         // Delete on the selection.

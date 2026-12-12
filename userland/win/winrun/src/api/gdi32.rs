@@ -355,13 +355,15 @@ fn text_metrics(dc: u64, out: u64, unicode: bool) -> BOOL {
     };
     let f = gdi::face(face);
     let (ascent, descent) = (f.ascent, f.descent.abs());
-    let height = f.line_height.max(ascent + descent);
+    // The cell is ascent plus descent; the rest of the face's line
+    // spacing is external leading, as in Windows' metrics.
+    let height = ascent + descent;
     let vals = [
         height,
         ascent,
-        height - ascent,
-        height - f.size,
-        0,
+        descent,
+        (height - f.size).max(0),
+        (f.line_height - height).max(0),
         gdi::text_width(face, "x"),
         gdi::text_width(face, "W"),
         if log.weight == 0 { 400 } else { log.weight as i32 },

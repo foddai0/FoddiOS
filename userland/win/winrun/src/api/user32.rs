@@ -14,6 +14,7 @@ use crate::gdi::{self, Object};
 use crate::menus;
 use crate::process;
 use crate::resources::{self, Id};
+use crate::scroll;
 use crate::user::{self, Class, Create, Filter, Msg, read_text, wm, ws};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,6 +22,8 @@ use foddi_gfx::Rect;
 use libfoddi::println;
 
 exports! {
+    EnableScrollBar, GetScrollInfo, GetScrollPos, GetScrollRange, ScrollWindow, ScrollWindowEx,
+    SetScrollInfo, SetScrollPos, SetScrollRange, ShowScrollBar,
     AppendMenuA, AppendMenuW, CheckMenuItem, CheckMenuRadioItem, CreateAcceleratorTableA,
     CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, DeleteMenu, DestroyAcceleratorTable,
     DestroyMenu, DrawMenuBar, EnableMenuItem, GetMenu, GetMenuItemCount, GetMenuItemID,
@@ -995,6 +998,15 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
             0
         }
         wm::GETFONT => user::window(h).map_or(0, |w| w.font as i64),
+        wm::MOUSEWHEEL => {
+            // Unhandled: the parent may scroll.
+            let parent = user::window(h).map_or(0, |w| w.parent);
+            if parent != 0 {
+                let u = user::window(parent).is_some_and(|w| w.unicode);
+                return user::send(parent, msg, wparam, lparam, u);
+            }
+            0
+        }
         _ => 0,
     }
 }
@@ -1596,11 +1608,11 @@ extern "win64" fn GetSystemMetrics(index: i32) -> i32 {
     match index {
         0 | 16 | 61 | 78 => sw, // SM_CXSCREEN, CXFULLSCREEN, CXMAXIMIZED, CXVIRTUALSCREEN
         1 | 17 | 62 | 79 => sh, // SM_CYSCREEN, ...
-        2 | 3 | 9 | 10 | 20 | 21 => 16, // scroll bar parts
+        2 | 3 | 9 | 10 | 20 | 21 => scroll::SIZE, // scroll bar parts
         4 => libfoddi::display::TITLE_HEIGHT, // SM_CYCAPTION
         5..=8 => 1,             // borders and dialog frames
         11..=14 => 32,          // SM_CXICON.. SM_CYCURSOR
-        15 => 20,               // SM_CYMENU
+        15 => menus::BAR_HEIGHT, // SM_CYMENU
         19 => 1,                // SM_MOUSEPRESENT
         28 | 29 => 120,         // SM_CXMIN, SM_CYMIN
         32 | 33 => 4,           // SM_CXFRAME, SM_CYFRAME
@@ -2691,4 +2703,95 @@ extern "win64" fn TranslateAcceleratorW(h: u64, table: u64, p: u64) -> i32 {
 
 extern "win64" fn TranslateAcceleratorA(h: u64, table: u64, p: u64) -> i32 {
     TranslateAcceleratorW(h, table, p)
+}
+
+// ---- Scroll bars -----------------------------------------------------------------------
+
+extern "win64" fn SetScrollInfo(h: u64, bar: u32, si: u64, redraw: BOOL) -> i32 {
+    if si == 0 {
+        return 0;
+    }
+    scroll::set_info(h, bar, si, redraw != 0)
+}
+
+extern "win64" fn GetScrollInfo(h: u64, bar: u32, si: u64) -> BOOL {
+    (si != 0 && scroll::get_info(h, bar, si)) as BOOL
+}
+
+extern "win64" fn SetScrollPos(h: u64, bar: u32, pos: i32, redraw: BOOL) -> i32 {
+    let old = scroll::get(h, bar).map_or(0, |b| b.pos);
+    scroll::set(h, bar, scroll::SIF_POS, scroll::Values { pos, ..Default::default() }, redraw != 0);
+    old
+}
+
+extern "win64" fn GetScrollPos(h: u64, bar: u32) -> i32 {
+    scroll::get(h, bar).map_or(0, |b| b.pos)
+}
+
+extern "win64" fn SetScrollRange(h: u64, bar: u32, min: i32, max: i32, redraw: BOOL) -> BOOL {
+    scroll::set(
+        h,
+        bar,
+        scroll::SIF_RANGE,
+        scroll::Values { min, max, ..Default::default() },
+        redraw != 0,
+    );
+    TRUE
+}
+
+extern "win64" fn GetScrollRange(h: u64, bar: u32, min: u64, max: u64) -> BOOL {
+    let Some(b) = scroll::get(h, bar) else { return FALSE };
+    if min != 0 {
+        wr32(min, 0, b.min as u32);
+    }
+    if max != 0 {
+        wr32(max, 0, b.max as u32);
+    }
+    TRUE
+}
+
+extern "win64" fn ShowScrollBar(h: u64, bar: u32, show: BOOL) -> BOOL {
+    match bar {
+        scroll::SB_HORZ | scroll::SB_VERT => scroll::show(h, bar, show != 0),
+        scroll::SB_BOTH => {
+            scroll::show(h, scroll::SB_HORZ, show != 0);
+            scroll::show(h, scroll::SB_VERT, show != 0);
+        }
+        _ => {
+            user::show(h, show != 0);
+        }
+    }
+    TRUE
+}
+
+extern "win64" fn EnableScrollBar(_h: u64, _bar: u32, _arrows: u32) -> BOOL {
+    TRUE
+}
+
+/// `ScrollWindow(Ex)`: the program draws everything again, so the client
+/// area (or the rectangle given) is invalidated rather than moved.
+extern "win64" fn ScrollWindowEx(
+    h: u64,
+    _dx: i32,
+    _dy: i32,
+    scroll_rect: u64,
+    _clip: u64,
+    _rgn: u64,
+    update: u64,
+    flags: u32,
+) -> i32 {
+    let r = get_rect(scroll_rect);
+    // SW_INVALIDATE 2, SW_ERASE 4: without them, the program is told of
+    // the update rectangle and paints it itself.
+    user::invalidate(h, r, flags & 4 != 0);
+    if update != 0 {
+        let r = r.unwrap_or_else(|| user::window(h).map_or(Rect::default(), |w| w.client()));
+        put_rect(update, r);
+    }
+    2 // SIMPLEREGION
+}
+
+extern "win64" fn ScrollWindow(h: u64, dx: i32, dy: i32, r: u64, clip: u64) -> BOOL {
+    ScrollWindowEx(h, dx, dy, r, clip, 0, 0, 2);
+    TRUE
 }

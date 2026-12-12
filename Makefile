@@ -23,7 +23,7 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # C and C++ ones built with MinGW-w64.
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe
 # Graphical (GUI subsystem) programs.
-MINGW_GUI_FIXTURES := build/win/gui.exe
+MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe
 # A GUI program with resources (strings, data, dialog templates).
 RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
@@ -383,8 +383,11 @@ test: iso test-isos $(DISK)
 	      "dialogs.exe: All dialog checks passed" "winrun: dialogs.exe exited with code 45" \
 	      "menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus.exe: menu bar height 22" \
 	      "menus.exe: accelerators: 2 commands (1201, 1004)" "menus.exe: All menu checks passed" \
-	      "winrun: menus.exe exited with code 46" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: menus.exe exited with code 46" \
+	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: list box: 7 items" \
+	      "lists.exe: combo box: 3 items, chose 'Roma'" "lists.exe: All list checks passed" \
+	      "winrun: lists.exe exited with code 47" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

@@ -74,6 +74,8 @@ pub mod wm {
     pub const COMMAND: u32 = 0x0111;
     pub const SYSCOMMAND: u32 = 0x0112;
     pub const TIMER: u32 = 0x0113;
+    pub const HSCROLL: u32 = 0x0114;
+    pub const VSCROLL: u32 = 0x0115;
     pub const MOUSEMOVE: u32 = 0x0200;
     pub const LBUTTONDOWN: u32 = 0x0201;
     pub const LBUTTONUP: u32 = 0x0202;
@@ -177,6 +179,8 @@ pub struct Window {
     pub destroying: bool,
     /// Properties (`SetProp`): name atom or string, value.
     pub props: Vec<(String, u64)>,
+    /// Scroll bars: horizontal, vertical, and a SCROLLBAR control's own.
+    pub scroll: [crate::scroll::Bar; 3],
 }
 
 impl Window {
@@ -206,8 +210,21 @@ impl Window {
         ((self.rect.w - l - r).max(1), (self.rect.h - t - b).max(1))
     }
 
-    /// The non-client insets (left, top, right, bottom).
+    /// The non-client insets (left, top, right, bottom): decorations,
+    /// menu bar, border and scroll bars.
     pub fn insets(&self) -> (i32, i32, i32, i32) {
+        let (l, t, mut r, mut b) = self.border();
+        if self.style & crate::scroll::WS_VSCROLL != 0 {
+            r += crate::scroll::SIZE;
+        }
+        if self.style & crate::scroll::WS_HSCROLL != 0 {
+            b += crate::scroll::SIZE;
+        }
+        (l, t, r, b)
+    }
+
+    /// The non-client insets without the scroll bars.
+    pub fn border(&self) -> (i32, i32, i32, i32) {
         if self.parent == 0 {
             let (l, t, r, b) = self.deco();
             return (l, t + self.menu_height(), r, b);
@@ -546,7 +563,8 @@ fn handle_sent() {
 pub fn deliver(hwnd: u64, message: u32, wparam: u64, lparam: u64, unicode: bool) -> i64 {
     let Some(w) = window(hwnd) else { return 0 };
     let (proc_, proc_unicode) = (w.wndproc, w.unicode);
-    if proc_unicode == unicode || lparam == 0 {
+    let length_query = matches!(message, 0x018a | 0x0149);
+    if proc_unicode == unicode || (lparam == 0 && !length_query) {
         return call_proc(proc_, hwnd, message, wparam, lparam);
     }
     match message {
@@ -555,6 +573,32 @@ pub fn deliver(hwnd: u64, message: u32, wparam: u64, lparam: u64, unicode: bool)
             let text = read_text(lparam, unicode);
             let buf = encode(&text, proc_unicode);
             call_proc(proc_, hwnd, message, wparam, buf.as_ptr() as u64)
+        }
+        // List box and combo box messages with text.
+        0x0180 | 0x0181 | 0x018c | 0x018f | 0x01a2 | 0x0143 | 0x014a | 0x014c | 0x014d | 0x0158
+            if crate::lists::takes_text(message, w.style) =>
+        {
+            let text = read_text(lparam, unicode);
+            let buf = encode(&text, proc_unicode);
+            call_proc(proc_, hwnd, message, wparam, buf.as_ptr() as u64)
+        }
+        0x0189 | 0x0148 | 0x018a | 0x0149 if crate::lists::takes_text(message, w.style) => {
+            // LB_GETTEXT, CB_GETLBTEXT and their lengths: the text is
+            // fetched whole and converted.
+            let len_msg = if message == 0x0189 || message == 0x018a { 0x018a } else { 0x0149 };
+            let n = call_proc(proc_, hwnd, len_msg, wparam, 0);
+            if n < 0 {
+                return n;
+            }
+            let get_msg = if len_msg == 0x018a { 0x0189 } else { 0x0148 };
+            let mut buf = alloc::vec![0u8; (n as usize + 1) * 4];
+            call_proc(proc_, hwnd, get_msg, wparam, buf.as_mut_ptr() as u64);
+            let text = read_text(buf.as_ptr() as u64, proc_unicode);
+            let len = text_len(&text, unicode);
+            if message == get_msg {
+                write_text(&text, lparam, len + 1, unicode);
+            }
+            len as i64
         }
         wm::GETTEXT => {
             // Let the procedure fill a buffer of its own kind, then convert.
@@ -743,6 +787,7 @@ pub fn create(c: Create) -> u64 {
         font: 0,
         destroying: false,
         props: Vec::new(),
+        scroll: Default::default(),
     });
     if !child {
         let (cw, ch) = win.buffer_size();
@@ -1110,6 +1155,7 @@ pub fn update_now(h: u64) {
             let u = window(w).is_some_and(|x| x.unicode);
             paint_frame(w);
             deliver(w, wm::PAINT, 0, 0, u);
+            crate::lists::repaint_over(w);
             // A procedure that does not paint must not loop forever.
             validate(w, None);
         }
@@ -1120,14 +1166,24 @@ pub fn update_now(h: u64) {
 /// or `WS_EX_CLIENTEDGE` (a sunken edge of two lines).
 fn paint_frame(h: u64) {
     let Some(w) = window(h) else { return };
-    let (l, _, _, _) = w.insets();
+    let (l, _, _, _) = w.border();
     if w.parent == 0 {
         crate::menus::draw_bar(h);
-        return;
+    } else if l != 0 {
+        draw_border(h, l);
     }
-    if l == 0 {
-        return;
+    crate::scroll::paint(h);
+}
+
+/// Draws the non-client parts of `h` again now (scroll bars changed).
+pub fn invalidate_frame(h: u64) {
+    if is_visible(h) {
+        paint_frame(h);
     }
+}
+
+fn draw_border(h: u64, l: i32) {
+    let Some(w) = window(h) else { return };
     let (ww, wh) = (w.rect.w, w.rect.h);
     let dc = gdi::new_dc(gdi::Target::Window { hwnd: h, whole: true });
     if let Some(d) = gdi::dc(dc) {
@@ -1402,6 +1458,7 @@ pub fn dispatch(m: &Msg, unicode: bool) -> i64 {
     }
     let r = deliver(m.hwnd, m.message, m.wparam, m.lparam, unicode);
     if m.message == wm::PAINT {
+        crate::lists::repaint_over(m.hwnd);
         // A procedure that did not validate the window would get WM_PAINT
         // again and again; Windows erases it only for... none here.
         if window(m.hwnd).is_some_and(|w| w.update.is_some()) {
@@ -1586,6 +1643,26 @@ fn input(top: u64, e: &libfoddi::display::Event) {
     {
         return;
     }
+    if let Some(dh) = crate::scroll::dragging() {
+        // A scroll bar's thumb follows the pointer until the button is up.
+        let (cx, cy) = client_to_screen(dh);
+        if kind == EventKind::MouseMove as u32 {
+            if let Some((h, message, wparam)) = crate::scroll::drag_to(screen.0 - cx, screen.1 - cy)
+            {
+                queue_input(Msg { hwnd: h, message, wparam, ..Msg::default() });
+            }
+            return;
+        }
+        if kind == EventKind::ButtonUp as u32 {
+            s.buttons &= !1;
+            if let Some((h, message, wparam)) = crate::scroll::release() {
+                queue_input(Msg { hwnd: h, message, wparam, ..Msg::default() });
+                let end = crate::scroll::SB_ENDSCROLL as u64;
+                queue_input(Msg { hwnd: h, message, wparam: end, ..Msg::default() });
+            }
+            return;
+        }
+    }
     let (target, x, y) = if s.capture != 0 && is_window(s.capture) {
         let (cx, cy) = client_to_screen(s.capture);
         (s.capture, screen.0 - cx, screen.1 - cy)
@@ -1627,6 +1704,23 @@ fn input(top: u64, e: &libfoddi::display::Event) {
             }
             if s.active != top {
                 activate(top);
+            }
+            if e.code == 0
+                && s.capture == 0
+                && let Some((message, wparam)) = crate::scroll::press(target, x, y)
+            {
+                // On a scroll bar: the window hears WM_VSCROLL/WM_HSCROLL.
+                if message != 0 {
+                    queue_input(Msg { hwnd: target, message, wparam, ..Msg::default() });
+                    if crate::scroll::dragging().is_none() {
+                        s.buttons &= !bit;
+                        let end = crate::scroll::SB_ENDSCROLL as u64;
+                        queue_input(Msg { hwnd: target, message, wparam: end, ..Msg::default() });
+                    }
+                } else {
+                    s.buttons &= !bit;
+                }
+                return;
             }
         } else {
             s.buttons &= !bit;
