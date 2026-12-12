@@ -245,6 +245,48 @@ fn start_e1000(bus: u8, dev: u8, func: u8, device: u32, family: u64) {
     }
 }
 
+/// Realtek cards with the RTL8169 descriptor interface: RTL8169 (8169,
+/// 8167), RTL8168/8111 (8168, 8161) and the fast-Ethernet RTL8101/8102
+/// family (8136).
+fn is_realtek_gigabit(device: u32) -> bool {
+    matches!(device, 0x8169 | 0x8167 | 0x8168 | 0x8161 | 0x8136)
+}
+
+/// Starts the Realtek driver. Its registers are in the first memory BAR
+/// (BAR1 on the RTL8169, BAR2 on the RTL8168; BAR0 is I/O space).
+fn start_r8169(bus: u8, dev: u8, func: u8, device: u32) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let Some((bar, base)) = (0..6).find_map(|i| memory_bar(bus, dev, func, i).map(|b| (i, b)))
+    else {
+        println!("devmgr: Realtek network card without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    let size = memory_bar_size(bus, dev, func, bar).clamp(0x100, 0x1000).div_ceil(4096) * 4096;
+    // Memory decoding and bus mastering on, legacy interrupts off.
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the network card's registers: error {e}");
+            return;
+        }
+    };
+    let grants = [
+        Grant::all(mem),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("r8169", &grants, [size, 0, device as u64, 0]) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started r8169 (pid {}) for 10ec:{device:04x}", process::pid(p))
+        }
+        Err(e) => println!("devmgr: cannot start r8169: error {e}"),
+    }
+}
+
 /// Starts the virtio block driver for the device at bus/dev/func, serving
 /// `endpoint`.
 fn start_virtio_blk(bus: u8, dev: u8, func: u8, endpoint: Handle) {
@@ -433,6 +475,9 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
         (0x02, 0x00) if vendor == 0x8086 && intel_nic_family(device).is_some() => {
             " (Intel gigabit: supported)"
         }
+        (0x02, 0x00) if vendor == 0x10ec && is_realtek_gigabit(device) => {
+            " (Realtek: supported, not yet tried on real hardware)"
+        }
         (0x02, _) => " (no driver yet)",
         (0x0c, 0x03) => match interface {
             0x00 => " (UHCI, USB 1: no driver yet)",
@@ -466,6 +511,7 @@ fn main() -> i32 {
         }
     };
     let mut intel_nic = None;
+    let mut realtek_nic = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -509,6 +555,13 @@ fn main() -> i32 {
                 {
                     intel_nic = Some((bus, dev, func, id >> 16, family));
                 }
+                if id & 0xffff == 0x10ec
+                    && c == 0x02
+                    && realtek_nic.is_none()
+                    && is_realtek_gigabit(id >> 16)
+                {
+                    realtek_nic = Some((bus, dev, func, id >> 16));
+                }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
                 }
@@ -534,6 +587,12 @@ fn main() -> i32 {
         && let Some((bus, dev, func, device, family)) = intel_nic
     {
         start_e1000(bus, dev, func, device, family);
+    }
+    // Then a Realtek card.
+    if !NIC_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func, device)) = realtek_nic
+    {
+        start_r8169(bus, dev, func, device);
     }
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");

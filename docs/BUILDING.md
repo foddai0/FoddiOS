@@ -69,7 +69,7 @@ menu has two entries:
 
 What works today on real hardware: SATA disks on an AHCI controller and NVMe SSDs (the installer
 lets you choose the disk when there are several), Intel
-gigabit network cards, PS/2 keyboards and mice (or USB ones the firmware presents as PS/2, usually
+gigabit network cards, Realtek RTL8111/8168/8169 cards (not yet tried on real hardware), PS/2 keyboards and mice (or USB ones the firmware presents as PS/2, usually
 only when booting in BIOS/legacy mode). RAID and SAS controllers and other network cards have no
 driver yet (on many servers the RAID controller can be switched to AHCI or HBA mode in the
 firmware setup).

@@ -205,6 +205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "r8169"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
