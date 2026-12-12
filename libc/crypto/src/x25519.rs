@@ -3,15 +3,15 @@
 //! Field elements mod p = 2^255 - 19 are five 51-bit limbs.
 
 #[derive(Clone, Copy)]
-struct Fe([u64; 5]);
+pub(crate) struct Fe(pub(crate) [u64; 5]);
 
 const MASK: u64 = (1 << 51) - 1;
 
 impl Fe {
-    const ZERO: Fe = Fe([0; 5]);
-    const ONE: Fe = Fe([1, 0, 0, 0, 0]);
+    pub(crate) const ZERO: Fe = Fe([0; 5]);
+    pub(crate) const ONE: Fe = Fe([1, 0, 0, 0, 0]);
 
-    fn from_bytes(b: &[u8; 32]) -> Fe {
+    pub(crate) fn from_bytes(b: &[u8; 32]) -> Fe {
         let load = |i: usize| {
             let mut w = [0u8; 8];
             w.copy_from_slice(&b[i..i + 8]);
@@ -29,7 +29,7 @@ impl Fe {
 
     /// Carries so that every limb is below 2^51 plus a small excess in
     /// limb 1.
-    fn carry(mut self) -> Fe {
+    pub(crate) fn carry(mut self) -> Fe {
         let h = &mut self.0;
         let mut c;
         for i in 0..4 {
@@ -46,7 +46,7 @@ impl Fe {
         self
     }
 
-    fn add(self, o: Fe) -> Fe {
+    pub(crate) fn add(self, o: Fe) -> Fe {
         let mut r = [0u64; 5];
         for (i, v) in r.iter_mut().enumerate() {
             *v = self.0[i] + o.0[i];
@@ -54,7 +54,7 @@ impl Fe {
         Fe(r).carry()
     }
 
-    fn sub(self, o: Fe) -> Fe {
+    pub(crate) fn sub(self, o: Fe) -> Fe {
         // Adds 4p so that no limb underflows.
         const FOUR_P: [u64; 5] = [(MASK - 18) * 4, MASK * 4, MASK * 4, MASK * 4, MASK * 4];
         let mut r = [0u64; 5];
@@ -64,7 +64,7 @@ impl Fe {
         Fe(r).carry()
     }
 
-    fn mul(self, o: Fe) -> Fe {
+    pub(crate) fn mul(self, o: Fe) -> Fe {
         let a = self.0.map(u128::from);
         let b = o.0.map(u128::from);
         let b19 = [b[0], b[1] * 19, b[2] * 19, b[3] * 19, b[4] * 19];
@@ -87,11 +87,11 @@ impl Fe {
         Fe([h0 as u64, (t1 & m) as u64, (t2 & m) as u64, (t3 & m) as u64, (t4 & m) as u64]).carry()
     }
 
-    fn square(self) -> Fe {
+    pub(crate) fn square(self) -> Fe {
         self.mul(self)
     }
 
-    fn mul_small(self, k: u64) -> Fe {
+    pub(crate) fn mul_small(self, k: u64) -> Fe {
         let mut t = [0u128; 5];
         for (i, v) in t.iter_mut().enumerate() {
             *v = self.0[i] as u128 * k as u128;
@@ -110,7 +110,7 @@ impl Fe {
 
     /// self^(p - 2) = 1 / self (the exponent is public, so the sequence of
     /// operations is fixed).
-    fn invert(self) -> Fe {
+    pub(crate) fn invert(self) -> Fe {
         // p - 2 = 2^255 - 21: bits 254..5 set, then 01011.
         let mut r = Fe::ONE;
         for bit in (0..255).rev() {
@@ -123,7 +123,7 @@ impl Fe {
         r
     }
 
-    fn to_bytes(self) -> [u8; 32] {
+    pub(crate) fn to_bytes(self) -> [u8; 32] {
         let mut h = self.carry().carry().0;
         // Subtract p if h >= p: q is 1 exactly when h + 19 >= 2^255.
         let mut q = (h[0] + 19) >> 51;

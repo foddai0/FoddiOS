@@ -3,7 +3,10 @@
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory, 8 mouse IRQ, 9 system control. Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
+//! Start argument 3 carries flags in its top bits (63 crash test, 62
+//! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
+//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -102,7 +105,12 @@ fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
     let net_test = shifts & (1 << 62) != 0;
-    let shifts = shifts & !(3 << 62);
+    let slot = shifts >> 60 & 3;
+    let update_test = shifts >> 59 & 1;
+    // Text mode (`textmode` on the kernel command line): no desktop and no
+    // demos, so the kernel's log on the screen is a short hardware report.
+    let text_mode = shifts >> 58 & 1 != 0;
+    let shifts = shifts & !(0x3f << 58);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -121,6 +129,14 @@ fn main() -> i32 {
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
     let fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // The boot partition of an installed system (bootloader and system
+    // slots), served by a second fat server as /system.
+    let fat_system_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Each block client needs a badge of its own (its shared buffer is
+    // found by badge); the shell keeps the unbadged one to mint more.
+    let block_fat = ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let block_fat_system =
+        ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
     // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
     let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -136,6 +152,10 @@ fn main() -> i32 {
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
+    let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
+    // updated's endpoint: Settings (through the shell) asks it for the
+    // update status.
+    let updated_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -233,7 +253,7 @@ fn main() -> i32 {
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
             ],
-            [0; 4],
+            [0, u64::from(text_mode), 0, 0],
             false,
         ),
         Service::new(
@@ -245,14 +265,23 @@ fn main() -> i32 {
         // Exits when there is no FAT32 disk; nothing to restart then.
         Service::new(
             "fat",
-            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_ep, rights::SEND)],
+            &[Grant::only(fat_ep, rights::RECV), Grant::only(block_fat, rights::SEND)],
             [0; 4],
             false,
         ),
-        // The USB disk (removable: start argument 1).
+        // The USB disk (removable: start argument 2).
         Service::new(
             "fat",
             &[Grant::only(usb_fat_ep, rights::RECV), Grant::only(usb_block_ep, rights::SEND)],
+            [2, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "fat",
+            &[
+                Grant::only(fat_system_ep, rights::RECV),
+                Grant::only(block_fat_system, rights::SEND),
+            ],
             [1, 0, 0, 0],
             false,
         ),
@@ -262,6 +291,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::RECV),
                 Grant::all(initfs_ep),
                 Grant::all(fat_ep),
+                Grant::all(fat_system_ep),
                 Grant::all(usb_fat_ep),
             ],
             [0; 4],
@@ -290,6 +320,18 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Installs updates on an installed system (exits when live).
+        Service::new(
+            "updated",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(updated_net),
+                Grant::all(SYSTEM),
+                Grant::only(updated_ep, rights::RECV),
+            ],
+            [slot, update_test, 0, 0],
+            false,
+        ),
         Service::new(
             "shell",
             &[
@@ -304,13 +346,18 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
-                // Power off and restart; passed on to the Task Manager.
+                // Passed on to the installer.
+                Grant::only(block_ep, rights::SEND | rights::GRANT),
+                // Power off and restart; passed on to the Task Manager and
+                // the installer.
                 Grant::all(SYSTEM),
+                // Passed on to Settings.
+                Grant::only(updated_ep, rights::SEND | rights::GRANT),
                 // The browser's network access: the shell mints a badge
                 // for each start.
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
             ],
-            [0; 4],
+            [slot, 0, 0, 0],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
@@ -476,6 +523,9 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
+        if text_mode && matches!(s.name, "fs-check" | "winrun" | "net-check") {
+            continue;
+        }
         if s.start(events, 1 << i) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
@@ -483,6 +533,15 @@ fn main() -> i32 {
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
+    if text_mode {
+        // Give the drivers time to find their devices and the network.
+        libfoddi::syscall::sleep_ms(10_000);
+        println!("init: text mode: this is the hardware report, the desktop is not started.");
+        println!("init:   devmgr lists the disk, network and USB controllers and their drivers;");
+        println!("init:   ahci or virtio-blk show the disk, e1000 or virtio-net the network card,");
+        println!("init:   netd the address the network gave this computer.");
+        println!("init: take a photo of this screen, then switch off with the power button.");
+    }
 
     loop {
         let Ok(bits) = ipc::notify_wait(events) else { return 1 };

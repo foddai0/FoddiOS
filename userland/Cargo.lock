@@ -67,10 +67,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "e1000"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 dependencies = [
  "foddi-locale",
+ "foddi-part",
  "libfoddi",
 ]
 
@@ -96,6 +104,10 @@ name = "foddi-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-fatfmt"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-gfx"
 version = "0.1.0"
 
@@ -116,11 +128,19 @@ name = "foddi-locale"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-part"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-pe"
 version = "0.1.0"
 
 [[package]]
 name = "foddi-qr"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-slots"
 version = "0.1.0"
 
 [[package]]
@@ -138,6 +158,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-update"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-slots",
+]
+
+[[package]]
 name = "foddi-web"
 version = "0.1.0"
 
@@ -152,6 +180,18 @@ dependencies = [
 name = "initfs"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "installer"
+version = "0.1.0"
+dependencies = [
+ "foddi-fatfmt",
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-part",
+ "foddi-slots",
  "libfoddi",
 ]
 
@@ -175,7 +215,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "ps2"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "r8169"
 version = "0.1.0"
 dependencies = [
  "libfoddi",
@@ -214,6 +268,18 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "updated"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-locale",
+ "foddi-slots",
+ "foddi-tls",
+ "foddi-update",
  "libfoddi",
 ]
 

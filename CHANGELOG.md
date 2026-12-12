@@ -39,6 +39,14 @@ release moves it under its version when `develop` is merged into `main`.
   gzip-compressed pages, with the new `foddi-image` crate (ADR-0023).
 - TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
   servers without X25519 work.
+- Installation and updates (M19, ADR-0018): the ISO boots from a USB stick
+  in BIOS and UEFI mode and has an installer (choose the disk, GPT, FAT32,
+  Limine) and a text-mode hardware report; installed systems keep two
+  system slots and install Ed25519-signed updates from a configurable
+  server, with a trial boot and rollback (`make release`,
+  `docs/RELEASING.md`); Settings > Updates. New drivers: NVMe, Intel
+  e1000/e1000e/igb, Realtek RTL8169/8168/8111 (untested on hardware), and
+  several disks at once.
 
 ### Fixed
 - Desktop boot tests: the test tool sends a step's mouse motion and clicks

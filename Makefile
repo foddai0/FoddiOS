@@ -8,8 +8,8 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check browser
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check updated e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image libc/http libc/smb
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -43,11 +43,26 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-initrd: userland $(WIN_FIXTURES)
+# What the installer and the updater copy to a disk, besides the initrd
+# itself: the kernel (without debug information), the Limine files and
+# the version.
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server
+
+# The update server built into the image (ADR-0018), such as
+# https://updates.example.org/stable; empty: none (installed systems then
+# check only if /system/foddios/server names one).
+UPDATE_URL ?=
+
+initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
 	mkdir -p build/initrd
 	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
-	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES))
+	llvm-objcopy --strip-debug $(KERNEL) build/initrd/foddios-kernel
+	cp $(LIMINE)/share/limine/limine-bios.sys $(LIMINE)/share/limine/BOOTX64.EFI build/initrd/
+	tools/mkbootcode.sh build/initrd >/dev/null
+	tools/version.sh > build/initrd/version
+	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
+	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
 WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
 
@@ -137,6 +152,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
 # which the default qemu64 model lacks.
@@ -567,6 +583,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
+	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
@@ -584,7 +603,149 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
+	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-nics
 	@echo "==> all boot tests passed"
+
+# Intel network cards (the e1000 driver): the network test over QEMU's
+# 82540EM (VirtualBox's default card is the same family), 82574L and
+# 82576 (igb, as on servers).
+test-nics:
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for nic in e1000:bios e1000e:uefi igb:bios; do \
+	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
+	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
+	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	done
+
+# Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
+# the welcome window's "Install FoddiOS" button and the installer's two
+# pages (Enter on each); then the installed disk must boot without the
+# ISO under BIOS and UEFI, from slot A, with both partitions mounted.
+INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
+
+# Settings > Updates on the installed system: first-run profile, then open
+# the page and check now.
+UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
+  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+
+test-install:
+	mkdir -p build/test
+	cp $(ISO) build/test/install.iso
+	cp $(ISO) build/test/installed.iso
+	cp $(ISO) build/test/updated.iso
+	rm -f build/install.img && truncate -s 2G build/install.img
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/install.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
+	    "installer: partitions: boot 4096..1052671, data 1052672..4194270" "fat-system: FAT32 volume mounted" \
+	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
+	python3 tools/check-screen.py build/screen-installed.ppm has=ec7a32 has=27262b
+	sgdisk -v build/install.img | grep -q "No problems found"
+	dd if=build/install.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none
+	fsck.fat -n build/install-esp.img
+	mtype -i build/install-esp.img ::/boot/limine/limine.conf | grep -q "cmdline: slot=a"
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current a"
+	# The update test: the installed system trusts the test key and the
+	# test server (updatetest), which offers a newer build of the same
+	# system; the first manifest it serves is tampered with.
+	ESP=build/install.img@@2097152; \
+	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
+	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
+	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
+	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
+	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.2.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	cp build/install.img build/install-bios.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.0-dev" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.1" "shell: ready" || exit 1; \
+	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
+	fsck.fat -n build/install-esp.img || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
+	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
+	cp build/install-bios.img build/install-uefi.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
+	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: up to date (0.2.1" "shell: ready" \
+	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.1" || exit 1
+
+# Two disks: the first one belongs to another system (a GPT disk with
+# an EFI system partition, as Windows makes it) and must stay untouched;
+# FoddiOS is installed on the second, chosen in the installer, and finds
+# its partitions there when it boots with both disks attached.
+INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
+
+test-install-disks: $(DISK)
+	mkdir -p build/test
+	cp $(ISO) build/test/install2.iso
+	cp $(ISO) build/test/installed2.iso
+	rm -f build/other.img build/install2.img && truncate -s 128M build/other.img && truncate -s 2G build/install2.img
+	sgdisk -n 1:2048:+100M -t 1:ef00 -c 1:"EFI system partition" build/other.img >/dev/null
+	mformat -i build/other.img@@1M -F -c 1 -T 204800 -v SYSTEM ::
+	echo "another system's boot files" | mcopy -i build/other.img@@1M - ::/bootmgr
+	sha256sum build/other.img > build/other.sha256
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso bios timeout "ahci: also, disk on port" "installer: ready, disk of 262144 sectors (2 disk(s))" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "installer: installing on disk 2" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	sha256sum -c build/other.sha256
+	sgdisk -v build/install2.img | grep -q "No problems found"
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "updated: running 0.2.0-dev" "shell: ready"
+	sha256sum -c build/other.sha256
+	# The same with the second disk on NVMe: two controllers, joined by
+	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
+	# UEFI the firmware itself saves its variables in a file on the first
+	# EFI partition it finds (OVMF without flash), so only the partition
+	# table and the other system's files are compared.
+	rm -f build/install2.img && truncate -s 2G build/install2.img
+	head -c 1M build/other.img | sha256sum > build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr > build/other-bootmgr.txt
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso uefi timeout "nvme: ready" "devmgr: 2 disk(s) on 2 disk controllers" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso uefi timeout 'Command line: "slot=a"' "nvme: ready" "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "shell: ready"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	# The test disk alone, on NVMe with 4 KiB blocks: reads and writes
+	# of 512-byte sectors are translated.
+	cp $(DISK) build/disk-nvme.img
+	QEMU_DISK2=build/disk-nvme.img QEMU_DISK2_NVME=1 QEMU_NVME_BLOCK=4096 QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=60 \
+	  tools/qemu-test.sh $(ISO) bios timeout "nvme: ready, NVMe 1.4, 131072 sectors (64 MiB, 4096-byte blocks)" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
+	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
+	fsck.fat -n build/disk-nvme.img
+
+# A signed release for the update server (docs/RELEASING.md): the files to
+# upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is
+# the file with the release key's private half, kept outside the repository.
+RELEASE_KEY ?=
+release: iso
+	@test -n "$(RELEASE_KEY)" || { echo "make release needs RELEASE_KEY=<private key file>"; exit 1; }
+	@test -n "$(UPDATE_URL)" || echo "note: UPDATE_URL is empty; installed systems will only update if /system/foddios/server names a server"
+	rm -rf build/release && mkdir -p build/release/stable
+	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
+	cp $(ISO) build/release/foddios.iso
 
 lint:
 	@v=$$(cat VERSION); \

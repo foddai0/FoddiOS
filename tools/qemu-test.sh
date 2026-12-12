@@ -5,7 +5,7 @@
 #   failure, e.g. an expected panic), "timeout" (kernel kept running) or
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
 #   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
@@ -22,9 +22,19 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 # early once the expected lines are all in the log.
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
-QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d -cpu "${QEMU_CPU:-qemu64}"
+QEMU_ARGS=(-M q35 -m 256M -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+    # An installed system on the second disk (which gets the boot index).
+    :
+elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
+    # An installed system: no CD, boot from the disk (the ISO path still
+    # names the log).
+    QEMU_ARGS+=(-boot c)
+else
+    QEMU_ARGS+=(-cdrom "$ISO" -boot d)
+fi
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
     # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
@@ -39,12 +49,32 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
         QEMU_ARGS+=(-device virtio-blk-pci,drive=disk0,disable-legacy=off)
     fi
 fi
+if [[ -n "${QEMU_DISK2:-}" ]]; then
+    # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
+    # boots from it.
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on}")
+    if [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
+        # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
+        DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
+    else
+        DEV2=(-device ide-hd,drive=disk1,bus=ide.3)
+    fi
+    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+        DEV2[1]+=",bootindex=0"
+    fi
+    QEMU_ARGS+=("${DEV2[@]}")
+fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
     NETDEV="user,id=net0"
     IFS=',' read -ra FWDS <<< "${QEMU_HOSTFWD:-}"
     for fwd in "${FWDS[@]}"; do NETDEV+=",hostfwd=$fwd"; done
-    QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    # QEMU_NIC picks another card model (e1000, e1000e, igb).
+    if [[ -n "${QEMU_NIC:-}" ]]; then
+        QEMU_ARGS+=(-netdev "$NETDEV" -device "$QEMU_NIC,netdev=net0")
+    else
+        QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    fi
 else
     QEMU_ARGS+=(-nic none)
 fi

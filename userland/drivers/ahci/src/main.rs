@@ -1,6 +1,8 @@
 //! AHCI (SATA) disk driver, written from the Serial ATA AHCI 1.3.1
-//! specification and the ATA command set (ACS). It drives the first SATA
-//! disk of the controller: the default disk of VirtualBox and of most PCs.
+//! specification and the ATA command set (ACS). It drives the SATA disks
+//! of the controller (up to eight): the default disks of VirtualBox and of
+//! most PCs. Each client works on one disk, the first until it selects
+//! another (`BLK_SELECT`).
 //!
 //! Capabilities: 0 = the controller's registers (ABAR, BAR5, device
 //! memory), 1 = the block endpoint to serve (receive right). Requests
@@ -16,7 +18,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use libfoddi::fs::{self, BUF_SIZE, Clients, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, MAX_CLIENTS, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, EIO, ENODEV};
@@ -75,6 +77,9 @@ const FIS_OFF: usize = 0x0400;
 const TABLE_OFF: usize = 0x0800;
 const DATA_OFF: usize = 0x1000;
 const DMA_SIZE: usize = DATA_OFF + BUF_SIZE;
+/// Each disk's DMA region is mapped in its own window from `DMA_ADDR`.
+const DMA_WINDOW: u64 = 0x10_0000;
+const MAX_DISKS: usize = 8;
 
 /// How long a command may take before the disk counts as broken.
 const TIMEOUT_MS: u64 = 5000;
@@ -85,6 +90,8 @@ struct Disk {
     dma: *mut u8,
     dma_phys: u64,
     sectors: u64,
+    /// The model name from IDENTIFY DEVICE, space padded.
+    model: [u8; 32],
 }
 
 fn reg(regs: *mut u8, off: usize) -> u32 {
@@ -232,97 +239,147 @@ impl Disk {
         unsafe { core::slice::from_raw_parts_mut(self.at(DATA_OFF), BUF_SIZE) }
     }
 
-    /// Reads the disk size from IDENTIFY DEVICE (words 100-103: sectors
-    /// addressable with 48-bit LBA; words 60-61 for 28-bit only disks).
-    fn identify(&mut self) -> Result<u64, i64> {
+    /// Reads the disk size and model from IDENTIFY DEVICE (words 100-103:
+    /// sectors addressable with 48-bit LBA, words 60-61 for 28-bit only
+    /// disks; words 27-46: the model, two characters per word, high byte
+    /// first).
+    fn identify(&mut self) -> Result<(), i64> {
         self.command(ATA_IDENTIFY, 0, 0, SECTOR, false)?;
         let d = self.data();
         let word = |i: usize| u16::from_le_bytes([d[2 * i], d[2 * i + 1]]) as u64;
         let lba48 = word(100) | word(101) << 16 | word(102) << 32 | word(103) << 48;
-        Ok(if lba48 != 0 { lba48 } else { word(60) | word(61) << 16 })
+        self.sectors = if lba48 != 0 { lba48 } else { word(60) | word(61) << 16 };
+        for (i, c) in self.model.iter_mut().enumerate() {
+            let b = d[54 + (i ^ 1)];
+            *c = if (0x20..0x7f).contains(&b) { b } else { b' ' };
+        }
+        Ok(())
+    }
+
+    fn info(&self, disks: usize) -> DiskInfo {
+        DiskInfo::new(self.sectors, disks, &self.model)
     }
 }
 
-/// Finds the first port with a working ATA disk.
-fn find_disk(regs: *mut u8) -> Option<usize> {
-    let implemented = reg(regs, HBA_PI);
-    (0..32).filter(|p| implemented & 1 << p != 0).find(|&p| {
-        let base = 0x100 + p * 0x80;
-        let ssts = reg(regs, base + PX_SSTS);
-        // Device present with communication established, interface active.
-        ssts & 0xf == 3 && (ssts >> 8) & 0xf == 1 && reg(regs, base + PX_SIG) == SIG_ATA
-    })
+/// True if `port` has a working ATA disk.
+fn has_disk(regs: *mut u8, port: usize) -> bool {
+    let base = 0x100 + port * 0x80;
+    let ssts = reg(regs, base + PX_SSTS);
+    // Device present with communication established, interface active.
+    ssts & 0xf == 3 && (ssts >> 8) & 0xf == 1 && reg(regs, base + PX_SIG) == SIG_ATA
 }
 
-fn setup() -> Result<Disk, i64> {
+/// The disks found, in port order.
+struct Disks {
+    list: [Option<Disk>; MAX_DISKS],
+    count: usize,
+}
+
+fn setup() -> Result<Disks, i64> {
     let window = libfoddi::start_args()[0] as usize;
     ipc::mem_map(REGS, REGS_ADDR)?;
     let regs = REGS_ADDR as *mut u8;
     set_reg(regs, HBA_GHC, reg(regs, HBA_GHC) | GHC_AE);
     let ports = (reg(regs, HBA_CAP) & 0x1f) + 1;
-    let Some(port) = find_disk(regs) else {
+    let implemented = reg(regs, HBA_PI);
+    let mut disks = Disks { list: [const { None }; MAX_DISKS], count: 0 };
+    for port in (0..32).filter(|p| implemented & 1 << p != 0) {
+        if disks.count == MAX_DISKS || 0x100 + (port + 1) * 0x80 > window {
+            break;
+        }
+        if !has_disk(regs, port) {
+            continue;
+        }
+        let dma = DMA_ADDR + disks.count as u64 * DMA_WINDOW;
+        let mem = ipc::mem_create_dma(DMA_SIZE as u64)?;
+        ipc::mem_map(mem, dma)?;
+        let dma_phys = ipc::mem_phys(mem, 0)?;
+        let mut disk =
+            Disk { regs, port, dma: dma as *mut u8, dma_phys, sectors: 0, model: [b' '; 32] };
+        if let Err(e) = disk.start().and_then(|_| disk.identify()) {
+            println!("ahci: the disk on port {port} does not answer: error {e}");
+            continue;
+        }
+        let model = disk.info(0);
+        println!(
+            "ahci: {}, disk on port {port}, {} sectors ({} MiB), {}",
+            if disks.count == 0 { "ready" } else { "also" },
+            disk.sectors,
+            disk.sectors * SECTOR as u64 / (1024 * 1024),
+            model.model()
+        );
+        disks.list[disks.count] = Some(disk);
+        disks.count += 1;
+    }
+    if disks.count == 0 {
         println!("ahci: {ports} port(s), no SATA disk");
         return Err(ENODEV);
-    };
-    if 0x100 + (port + 1) * 0x80 > window {
-        return Err(EINVAL);
     }
-    let mem = ipc::mem_create_dma(DMA_SIZE as u64)?;
-    ipc::mem_map(mem, DMA_ADDR)?;
-    let dma_phys = ipc::mem_phys(mem, 0)?;
-    let mut disk = Disk { regs, port, dma: DMA_ADDR as *mut u8, dma_phys, sectors: 0 };
-    disk.start()?;
-    disk.sectors = disk.identify()?;
-    println!(
-        "ahci: ready, disk on port {port}, {} sectors ({} MiB)",
-        disk.sectors,
-        disk.sectors * SECTOR as u64 / (1024 * 1024)
-    );
-    Ok(disk)
+    Ok(disks)
 }
 
 fn main() -> i32 {
-    let mut disk = setup().inspect_err(|e| {
+    let mut disks = setup().inspect_err(|e| {
         if *e != ENODEV {
             println!("ahci: initialisation failed: error {e}");
         }
     });
     let mut clients = Clients::new(CLIENTS_BASE);
+    // The disk each client works on.
+    let mut selected = [0usize; MAX_CLIENTS];
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
-        let result: Result<u64, i64> = match (&mut disk, msg.label) {
-            (Err(_), _) => Err(ENODEV),
-            (Ok(_), fs::BLK_ATTACH) if msg.cap != NO_CAP => {
-                clients.attach(badge, msg.cap as Handle).map(|_| 0)
-            }
-            (Ok(d), fs::BLK_INFO) => Ok(d.sectors),
-            (Ok(d), fs::BLK_READ | fs::BLK_WRITE) => {
-                let write = msg.label == fs::BLK_WRITE;
-                let (sector, count) = (msg.data[0], msg.data[1] as usize);
-                match clients.buffer(badge) {
-                    Some(buf)
-                        if count > 0
-                            && count * SECTOR <= buf.len()
-                            && sector.checked_add(count as u64).is_some_and(|e| e <= d.sectors) =>
-                    {
-                        let bytes = count * SECTOR;
-                        if write {
-                            d.data()[..bytes].copy_from_slice(&buf[..bytes]);
-                        }
-                        let op = if write { ATA_WRITE_DMA_EXT } else { ATA_READ_DMA_EXT };
-                        let r = d.command(op, sector, count as u16, bytes, write);
-                        if r.is_ok() && !write {
-                            buf[..bytes].copy_from_slice(&d.data()[..bytes]);
-                        }
-                        r.map(|_| count as u64)
-                    }
-                    _ => Err(EINVAL),
-                }
-            }
-            _ => Err(EINVAL),
-        };
         let mut reply = Message::new(0);
+        let result: Result<u64, i64> = (|| {
+            let disks = disks.as_mut().map_err(|_| ENODEV)?;
+            let slot = clients.index(badge);
+            let current = slot.map_or(0, |i| selected[i]);
+            let d = disks.list[current].as_mut().ok_or(ENODEV)?;
+            match msg.label {
+                fs::BLK_ATTACH if msg.cap != NO_CAP => {
+                    clients.attach(badge, msg.cap as Handle).map(|_| 0)
+                }
+                fs::BLK_INFO => {
+                    d.info(disks.count).encode(&mut reply);
+                    Ok(d.sectors)
+                }
+                fs::BLK_SELECT => {
+                    let index = msg.data[0] as usize;
+                    if msg.data[0] >= disks.count as u64 {
+                        return Err(ENODEV);
+                    }
+                    selected[slot.ok_or(EINVAL)?] = index;
+                    Ok(0)
+                }
+                fs::BLK_READ | fs::BLK_WRITE => {
+                    let write = msg.label == fs::BLK_WRITE;
+                    let (sector, count) = (msg.data[0], msg.data[1] as usize);
+                    match clients.buffer(badge) {
+                        Some(buf)
+                            if count > 0
+                                && count * SECTOR <= buf.len()
+                                && sector
+                                    .checked_add(count as u64)
+                                    .is_some_and(|e| e <= d.sectors) =>
+                        {
+                            let bytes = count * SECTOR;
+                            if write {
+                                d.data()[..bytes].copy_from_slice(&buf[..bytes]);
+                            }
+                            let op = if write { ATA_WRITE_DMA_EXT } else { ATA_READ_DMA_EXT };
+                            let r = d.command(op, sector, count as u16, bytes, write);
+                            if r.is_ok() && !write {
+                                buf[..bytes].copy_from_slice(&d.data()[..bytes]);
+                            }
+                            r.map(|_| count as u64)
+                        }
+                        _ => Err(EINVAL),
+                    }
+                }
+                _ => Err(EINVAL),
+            }
+        })();
         match result {
             Ok(v) => reply.data[0] = v,
             Err(e) => reply.label = e as u64,

@@ -37,12 +37,12 @@ The CI uploads `foddios.iso` as an artifact on every push. You can also boot it 
 - **QEMU for Windows**: `qemu-system-x86_64 -M q35 -m 256M -cdrom foddios.iso -serial stdio`
 - **VirtualBox** (tested with 7.2): new VM, type "Other", version "Other/Unknown (64-bit)",
   1 GB of memory, attach the ISO as optical drive. Then, in the VM settings:
-  - *Network > Adapter 1 > Advanced > Adapter Type*: **Paravirtualized Network (virtio-net)**.
-    FoddiOS has no driver for the default PCnet or Intel cards yet; without virtio-net it runs
-    offline (Claude says that no network card was found).
-  - *Storage*: add a disk to the **SATA** (AHCI) controller to keep files, the Claude key and
-    settings across restarts. FoddiOS uses the first SATA disk and needs it formatted as FAT32
-    (formatting from FoddiOS comes later); without a disk, everything works but nothing is saved.
+  - *Network > Adapter 1 > Advanced > Adapter Type*: the default **Intel PRO/1000 MT Desktop**
+    works, and so do the other Intel PRO/1000 models and **Paravirtualized Network (virtio-net)**.
+    The PCnet cards are not supported; with them FoddiOS runs offline.
+  - *Storage*: add a disk of at least 2 GB to the **SATA** (AHCI) controller, then choose
+    *Install FoddiOS* on the welcome screen to install it there. Remove the ISO afterwards and
+    the VM boots from the disk, keeping files, the Claude key and settings across restarts.
   - *Serial Ports > Port 1*: enable it in *Raw File* mode to keep the system log, useful when
     reporting a problem.
 
@@ -69,3 +69,23 @@ must hold a FAT32 volume (whole disk or first MBR partition); it appears
 in Files as "USB drive" and to programs as `/usb`. Use `usb-mouse`, not
 `usb-tablet` (absolute pointers are not supported yet). In VirtualBox,
 enable the USB 3.0 (xHCI) controller in the machine's USB settings.
+
+## Trying FoddiOS on a real computer
+
+Write `foddios.iso` to a USB stick as a raw image (Rufus in "DD image" mode on Windows, or
+`dd if=foddios.iso of=/dev/sdX bs=4M` on Linux) and boot from it, in BIOS or UEFI mode. The boot
+menu has two entries:
+
+- **FoddiOS**: the live desktop, with *Install FoddiOS* on the welcome window.
+- **FoddiOS: hardware report (text mode, no desktop)**: nothing graphical starts and the log stays
+  on screen. It lists the disk, network, display and USB controllers with what FoddiOS does with
+  each ("AHCI: supported", "no driver yet"...), the disk and network card the drivers found and
+  the address the network gave. Use it when the desktop cannot be used (for example no working
+  keyboard) and send a photo of the screen with the problem report.
+
+What works today on real hardware: SATA disks on an AHCI controller and NVMe SSDs (the installer
+lets you choose the disk when there are several), Intel
+gigabit network cards, Realtek RTL8111/8168/8169 cards (not yet tried on real hardware), PS/2 keyboards and mice (or USB ones the firmware presents as PS/2, usually
+only when booting in BIOS/legacy mode). RAID and SAS controllers and other network cards have no
+driver yet (on many servers the RAID controller can be switched to AHCI or HBA mode in the
+firmware setup).

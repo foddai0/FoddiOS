@@ -19,6 +19,10 @@ pub const SHELL_FOCUS: u64 = 3;
 /// `data[0]`: the path length. Only apps may ask (badge [`BADGE_APPS`]).
 pub const SHELL_RUN_WINDOWS: u64 = 4;
 
+/// Opens the installer (only while FoddiOS runs live from the ISO). Only
+/// apps may ask (badge [`BADGE_APPS`]).
+pub const SHELL_INSTALL: u64 = 5;
+
 /// The badge of the capability apps (Files) use to call the shell;
 /// claude-d's capability has none.
 pub const BADGE_APPS: u64 = 1;
@@ -110,4 +114,9 @@ pub fn focus(shell: Handle, id: u64) -> Result<(), i64> {
     let mut msg = Message::new(SHELL_FOCUS);
     msg.data[0] = id;
     call(shell, &mut msg)
+}
+
+/// Asks the shell to open the installer.
+pub fn open_installer(shell: Handle) -> Result<(), i64> {
+    call(shell, &mut Message::new(SHELL_INSTALL))
 }
