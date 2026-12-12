@@ -174,9 +174,14 @@ pub fn map_in(root: u64, virt: u64, phys: u64, flags: Flags) -> Result<(), MapEr
 /// Removes the mapping of the 4 KiB page at `virt` and returns its frame.
 /// Intermediate tables are kept.
 pub fn unmap(virt: u64) -> Option<u64> {
+    unmap_in(read_cr3(), virt)
+}
+
+/// Like [`unmap`], in the hierarchy rooted at `root`.
+pub fn unmap_in(root: u64, virt: u64) -> Option<u64> {
     let _guard = LOCK.lock();
     let idx = indices(virt);
-    let mut table_phys = read_cr3();
+    let mut table_phys = root;
     for &i in &idx[..3] {
         // SAFETY: `table_phys` is a page table of the active hierarchy.
         let entry = unsafe { table(table_phys) }[i];
@@ -194,6 +199,34 @@ pub fn unmap(virt: u64) -> Option<u64> {
     pt[idx[3]] = 0;
     invalidate(virt);
     Some(entry & ADDRESS_MASK)
+}
+
+/// Changes the access rights of the mapped 4 KiB page at `virt` in the
+/// hierarchy rooted at `root`: `flags` gives the new WRITABLE, USER and
+/// NO_EXECUTE bits; the frame and the other bits stay. Returns false if
+/// the page is not mapped.
+pub fn protect_in(root: u64, virt: u64, flags: Flags) -> bool {
+    let _guard = LOCK.lock();
+    let idx = indices(virt);
+    let mut table_phys = root;
+    for &i in &idx[..3] {
+        // SAFETY: `table_phys` is a page table of this hierarchy.
+        let entry = unsafe { table(table_phys) }[i];
+        if entry & Flags::PRESENT.bits() == 0 || entry & Flags::HUGE.bits() != 0 {
+            return false;
+        }
+        table_phys = entry & ADDRESS_MASK;
+    }
+    // SAFETY: `table_phys` is the level-1 table for `virt`.
+    let pt = unsafe { table(table_phys) };
+    let entry = pt[idx[3]];
+    if entry & Flags::PRESENT.bits() == 0 {
+        return false;
+    }
+    let changed = Flags::WRITABLE.union(Flags::USER).union(Flags::NO_EXECUTE).bits();
+    pt[idx[3]] = (entry & !changed) | (flags.bits() & changed);
+    invalidate(virt);
+    true
 }
 
 /// Translates a virtual address of the active address space.

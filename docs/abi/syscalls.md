@@ -22,6 +22,12 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
 | 8 | `set_gs_base` | `addr` (a user address) | 0; sets the running thread's GS base, kept across thread switches (the Windows subsystem points it at the TEB). `EINVAL` for kernel addresses |
 | 9 | `set_fault_handler` | `handler` (a user address, or 0) | 0; makes the process's processor exceptions run `handler` in the faulting thread instead of ending the process (see "Processor exceptions"); 0 restores the default. `EINVAL` for kernel addresses |
+| 10 | `thread_create` | `entry`, `stack`, `arg` (user addresses) | thread id; starts another thread of the process (see "Threads"). `EAGAIN` beyond 256 threads, `EINVAL` for kernel addresses |
+| 11 | `thread_exit` | `unmap` (0, or the start of a `mem_map` mapping) | does not return; removes that mapping (the thread's stack), then ends the thread. The last thread ending this way ends the process with code 0 |
+| 12 | `futex_wait` | `addr` (4-byte aligned), `expected`, `timeout_ms` (`u64::MAX`: none) | 0 when woken; `EAGAIN` if the 32-bit word at `addr` did not hold `expected`; `ETIMEDOUT` (-110); `EFAULT` |
+| 13 | `futex_wake` | `addr`, `count` | number of threads of this process woken from `futex_wait` on `addr` (longest waiter first) |
+| 14 | `mem_unmap` | `addr` | 0; removes the `mem_map` mapping that starts at `addr` (the object is freed with its last reference). `EINVAL` otherwise |
+| 15 | `mem_protect` | `addr`, `size` (whole pages), `flags` | 0; changes the access of pages inside one `mem_map` mapping: 0 read/write, bit 0 execute (never writable), bit 1 read-only, bit 2 no access. `EPERM` for write access to an object mapped without the `WRITE` right, `EINVAL` outside a mapping |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |
@@ -107,6 +113,30 @@ Every thread has its own x87/SSE registers (saved with FXSAVE on each
 switch; new threads start with all registers zero, x87 control word 0x037f
 and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
 without SSE; Windows programs run by `winrun` use it.
+
+## Threads
+
+A process starts with one thread. `thread_create` adds one that shares the
+address space and the capabilities: it starts at `entry` in user mode with
+`arg` in `rdi`, the stack pointer `stack` (the caller maps the stack; give
+a value 8 below a multiple of 16, as after a call), every other register
+zero, a GS base of zero and the creator's fault handler. `entry` must not
+return. Thread ids are unique in the system.
+
+`exit` ends the whole process: its other threads stop the next time they
+would run in user mode, and those waiting in the kernel are woken to do
+so. The same happens when a thread is killed by a processor exception.
+
+Threads wait for each other with futexes: a lock or event is a 32-bit word
+in user memory changed with atomic instructions, and only a thread that
+must wait calls `futex_wait(addr, expected)`, which sleeps if the word
+still holds `expected` (checked without a gap, so a wake-up between the
+check and the sleep is not lost). The thread that changes the word calls
+`futex_wake`. Waiters are matched by process and address.
+
+System calls check user buffers and copy them without being interrupted,
+so one thread cannot unmap or protect a buffer while another thread's
+system call uses it.
 
 ## Processor exceptions
 

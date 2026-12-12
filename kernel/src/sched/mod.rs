@@ -8,6 +8,11 @@
 //!   priority gets the CPU.
 //! - A dedicated idle thread halts the CPU when nothing else is ready.
 //!
+//! A user process can have several threads (`thread_create`); they share
+//! its address space and capabilities. Ending the process marks its other
+//! threads as killed: each one exits the next time it would return to user
+//! mode, so kernel code is never abandoned half-way.
+//!
 //! Single CPU for now: the scheduler state is protected by a spin lock that
 //! is only taken with interrupts disabled.
 
@@ -44,7 +49,8 @@ pub enum State {
     Sleeping {
         until_tick: u64,
     },
-    /// Waiting for an event (IPC, notification); woken by [`wake`].
+    /// Waiting for an event (IPC, notification, futex); woken by [`wake`],
+    /// or by the timer when the thread set a deadline.
     Blocked,
     Dead,
 }
@@ -70,6 +76,11 @@ struct Thread {
     /// User function that receives this thread's CPU exceptions instead of
     /// the process being killed (0: none). See `set_fault_handler`.
     fault_handler: u64,
+    /// Timer tick at which a blocked thread wakes without an event.
+    deadline: Option<u64>,
+    /// The process is ending: the thread exits instead of returning to
+    /// user mode.
+    killed: bool,
 }
 
 impl Thread {
@@ -101,6 +112,7 @@ impl Scheduler {
     fn make_ready(&mut self, id: ThreadId) {
         let t = self.thread_mut(id);
         t.state = State::Ready;
+        t.deadline = None;
         let level = t.priority as usize;
         // Capacity was reserved at spawn time: this never allocates, which
         // matters because it can run inside the timer interrupt.
@@ -143,6 +155,8 @@ pub fn init() {
         fpu: FpuState::new(),
         gs_base: 0,
         fault_handler: 0,
+        deadline: None,
+        killed: false,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -172,7 +186,7 @@ pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
 where
     F: FnOnce() + Send + 'static,
 {
-    spawn_in(name, priority, None, f)
+    spawn_in(name, priority, None, 0, f)
 }
 
 /// Creates a thread of a user process. It starts in the kernel and drops to
@@ -183,8 +197,9 @@ pub fn spawn_user(
     user_rsp: u64,
     args: [u64; 4],
     priority: Priority,
+    fault_handler: u64,
 ) -> ThreadId {
-    spawn_in("user", priority, Some(process), move || {
+    spawn_in("user", priority, Some(process), fault_handler, move || {
         // SAFETY: the scheduler loaded this process's address space and
         // registered our kernel stack before switching to this thread.
         unsafe { crate::arch::syscall::enter_user(entry, user_rsp, args) }
@@ -195,6 +210,7 @@ fn spawn_in<F>(
     name: &'static str,
     priority: Priority,
     process: Option<Arc<Process>>,
+    fault_handler: u64,
     f: F,
 ) -> ThreadId
 where
@@ -223,7 +239,9 @@ where
             process,
             fpu: FpuState::new(),
             gs_base: 0,
-            fault_handler: 0,
+            fault_handler,
+            deadline: None,
+            killed: false,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
@@ -322,6 +340,68 @@ pub fn prepare_block() {
     let sched = guard.as_mut().unwrap();
     let current = sched.current;
     sched.thread_mut(current).state = State::Blocked;
+}
+
+/// Like [`prepare_block`], but the timer wakes the thread at tick
+/// `deadline` if nothing else has by then.
+pub fn prepare_block_until(deadline: Option<u64>) {
+    let mut guard = SCHED.lock();
+    let sched = guard.as_mut().unwrap();
+    let current = sched.current;
+    let t = sched.thread_mut(current);
+    t.state = State::Blocked;
+    t.deadline = deadline;
+}
+
+/// Marks every other thread of the running thread's process as killed and
+/// makes the waiting ones runnable, so that they reach their exit.
+pub fn kill_process_threads() {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let current = sched.current;
+        let Some(process) = sched.thread_mut(current).process.clone() else { return };
+        let mut wake = Vec::new();
+        for t in sched.threads.iter_mut() {
+            if t.id == current || !t.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
+                continue;
+            }
+            t.killed = true;
+            if matches!(t.state, State::Blocked | State::Sleeping { .. }) {
+                wake.push(t.id);
+            }
+        }
+        for id in wake {
+            sched.make_ready(id);
+        }
+    })
+}
+
+/// True if the running thread's process is ending (see
+/// [`kill_process_threads`]): the thread must exit, not return to user mode.
+pub fn current_killed() -> bool {
+    without_interrupts(|| {
+        let guard = SCHED.lock();
+        guard.as_ref().is_some_and(|s| s.threads.iter().any(|t| t.id == s.current && t.killed))
+    })
+}
+
+/// Number of live threads of the running thread's process.
+pub fn process_thread_count() -> usize {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return 0 };
+        let current = sched.current;
+        let Some(process) = sched.thread_mut(current).process.clone() else { return 0 };
+        sched
+            .threads
+            .iter()
+            .filter(|t| {
+                t.state != State::Dead
+                    && t.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process))
+            })
+            .count()
+    })
 }
 
 /// Makes a blocked thread runnable again. Does nothing for other states.
@@ -434,10 +514,12 @@ pub fn tick(now: u64) {
     let mut woken = [0; 64];
     let mut count = 0;
     for t in sched.threads.iter() {
-        if let State::Sleeping { until_tick } = t.state
-            && until_tick <= now
-            && count < woken.len()
-        {
+        let due = match t.state {
+            State::Sleeping { until_tick } => until_tick <= now,
+            State::Blocked => t.deadline.is_some_and(|d| d <= now),
+            _ => false,
+        };
+        if due && count < woken.len() {
             woken[count] = t.id;
             count += 1;
         }
