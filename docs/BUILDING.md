@@ -12,7 +12,7 @@ Linux (or WSL2 on Windows) with:
 On Ubuntu/Debian:
 
 ```sh
-sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32
+sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gdisk dosfstools smbclient libnfs-utils
 curl https://sh.rustup.rs -sSf | sh
 ```
 
