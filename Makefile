@@ -221,7 +221,7 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (after a look at the Network page, where it turns the answer
 # to pings off and on again, then opens the Firewall page, allows TCP 8080
-# for the local network and UDP 9090 for anyone (after the four default
+# for the local network and UDP 9090 for anyone (after the five default
 # rules) and removes the second; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
@@ -243,9 +243,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
-  move:-2000,-2000 move:740,225 press release move:-2000,-2000 move:930,225 press release \
+  move:-2000,-2000 move:740,225 press release wait:0.3 move:-2000,-2000 move:930,225 press release wait:0.3 \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
-  move:-2000,-2000 move:1068,552 press release until:removed_UDP_port_9090 wait:0.3 \
+  move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -330,10 +330,13 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
-  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
   mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
+  mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
@@ -356,7 +359,7 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
-  move:-2000,-2000 move:808,190 press release until:settings:_storage:_disk_2 wait:0.5 \
+  move:-2000,-2000 move:650,190 press release until:settings:_storage:_disk_2 wait:0.5 \
   move:-2000,-2000 move:410,657 press release until:settings:_storage:_new_partition_table wait:0.5 \
   move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
   move:-2000,-2000 move:445,657 press release until:settings:_storage:_created_partition_1 wait:0.5 \
@@ -537,7 +540,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 5 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
@@ -572,12 +575,12 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
 	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" \
-	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
-	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
-	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set (saved: true)" \
 	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
 	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
@@ -613,6 +616,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/nfs | grep -qx "allow=10.0.2.0/24" || exit 1; \
 	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "secure=https://10.0.2.15" || exit 1; \
 	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
@@ -624,6 +628,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
 	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
 	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "storaged: USB disk connected as disk 2, 48 MiB" "storaged: USB disk removed" "settings: storage: disks changed, 1 disk(s)" \
 	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
 	      "shell: Ctrl+Space, opening Claude" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
@@ -637,21 +642,24 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
-	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img; truncate -s 256M build/scratch-ui.img; \
+	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
+	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
-	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(STORAGE_SCRIPT)" \
+	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" \
+	    QEMU_DISK3=build/failing-ui.img QEMU_DISK3_MODEL="FoddiOS failing" QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(STORAGE_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "settings: page storage" "settings: storage: disk 2" \
 	        "storaged: new GPT on disk 2 (524288 sectors)" "storaged: created partition 1 'Dati' on disk 2: sectors 2048..264157" \
 	        "storaged: created partition 2 'Dati' on disk 2: sectors 264192..524254" \
 	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
 	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
-	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" || exit 1; \
+	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" \
+	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" || exit 1; \
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
-	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=e5484d || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \

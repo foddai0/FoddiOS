@@ -24,13 +24,15 @@ use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::storage as stg;
-use libfoddi::syscall::{self, EINVAL, EIO, ENOENT, ENOSPC, EPERM};
+use libfoddi::syscall::{self, EINVAL, EIO, ENODEV, ENOENT, ENOSPC, EPERM};
 
 libfoddi::entry!(main);
 
 const ENDPOINT: Handle = 0;
 const BLOCK: Handle = 1;
 const VFS: Handle = 2;
+/// The USB disk's block endpoint (xhci), under storaged's own badge.
+const USB_BLOCK: Handle = 3;
 
 const MAX_DISKS: usize = 16;
 const MAX_VOLUMES: usize = 15;
@@ -49,6 +51,13 @@ pub struct Disks {
     block: Handle,
     buf: &'static mut [u8],
     selected: usize,
+    /// The block driver's disks; a USB disk, when there is one, comes
+    /// after them.
+    fixed: usize,
+    /// The USB driver, if storaged could attach to it.
+    usb: Option<Handle>,
+    /// The USB disk's size, while one is plugged in.
+    usb_sectors: Option<u64>,
 }
 
 impl Disks {
@@ -58,31 +67,68 @@ impl Disks {
         ipc::mem_map(mem, BLK_BUF)?;
         let mut msg = Message::new(fs::BLK_ATTACH);
         msg.cap = mem as u64;
-        ipc::call(own, &mut msg)?;
-        fs::check(&msg)?;
+        // Without fixed disks storaged still runs: USB disks may come.
+        let attached = ipc::call(own, &mut msg).is_ok() && fs::check(&msg).is_ok();
+        let fixed = match attached {
+            true => fs::disk_info(own).map(|i| i.disks).unwrap_or(0).min(MAX_DISKS - 1),
+            false => 0,
+        };
+        // The USB driver shares the same buffer (one request at a time).
+        let mut msg = Message::new(fs::BLK_ATTACH);
+        msg.cap = mem as u64;
+        let usb = (ipc::call(USB_BLOCK, &mut msg).is_ok() && fs::check(&msg).is_ok())
+            .then_some(USB_BLOCK);
         // SAFETY: mapped just above, writable, BUF_SIZE bytes, used only here.
         let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF as *mut u8, BUF_SIZE) };
-        Ok(Disks { block: own, buf, selected: 0 })
+        let mut disks = Disks { block: own, buf, selected: 0, fixed, usb, usb_sectors: None };
+        disks.usb_changed();
+        Ok(disks)
     }
 
-    fn select(&mut self, disk: usize) -> Result<(), i64> {
+    /// All disks, the USB disk included.
+    fn count(&self) -> usize {
+        self.fixed + self.usb_sectors.is_some() as usize
+    }
+
+    fn removable(&self, disk: usize) -> bool {
+        disk == self.fixed && self.usb_sectors.is_some()
+    }
+
+    /// Asks the USB driver for its disk; true when it came, went or
+    /// changed size.
+    fn usb_changed(&mut self) -> bool {
+        let Some(usb) = self.usb else { return false };
+        let now = fs::disk_info(usb).ok().map(|i| i.sectors).filter(|&s| s > 0);
+        let changed = now != self.usb_sectors;
+        self.usb_sectors = now;
+        changed
+    }
+
+    /// The endpoint that serves `disk`, made to point at it.
+    fn select(&mut self, disk: usize) -> Result<Handle, i64> {
+        if self.removable(disk) {
+            return self.usb.ok_or(ENODEV);
+        }
+        if disk >= self.fixed {
+            return Err(ENODEV);
+        }
         if self.selected != disk {
             fs::disk_select(self.block, disk)?;
             self.selected = disk;
         }
-        Ok(())
+        Ok(self.block)
     }
 
     fn info(&mut self, disk: usize) -> Result<fs::DiskInfo, i64> {
-        self.select(disk)?;
-        fs::disk_info(self.block)
+        let block = self.select(disk)?;
+        fs::disk_info(block)
     }
 
     /// The disk's health; a driver without self-monitoring gives an
     /// unmonitored report.
     fn health(&mut self, disk: usize) -> Result<fs::Health, i64> {
-        self.select(disk)?;
-        match fs::disk_health(self.block) {
+        let block = self.select(disk)?;
+        match fs::disk_health(block) {
             Err(EINVAL) => Ok(fs::Health::default()),
             r => r,
         }
@@ -90,17 +136,17 @@ impl Disks {
 
     /// Reads `count` sectors (at most a buffer) of `disk` at `lba`.
     pub fn read(&mut self, disk: usize, lba: u64, count: usize) -> Result<&[u8], i64> {
-        self.select(disk)?;
+        let block = self.select(disk)?;
         let mut msg = Message::new(fs::BLK_READ);
         msg.data[0] = lba;
         msg.data[1] = count as u64;
-        ipc::call(self.block, &mut msg)?;
+        ipc::call(block, &mut msg)?;
         fs::check(&msg)?;
         Ok(&self.buf[..count * SECTOR])
     }
 
     fn write(&mut self, disk: usize, lba: u64, data: &[u8]) -> Result<(), i64> {
-        self.select(disk)?;
+        let block = self.select(disk)?;
         for (i, chunk) in data.chunks(BUF_SIZE).enumerate() {
             if !chunk.len().is_multiple_of(SECTOR) {
                 return Err(EINVAL);
@@ -109,14 +155,14 @@ impl Disks {
             let mut msg = Message::new(fs::BLK_WRITE);
             msg.data[0] = lba + (i * BUF_SIZE / SECTOR) as u64;
             msg.data[1] = (chunk.len() / SECTOR) as u64;
-            ipc::call(self.block, &mut msg)?;
+            ipc::call(block, &mut msg)?;
             fs::check(&msg)?;
         }
         Ok(())
     }
 
     fn zero(&mut self, disk: usize, mut lba: u64, mut count: u64) -> Result<(), i64> {
-        self.select(disk)?;
+        let block = self.select(disk)?;
         self.buf.fill(0);
         let per = (BUF_SIZE / SECTOR) as u64;
         while count > 0 {
@@ -124,7 +170,7 @@ impl Disks {
             let mut msg = Message::new(fs::BLK_WRITE);
             msg.data[0] = lba;
             msg.data[1] = n;
-            ipc::call(self.block, &mut msg)?;
+            ipc::call(block, &mut msg)?;
             fs::check(&msg)?;
             lba += n;
             count -= n;
@@ -225,7 +271,29 @@ struct State {
     system: Option<usize>,
     layouts: &'static mut [Layout; MAX_DISKS],
     volumes: [Option<Volume>; MAX_VOLUMES],
+    alerts: Alerts,
 }
+
+/// Disk health alerts: what the last check found and who wants to know.
+struct Alerts {
+    now: stg::Alerts,
+    /// The watchers' notifications and bits, by slot ([`stg::STG_WATCH`]).
+    watchers: [Option<(Handle, u64)>; WATCHERS],
+    /// Grows each time a disk comes or goes.
+    disks_generation: u64,
+    /// Verdicts set by the test program ([`stg::STG_TEST_HEALTH`]).
+    forced: [Option<stg::Verdict>; MAX_DISKS],
+}
+
+/// How often the disks' self-monitoring is read again: every 6 hours.
+const HEALTH_PERIOD_MS: u64 = 6 * 3600 * 1000;
+/// The timers' bits on storaged's own notification.
+const HEALTH_TIMER: u64 = 1;
+const USB_TIMER: u64 = 2;
+/// How often the USB driver is asked whether a disk came or went.
+const USB_PERIOD_MS: u64 = 2000;
+/// Watcher slots: 0 the desktop shell, 1 Settings, 2 and 3 spare.
+const WATCHERS: usize = 4;
 
 /// Working memory for GPT edits, kept off the stack.
 struct Scratch {
@@ -260,10 +328,12 @@ impl State {
             let sectors = self.disks.info(disk).map(|i| i.sectors).unwrap_or(0);
             let mut l = layout::read(&mut self.disks, disk, sectors);
             l.system = self.system == Some(disk);
+            l.removable = self.disks.removable(disk);
             self.layouts[disk] = l;
         }
         for disk in 0..self.count {
-            if self.layouts[disk].system {
+            // Their volumes are served elsewhere (/disk, /system, /usb).
+            if self.layouts[disk].system || self.layouts[disk].removable {
                 continue;
             }
             for i in 0..self.layouts[disk].count {
@@ -284,8 +354,8 @@ impl State {
                 item.flags &=
                     !(stg::ITEM_MOUNTED | stg::ITEM_DEGRADED | stg::ITEM_SYNCING | stg::ITEM_OUT);
                 item.volume = 0;
-                if l.system && item.kind == stg::KIND_FAT32 {
-                    // Served as /disk or /system.
+                if (l.system || l.removable) && item.kind == stg::KIND_FAT32 {
+                    // Served as /disk, /system or /usb.
                     item.flags |= stg::ITEM_MOUNTED;
                 }
                 let found = self.volumes.iter().flatten().find(|v| v.at(disk, item.first));
@@ -401,7 +471,7 @@ impl State {
         let mut found: [Option<Found>; 8] = [None; 8];
         let mut n = 0;
         for disk in 0..self.count {
-            if self.layouts[disk].system {
+            if self.layouts[disk].system || self.layouts[disk].removable {
                 continue;
             }
             for i in 0..self.layouts[disk].count {
@@ -586,7 +656,8 @@ impl State {
     fn make_mirror(&mut self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
         self.editable(a)?;
         self.editable(b)?;
-        if a == b {
+        // A mirror half that can be pulled out at any time is no mirror.
+        if a == b || self.layouts[a].removable || self.layouts[b].removable {
             return Err(EINVAL);
         }
         // The largest free area of each disk, from a 1 MiB boundary.
@@ -681,8 +752,13 @@ impl State {
         if disk >= self.count {
             return Err(EINVAL);
         }
-        if self.layouts[disk].system {
+        let l = &self.layouts[disk];
+        if l.system {
             println!("storaged: refused: disk {} holds the running system", disk + 1);
+            return Err(EPERM);
+        }
+        if l.removable && l.items[..l.count].iter().any(|i| i.kind == stg::KIND_FAT32) {
+            println!("storaged: refused: disk {} is in use as /usb", disk + 1);
             return Err(EPERM);
         }
         Ok(())
@@ -828,6 +904,10 @@ impl State {
             disk + 1,
             label
         );
+        if self.layouts[disk].removable {
+            // The USB disk's own fat server finds the new volume (/usb).
+            return Ok(0);
+        }
         self.mount(disk, part.first_lba)
     }
 }
@@ -901,6 +981,82 @@ fn mount_disk(name: &str, buf: u64) -> Option<usize> {
 }
 
 /// One line about a disk's health, so failing disks show in the log.
+impl State {
+    /// The verdict on disk `disk`: forced by a test, else from its
+    /// self-monitoring (a disk that cannot tell counts as good).
+    fn verdict(&mut self, disk: usize) -> stg::Verdict {
+        if let Some(v) = self.alerts.forced[disk] {
+            return v;
+        }
+        match self.disks.health(disk) {
+            Ok(h) if h.monitored => stg::verdict(&h),
+            _ => stg::Verdict::Good,
+        }
+    }
+
+    /// Reads every disk's health again; on a change, logs it and signals
+    /// the watcher.
+    fn check_health(&mut self) {
+        let mut failing = 0;
+        let mut attention = 0;
+        for disk in 0..self.count {
+            match self.verdict(disk) {
+                stg::Verdict::Failing => failing |= 1 << disk,
+                stg::Verdict::Attention => attention |= 1 << disk,
+                stg::Verdict::Good => {}
+            }
+        }
+        let a = &mut self.alerts;
+        if (failing, attention) == (a.now.failing, a.now.attention) {
+            return;
+        }
+        for disk in 0..self.count {
+            let bit = 1u64 << disk;
+            let (was, now) = (
+                (a.now.failing & bit != 0, a.now.attention & bit != 0),
+                (failing & bit != 0, attention & bit != 0),
+            );
+            if was != now {
+                let state = match now {
+                    (true, _) => "failing",
+                    (_, true) => "needs attention",
+                    _ => "good again",
+                };
+                println!("storaged: alert: disk {} {state}", disk + 1);
+            }
+        }
+        a.now = stg::Alerts { failing, attention, generation: a.now.generation + 1, disks: 0 };
+        self.signal_watchers();
+    }
+
+    fn log_usb(&self) {
+        match self.disks.usb_sectors {
+            Some(sectors) => println!(
+                "storaged: USB disk connected as disk {}, {} MiB",
+                self.count,
+                sectors / 2048
+            ),
+            None => println!("storaged: USB disk removed"),
+        }
+    }
+
+    fn signal_watchers(&self) {
+        for &(n, bits) in self.alerts.watchers.iter().flatten() {
+            let _ = ipc::notify_signal(n, bits);
+        }
+    }
+
+    /// A USB disk came or went: lists the disks again and tells the
+    /// watchers.
+    fn usb_changed(&mut self) {
+        self.count = self.disks.count().min(MAX_DISKS);
+        self.log_usb();
+        self.scan();
+        self.alerts.disks_generation += 1;
+        self.signal_watchers();
+    }
+}
+
 fn log_health(disk: usize, health: Result<fs::Health, i64>) {
     let n = disk + 1;
     match health {
@@ -919,7 +1075,7 @@ fn log_health(disk: usize, health: Result<fs::Health, i64>) {
 }
 
 fn main() -> i32 {
-    let mut disks = match Disks::open() {
+    let disks = match Disks::open() {
         Ok(d) => d,
         Err(e) => {
             println!("storaged: no block driver: error {e}");
@@ -934,23 +1090,66 @@ fn main() -> i32 {
             let _ = ipc::call(VFS, &mut msg);
         }
     }
-    let count = disks.info(0).map(|i| i.disks.min(MAX_DISKS)).unwrap_or(0);
+    let count = disks.count().min(MAX_DISKS);
     let system = mount_disk("disk", MOUNT_BUF).or_else(|| mount_disk("system", MOUNT_BUF));
     // SAFETY: the only reference to LAYOUTS, taken once (single thread).
     let layouts = unsafe { &mut *core::ptr::addr_of_mut!(LAYOUTS) };
-    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES] };
+    let alerts = Alerts {
+        now: stg::Alerts::default(),
+        watchers: [None; WATCHERS],
+        disks_generation: 0,
+        forced: [None; MAX_DISKS],
+    };
+    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES], alerts };
     s.scan();
     match system {
         Some(d) => println!("storaged: ready, {count} disk(s), system on disk {}", d + 1),
         None => println!("storaged: ready, {count} disk(s)"),
     }
+    if s.disks.usb_sectors.is_some() {
+        s.log_usb();
+    }
     for disk in 0..count {
         log_health(disk, s.disks.health(disk));
     }
+    s.check_health();
+    // A timer on the endpoint reads the disks' health again now and then.
+    let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
+    match timer {
+        Ok(n) => {
+            let _ = ipc::notify_after(n, HEALTH_TIMER, HEALTH_PERIOD_MS);
+            if s.disks.usb.is_some() {
+                let _ = ipc::notify_after(n, USB_TIMER, USB_PERIOD_MS);
+            }
+        }
+        Err(e) => println!("storaged: no health timer: error {e}"),
+    }
 
     let mut msg = Message::new(0);
-    let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+    let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
+        if msg.label == ipc::NOTIFICATION {
+            let bits = msg.data[0];
+            if bits & USB_TIMER != 0 {
+                if s.disks.usb_changed() {
+                    s.usb_changed();
+                }
+                if let Ok(n) = timer {
+                    let _ = ipc::notify_after(n, USB_TIMER, USB_PERIOD_MS);
+                }
+            }
+            if bits & HEALTH_TIMER != 0 {
+                s.check_health();
+                if let Ok(n) = timer {
+                    let _ = ipc::notify_after(n, HEALTH_TIMER, HEALTH_PERIOD_MS);
+                }
+            }
+            match ipc::recv_badged(ENDPOINT, &mut msg) {
+                Ok((t, b)) => (token, badge) = (t, b),
+                Err(_) => return 1,
+            }
+            continue;
+        }
         let mut reply = Message::new(0);
         let disk = msg.data[0] as usize;
         let mut buf = [0u8; 32];
@@ -968,7 +1167,8 @@ fn main() -> i32 {
                     Table::Gpt => stg::DISK_GPT,
                     Table::Mbr => stg::DISK_MBR,
                     Table::None => 0,
-                } | if l.system { stg::DISK_SYSTEM } else { 0 };
+                } | if l.system { stg::DISK_SYSTEM } else { 0 }
+                    | if l.removable { stg::DISK_REMOVABLE } else { 0 };
                 let mut words = [0u64; 4];
                 let model = info.model();
                 let mut raw = [0u8; 32];
@@ -989,7 +1189,49 @@ fn main() -> i32 {
                     None => Err(ENOENT),
                 }
             }
-            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|h| h.encode(&mut reply)),
+            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|mut h| {
+                match s.alerts.forced[disk] {
+                    Some(stg::Verdict::Failing) => h.failing = true,
+                    Some(stg::Verdict::Attention) => {
+                        h.pending = Some(h.pending.unwrap_or(0).max(1))
+                    }
+                    _ => {}
+                }
+                h.encode(&mut reply)
+            }),
+            stg::STG_WATCH if msg.cap != ipc::NO_CAP => {
+                match s.alerts.watchers.get_mut(msg.data[1] as usize) {
+                    Some(slot) => {
+                        if let Some((old, _)) = slot.replace((msg.cap as Handle, msg.data[0])) {
+                            let _ = ipc::cap_close(old);
+                        }
+                        Ok(())
+                    }
+                    None => {
+                        let _ = ipc::cap_close(msg.cap as Handle);
+                        Err(EINVAL)
+                    }
+                }
+            }
+            stg::STG_ALERTS => {
+                let a = s.alerts.now;
+                reply.data[..4].copy_from_slice(&[
+                    a.failing,
+                    a.attention,
+                    a.generation,
+                    s.alerts.disks_generation,
+                ]);
+                Ok(())
+            }
+            stg::STG_TEST_HEALTH if badge == stg::TEST_BADGE && disk < s.count => {
+                s.alerts.forced[disk] = match msg.data[1] {
+                    1 => Some(stg::Verdict::Failing),
+                    2 => Some(stg::Verdict::Attention),
+                    _ => None,
+                };
+                s.check_health();
+                Ok(())
+            }
             stg::STG_MIRROR => {
                 let label = text(&msg.data[3..6], &mut buf);
                 let label = if label.is_empty() { "MIRROR" } else { label };
@@ -1026,8 +1268,8 @@ fn main() -> i32 {
             reply = Message::new(e as u64);
         }
         let _ = ipc::reply(token, &reply);
-        match ipc::recv(ENDPOINT, &mut msg) {
-            Ok(t) => token = t,
+        match ipc::recv_badged(ENDPOINT, &mut msg) {
+            Ok((t, b)) => (token, badge) = (t, b),
             Err(_) => return 1,
         }
     }

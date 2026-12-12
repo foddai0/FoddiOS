@@ -20,8 +20,8 @@ pub mod process;
 pub mod shell;
 pub mod storage;
 pub mod syscall;
-pub mod update;
 pub mod system;
+pub mod update;
 pub mod vm;
 pub mod volumes;
 

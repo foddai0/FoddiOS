@@ -48,8 +48,8 @@ const DISK_BUF_ADDR: u64 = 0x2000_0000;
 /// the system's own servers, reachable from the local network only. A
 /// name starting with '@' is a key of Settings' catalogs
 /// (`settings.fw.rule.<name>`).
-const DEFAULT_RULES: [(u16, &str); 4] =
-    [(80, "@web"), (445, "@smb"), (111, "@nfs_map"), (2049, "@nfs")];
+const DEFAULT_RULES: [(u16, &str); 5] =
+    [(80, "@web"), (443, "@web_https"), (445, "@smb"), (111, "@nfs_map"), (2049, "@nfs")];
 const EV_FRAMES: u64 = 1;
 const EV_TIMER: u64 = 2;
 const TICK_MS: u64 = 100;

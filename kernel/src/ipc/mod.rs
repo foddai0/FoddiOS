@@ -10,6 +10,11 @@
 //! Messages are copied by the kernel (8 words); bulk data travels through
 //! shared memory objects, whose capabilities can be passed in a message.
 //!
+//! An endpoint counts the capabilities that can receive on it (RECV). When
+//! the last one is gone, nobody can ever answer: queued callers get
+//! `PeerGone` and later calls fail at once instead of blocking forever
+//! (ADR-0028).
+//!
 //! Single CPU: all state changes happen with interrupts disabled (the spin
 //! locks guarantee it), so blocking and waking cannot race.
 
@@ -19,6 +24,7 @@ use crate::sync::SpinLock;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Label of the message `recv` returns when the endpoint's bound
 /// notification fires instead of a call; `data[0]` holds the bits.
@@ -72,6 +78,9 @@ pub struct Endpoint {
     /// A notification whose signals also wake receivers of this endpoint,
     /// so a server can wait for calls and events at the same time.
     bound: SpinLock<Option<Arc<Notification>>>,
+    /// Capabilities with RECV on this endpoint (see [`crate::cap::RecvGuard`]).
+    /// Decremented under `state`'s lock, so `call` sees a consistent value.
+    recv_caps: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -84,7 +93,37 @@ struct EndpointState {
 
 impl Endpoint {
     pub fn new() -> Endpoint {
-        Endpoint { state: SpinLock::new(EndpointState::default()), bound: SpinLock::new(None) }
+        Endpoint {
+            state: SpinLock::new(EndpointState::default()),
+            bound: SpinLock::new(None),
+            recv_caps: AtomicUsize::new(0),
+        }
+    }
+
+    /// A capability with RECV on this endpoint was created.
+    pub(crate) fn recv_cap_added(&self) {
+        self.recv_caps.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A capability with RECV on this endpoint was dropped. When it was the
+    /// last one, the queued callers can never be answered: they get
+    /// `PeerGone`. Must not be called with the scheduler lock held.
+    pub(crate) fn recv_cap_dropped(&self) {
+        let orphans = crate::arch::context::without_interrupts(|| {
+            let mut st = self.state.lock();
+            if self.recv_caps.fetch_sub(1, Ordering::SeqCst) != 1 {
+                return VecDeque::new();
+            }
+            core::mem::take(&mut st.callers)
+        });
+        for (caller, msg) in orphans {
+            // A capability in the message is dropped here, outside the lock.
+            drop(msg);
+            if sched::is_alive(caller) {
+                with_slot(caller, |s| s.reply = Some(Err(IpcError::PeerGone)));
+                sched::wake(caller);
+            }
+        }
     }
 
     /// Binds `n` to this endpoint (replacing any earlier binding).
@@ -130,7 +169,7 @@ impl Endpoint {
     /// Sends `msg` and waits for the reply.
     pub fn call(&self, msg: Message) -> Result<Message, IpcError> {
         let me = sched::current();
-        crate::arch::context::without_interrupts(|| {
+        let queued = crate::arch::context::without_interrupts(|| {
             let receiver = {
                 let mut st = self.state.lock();
                 // Skip receivers that exited while waiting.
@@ -143,6 +182,11 @@ impl Endpoint {
                 }
                 match found {
                     Some(r) => Some((r, msg)),
+                    // Nobody can receive any more: fail now. The message
+                    // (and any capability in it) is dropped after the lock.
+                    None if self.recv_caps.load(Ordering::SeqCst) == 0 => {
+                        return Err(msg);
+                    }
                     None => {
                         st.callers.push_back((me, msg));
                         None
@@ -158,7 +202,12 @@ impl Endpoint {
             }
             sched::prepare_block();
             sched::schedule();
+            Ok(())
         });
+        if let Err(msg) = queued {
+            drop(msg);
+            return Err(IpcError::PeerGone);
+        }
         with_slot(me, |s| s.reply.take()).unwrap_or(Err(IpcError::PeerGone))
     }
 

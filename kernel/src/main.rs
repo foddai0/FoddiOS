@@ -276,17 +276,17 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     let (mouse_gsi, mouse_flags) = arch::ioapic::isa_to_gsi(12);
     arch::ioapic::route(mouse_gsi, mouse_flags, arch::apic::id());
     let caps = alloc::vec![
-        Capability { object: framebuffer, rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0x60, count: 5 }, rights: Rights::ALL },
-        Capability { object: Object::Irq(gsi), rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0xcf8, count: 8 }, rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0, count: 0xffff }, rights: Rights::ALL },
-        Capability { object: initrd_memory(), rights: Rights::READ.union(Rights::GRANT) },
-        Capability { object: Object::IrqControl, rights: Rights::ALL },
-        Capability { object: Object::DeviceMemory, rights: Rights::ALL },
-        Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
-        Capability { object: Object::System, rights: Rights::ALL },
-        Capability { object: Object::Hypervisor, rights: Rights::ALL },
+        Capability::new(framebuffer, Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0x60, count: 5 }, Rights::ALL),
+        Capability::new(Object::Irq(gsi), Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0xcf8, count: 8 }, Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0, count: 0xffff }, Rights::ALL),
+        Capability::new(initrd_memory(), Rights::READ.union(Rights::GRANT)),
+        Capability::new(Object::IrqControl, Rights::ALL),
+        Capability::new(Object::DeviceMemory, Rights::ALL),
+        Capability::new(Object::Irq(mouse_gsi), Rights::ALL),
+        Capability::new(Object::System, Rights::ALL),
+        Capability::new(Object::Hypervisor, Rights::ALL),
     ];
     let text_mode = slot_flags >> 3 & 1 != 0;
     // In text mode init is told there is no screen: the kernel keeps it.
@@ -356,8 +356,8 @@ fn run_ipc_test() {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
     let ep = Arc::new(ipc::Endpoint::new());
-    let server_cap = Capability { object: Object::Endpoint(ep.clone(), 0), rights: Rights::RECV };
-    let client_cap = Capability { object: Object::Endpoint(ep, 0), rights: Rights::SEND };
+    let server_cap = Capability::new(Object::Endpoint(ep.clone(), 0), Rights::RECV);
+    let client_cap = Capability::new(Object::Endpoint(ep, 0), Rights::SEND);
     let server = proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap], [0; 4])
         .expect("ipc-server");
     let client = proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap], [0; 4])
@@ -372,7 +372,7 @@ fn run_ipc_test() {
 /// create virtual machines.
 fn run_vm_test() {
     use cap::{Capability, Object, Rights};
-    let hv_cap = Capability { object: Object::Hypervisor, rights: Rights::ALL };
+    let hv_cap = Capability::new(Object::Hypervisor, Rights::ALL);
     let (_, tid) =
         proc::spawn_from_initrd_with("vm-check", alloc::vec![hv_cap], [0; 4]).expect("vm-check");
     sched::join(tid);

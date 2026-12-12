@@ -7,11 +7,17 @@ the right one), overview, file listing, download, new folder, upload of a
 300 KB file and its download, a refused upload without the panel's header,
 delete, sign out, a wrong password and signing in again.
 
-Usage: webadmin-check.py <serial-log> <port>
+With a third argument, the same panel over HTTPS on 127.0.0.1:`tls-port`:
+the certificate is the one whose fingerprint webadmin logged, a client
+that trusts it connects, signs in, uploads and downloads.
+
+Usage: webadmin-check.py <serial-log> <port> [<tls-port>]
 """
+import hashlib
 import http.client
 import os
 import re
+import ssl
 import sys
 import time
 
@@ -33,13 +39,20 @@ def wait_for_code(log, limit=150):
 
 
 class Panel:
-    def __init__(self, port):
+    def __init__(self, port, tls=None):
         self.port = port
+        self.tls = tls
         self.cookie = None
-        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        self.conn = self.connect()
+
+    def connect(self):
+        if self.tls:
+            return http.client.HTTPSConnection("127.0.0.1", self.port, timeout=60, context=self.tls)
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
 
     def request(self, method, path, body=None, headers=None, lang="en"):
-        h = {"Accept-Language": lang, "Origin": f"http://127.0.0.1:{self.port}"}
+        scheme = "https" if self.tls else "http"
+        h = {"Accept-Language": lang, "Origin": f"{scheme}://127.0.0.1:{self.port}"}
         if self.cookie:
             h["Cookie"] = self.cookie
         if isinstance(body, str):
@@ -55,7 +68,7 @@ class Panel:
             except (http.client.HTTPException, OSError):
                 # The server may close idle keep-alive connections.
                 self.conn.close()
-                self.conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+                self.conn = self.connect()
                 if attempt == 1:
                     raise
         cookie = r.getheader("Set-Cookie")
@@ -70,6 +83,41 @@ def check(cond, what):
         print(f"FAILED: {what}")
         sys.exit(1)
     print(f"ok: {what}")
+
+
+def check_https(log, port):
+    with open(log, "rb") as f:
+        m = re.search(rb"webadmin: certificate SHA-256 ([0-9A-F:]{95})", f.read())
+    check(m is not None, "certificate fingerprint logged")
+    pem = ssl.get_server_certificate(("127.0.0.1", port))
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    fp = ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
+    check(fp == m.group(1).decode(), "HTTPS serves the logged certificate")
+    try:
+        from cryptography import x509
+        cert = x509.load_der_x509_certificate(der)
+        ips = [str(i) for i in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+               .value.get_values_for_type(x509.IPAddress)]
+        check("10.0.2.15" in ips, "certificate names the server's address")
+    except ImportError:
+        print("skip: python cryptography not installed")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False  # the forward is 127.0.0.1, the name 10.0.2.15
+    ctx.load_verify_locations(cadata=pem)
+    p = Panel(port, ctx)
+    status, loc, _ = p.request("POST", "/login", f"password={PASSWORD}")
+    check(status == 303 and p.cookie, "signed in over HTTPS")
+    status, _, page = p.request("GET", "/")
+    check(status == 200 and b"https://10.0.2.15" in page and m.group(1) in page,
+          "overview over HTTPS shows the address and the fingerprint")
+    check(p.conn.sock.version() == "TLSv1.3", "TLS 1.3")
+    blob = os.urandom(200_000)
+    status, _, _ = p.request("PUT", "/files/Dal%20web/sicuro.bin", blob, headers={"X-Foddi-Upload": "1"})
+    check(status == 201, "upload 200 KB over HTTPS")
+    status, _, data = p.request("GET", "/files/Dal%20web/sicuro.bin?download=1")
+    check(status == 200 and data == blob, "download it back over HTTPS")
+    status, loc, _ = p.request("POST", "/files/Dal%20web/sicuro.bin?op=delete", "")
+    check(status == 303, "delete it over HTTPS")
 
 
 def main():
@@ -126,6 +174,8 @@ def main():
     check(status == 303 and p.cookie, "signed in again")
     status, _, _ = p.request("GET", "/files/Dal%20web/nota.txt")
     check(status == 200, "session works")
+    if len(sys.argv) > 3:
+        check_https(log, int(sys.argv[3]))
     print("webadmin-check: all checks passed")
     return 0
 

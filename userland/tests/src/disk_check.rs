@@ -23,6 +23,9 @@ const STORAGED: Handle = 1;
 const SCRATCH_MODEL: &str = "FoddiOS scratch";
 /// A third disk for the mirror test (ADR-0025).
 const SECOND_MODEL: &str = "FoddiOS scratch 2";
+/// A disk the test reports as failing, to check the alerts (and the
+/// desktop's notification).
+const FAILING_MODEL: &str = "FoddiOS failing";
 
 fn vol_name(n: u32, out: &mut [u8; 8]) -> &str {
     out[..3].copy_from_slice(b"vol");
@@ -80,6 +83,20 @@ fn layout(s: &Storage, disk: usize) {
     }
 }
 
+/// Has storaged report disk `d` as failing and checks the alerts.
+fn fail(s: &Storage, d: usize) -> Result<(), i64> {
+    let before = s.alerts()?;
+    s.test_health(d, stg::Verdict::Failing)?;
+    let after = s.alerts()?;
+    if after.failing & 1 << d == 0 || after.generation == before.generation || !s.health(d)?.failing
+    {
+        println!("disk-check: FAILED: disk {} not reported as failing", d + 1);
+        return Err(-1);
+    }
+    println!("disk-check: disk {} reported as failing", d + 1);
+    Ok(())
+}
+
 fn run(s: &Storage) -> Result<bool, i64> {
     let count = s.disks()?;
     let mut scratch = None;
@@ -96,6 +113,9 @@ fn run(s: &Storage) -> Result<bool, i64> {
         if disk.flags & stg::DISK_SYSTEM != 0 && s.new_table(d) != Err(EPERM) {
             println!("disk-check: FAILED: the system disk was not refused");
             return Err(-1);
+        }
+        if disk.model() == FAILING_MODEL {
+            fail(s, d)?;
         }
         if disk.model() == SCRATCH_MODEL {
             scratch = Some((d, disk));

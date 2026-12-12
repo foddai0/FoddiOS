@@ -41,7 +41,10 @@ fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
     let local_tcp = |port| {
         rules.iter().flatten().any(|r| *r == Rule::new(Proto::Tcp, port, Scope::Local, r.name()))
     };
-    if status.ping != Scope::Local || n != 4 || ![80, 445, 111, 2049].into_iter().all(local_tcp) {
+    if status.ping != Scope::Local
+        || n != 5
+        || ![80, 443, 445, 111, 2049].into_iter().all(local_tcp)
+    {
         return Err("unexpected defaults");
     }
     // An ordinary program may look but not change anything.
@@ -56,7 +59,7 @@ fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
 
     admin.firewall_allow(&telnet).map_err(|_| "cannot add a rule")?;
     let mut rules = [None; 8];
-    if admin.firewall_rules(&mut rules) != Ok(5) || !rules.contains(&Some(telnet)) {
+    if admin.firewall_rules(&mut rules) != Ok(6) || !rules.contains(&Some(telnet)) {
         return Err("the rule is not listed");
     }
     if admin.firewall_allow(&Rule::new(Proto::Tcp, 0, Scope::Local, "")).is_ok()

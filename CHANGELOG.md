@@ -33,6 +33,14 @@ release moves it under its version when `develop` is merged into `main`.
   partitions on different disks identical, fills a new member in the
   background, keeps working when a member is taken out or fails, and
   repairs it from Settings.
+- Disk health alerts (ADR-0026): storaged reads every disk's S.M.A.R.T.
+  report every 6 hours and the desktop shows a notification when a disk
+  starts failing or needs attention.
+- USB disks show up in Settings > Storage when they are plugged in and
+  disappear when they are pulled out.
+- HTTPS for the web panel on port 443 (ADR-0027): a TLS 1.3 server in
+  `foddi-tls`, ECDSA P-256 signing (RFC 6979) in `foddi-crypto`, and a
+  self-signed certificate whose fingerprint the panel shows.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
@@ -73,6 +81,8 @@ release moves it under its version when `develop` is merged into `main`.
   random TCP ports and initial sequence numbers.
 
 ### Fixed
+- Kernel: a call to an endpoint nobody can receive on any more (its server
+  ended) fails with `EPIPE` instead of waiting forever (ADR-0028).
 - Desktop boot tests: the test tool sends a step's mouse motion and clicks
   again when the line the step waits for does not appear (QEMU's emulated
   PS/2 mouse sometimes loses motion or a button change), and moves the

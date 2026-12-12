@@ -318,6 +318,171 @@ pub fn shared_secret(secret: &[u8; 32], peer: &[u8]) -> Option<[u8; 32]> {
     affine(&scalar_mul(secret, &q)).map(|(x, _)| x)
 }
 
+// ------------------------------------------------------------ ECDSA signing
+
+/// -n^-1 mod 2^64, for Montgomery reduction modulo the group order.
+const N_INV: u64 = 0xccd1_c8aa_ee00_bc4f;
+
+/// `a - n` if `a` (with an extra top word `hi`) is at least n, else `a`,
+/// chosen with a mask.
+fn reduce_n(a: Fe, hi: u64) -> Fe {
+    let mut d = [0u64; 4];
+    let mut borrow = 0;
+    for i in 0..4 {
+        (d[i], borrow) = sbb(a[i], N[i], borrow);
+    }
+    let (_, borrow) = sbb(hi, 0, borrow);
+    let keep = borrow.wrapping_neg();
+    let mut out = [0u64; 4];
+    for i in 0..4 {
+        out[i] = (a[i] & keep) | (d[i] & !keep);
+    }
+    out
+}
+
+fn add_n(a: &Fe, b: &Fe) -> Fe {
+    let mut s = [0u64; 4];
+    let mut carry = 0;
+    for i in 0..4 {
+        (s[i], carry) = adc(a[i], b[i], carry);
+    }
+    reduce_n(s, carry)
+}
+
+/// Montgomery multiplication modulo n: a * b / 2^256 mod n.
+fn mul_n(a: &Fe, b: &Fe) -> Fe {
+    let mut t = [0u64; 6];
+    for &bi in b {
+        let mut carry = 0;
+        for j in 0..4 {
+            let v = t[j] as u128 + a[j] as u128 * bi as u128 + carry as u128;
+            t[j] = v as u64;
+            carry = (v >> 64) as u64;
+        }
+        let (s, c) = adc(t[4], carry, 0);
+        t[4] = s;
+        t[5] = c;
+        let m = t[0].wrapping_mul(N_INV);
+        let mut carry = 0;
+        for j in 0..4 {
+            let v = t[j] as u128 + m as u128 * N[j] as u128 + carry as u128;
+            t[j] = v as u64;
+            carry = (v >> 64) as u64;
+        }
+        let (s, c) = adc(t[4], carry, 0);
+        t[4] = s;
+        t[5] += c;
+        t = [t[1], t[2], t[3], t[4], t[5], 0];
+    }
+    reduce_n([t[0], t[1], t[2], t[3]], t[4])
+}
+
+/// 2^512 mod n (to enter Montgomery form), from 2^256 mod n = 2^256 - n
+/// doubled 256 times. Public values only.
+fn r2_n() -> Fe {
+    let mut r = [0u64; 4];
+    let mut borrow = 0;
+    for i in 0..4 {
+        (r[i], borrow) = sbb(0, N[i], borrow);
+    }
+    for _ in 0..256 {
+        r = add_n(&r, &r);
+    }
+    r
+}
+
+/// a^(n-2) mod n, in Montgomery form: the inverse of a. The exponent is
+/// public, so the work is the same for every a.
+fn invert_n(a: &Fe, one: &Fe) -> Fe {
+    let e = [N[3], N[2], N[1], N[0] - 2];
+    let mut r = *one;
+    for w in e {
+        for bit in (0..64).rev() {
+            r = mul_n(&r, &r);
+            let t = mul_n(&r, a);
+            let m = ((w >> bit) & 1).wrapping_neg();
+            for i in 0..4 {
+                r[i] = (r[i] & !m) | (t[i] & m);
+            }
+        }
+    }
+    r
+}
+
+/// A number below 2^256 reduced once modulo n (enough for hashes and
+/// x coordinates, which are below 2n).
+fn mod_n(b: &[u8; 32]) -> Fe {
+    reduce_n(from_be(b), 0)
+}
+
+/// The deterministic nonce of RFC 6979 (section 3.2) for HMAC-SHA-256,
+/// from the secret and the reduced digest; `attempt` skips earlier
+/// candidates (when one gave r = 0 or s = 0).
+fn rfc6979_nonce(secret: &[u8; 32], h1: &[u8; 32], attempt: u32) -> [u8; 32] {
+    use crate::hash::{Hmac, Sha256};
+    let mut v = [1u8; 32];
+    let mut k = [0u8; 32];
+    for sep in [0u8, 1] {
+        let mut h = Hmac::<Sha256>::new(&k);
+        h.update(&v);
+        h.update(&[sep]);
+        h.update(secret);
+        h.update(h1);
+        h.finish(&mut k);
+        Hmac::<Sha256>::mac(&k, &v.clone(), &mut v);
+    }
+    let mut n = 0;
+    loop {
+        Hmac::<Sha256>::mac(&k, &v.clone(), &mut v);
+        let candidate = from_be(&v);
+        if candidate != [0; 4] && less(&candidate, &N) {
+            if n == attempt {
+                crate::wipe(&mut k);
+                return v;
+            }
+            n += 1;
+        }
+        let mut h = Hmac::<Sha256>::new(&k);
+        h.update(&v);
+        h.update(&[0]);
+        h.finish(&mut k);
+        Hmac::<Sha256>::mac(&k, &v.clone(), &mut v);
+    }
+}
+
+/// Signs a SHA-256 digest with the secret scalar (which must pass
+/// [`valid_secret`]): ECDSA (FIPS 186-5) with the deterministic nonce of
+/// RFC 6979. Returns r and s, 32 bytes each, big-endian.
+pub fn ecdsa_sign(secret: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let g =
+        Point { x: to_mont(&from_be(&GX)), y: to_mont(&from_be(&GY)), z: to_mont(&[1, 0, 0, 0]) };
+    let r2 = r2_n();
+    let one = mul_n(&[1, 0, 0, 0], &r2);
+    let z = mod_n(digest);
+    let h1 = to_be(&z);
+    let d = mul_n(&from_be(secret), &r2);
+    let mut attempt = 0;
+    loop {
+        let mut kb = rfc6979_nonce(secret, &h1, attempt);
+        attempt += 1;
+        let Some((x, _)) = affine(&scalar_mul(&kb, &g)) else { continue };
+        let r = mod_n(&x);
+        if r == [0; 4] {
+            continue;
+        }
+        // s = k^-1 (z + r d) mod n, in Montgomery form until the end.
+        let k = mul_n(&from_be(&kb), &r2);
+        crate::wipe(&mut kb);
+        let rd = mul_n(&mul_n(&r, &r2), &d);
+        let sum = add_n(&mul_n(&z, &r2), &rd);
+        let s = mul_n(&mul_n(&invert_n(&k, &one), &sum), &[1, 0, 0, 0]);
+        if s == [0; 4] {
+            continue;
+        }
+        return (to_be(&r), to_be(&s));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +536,40 @@ mod tests {
         bad[64] ^= 1;
         assert!(shared_secret(&a, &bad).is_none());
         assert!(shared_secret(&a, &pb[..64]).is_none());
+    }
+
+    /// RFC 6979, appendix A.2.5 (P-256 with SHA-256).
+    #[test]
+    fn ecdsa_rfc6979() {
+        use crate::hash::{Hash, Sha256};
+        let x = arr("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+        let cases = [
+            (
+                &b"sample"[..],
+                "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+                "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+            ),
+            (
+                &b"test"[..],
+                "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367",
+                "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+            ),
+        ];
+        let public = public_key(&x);
+        for (msg, r, s) in cases {
+            let mut digest = [0u8; 32];
+            Sha256::digest(msg, &mut digest);
+            let (sr, ss) = ecdsa_sign(&x, &digest);
+            assert_eq!(sr, arr(r));
+            assert_eq!(ss, arr(s));
+            assert!(crate::sig::ecdsa_verify_digest(
+                crate::sig::Curve::P256,
+                &public,
+                &digest,
+                &sr,
+                &ss
+            ));
+        }
     }
 
     const VECTOR: (&str, &str, &str, &str, &str) = (

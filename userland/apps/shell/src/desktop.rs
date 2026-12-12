@@ -24,8 +24,9 @@ use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
+use crate::notice::{Click, Notice};
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK};
+use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS};
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -219,6 +220,8 @@ pub struct Desktop<'a> {
     shown_minute: i64,
     /// The last netd badge given to an app.
     net_badge: u64,
+    /// The disk alert card, if it could be made.
+    notice: Option<Notice>,
 }
 
 impl<'a> Desktop<'a> {
@@ -261,12 +264,17 @@ impl<'a> Desktop<'a> {
             pressed: None,
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
+            notice: None,
         };
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
         desk.arm_clock(d);
+        desk.notice = Notice::new(d, crate::STORAGE, (p.x, p.y), w, h, STRIP_H, TIMER_DISKS)
+            .map_err(|e| println!("shell: no notification card: error {e}"))
+            .ok();
+        desk.check_disks(d);
         desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
@@ -630,6 +638,36 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    // ---- disk alerts ----------------------------------------------------
+
+    fn check_disks(&mut self, d: &Display) {
+        if let Some(n) = &mut self.notice {
+            n.check(d, self.fonts, self.lang);
+        }
+    }
+
+    /// A click on the notification card: opens Settings or closes it.
+    fn notice_click(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(n) = &mut self.notice else { return false };
+        if e.surface != n.surface_id() {
+            return false;
+        }
+        if e.is(EventKind::ButtonUp) && e.code == 0 {
+            let click = n.click(e.x, e.y);
+            if click.is_some() {
+                n.hide(d);
+            }
+            if let Some(Click::Open) = click {
+                println!("shell: notification opens Settings");
+                if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
+                    self.set_menu(d, false);
+                    self.open_app(d, i);
+                }
+            }
+        }
+        true
+    }
+
     // ---- clock ----------------------------------------------------------
 
     fn arm_clock(&mut self, d: &Display) {
@@ -939,6 +977,9 @@ impl<'a> Desktop<'a> {
             self.draw_bar(d);
             return;
         }
+        if self.notice_click(d, &e) {
+            return;
+        }
         let target = self.target(&e);
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
             let target = if e.is(EventKind::Leave) { None } else { target };
@@ -1060,6 +1101,9 @@ impl<'a> Desktop<'a> {
                     self.draw_bar(d);
                 }
                 self.arm_clock(d);
+            }
+            if bits & TIMER_DISKS != 0 {
+                self.check_disks(d);
             }
             for slot in 0..MAX_RUNNING {
                 if bits & (1 << (APP_EXIT_SHIFT + slot as u32)) != 0 {

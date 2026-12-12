@@ -25,7 +25,7 @@ input[type=password],input.wide{width:100%;box-sizing:border-box}\
 .err{background:#4a1f1a;color:#ffb4a6;padding:10px 14px;border-radius:10px;margin-bottom:14px}\
 .narrow{max-width:440px;margin:70px auto}label{display:block;margin:14px 0 4px;color:#a9a7b0}\
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}form.inline{display:inline;margin:0}\
-.muted{color:#a9a7b0}.ok{color:#6fd39a}.bad{color:#ffb4a6;font-weight:600}";
+.muted{color:#a9a7b0}.ok{color:#6fd39a}.bad{color:#ffb4a6;font-weight:600}.warn{color:#f0c070;font-weight:600}";
 
 /// The tabs of the navigation bar.
 #[derive(Clone, Copy, PartialEq)]
@@ -145,6 +145,8 @@ pub struct Status {
     pub vols: [Vol; MAX_VOLS],
     /// The disks, as storaged lists them.
     pub disks: [Option<DiskRow>; MAX_DISKS],
+    /// The HTTPS address and the certificate's fingerprint.
+    pub secure: Option<([u8; 32], usize, [u8; 95])>,
 }
 
 pub const MAX_DISKS: usize = 4;
@@ -238,10 +240,21 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
     }
     let _ = write!(
         o,
-        "</dd><dt>{}</dt><dd>{}</dd></dl></div>",
+        "</dd><dt>{}</dt><dd>{}",
         tr(lang, "web.overview.services"),
         tr(lang, "web.overview.panel")
     );
+    if let Some((url, len, fp)) = &s.secure {
+        let url = core::str::from_utf8(&url[..*len]).unwrap_or("");
+        let fp = core::str::from_utf8(fp).unwrap_or("");
+        let _ = write!(
+            o,
+            "<br>{}: <a href=\"{url}/\">{url}</a><br><span class=\"muted\">{} {fp}</span>",
+            tr(lang, "web.overview.secure"),
+            tr(lang, "web.overview.fingerprint")
+        );
+    }
+    o.str("</dd></dl></div>");
     if let (Some([ip, _, _]), true) = (s.address, s.disk) {
         let _ = write!(
             o,
@@ -302,10 +315,11 @@ fn disks(o: &mut Out, lang: Lang, s: &Status) {
         }
         let h = row.health;
         if h.monitored {
-            let (class, key) = if h.failing {
-                ("bad", "web.overview.disks.failing")
-            } else {
-                ("ok", "web.overview.disks.good")
+            use libfoddi::storage::{Verdict, verdict};
+            let (class, key) = match verdict(&h) {
+                Verdict::Failing => ("bad", "web.overview.disks.failing"),
+                Verdict::Attention => ("warn", "web.overview.disks.attention"),
+                Verdict::Good => ("ok", "web.overview.disks.good"),
             };
             let _ = write!(o, "<br><span class=\"{class}\">{}</span>", tr(lang, key));
             if let Some(t) = h.temperature {

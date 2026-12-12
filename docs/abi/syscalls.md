@@ -70,7 +70,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | `EBADF` | -9 | Invalid handle, or a handle of the wrong object type |
 | `ENOMEM` | -12 | Out of memory or capability slots |
 | `EEXIST` | -17 | The mapping would overlap existing memory |
-| `EPIPE` | -32 | The server exited before replying |
+| `EPIPE` | -32 | The server exited before replying, or no capability that can receive on the endpoint remains (ADR-0028) |
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |
