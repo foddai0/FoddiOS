@@ -4,7 +4,7 @@
 //! Capabilities: 0 = display server endpoint (SEND, system client badge,
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
 //! badge, so it may turn on full control), 2 = the update service's
-//! endpoint (SEND).
+//! endpoint (SEND), 3 = vfs (SEND), 4 = `storaged` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3).
 //!
@@ -15,6 +15,8 @@
 
 #![no_std]
 #![no_main]
+
+mod storage;
 
 use core::fmt::Write;
 
@@ -93,6 +95,8 @@ const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
 const VFS: libfoddi::ipc::Handle = 3;
+/// Disk management (`storaged`).
+const STORAGE: libfoddi::ipc::Handle = 4;
 const DISK_BUF: u64 = 0x2000_0000;
 
 /// How to reach the web administration panel, as `webadmin` publishes it
@@ -135,6 +139,8 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.power", "settings.power.desc", icons::POWER),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Storage row of the System page.
+const SYSTEM_STORAGE: usize = 4;
 const ROW_H: i32 = 64;
 /// Where the System page's rows start (below the device header).
 const ROWS_Y: i32 = 168;
@@ -144,6 +150,8 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
+    /// System > Storage: disks and partitions.
+    Storage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -165,6 +173,10 @@ enum Target {
     FullControl,
     /// "Check now" or "Restart now" on the Updates page.
     UpdateButton,
+    /// The Storage page: a disk tab, an item of its layout, a button.
+    DiskTab(usize),
+    Item(usize),
+    Storage(storage::Action),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -250,6 +262,7 @@ struct Settings<'a> {
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
+    storage: storage::Page,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -323,6 +336,18 @@ impl Settings<'_> {
         (row.right() - 20 - ui::TOGGLE_W, row.y + (row.h - ui::TOGGLE_H) / 2)
     }
 
+    /// A page title under System, with the breadcrumb: "System > `page`".
+    fn crumb_title(&self, c: &mut Canvas, page: &str) {
+        let f = self.f;
+        let crumb = self.crumb_rect();
+        let system = tr(self.lang, "settings.nav.system");
+        let crumb_color =
+            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
+        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+    }
+
     fn crumb_rect(&self) -> Rect {
         let w = self.f.medium28.width(tr(self.lang, "settings.nav.system"));
         Rect::new(CONTENT_X, 20, w, 40)
@@ -376,6 +401,7 @@ impl Settings<'_> {
                 }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
+            Page::Storage => self.storage_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -435,6 +461,7 @@ impl Settings<'_> {
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
+            Page::Storage => self.draw_storage(c),
         }
     }
 
@@ -450,7 +477,7 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Displays => NAV_SYSTEM,
+            Page::Displays | Page::Storage => NAV_SYSTEM,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -618,7 +645,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0;
+            let ready = i == 0 || i == SYSTEM_STORAGE;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -888,19 +915,7 @@ impl Settings<'_> {
     fn draw_displays(&self, c: &mut Canvas) {
         let f = self.f;
         // Title with breadcrumb: "System > Displays".
-        let crumb = self.crumb_rect();
-        let system = tr(self.lang, "settings.nav.system");
-        let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
-        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(
-            c,
-            crumb.right() + 32,
-            52,
-            tr(self.lang, "settings.displays"),
-            color::FOREGROUND,
-        );
+        self.crumb_title(c, tr(self.lang, "settings.displays"));
 
         // Arrangement.
         Self::card(c, ARRANGE, State::Normal);
@@ -1045,6 +1060,13 @@ impl Settings<'_> {
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
+            Page::Storage => {
+                self.storage.item = None;
+                self.storage.confirm = None;
+                self.storage.note = None;
+                self.storage.reload();
+                "storage"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
@@ -1138,6 +1160,8 @@ impl Settings<'_> {
                 }
             }
             Target::Row(0) => self.open(Page::Displays),
+            Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
+            Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(NAV_SYSTEM)),
             Target::Monitor(i) => self.selected = i,
@@ -1329,6 +1353,7 @@ fn main() -> i32 {
         key_note: None,
         remote: read_remote(),
         updates: Updates::new(UPDATES),
+        storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
         update_status: None,
         checking: false,
     };

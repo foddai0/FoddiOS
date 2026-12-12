@@ -56,6 +56,8 @@ pub const SYSTEM: ipc::Handle = 7;
 pub const UPDATES: ipc::Handle = 8;
 /// netd's endpoint, unbadged: the shell mints a badge for each browser.
 pub const NET: ipc::Handle = 9;
+/// Disk management (`storaged`), passed on to Settings.
+pub const STORAGE: ipc::Handle = 10;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

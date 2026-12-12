@@ -104,6 +104,8 @@ pub struct Volume {
     fsinfo_cleared: bool,
     /// Free clusters, counted on first request and kept up to date.
     free: Option<u32>,
+    /// The volume label of the boot sector (space padded).
+    pub label: [u8; 11],
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -197,6 +199,7 @@ impl Volume {
             free_hint: 2,
             fsinfo_cleared: false,
             free: None,
+            label: boot[0x47..0x52].try_into().unwrap(),
         })
     }
 

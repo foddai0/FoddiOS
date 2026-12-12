@@ -360,6 +360,10 @@ fn main() -> i32 {
                         reply.data[2] = disk_index as u64 + 1;
                         reply.data[3] = vol.start();
                     }
+                    let mut label = [0u8; 16];
+                    label[..11].copy_from_slice(&vol.label);
+                    reply.data[4] = u64::from_le_bytes(label[..8].try_into().unwrap());
+                    reply.data[5] = u64::from_le_bytes(label[8..].try_into().unwrap());
                     Ok(())
                 }
                 _ => Err(EINVAL),

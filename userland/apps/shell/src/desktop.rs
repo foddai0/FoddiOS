@@ -703,6 +703,7 @@ impl<'a> Desktop<'a> {
                 Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
                 Grant::only(crate::UPDATES, rights::SEND),
                 Grant::only(crate::VFS, rights::SEND),
+                Grant::only(crate::STORAGE, rights::SEND),
             ],
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Net => {

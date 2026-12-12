@@ -272,6 +272,29 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
+# The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
+# would, opens Settings > System > Storage, picks disk 2, prepares it
+# (GPT), makes a partition of half the free space and one of the rest,
+# formats both, then opens Files and both new volumes from its sidebar.
+STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
+  move:-2000,-2000 move:808,190 press release until:settings:_storage:_disk_2 wait:0.5 \
+  move:-2000,-2000 move:410,657 press release until:settings:_storage:_new_partition_table wait:0.5 \
+  move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
+  move:-2000,-2000 move:445,657 press release until:settings:_storage:_created_partition_1 wait:0.5 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 \
+  move:-2000,-2000 move:648,657 press release until:settings:_storage:_created_partition_2 wait:0.5 \
+  move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
+  move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/ui-3.ppm \
+  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_1 wait:0.5 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 \
+  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
+  move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
+  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5
+
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
@@ -486,6 +509,22 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
+	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img; truncate -s 256M build/scratch-ui.img; \
+	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
+	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(STORAGE_SCRIPT)" \
+	      tools/qemu-test.sh $(ISO) $$fw timeout "settings: page storage" "settings: storage: disk 2" \
+	        "storaged: new GPT on disk 2 (524288 sectors)" "storaged: created partition 1 'Dati' on disk 2: sectors 2048..264157" \
+	        "storaged: created partition 2 'Dati' on disk 2: sectors 264192..524254" \
+	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
+	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
+	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" || exit 1; \
+	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
+	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
+	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
+	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
+	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \

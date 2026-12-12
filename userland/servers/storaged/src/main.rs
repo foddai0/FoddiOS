@@ -429,7 +429,9 @@ impl State {
         let mut serial = [0u8; 4];
         syscall::random(&mut serial);
         let mut upper = [b' '; 11];
-        for (u, c) in upper.iter_mut().zip(label.bytes().filter(u8::is_ascii_graphic)) {
+        for (u, c) in
+            upper.iter_mut().zip(label.bytes().filter(|c| c.is_ascii_graphic() || *c == b' '))
+        {
             *u = c.to_ascii_uppercase();
         }
         let opts = foddi_fatfmt::Options {

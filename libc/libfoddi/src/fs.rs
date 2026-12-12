@@ -67,7 +67,8 @@ pub const FS_REMOVE: u64 = 10;
 /// FS: size of the file system: replies `data[0]` = total bytes,
 /// `data[1]` = free bytes; from `fat`, also `data[2]` = the disk's number
 /// on the block driver plus one (0 when unknown) and `data[3]` = the
-/// volume's first sector on that disk.
+/// volume's first sector on that disk, and `data[4..6]` the volume label
+/// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
 
 /// Longest name a directory entry reply carries, in bytes.
@@ -406,6 +407,17 @@ impl Mount {
     pub fn statfs(&mut self) -> Result<(u64, u64), i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
         Ok((reply.data[0], reply.data[1]))
+    }
+
+    /// The volume label (FAT32: up to 11 characters), into `out`; empty
+    /// when the volume has none.
+    pub fn label<'a>(&mut self, out: &'a mut [u8; 16]) -> Result<&'a str, i64> {
+        let reply = self.call_plain(Message::new(FS_STATFS))?;
+        out[..8].copy_from_slice(&reply.data[4].to_le_bytes());
+        out[8..].copy_from_slice(&reply.data[5].to_le_bytes());
+        let end = out.iter().rposition(|&b| b != 0 && b != b' ').map_or(0, |i| i + 1);
+        let text = core::str::from_utf8(&out[..end]).unwrap_or("");
+        Ok(if text == "NO NAME" { "" } else { text })
     }
 
     /// Where the volume lies: (disk index on the block driver, first

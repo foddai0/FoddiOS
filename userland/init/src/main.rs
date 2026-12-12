@@ -360,6 +360,8 @@ fn main() -> i32 {
                 // The browser's network access: the shell mints a badge
                 // for each start.
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                // Disk management, passed on to Settings.
+                Grant::only(storaged_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
