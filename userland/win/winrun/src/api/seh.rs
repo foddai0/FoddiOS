@@ -25,10 +25,10 @@
 
 #![allow(non_snake_case)]
 
-use core::cell::UnsafeCell;
+use core::sync::atomic::Ordering;
 
-use crate::layout::STACK_TOP;
 use crate::process;
+use crate::threads::{self, call_out};
 
 crate::api::exports! {
     RaiseException, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind, RtlUnwindEx,
@@ -154,7 +154,7 @@ type Handler =
 /// a walk that leaves the program's frames continues from the outer
 /// operation recorded here.
 #[derive(Clone, Copy)]
-struct Op {
+pub struct Op {
     dispatch: bool,
     /// The stack pointer of the program frame the operation started from:
     /// once execution resumes above it, the operation is abandoned.
@@ -170,12 +170,18 @@ struct Op {
 
 const MAX_OPS: usize = 32;
 
-struct State {
-    /// The filter set by `SetUnhandledExceptionFilter`.
-    filter: u64,
+/// The dispatches and unwinds in progress on one thread.
+pub struct State {
     ops: [Op; MAX_OPS],
     count: usize,
 }
+
+impl State {
+    pub const NEW: State = State { ops: [NO_OP; MAX_OPS], count: 0 };
+}
+
+/// The filter set by `SetUnhandledExceptionFilter`.
+static FILTER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 const NO_OP: Op = Op {
     dispatch: false,
@@ -185,18 +191,10 @@ const NO_OP: Op = Op {
     dc: core::ptr::null(),
 };
 
-struct Global(UnsafeCell<State>);
-
-// SAFETY: winrun has a single thread.
-unsafe impl Sync for Global {}
-
-static STATE: Global =
-    Global(UnsafeCell::new(State { filter: 0, ops: [NO_OP; MAX_OPS], count: 0 }));
-
 fn state() -> &'static mut State {
-    // SAFETY: single-threaded; no caller keeps the reference across a call
-    // into the program.
-    unsafe { &mut *STATE.0.get() }
+    // Per thread; no caller keeps the reference across a call into the
+    // program.
+    &mut threads::current().seh
 }
 
 /// Starts an operation; returns its index.
@@ -227,6 +225,9 @@ fn resume_at(rsp: u64) {
     }
     s.count = n;
     super::cxx::resume_at(rsp);
+    // The API calls made from the abandoned frames never return, and the
+    // program runs again: without the winrun lock.
+    threads::resume_at(rsp);
 }
 
 /// A walk left the program's frames: continues with the operation below
@@ -266,7 +267,10 @@ pub(super) fn in_image(pc: u64) -> bool {
 
 /// A plausible establisher frame: aligned and inside the program stack.
 fn on_stack(frame: u64) -> bool {
-    frame.is_multiple_of(8) && frame < STACK_TOP && frame > STACK_TOP - (64 << 20)
+    let teb = crate::threads::current_teb();
+    let base: u64 = read(teb + process::teb::STACK_BASE);
+    let limit: u64 = read(teb + process::teb::STACK_LIMIT);
+    frame.is_multiple_of(8) && frame < base && frame >= limit
 }
 
 // ---- Assembly: capturing and restoring registers ---------------------------
@@ -668,6 +672,7 @@ pub(super) extern "win64" fn raise_exception(
     args: *const u64,
     ctx: *mut Context,
 ) -> ! {
+    threads::ensure_locked();
     // SAFETY: the entry stub passes its CONTEXT, which lives until the
     // stub's frame is abandoned or resumed.
     let ctx = unsafe { &mut *ctx };
@@ -688,6 +693,7 @@ pub(super) extern "win64" fn raise_exception(
     }
     dispatch(&mut record, ctx);
     // A handler or the unhandled-exception filter asked to continue.
+    resume_at(ctx.rsp());
     restore(ctx)
 }
 
@@ -717,6 +723,9 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
     // SAFETY: the kernel wrote 22 words there; the context is the entry
     // stub's, whose FPU part it filled.
     let (f, ctx) = unsafe { (core::slice::from_raw_parts(fault, 22), &mut *ctx) };
+    // The fault may come from winrun's own code, holding the lock.
+    let held = threads::locked_by_me();
+    threads::ensure_locked();
     let (vector, error, address, rip) = (f[0], f[1], f[2], f[3]);
     ctx.0[CTX_RIP / 8] = rip;
     ctx.set_rsp(f[5]);
@@ -777,6 +786,14 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
         }
         _ => STATUS_ILLEGAL_INSTRUCTION,
     };
+    // Code the program wrote and now runs, or runs and now rewrites: the
+    // page changes side and the instruction runs again (`memory::fault`).
+    if vector == 14 && error & 0x12 != 0 && crate::memory::fault(address, error & 0x10 != 0) {
+        if !held {
+            threads::unlock();
+        }
+        restore(ctx);
+    }
     if !in_image(rip) {
         // A fault in winrun itself (for example a bad pointer passed to a
         // function it provides): its frames cannot be walked.
@@ -789,6 +806,7 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
         process::exit(record.code)
     }
     dispatch(&mut record, ctx);
+    resume_at(ctx.rsp());
     restore(ctx)
 }
 
@@ -839,7 +857,7 @@ fn dispatch(record: &mut ExceptionRecord, ctx: &mut Context) {
             // SAFETY: the language handler named by the program's unwind
             // information, called as Windows does.
             let handler: Handler = unsafe { core::mem::transmute(handler) };
-            match handler(record, frame, ctx, &mut dc) {
+            match call_out(|| handler(record, frame, ctx, &mut dc)) {
                 CONTINUE_EXECUTION => {
                     if record.flags & NONCONTINUABLE != 0 {
                         fatal(STATUS_NONCONTINUABLE_EXCEPTION, record.address);
@@ -859,13 +877,14 @@ fn dispatch(record: &mut ExceptionRecord, ctx: &mut Context) {
 /// No handler took the exception: the program's unhandled-exception
 /// filter decides, else the program ends with the exception code.
 fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
-    let filter = state().filter;
+    let filter = FILTER.load(Ordering::Relaxed);
     if filter != 0 {
         let mut pointers = ExceptionPointers { record, context: ctx };
         // SAFETY: the filter the program set with SetUnhandledExceptionFilter.
         let filter: extern "win64" fn(*mut ExceptionPointers) -> i32 =
             unsafe { core::mem::transmute(filter) };
-        if filter(&mut pointers) == FILTER_CONTINUE_EXECUTION && record.flags & NONCONTINUABLE == 0
+        if call_out(|| filter(&mut pointers)) == FILTER_CONTINUE_EXECUTION
+            && record.flags & NONCONTINUABLE == 0
         {
             return;
         }
@@ -897,6 +916,7 @@ pub(super) extern "win64" fn unwind(
     _scratch: *mut Context,
     caller: *mut Context,
 ) -> ! {
+    threads::ensure_locked();
     // During a dispatch (the last operation is one) the frames to unwind
     // start at the one that raised the exception: the frames above it are
     // winrun's and the handler's, which are abandoned. Otherwise they start
@@ -972,7 +992,7 @@ pub(super) extern "win64" fn unwind(
             // SAFETY: as in `dispatch`.
             let handler: Handler = unsafe { core::mem::transmute(handler) };
             let cur_ptr = dc.context;
-            if handler(record, frame, cur_ptr, &mut dc) != CONTINUE_SEARCH {
+            if call_out(|| handler(record, frame, cur_ptr, &mut dc)) != CONTINUE_SEARCH {
                 fatal(STATUS_INVALID_DISPOSITION, pc);
             }
         }
@@ -995,7 +1015,13 @@ pub(super) extern "win64" fn unwind(
                 // for STATUS_UNWIND_CONSOLIDATE.
                 let callback: extern "win64" fn(*mut ExceptionRecord) -> u64 =
                     unsafe { core::mem::transmute(record.info[0]) };
-                let ip = callback(record);
+                // winrun's own callback runs with the lock; a program's
+                // (a C++ runtime linked into it) like any of its code.
+                let ip = if super::cxx::is_catch_callback(record.info[0]) {
+                    callback(record)
+                } else {
+                    call_out(|| callback(record))
+                };
                 cur.set_rip(ip);
             }
             resume_at(cur.rsp());
@@ -1049,7 +1075,7 @@ pub extern "win64" fn __C_specific_handler(
                 // SAFETY: the filter expression compiled into the program.
                 let f: extern "win64" fn(*mut ExceptionPointers, u64) -> i32 =
                     unsafe { core::mem::transmute(base + filter) };
-                f(&mut pointers, frame)
+                call_out(|| f(&mut pointers, frame))
             };
             if disposition < 0 {
                 return CONTINUE_EXECUTION;
@@ -1075,7 +1101,7 @@ pub extern "win64" fn __C_specific_handler(
                 dc.scope_index = i + 1;
                 // SAFETY: the termination handler compiled into the program.
                 let f: extern "win64" fn(u8, u64) = unsafe { core::mem::transmute(base + handler) };
-                f(1, frame);
+                call_out(|| f(1, frame));
             }
         }
     }
@@ -1085,7 +1111,7 @@ pub extern "win64" fn __C_specific_handler(
 // ---- Unhandled-exception filter --------------------------------------------
 
 extern "win64" fn SetUnhandledExceptionFilter(filter: u64) -> u64 {
-    core::mem::replace(&mut state().filter, filter)
+    FILTER.swap(filter, Ordering::Relaxed)
 }
 
 /// The default filter: the exception ends the program.

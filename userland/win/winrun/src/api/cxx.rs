@@ -26,13 +26,12 @@
 
 #![allow(non_snake_case)]
 
-use core::cell::UnsafeCell;
-
 use super::msvcrt;
 use super::seh::{
     self, CONTINUE_SEARCH, Context, DispatcherContext, EXIT_UNWIND, ExceptionRecord,
     NONCONTINUABLE, STATUS_UNWIND_CONSOLIDATE, TARGET_UNWIND, UNWINDING,
 };
+use crate::threads::{self, call_out};
 
 /// The exception code of C++ exceptions ("msc" with a high bit).
 pub const CXX_EXCEPTION: u32 = 0xe06d_7363;
@@ -211,7 +210,7 @@ fn unwind_states(fi: &FuncInfo, base: u64, parent: u64, from: i32, to: i32) {
             // frame in RDX.
             let f: extern "win64" fn(u64, u64) =
                 unsafe { core::mem::transmute(base + action as u64) };
-            f(0, parent);
+            call_out(|| f(0, parent));
         }
     }
 }
@@ -309,10 +308,10 @@ fn init_catch_object(dst: u64, t: &Thrown, ct: u64, h: &Handler) {
             core::ptr::copy_nonoverlapping(adjust(t.object, ct) as *const u8, dst as *mut u8, size);
         } else if props & CT_VIRTUAL_BASE != 0 {
             let f: extern "win64" fn(u64, u64, i32) = core::mem::transmute(t.base + copy as u64);
-            f(dst, adjust(t.object, ct), 1);
+            call_out(|| f(dst, adjust(t.object, ct), 1));
         } else {
             let f: extern "win64" fn(u64, u64) = core::mem::transmute(t.base + copy as u64);
-            f(dst, adjust(t.object, ct));
+            call_out(|| f(dst, adjust(t.object, ct)));
         }
     }
 }
@@ -323,7 +322,7 @@ fn destroy(t: &Thrown) {
     if dtor != 0 {
         // SAFETY: the destructor named by the program's ThrowInfo.
         let f: extern "win64" fn(u64) = unsafe { core::mem::transmute(t.base + dtor as u64) };
-        f(t.object);
+        call_out(|| f(t.object));
     }
 }
 
@@ -331,7 +330,7 @@ fn destroy(t: &Thrown) {
 
 /// A catch funclet that is running (or ended by an exception, `done`).
 #[derive(Clone, Copy)]
-struct Catch {
+pub struct Catch {
     /// The frame where the dispatch found the catch: the parent function's,
     /// or that of the catch funclet holding the try.
     frame: u64,
@@ -349,15 +348,15 @@ struct Catch {
 
 const MAX_CATCHES: usize = 32;
 
-struct Catches {
+/// The catch blocks running on one thread.
+pub struct Catches {
     list: [Catch; MAX_CATCHES],
     count: usize,
 }
 
-struct Global(UnsafeCell<Catches>);
-
-// SAFETY: winrun has a single thread.
-unsafe impl Sync for Global {}
+impl Catches {
+    pub const NEW: Catches = Catches { list: [NO_CATCH; MAX_CATCHES], count: 0 };
+}
 
 const NO_CATCH: Catch = Catch {
     frame: 0,
@@ -369,13 +368,15 @@ const NO_CATCH: Catch = Catch {
     done: false,
 };
 
-static CATCHES: Global =
-    Global(UnsafeCell::new(Catches { list: [NO_CATCH; MAX_CATCHES], count: 0 }));
-
 fn catches() -> &'static mut Catches {
-    // SAFETY: single-threaded; no caller keeps the reference across a call
-    // into the program.
-    unsafe { &mut *CATCHES.0.get() }
+    // Per thread; no caller keeps the reference across a call into the
+    // program.
+    &mut threads::current().catches
+}
+
+/// Whether `address` is winrun's own consolidation callback.
+pub fn is_catch_callback(address: u64) -> bool {
+    address == call_catch as *const () as u64
 }
 
 /// The state of a frame in which a catch is running (the innermost one).
@@ -428,7 +429,7 @@ extern "win64" fn call_catch(rec: *mut ExceptionRecord) -> u64 {
     // parent frame in RDX and returns the continuation address.
     let funclet: extern "win64" fn(u64, u64) -> u64 =
         unsafe { core::mem::transmute(entry.funclet) };
-    let next = funclet(0, entry.parent);
+    let next = call_out(|| funclet(0, entry.parent));
     // The catch block ended normally: the exception object goes away,
     // unless `throw;` handed it to another catch that finished with it.
     let c = catches();
@@ -616,6 +617,7 @@ unsafe extern "win64" {
 }
 
 extern "win64" fn cxx_throw(object: u64, info: u64, ctx: *mut Context) -> ! {
+    threads::ensure_locked();
     let t = if info == 0 {
         // `throw;`: the exception of the innermost running catch.
         let c = catches();

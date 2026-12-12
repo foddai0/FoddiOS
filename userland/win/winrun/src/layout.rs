@@ -21,6 +21,18 @@ pub const STUBS_WRITABLE: u64 = 0x7b10_0000_0000;
 /// The image, writable, while it is being loaded (sections are mapped
 /// twice: here and at the image base with their own protection).
 pub const IMAGE_WRITABLE: u64 = 0x7a00_0000_0000;
+/// Thunks in front of the functions winrun provides (see `threads`),
+/// executable, and the same memory writable.
+pub const THUNKS: u64 = 0x7b20_0000_0000;
+pub const THUNKS_WRITABLE: u64 = 0x7b30_0000_0000;
+/// Slots for the threads a program creates: each holds the thread's stack
+/// (at the start of the slot) and its TEB.
+pub const THREADS: u64 = 0x7e80_0000_0000;
+pub const THREAD_SLOT: u64 = 0x400_0000;
+pub const THREAD_TEB: u64 = 0x200_0000;
+pub const THREAD_SLOTS: u64 = 250;
+/// Granularity of `VirtualAlloc` and of thread stacks.
+pub const GRANULE: u64 = 0x1_0000;
 /// Thread environment block and process environment block.
 pub const TEB: u64 = 0x7f00_0000_0000;
 pub const TEB_SIZE: u64 = 0x2000;

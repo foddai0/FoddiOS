@@ -71,7 +71,8 @@ pub fn notify_wait(n: Handle) -> Result<u64, i64> {
 
 /// Creates a shared memory object of `size` bytes.
 pub fn mem_create(size: u64) -> Result<Handle, i64> {
-    result(syscall1(MEM_CREATE, size)).map(|h| h as Handle)
+    // The second argument holds flags: none (the kernel reads it).
+    result(syscall2(MEM_CREATE, size, 0)).map(|h| h as Handle)
 }
 
 /// Maps a memory object at the page-aligned user address `addr`. Returns

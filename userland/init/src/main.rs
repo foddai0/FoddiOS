@@ -131,6 +131,12 @@ fn main() -> i32 {
     let ucrt_exe = text_object(UCRT_EXE, 0x5000_5000);
     const VCXX_EXE: &[u8] = b"/boot/vcxx.exe";
     let vcxx_exe = text_object(VCXX_EXE, 0x5000_6000);
+    const THREADS_EXE: &[u8] = b"/boot/threads.exe";
+    let threads_exe = text_object(THREADS_EXE, 0x5000_7000);
+    const MEMORY_EXE: &[u8] = b"/boot/memory.exe";
+    let memory_exe = text_object(MEMORY_EXE, 0x5000_8000);
+    const CXXTHREADS_EXE: &[u8] = b"/boot/cxxthreads.exe";
+    let cxxthreads_exe = text_object(CXXTHREADS_EXE, 0x5000_9000);
 
     let mut services = [
         Service::new(
@@ -283,6 +289,27 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(vcxx_exe, rights::READ)],
             [VCXX_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Threads and synchronization.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(threads_exe, rights::READ)],
+            [THREADS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Virtual memory and code generated at run time.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(memory_exe, rights::READ)],
+            [MEMORY_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The C++ standard library's threads (GCC's libstdc++).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(cxxthreads_exe, rights::READ)],
+            [CXXTHREADS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

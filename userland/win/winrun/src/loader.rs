@@ -111,13 +111,9 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
         if !start.is_multiple_of(PAGE) || stop < start {
             return Err(LoadError::Format(pe::Error::Malformed));
         }
+        // A writable and executable section starts executable; a write to
+        // it switches the page over (see `memory::fault`).
         let flags = if s.executable() {
-            if s.writable() {
-                println!(
-                    "winrun: section {} is writable and executable; mapped executable only",
-                    s.name()
-                );
-            }
             MAP_EXECUTE
         } else if s.writable() {
             0
@@ -163,6 +159,18 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     let p = process::get();
     p.image_base = base;
     p.image_size = end;
+    p.image_pages.loaded(0, first, crate::memory::PAGE_READONLY);
+    for (i, s) in sections.iter().enumerate() {
+        let start = s.virtual_address as u64;
+        let stop = sections.get(i + 1).map_or(end, |n| n.virtual_address as u64);
+        let protect = match (s.executable(), s.writable()) {
+            (true, true) => crate::memory::PAGE_EXECUTE_READWRITE,
+            (true, false) => crate::memory::PAGE_EXECUTE_READ,
+            (false, true) => crate::memory::PAGE_READWRITE,
+            (false, false) => crate::memory::PAGE_READONLY,
+        };
+        p.image_pages.loaded(start, stop - start, protect);
+    }
     let pdata = img.directory(pe::DIR_EXCEPTION);
     p.exception_table = (pdata.rva, pdata.size);
 
@@ -207,8 +215,10 @@ fn static_tls(image: &mut [u8], img: &Image, base: u64) -> Result<alloc::vec::Ve
         _ => return Err(bad),
     };
     let size = template.len() + zero_fill as usize;
-    let block = alloc::vec![0u8; size.max(16)].leak();
-    block[..template.len()].copy_from_slice(template);
+    let mut initial = alloc::vec![0u8; size.max(16)];
+    initial[..template.len()].copy_from_slice(template);
+    let block = initial.clone().leak();
+    process::get().tls_template = initial;
     let array = alloc::vec![block.as_ptr() as u64; 4].leak();
     process::get().tls_array = array.as_ptr() as u64;
     if index != 0 {
@@ -316,6 +326,7 @@ fn make_stub(dll: &str, name: String) -> Option<u64> {
 /// and stop at the first call, which lets many programs run that import
 /// functions they never call.
 extern "win64" fn missing_function(index: u64) -> ! {
+    crate::threads::ensure_locked();
     let p = process::get();
     p.console.finish();
     let (dll, name) = p.missing.get(index as usize).cloned().unwrap_or_default();

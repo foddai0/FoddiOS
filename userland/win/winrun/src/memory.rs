@@ -3,7 +3,7 @@
 use crate::layout::*;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
-use libfoddi::ipc;
+use libfoddi::{ipc, syscall};
 
 /// The largest memory object the kernel creates.
 const MAX_OBJECT: u64 = 16 << 20;
@@ -222,80 +222,377 @@ unsafe impl GlobalAlloc for Heap {
     }
 }
 
-/// `VirtualAlloc` ranges: reserved address space, committed (mapped) in
-/// 64 KiB granules. Nothing is ever unmapped (the kernel has no unmap yet),
-/// so freed ranges are not reused.
+// ---- Page protection -------------------------------------------------------
+
+/// Windows page protection values (`PAGE_*`).
+pub const PAGE_NOACCESS: u32 = 0x01;
+pub const PAGE_READONLY: u32 = 0x02;
+pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_EXECUTE_READ: u32 = 0x20;
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+/// The base protection of a `PAGE_*` value (modifiers such as PAGE_GUARD
+/// removed), or `None` if it is not one.
+pub fn protection(value: u32) -> Option<u32> {
+    match value & 0xff {
+        0x01 => Some(PAGE_NOACCESS),
+        0x02 => Some(PAGE_READONLY),
+        0x04 | 0x08 => Some(PAGE_READWRITE),
+        0x10 | 0x20 => Some(PAGE_EXECUTE_READ),
+        0x40 | 0x80 => Some(PAGE_EXECUTE_READWRITE),
+        _ => None,
+    }
+}
+
+/// The kernel never maps a page writable and executable at once. A page
+/// the program wants both ways (code it generates and runs) is writable
+/// *or* executable at any moment: it starts writable, and the page fault
+/// of the first instruction run from it (or, later, of a write to it)
+/// switches it over; see [`fault`].
+fn kernel_flags(protect: u32, executing: bool) -> u64 {
+    match protect {
+        PAGE_NOACCESS => syscall::PROTECT_NO_ACCESS,
+        PAGE_READONLY => syscall::PROTECT_READ_ONLY,
+        PAGE_EXECUTE_READ => syscall::PROTECT_EXECUTE,
+        PAGE_EXECUTE_READWRITE if executing => syscall::PROTECT_EXECUTE,
+        _ => 0,
+    }
+}
+
+/// Changes the kernel protection of `[addr, addr + size)` (whole pages),
+/// which may span several mappings.
+fn protect_range(addr: u64, size: u64, flags: u64) -> bool {
+    if syscall::mem_protect(addr, size, flags) == 0 {
+        return true;
+    }
+    let mut ok = true;
+    let mut at = addr;
+    while at < addr + size {
+        ok &= syscall::mem_protect(at, PAGE, flags) == 0;
+        at += PAGE;
+    }
+    ok
+}
+
+/// The state of one page the program controls.
+#[derive(Clone, Copy, PartialEq)]
+pub struct PageState {
+    pub committed: bool,
+    /// Its `PAGE_*` protection (base value).
+    pub protect: u32,
+    /// For PAGE_EXECUTE_READWRITE: currently executable (else writable).
+    executing: bool,
+}
+
+const UNCOMMITTED: PageState = PageState { committed: false, protect: 0, executing: false };
+
+/// `VirtualAlloc` ranges: reserved address space, committed page by page.
+/// Memory is mapped in 64 KiB granules, one object each, so a granule
+/// with no committed page left can be given back; the uncommitted pages of
+/// a mapped granule are inaccessible.
 pub struct Virtual {
     next: u64,
     regions: alloc::vec::Vec<Region>,
+    /// Released ranges (base, size), for reuse.
+    free: alloc::vec::Vec<(u64, u64)>,
 }
 
 pub struct Region {
     pub base: u64,
     pub size: u64,
-    committed: alloc::vec::Vec<bool>,
+    pages: alloc::vec::Vec<PageState>,
+    /// Per granule: memory is mapped there.
+    mapped: alloc::vec::Vec<bool>,
 }
 
-pub const GRANULE: u64 = 0x1_0000;
+const GRANULE_PAGES: usize = (GRANULE / PAGE) as usize;
+
+impl Region {
+    fn page_index(&self, addr: u64) -> usize {
+        ((addr - self.base) / PAGE) as usize
+    }
+
+    /// The pages `[addr, addr + size)` as an index range, if inside.
+    fn range(&self, addr: u64, size: u64) -> Option<core::ops::Range<usize>> {
+        let end = addr.checked_add(size.max(1))?;
+        if addr < self.base || end > self.base + self.size {
+            return None;
+        }
+        Some(self.page_index(addr)..((page_up(end) - self.base) / PAGE) as usize)
+    }
+
+    /// Makes the kernel protection of granule `g` match the page states.
+    /// `fresh`: just mapped, so readable and writable everywhere.
+    fn apply(&self, g: usize, fresh: bool) -> bool {
+        let first = g * GRANULE_PAGES;
+        let flags = |p: &PageState| {
+            if p.committed {
+                kernel_flags(p.protect, p.executing)
+            } else {
+                syscall::PROTECT_NO_ACCESS
+            }
+        };
+        let mut ok = true;
+        let mut i = first;
+        while i < first + GRANULE_PAGES {
+            let f = flags(&self.pages[i]);
+            let mut j = i + 1;
+            while j < first + GRANULE_PAGES && flags(&self.pages[j]) == f {
+                j += 1;
+            }
+            if !(fresh && f == 0) {
+                ok &= syscall::mem_protect(self.base + i as u64 * PAGE, (j - i) as u64 * PAGE, f)
+                    == 0;
+            }
+            i = j;
+        }
+        ok
+    }
+
+    fn unmap_all(&mut self) {
+        for (g, mapped) in self.mapped.iter_mut().enumerate() {
+            if core::mem::take(mapped) {
+                syscall::mem_unmap(self.base + g as u64 * GRANULE);
+            }
+        }
+    }
+}
 
 impl Virtual {
     pub const fn new() -> Virtual {
-        Virtual { next: VIRTUAL_BASE, regions: alloc::vec::Vec::new() }
+        Virtual {
+            next: VIRTUAL_BASE,
+            regions: alloc::vec::Vec::new(),
+            free: alloc::vec::Vec::new(),
+        }
     }
 
     /// Reserves `size` bytes of address space.
     pub fn reserve(&mut self, size: u64) -> Option<u64> {
         let size = size.checked_add(GRANULE - 1)? & !(GRANULE - 1);
-        if size == 0 || self.next.checked_add(size)? > VIRTUAL_LIMIT {
+        if size == 0 {
             return None;
         }
-        let base = self.next;
-        self.next += size + GRANULE; // a guard gap
-        let granules = (size / GRANULE) as usize;
-        self.regions.push(Region { base, size, committed: alloc::vec![false; granules] });
+        let base = match self.free.iter().position(|&(_, s)| s >= size) {
+            Some(i) => {
+                let (base, s) = self.free[i];
+                if s == size {
+                    self.free.remove(i);
+                } else {
+                    self.free[i] = (base + size, s - size);
+                }
+                base
+            }
+            None => {
+                if self.next.checked_add(size)? > VIRTUAL_LIMIT {
+                    return None;
+                }
+                let base = self.next;
+                self.next += size;
+                base
+            }
+        };
+        let pages = (size / PAGE) as usize;
+        self.regions.push(Region {
+            base,
+            size,
+            pages: alloc::vec![UNCOMMITTED; pages],
+            mapped: alloc::vec![false; pages / GRANULE_PAGES],
+        });
         Some(base)
-    }
-
-    /// Whether the granule holding `addr` is committed.
-    pub fn committed(&self, addr: u64) -> Option<bool> {
-        let r = self.region(addr)?;
-        r.committed.get(((addr - r.base) / GRANULE) as usize).copied()
     }
 
     pub fn region(&self, addr: u64) -> Option<&Region> {
         self.regions.iter().find(|r| addr >= r.base && addr < r.base + r.size)
     }
 
-    /// Commits the granules covering `[addr, addr + size)`, which must lie
-    /// in one reserved region.
-    pub fn commit(&mut self, addr: u64, size: u64) -> bool {
-        let Some(r) = self.regions.iter_mut().find(|r| addr >= r.base && addr < r.base + r.size)
-        else {
-            return false;
-        };
-        let end = match addr.checked_add(size.max(1)) {
-            Some(e) if e <= r.base + r.size => e,
-            _ => return false,
-        };
-        let first = ((addr - r.base) / GRANULE) as usize;
-        let last = ((end - 1 - r.base) / GRANULE) as usize;
-        let mut i = first;
-        while i <= last {
-            if r.committed[i] {
-                i += 1;
-                continue;
+    fn region_mut(&mut self, addr: u64) -> Option<&mut Region> {
+        self.regions.iter_mut().find(|r| addr >= r.base && addr < r.base + r.size)
+    }
+
+    /// The state of the page at `addr` and the number of bytes from that
+    /// page on with the same state, if `addr` is in a reserved region.
+    pub fn query(&self, addr: u64) -> Option<(PageState, u64)> {
+        let r = self.region(addr)?;
+        let i = r.page_index(addr);
+        let same = r.pages[i..].iter().take_while(|p| **p == r.pages[i]).count();
+        Some((r.pages[i], same as u64 * PAGE))
+    }
+
+    /// Commits the pages covering `[addr, addr + size)`, which must lie in
+    /// one reserved region, with protection `protect` (a base value).
+    pub fn commit(&mut self, addr: u64, size: u64, protect: u32) -> bool {
+        let Some(r) = self.region_mut(addr) else { return false };
+        let Some(range) = r.range(addr, size) else { return false };
+        let (first, last) = (range.start / GRANULE_PAGES, (range.end - 1) / GRANULE_PAGES);
+        for g in first..=last {
+            let fresh = !r.mapped[g];
+            if fresh {
+                let at = r.base + g as u64 * GRANULE;
+                if map_fresh(at, GRANULE, 0, None).is_err() {
+                    return false;
+                }
+                r.mapped[g] = true;
             }
-            let mut j = i;
-            while j <= last && !r.committed[j] {
-                j += 1;
+            let lo = range.start.max(g * GRANULE_PAGES);
+            let hi = range.end.min((g + 1) * GRANULE_PAGES);
+            for p in &mut r.pages[lo..hi] {
+                *p = PageState { committed: true, protect, executing: false };
             }
-            let at = r.base + i as u64 * GRANULE;
-            if map_fresh(at, (j - i) as u64 * GRANULE, 0, None).is_err() {
+            if !r.apply(g, fresh) {
                 return false;
             }
-            r.committed[i..j].fill(true);
-            i = j;
         }
         true
+    }
+
+    /// Decommits the pages covering `[addr, addr + size)`: their contents
+    /// are gone and their memory, where a whole granule is free, returned.
+    pub fn decommit(&mut self, addr: u64, size: u64) -> bool {
+        let Some(r) = self.region_mut(addr) else { return false };
+        let Some(range) = r.range(addr, size) else { return false };
+        let (first, last) = (range.start / GRANULE_PAGES, (range.end - 1) / GRANULE_PAGES);
+        for g in first..=last {
+            if !r.mapped[g] {
+                continue;
+            }
+            let lo = range.start.max(g * GRANULE_PAGES);
+            let hi = range.end.min((g + 1) * GRANULE_PAGES);
+            let was = r.pages[lo..hi].to_vec();
+            r.pages[lo..hi].fill(UNCOMMITTED);
+            let granule = g * GRANULE_PAGES..(g + 1) * GRANULE_PAGES;
+            if r.pages[granule].iter().all(|p| !p.committed) {
+                syscall::mem_unmap(r.base + g as u64 * GRANULE);
+                r.mapped[g] = false;
+                continue;
+            }
+            // The granule stays: clear the pages (a later commit must find
+            // zeros), then make them inaccessible.
+            for (i, p) in was.iter().enumerate() {
+                if p.committed {
+                    let at = r.base + (lo + i) as u64 * PAGE;
+                    syscall::mem_protect(at, PAGE, 0);
+                    // SAFETY: the page is mapped and now writable; the
+                    // program gave it up.
+                    unsafe { core::ptr::write_bytes(at as *mut u8, 0, PAGE as usize) };
+                }
+            }
+            r.apply(g, false);
+        }
+        true
+    }
+
+    /// Releases the region that starts at `base`.
+    pub fn release(&mut self, base: u64) -> bool {
+        let Some(i) = self.regions.iter().position(|r| r.base == base) else { return false };
+        let mut r = self.regions.swap_remove(i);
+        r.unmap_all();
+        // Keep the free list sorted and merge neighbours.
+        let at = self.free.partition_point(|&(b, _)| b < r.base);
+        self.free.insert(at, (r.base, r.size));
+        let mut i = at.saturating_sub(1);
+        while i + 1 < self.free.len() {
+            let (b, s) = self.free[i];
+            if b + s == self.free[i + 1].0 {
+                self.free[i].1 += self.free[i + 1].1;
+                self.free.remove(i + 1);
+            } else {
+                i += 1;
+                if i > at {
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    /// Changes the protection of committed pages; the old protection of
+    /// the first one, or `None` if a page is not committed.
+    pub fn protect(&mut self, addr: u64, size: u64, protect: u32) -> Option<u32> {
+        let r = self.region_mut(addr)?;
+        let range = r.range(addr, size)?;
+        if r.pages[range.clone()].iter().any(|p| !p.committed) {
+            return None;
+        }
+        let old = r.pages[range.start].protect;
+        for p in &mut r.pages[range.clone()] {
+            p.protect = protect;
+            p.executing = false;
+        }
+        for g in range.start / GRANULE_PAGES..=(range.end - 1) / GRANULE_PAGES {
+            r.apply(g, false);
+        }
+        Some(old)
+    }
+}
+
+/// The pages of the program's image: their protection, for
+/// `VirtualProtect`, `VirtualQuery` and writable code.
+pub struct ImagePages {
+    pub pages: alloc::vec::Vec<PageState>,
+}
+
+impl ImagePages {
+    pub const fn new() -> ImagePages {
+        ImagePages { pages: alloc::vec::Vec::new() }
+    }
+
+    /// Records the protection the loader gave `[rva, rva + size)`.
+    pub fn loaded(&mut self, rva: u64, size: u64, protect: u32) {
+        let end = ((rva + page_up(size)) / PAGE) as usize;
+        if self.pages.len() < end {
+            self.pages.resize(end, UNCOMMITTED);
+        }
+        // Writable code starts executable: the loader maps it that way.
+        let state = PageState { committed: true, protect, executing: true };
+        self.pages[(rva / PAGE) as usize..end].fill(state);
+    }
+
+    /// The state of the page at image offset `rva` and the bytes from it
+    /// on with the same protection.
+    pub fn query(&self, rva: u64) -> Option<(PageState, u64)> {
+        let i = (rva / PAGE) as usize;
+        let p = *self.pages.get(i)?;
+        let same = self.pages[i..].iter().take_while(|q| q.protect == p.protect).count();
+        Some((p, same as u64 * PAGE))
+    }
+
+    /// Changes the protection of image pages; the old one of the first.
+    pub fn protect(&mut self, base: u64, addr: u64, size: u64, protect: u32) -> Option<u32> {
+        let first = ((addr - base) / PAGE) as usize;
+        let end = ((page_up(addr + size.max(1)) - base) / PAGE) as usize;
+        let pages = self.pages.get_mut(first..end)?;
+        let old = pages.first()?.protect;
+        for p in pages.iter_mut() {
+            p.protect = protect;
+            p.executing = false;
+        }
+        let start = base + first as u64 * PAGE;
+        protect_range(start, (end - first) as u64 * PAGE, kernel_flags(protect, false))
+            .then_some(old)
+    }
+}
+
+/// A page fault at `addr`: `execute` for an instruction fetch, else a
+/// write. If the page is one the program made writable and executable,
+/// switches it to the side now needed and returns true: the instruction
+/// can run again.
+pub fn fault(addr: u64, execute: bool) -> bool {
+    let p = crate::process::get();
+    let page = addr & !(PAGE - 1);
+    let state = if addr >= p.image_base && addr < p.image_base + p.image_size {
+        p.image_pages.pages.get_mut(((addr - p.image_base) / PAGE) as usize)
+    } else {
+        p.virt.region_mut(addr).map(|r| {
+            let i = r.page_index(addr);
+            &mut r.pages[i]
+        })
+    };
+    match state {
+        Some(s) if s.committed && s.protect == PAGE_EXECUTE_READWRITE && s.executing != execute => {
+            s.executing = execute;
+            syscall::mem_protect(page, PAGE, kernel_flags(s.protect, execute)) == 0
+        }
+        _ => false,
     }
 }

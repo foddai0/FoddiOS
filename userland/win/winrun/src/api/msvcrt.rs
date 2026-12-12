@@ -12,6 +12,7 @@ use super::seh::__C_specific_handler;
 use super::{cstr, exports, wstr};
 use crate::memory::HEAP;
 use crate::process;
+use crate::threads::call_out;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use libfoddi::syscall;
@@ -25,7 +26,8 @@ exports! {
 #[repr(transparent)]
 pub struct Global<T>(UnsafeCell<T>);
 
-// SAFETY: winrun has a single thread.
+// SAFETY: winrun touches them while holding its lock (`threads`); what the
+// program does with its imported variables is its own business, as in C.
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
@@ -63,7 +65,7 @@ pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
 }
 
 /// A `FILE` opened with `fopen`: lives in the heap, 48 bytes like the
-/// runtime's own, marked so it can be told from other pointers.
+/// runtime's own and followed by its lock, marked so it can be told from other pointers.
 #[repr(C)]
 struct FileStream {
     magic: u64,
@@ -73,14 +75,17 @@ struct FileStream {
     rest: [u64; 3],
 }
 
+/// A `FileStream` and the 40-byte critical section after it.
+const STREAM_SIZE: usize = 48 + 40;
+
 const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
 
 fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
     let p = file as *mut u8;
-    if HEAP.size(p) != Some(48) {
+    if HEAP.size(p) != Some(STREAM_SIZE as u64) {
         return None;
     }
-    // SAFETY: a 48-byte heap block; checked by its marker below.
+    // SAFETY: a heap block of that size; checked by its marker below.
     let s = unsafe { &mut *(p as *mut FileStream) };
     (s.magic == STREAM_MAGIC).then_some(s)
 }
@@ -231,7 +236,7 @@ pub(super) extern "win64" fn _initterm(start: *const u64, end: *const u64) {
         if f != 0 {
             // SAFETY: the program's own initializer.
             let f: Callback = unsafe { core::mem::transmute(f) };
-            f();
+            call_out(|| f());
         }
         // SAFETY: stays within [start, end].
         p = unsafe { p.add(1) };
@@ -246,7 +251,7 @@ pub(super) extern "win64" fn _initterm_e(start: *const u64, end: *const u64) -> 
         if f != 0 {
             // SAFETY: the program's own initializer.
             let f: extern "win64" fn() -> i32 = unsafe { core::mem::transmute(f) };
-            let r = f();
+            let r = call_out(|| f());
             if r != 0 {
                 return r;
             }
@@ -274,7 +279,7 @@ pub(super) fn run_exit_functions() {
     while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
         // SAFETY: registered by the program.
         let f: Callback = unsafe { core::mem::transmute(f) };
-        f();
+        call_out(|| f());
     }
 }
 
@@ -776,7 +781,7 @@ extern "win64" fn qsort(
         unsafe {
             core::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size);
             let mut j = i;
-            while j > 0 && cmp(base.add((j - 1) * size), tmp.as_ptr()) > 0 {
+            while j > 0 && call_out(|| cmp(base.add((j - 1) * size), tmp.as_ptr())) > 0 {
                 core::ptr::copy_nonoverlapping(base.add((j - 1) * size), base.add(j * size), size);
                 j -= 1;
             }
@@ -929,14 +934,20 @@ extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
     if let Some(f) = crate::files::file(handle) {
         f.append = append;
     }
-    let p = HEAP.alloc(48) as *mut FileStream;
+    // In msvcrt.dll a `FILE` outside `_iob` is followed by the critical
+    // section that `_lock_file` enters (MinGW's stdio does so inline).
+    let p = HEAP.alloc(STREAM_SIZE as u64) as *mut FileStream;
     if p.is_null() {
         crate::files::close(handle);
         set_errno(12);
         return core::ptr::null_mut();
     }
-    // SAFETY: a fresh 48-byte block.
-    unsafe { p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] }) };
+    // SAFETY: a fresh block of `STREAM_SIZE` bytes; zeroes are an unlocked
+    // critical section.
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, STREAM_SIZE);
+        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] });
+    }
     p as *mut IoBuf
 }
 

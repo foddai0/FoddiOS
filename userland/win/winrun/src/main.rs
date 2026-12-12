@@ -26,6 +26,8 @@ mod layout;
 mod loader;
 mod memory;
 mod process;
+mod sync;
+mod threads;
 mod window;
 
 use alloc::string::String;
@@ -92,6 +94,10 @@ fn main() -> i32 {
     let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
     process::init(name, &win_path, &cwd);
+    if let Err(e) = process::early_environment() {
+        println!("winrun: {path}: out of memory ({e})");
+        return 3;
+    }
     api::msvcrt::init();
     let data = match read_file(&win_path) {
         Ok(d) => d,
@@ -111,12 +117,11 @@ fn main() -> i32 {
     if loaded.gui {
         println!("winrun: {name} is a graphical program; windows are not supported yet");
     }
-    if let Err(e) = memory::map_fresh(STACK_TOP - loaded.stack_size, loaded.stack_size, 0, None)
-        .and_then(|_| process::setup_environment(loaded.stack_size))
-    {
+    if let Err(e) = memory::map_fresh(STACK_TOP - loaded.stack_size, loaded.stack_size, 0, None) {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
     }
+    process::setup_environment(loaded.stack_size);
     let args = libfoddi::start_args();
     if !loaded.gui && args[2] == 1 {
         let lang = foddi_locale::Lang::from_index(args[1] & 0xff);
@@ -134,7 +139,8 @@ fn main() -> i32 {
 
 /// Runs on the program's stack: the TLS callbacks (DLL_PROCESS_ATTACH),
 /// then the entry point, whose result is the exit code, as with
-/// `ExitProcess`.
+/// `ExitProcess`. The program's code runs without the winrun lock (see
+/// `threads`); there is only this thread until the program starts more.
 extern "win64" fn start() -> ! {
     let p = process::get();
     let (base, callbacks, entry) = (p.image_base, p.tls_callbacks.clone(), p.entry);
