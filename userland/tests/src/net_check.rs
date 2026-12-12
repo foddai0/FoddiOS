@@ -4,7 +4,7 @@
 //! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting the test root of
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), 8449 and 8450 (AES-256-GCM), trusting the test root of
 //! `tools/tls-test`. Without it, the check tries the real internet
 //! (example.com) and only reports what happens.
 
@@ -251,6 +251,9 @@ fn main() -> i32 {
         // v1.5 signatures) with AES-128-GCM over P-256.
         https_get(&mut net, HOST, 8447, "foddios.test", "/", TEST_ROOT, "https-tls12-ecdsa");
         https_get(&mut net, HOST, 8448, "www.foddios.test", "/", TEST_ROOT, "https-tls12-rsa");
+        // AES-256-GCM with SHA-384, over TLS 1.3 and TLS 1.2.
+        https_get(&mut net, HOST, 8449, "foddios.test", "/", TEST_ROOT, "https-aes256");
+        https_get(&mut net, HOST, 8450, "foddios.test", "/", TEST_ROOT, "https-tls12-aes256");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
         match echo_server(&mut net) {

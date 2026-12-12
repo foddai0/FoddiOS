@@ -15,6 +15,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   TLS 1.2: ECDHE-ECDSA-CHACHA20-POLY1305 over X25519 on 8447, and
   ECDHE-RSA-AES128-GCM-SHA256 over P-256 with PKCS#1 v1.5 signatures
   (www.foddios.test) on 8448.
+- HTTPS on TCP 127.0.0.1:8449 and 8450: `openssl s_server` offering only
+  the SHA-384 suites: TLS_AES_256_GCM_SHA384 (TLS 1.3) on 8449 and
+  ECDHE-ECDSA-AES256-GCM-SHA384 (TLS 1.2) on 8450.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
@@ -425,6 +428,9 @@ openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256"
 openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
 openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
                              "-sigalgs", "RSA+SHA256"])
+# 8449 and 8450: AES-256-GCM with SHA-384, TLS 1.3 and TLS 1.2.
+openssl_server(8449, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"])
+openssl_server(8450, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
