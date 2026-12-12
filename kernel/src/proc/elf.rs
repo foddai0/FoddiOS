@@ -4,8 +4,12 @@
 use crate::mm::paging::{self, Flags, MapError};
 use crate::mm::{PAGE_SIZE, align_down, align_up, frame, phys_to_virt};
 
-/// Highest user-space address (exclusive): the canonical lower half.
-pub const USER_END: u64 = 0x0000_8000_0000_0000;
+/// Highest user-space address (exclusive): the canonical lower half
+/// without its last page. Keeping that page unmapped means no `syscall`
+/// instruction can sit at the very end of the lower half, where its return
+/// address would be non-canonical and `sysret` would fault in ring 0 on a
+/// stack chosen by the program.
+pub const USER_END: u64 = 0x0000_7fff_ffff_f000;
 
 #[derive(Debug)]
 pub enum ElfError {
@@ -50,8 +54,9 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 
 /// Maps every `PT_LOAD` segment of `image` into the address space `root`
-/// and returns the entry point.
-pub fn load(root: u64, image: &[u8]) -> Result<u64, ElfError> {
+/// and returns the entry point and the number of pages allocated.
+pub fn load(root: u64, image: &[u8]) -> Result<(u64, u64), ElfError> {
+    let mut pages = 0;
     if image.len() < 64 || &image[0..4] != b"\x7fELF" {
         return Err(ElfError::NotElf);
     }
@@ -102,7 +107,8 @@ pub fn load(root: u64, image: &[u8]) -> Result<u64, ElfError> {
 
         let mut page = align_down(vaddr, PAGE_SIZE);
         while page < align_up(end, PAGE_SIZE) {
-            let phys = frame::alloc_zeroed().ok_or(ElfError::OutOfMemory)?;
+            let phys = frame::alloc_user_zeroed().ok_or(ElfError::OutOfMemory)?;
+            pages += 1;
             if let Err(e) = paging::map_in(root, page, phys, page_flags) {
                 // SAFETY: the frame was never mapped.
                 unsafe { frame::free(phys) };
@@ -123,5 +129,5 @@ pub fn load(root: u64, image: &[u8]) -> Result<u64, ElfError> {
     if entry == 0 || entry >= USER_END {
         return Err(ElfError::BadSegment);
     }
-    Ok(entry)
+    Ok((entry, pages))
 }

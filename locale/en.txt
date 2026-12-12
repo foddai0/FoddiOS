@@ -110,6 +110,7 @@ taskbar.lang = ENG
 # Files (file explorer)
 files.place.disk = Local disk
 files.place.system = System (read-only)
+files.place.usb = USB drive
 files.side.this_pc = This computer
 files.cmd.new_folder = New folder
 files.cmd.new_file = New text file
@@ -292,6 +293,24 @@ settings.remote.none = Not running: there is no network or no disk
 settings.remote.open = Open this address in a browser on another computer
 settings.remote.code = Setup code: {}
 settings.remote.ready = Password set
+app.taskmgr = Task Manager
+taskmgr.cpu = Processor
+taskmgr.memory = Memory
+taskmgr.free = {} free
+taskmgr.col.name = Name
+taskmgr.col.pid = PID
+taskmgr.col.state = Status
+taskmgr.col.cpu = CPU
+taskmgr.col.memory = Memory
+taskmgr.state.running = Running
+taskmgr.state.waiting = Waiting
+taskmgr.state.sleeping = Sleeping
+taskmgr.state.ending = Ending
+taskmgr.summary = {} processes
+taskmgr.end = End task
+menu.restart = Restart
+menu.shutdown = Shut down
+
 # Browser (ADR-0015)
 app.browser = Browser
 browser.address = Search or type an address

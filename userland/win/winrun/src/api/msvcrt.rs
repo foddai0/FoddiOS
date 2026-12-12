@@ -12,12 +12,13 @@ use super::seh::__C_specific_handler;
 use super::{cstr, exports, wstr};
 use crate::memory::HEAP;
 use crate::process;
+use crate::threads::call_out;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
     data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
 }
 
@@ -25,7 +26,8 @@ exports! {
 #[repr(transparent)]
 pub struct Global<T>(UnsafeCell<T>);
 
-// SAFETY: winrun has a single thread.
+// SAFETY: winrun touches them while holding its lock (`threads`); what the
+// program does with its imported variables is its own business, as in C.
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
@@ -63,7 +65,7 @@ pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
 }
 
 /// A `FILE` opened with `fopen`: lives in the heap, 48 bytes like the
-/// runtime's own, marked so it can be told from other pointers.
+/// runtime's own and followed by its lock, marked so it can be told from other pointers.
 #[repr(C)]
 struct FileStream {
     magic: u64,
@@ -73,24 +75,24 @@ struct FileStream {
     rest: [u64; 3],
 }
 
+/// A `FileStream` and the 40-byte critical section after it.
+const STREAM_SIZE: usize = 48 + 40;
+
 const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
 
 fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
     let p = file as *mut u8;
-    if HEAP.size(p) != Some(48) {
+    if HEAP.size(p) != Some(STREAM_SIZE as u64) {
         return None;
     }
-    // SAFETY: a 48-byte heap block; checked by its marker below.
+    // SAFETY: a heap block of that size; checked by its marker below.
     let s = unsafe { &mut *(p as *mut FileStream) };
     (s.magic == STREAM_MAGIC).then_some(s)
 }
 
 pub(super) fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
     match stream(file) {
-        Some(1) | Some(2) => {
-            process::get().console.write(bytes);
-            return true;
-        }
+        Some(n @ (1 | 2)) => return process::std_write(n, bytes),
         Some(_) => {}
         None => {
             if let Some(s) = file_stream(file) {
@@ -231,7 +233,7 @@ pub(super) extern "win64" fn _initterm(start: *const u64, end: *const u64) {
         if f != 0 {
             // SAFETY: the program's own initializer.
             let f: Callback = unsafe { core::mem::transmute(f) };
-            f();
+            call_out(|| f());
         }
         // SAFETY: stays within [start, end].
         p = unsafe { p.add(1) };
@@ -246,7 +248,7 @@ pub(super) extern "win64" fn _initterm_e(start: *const u64, end: *const u64) -> 
         if f != 0 {
             // SAFETY: the program's own initializer.
             let f: extern "win64" fn() -> i32 = unsafe { core::mem::transmute(f) };
-            let r = f();
+            let r = call_out(|| f());
             if r != 0 {
                 return r;
             }
@@ -274,7 +276,7 @@ pub(super) fn run_exit_functions() {
     while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
         // SAFETY: registered by the program.
         let f: Callback = unsafe { core::mem::transmute(f) };
-        f();
+        call_out(|| f());
     }
 }
 
@@ -564,6 +566,21 @@ extern "win64" fn strncmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     compare(&a[..a.len().min(n)], &b[..b.len().min(n)])
 }
 
+/// `_stricmp`: compares in the "C" locale, ignoring ASCII case.
+extern "win64" fn _stricmp(a: *const u8, b: *const u8) -> i32 {
+    // SAFETY: see above.
+    let (a, b) = unsafe { (cstr(a), cstr(b)) };
+    let lower = |s: &[u8]| s.iter().map(u8::to_ascii_lowercase).collect::<Vec<u8>>();
+    compare(&lower(a), &lower(b))
+}
+
+extern "win64" fn _strnicmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    // SAFETY: see above.
+    let (a, b) = unsafe { (cstr(a), cstr(b)) };
+    let lower = |s: &[u8]| s.iter().take(n).map(u8::to_ascii_lowercase).collect::<Vec<u8>>();
+    compare(&lower(a), &lower(b))
+}
+
 extern "win64" fn wcscmp(a: *const u16, b: *const u16) -> i32 {
     // SAFETY: see above.
     let (a, b) = unsafe { (wstr(a), wstr(b)) };
@@ -776,7 +793,7 @@ extern "win64" fn qsort(
         unsafe {
             core::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size);
             let mut j = i;
-            while j > 0 && cmp(base.add((j - 1) * size), tmp.as_ptr()) > 0 {
+            while j > 0 && call_out(|| cmp(base.add((j - 1) * size), tmp.as_ptr())) > 0 {
                 core::ptr::copy_nonoverlapping(base.add((j - 1) * size), base.add(j * size), size);
                 j -= 1;
             }
@@ -873,7 +890,7 @@ extern "win64" fn _read(fd: i32, buf: *mut u8, n: u32) -> i32 {
     }
     // SAFETY: the program passed room for `n` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n as usize) };
-    process::get().console.read(out) as i32
+    process::std_read(out) as i32
 }
 
 /// Reads a byte of standard input (typed into the console window).
@@ -929,14 +946,20 @@ extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
     if let Some(f) = crate::files::file(handle) {
         f.append = append;
     }
-    let p = HEAP.alloc(48) as *mut FileStream;
+    // In msvcrt.dll a `FILE` outside `_iob` is followed by the critical
+    // section that `_lock_file` enters (MinGW's stdio does so inline).
+    let p = HEAP.alloc(STREAM_SIZE as u64) as *mut FileStream;
     if p.is_null() {
         crate::files::close(handle);
         set_errno(12);
         return core::ptr::null_mut();
     }
-    // SAFETY: a fresh 48-byte block.
-    unsafe { p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] }) };
+    // SAFETY: a fresh block of `STREAM_SIZE` bytes; zeroes are an unlocked
+    // critical section.
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, STREAM_SIZE);
+        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] });
+    }
     p as *mut IoBuf
 }
 
@@ -983,7 +1006,7 @@ static STDIN_END: Global<bool> = Global::new(false);
 fn read_stdin(out: &mut [u8]) -> usize {
     let mut n = 0;
     while n < out.len() {
-        let got = crate::process::get().console.read(&mut out[n..]);
+        let got = crate::process::std_read(&mut out[n..]);
         if got == 0 {
             // SAFETY: single-threaded.
             unsafe { *STDIN_END.ptr() = true };
@@ -1167,3 +1190,39 @@ variadic!(fprintf, 2, vfprintf);
 variadic!(sprintf, 2, vsprintf);
 variadic!(snprintf, 3, vsnprintf);
 variadic!(_snprintf, 3, _vsnprintf);
+
+// ---- Threads ---------------------------------------------------------------
+
+/// `_beginthreadex`: `CreateThread` with the C runtime's types. Returns the
+/// thread handle, or 0 with `errno` set.
+extern "win64" fn _beginthreadex(
+    security: u64,
+    stack_size: u32,
+    start: u64,
+    arg: u64,
+    flags: u32,
+    id_out: *mut u32,
+) -> u64 {
+    let h = super::synch::CreateThread(security, stack_size as u64, start, arg, flags, id_out);
+    if h == 0 {
+        set_errno(if start == 0 { 22 } else { 11 }); // EINVAL, EAGAIN
+    }
+    h
+}
+
+/// `_beginthread`: the start function returns nothing, so the thread's exit
+/// code is undefined (as documented). Returns the handle or -1.
+extern "win64" fn _beginthread(start: u64, stack_size: u32, arg: u64) -> u64 {
+    match _beginthreadex(0, stack_size, start, arg, 0, core::ptr::null_mut()) {
+        0 => u64::MAX,
+        h => h,
+    }
+}
+
+extern "win64" fn _endthreadex(code: u32) -> ! {
+    super::synch::ExitThread(code)
+}
+
+extern "win64" fn _endthread() -> ! {
+    super::synch::ExitThread(0)
+}

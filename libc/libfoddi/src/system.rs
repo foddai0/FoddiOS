@@ -1,0 +1,148 @@
+//! System information and control: memory and processor facts, the process
+//! list, ending processes, priorities, power off and restart.
+//!
+//! [`info`] is open to every program. The rest needs the system control
+//! capability, which init holds and hands to the shell and the Task
+//! Manager. Layouts are documented in `docs/abi/syscalls.md`.
+
+use crate::ipc::Handle;
+use crate::syscall::*;
+
+/// Facts about the machine and the running system.
+#[derive(Clone, Copy)]
+pub struct Info {
+    pub total_ram: u64,
+    pub free_ram: u64,
+    pub kernel_heap: u64,
+    /// Processors the firmware reports, and how many the kernel uses.
+    pub cpus_detected: u64,
+    pub cpus_online: u64,
+    /// Time since boot and time the processor sat idle, in microseconds.
+    pub uptime_us: u64,
+    pub idle_us: u64,
+    pub tsc_hz: u64,
+    pub processes: u64,
+    pub threads: u64,
+    vendor: [u8; 16],
+    brand: [u8; 48],
+}
+
+fn text(bytes: &[u8]) -> &str {
+    let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    core::str::from_utf8(&bytes[..n]).unwrap_or("").trim()
+}
+
+impl Info {
+    /// The processor vendor ("GenuineIntel", "AuthenticAMD"...).
+    pub fn vendor(&self) -> &str {
+        text(&self.vendor)
+    }
+
+    /// The processor name, or "" if it does not report one.
+    pub fn cpu_name(&self) -> &str {
+        text(&self.brand)
+    }
+}
+
+/// Reads the system facts.
+pub fn info() -> Info {
+    let mut raw = [0u8; 144];
+    syscall2(SYS_INFO, raw.as_mut_ptr() as u64, raw.len() as u64);
+    let w = |i: usize| u64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap());
+    let mut vendor = [0u8; 16];
+    vendor.copy_from_slice(&raw[80..96]);
+    let mut brand = [0u8; 48];
+    brand.copy_from_slice(&raw[96..144]);
+    Info {
+        total_ram: w(0),
+        free_ram: w(1),
+        kernel_heap: w(2),
+        cpus_detected: w(3),
+        cpus_online: w(4),
+        uptime_us: w(5),
+        idle_us: w(6),
+        tsc_hz: w(7),
+        processes: w(8),
+        threads: w(9),
+        vendor,
+        brand,
+    }
+}
+
+/// What a process is doing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Running,
+    Ready,
+    Waiting,
+    Sleeping,
+    Ending,
+}
+
+/// One entry of the process list.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Process {
+    pub pid: u64,
+    flags: u64,
+    /// CPU time used since it started, in microseconds.
+    pub cpu_us: u64,
+    /// RAM it holds, in bytes (shared memory counts in full).
+    pub memory: u64,
+    name: [u8; 32],
+}
+
+impl Process {
+    pub const EMPTY: Process = Process { pid: 0, flags: 0, cpu_us: 0, memory: 0, name: [0; 32] };
+
+    pub fn name(&self) -> &str {
+        text(&self.name)
+    }
+
+    pub fn state(&self) -> State {
+        match self.flags & 0xff {
+            0 => State::Running,
+            1 => State::Ready,
+            2 => State::Waiting,
+            3 => State::Sleeping,
+            _ => State::Ending,
+        }
+    }
+
+    /// 1 = low, 2 = normal, 3 = high.
+    pub fn priority(&self) -> u64 {
+        (self.flags >> 8) & 0xff
+    }
+}
+
+/// Fills `out` with the running processes; returns how many.
+pub fn processes(control: Handle, out: &mut [Process]) -> Result<usize, i64> {
+    let r = syscall3(PROC_LIST, control as u64, out.as_mut_ptr() as u64, out.len() as u64);
+    if r < 0 { Err(r) } else { Ok(r as usize) }
+}
+
+/// Ends process `pid` (never init). It exits with code -1.
+pub fn kill(control: Handle, pid: u64) -> Result<(), i64> {
+    let r = syscall2(PROC_KILL, control as u64, pid);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+pub const PRIORITY_LOW: u64 = 1;
+pub const PRIORITY_NORMAL: u64 = 2;
+pub const PRIORITY_HIGH: u64 = 3;
+
+/// Sets the scheduling priority of process `pid`.
+pub fn set_priority(control: Handle, pid: u64, priority: u64) -> Result<(), i64> {
+    let r = syscall3(PROC_PRIORITY, control as u64, pid, priority);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+/// Turns the computer off. Returns an error if the machine cannot do it.
+pub fn power_off(control: Handle) -> i64 {
+    syscall2(POWER, control as u64, 0)
+}
+
+/// Restarts the computer.
+pub fn restart(control: Handle) -> i64 {
+    syscall2(POWER, control as u64, 1)
+}

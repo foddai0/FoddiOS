@@ -8,10 +8,11 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall threads ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check browser
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
+USB_DISK  := build/usb.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
@@ -21,10 +22,12 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
-MINGW_CXX_FIXTURES := build/win/cxx.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
+MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
+# DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -51,7 +54,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -61,6 +64,20 @@ build/win/ucrt.specs:
 
 $(MINGW_UCRT_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c build/win/ucrt.specs
 	x86_64-w64-mingw32-gcc -specs=build/win/ucrt.specs -D_UCRT -D__MSVCRT_VERSION__=0xE00 -O2 -s -Wall -Werror $< -o $@
+
+# DLLs: mathlib.dll (C++, with an import library), plugin.dll (imports
+# mathlib.dll, exports by ordinal) and dlls.exe, which imports mathlib.dll.
+# The import library goes to its own directory: build/win holds minimal
+# kernel32.lib and others that would shadow MinGW's.
+build/win/mathlib.dll: userland/win/fixtures/mingw/dll/mathlib.cpp
+	mkdir -p build/win/implib
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ -shared $< -o $@ -Wl,--out-implib,build/win/implib/libmathlib.a
+
+build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def build/win/mathlib.dll
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def -o $@ -Lbuild/win/implib -lmathlib
+
+build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -93,6 +110,8 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
@@ -107,13 +126,17 @@ run-uefi: iso $(DISK)
 
 # The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
 # pick Italian, type a name, open About from the taskbar, drag it by its title
-# bar, close it with its red dot, hide the welcome window from the taskbar.
+# bar, close it with the X at the right of its title bar, minimize the
+# welcome window with its own button (at 605,185), bring it back from the
+# taskbar and hide it again from there.
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
   move:-2000,-2000 move:415,169 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:535,269 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:913,269 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:605,185 press release until:Benvenuto'_minimized wait:0.5 \
+  move:-2000,-2000 move:552,776 press release until:Benvenuto'_shown wait:0.5 \
   move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
   $(FILES_SCRIPT)
 
@@ -123,6 +146,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # firmware adds its NvVars file to the disk) in the viewer and scroll it
 # with the wheel, then
 # make another folder and delete it with the Delete key and the dialog.
+# Last, maximize the window with its button (at 983,81) and put it back
+# with a double click on the title bar.
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
@@ -138,6 +163,9 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
   esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.3 ret wait:0.3 \
   delete wait:0.8 dump:build/screen-delete-$$fw.ppm ret until:files:_deleted wait:0.5 \
+  move:-2000,-2000 move:983,81 press release until:files:_resized_to_1278x713 wait:0.5 \
+  move:-2000,-2000 move:1100,300 wait:0.3 dump:build/screen-maximized-$$fw.ppm \
+  move:-2000,-2000 move:400,19 dclick until:files:_resized_to_980x600 wait:0.5 \
   $(CLAUDE_SCRIPT)
 
 # Claude (part of the desktop test, against the stand-in API of
@@ -148,7 +176,8 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
-# About, lists the windows and brings Claude's back to the front.
+# About, lists the windows and brings Claude's back to the front. A double
+# click on Claude's title bar then maximizes the chat.
 # Window positions: Claude at 314,84, Settings at 173,44.
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
@@ -164,6 +193,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-apps-$$fw.ppm \
+  move:-2000,-2000 move:500,103 dclick until:claude:_resized_to_1278x713 wait:1 dump:build/screen-claude-maximized-$$fw.ppm \
   $(BROWSER_SCRIPT)
 
 # Browser (part of the desktop test, against the test pages of
@@ -200,6 +230,32 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
 
+# USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
+# keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
+# keyboard and mouse, so the setup and the clicks prove they work. Files
+# opens the stick ("USB drive", below System), then the stick is pulled
+# out, plugged in again and opened again, and the keyboard is unplugged
+# and plugged in again before Ctrl+Space opens Claude.
+USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
+  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
+  mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
+  ctrl-spc until:shell:_Ctrl+Space wait:1
+
+# Task Manager and power (no disk, so the first-boot setup runs): open the
+# Start menu and the Task Manager from it (last row), select the welcome
+# app by typing its first letter and end it with Delete, then choose
+# "Shut down" in the Start menu: the machine must turn itself off.
+POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  move:-2000,-2000 move:600,668 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
+  move:-2000,-2000 move:713,724 press release
+
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
@@ -215,9 +271,17 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
 
+# The USB stick of the USB test: 48 MiB of FAT32 with one text file.
+$(USB_DISK):
+	mkdir -p build
+	rm -f $@
+	truncate -s 48M $@
+	mformat -i $@ -F -v USBSTICK ::
+	echo "Ciao dalla chiavetta USB!" | mcopy -i $@ - ::/usb.txt
+
 disk: $(DISK)
 
-test: iso test-isos $(DISK)
+test: iso test-isos $(DISK) $(USB_DISK)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
@@ -225,12 +289,15 @@ test: iso test-isos $(DISK)
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
+	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
-	      "about: closed" "shell: about exited with code 0" "on App(0)" \
+	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
 	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
+	      "display: window 'File' maximized at 1,38 size 1278x713" "display: window 'File' restored at 72,100 size 980x600" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
 	      "claude: key accepted" "claude-d: asking (1 turns, web search on, round 0)" "claude: searching the web" "claude: answer done" \
@@ -240,7 +307,7 @@ test: iso test-isos $(DISK)
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: answer finished (0, 3 tool rounds)" \
+	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
@@ -285,16 +352,31 @@ test: iso test-isos $(DISK)
 	      "ucrt.exe: snprintf: \"build-00042-bee\" wanted 16" "ucrt.exe: sprintf: 0.667|1.234568e+04|ab    |+7" \
 	      "ucrt.exe: sorted: banana mela pera uva" "ucrt.exe: wide: città and narrow, 100%" \
 	      "ucrt.exe: to stderr through __acrt_iob_func" "ucrt.exe: All UCRT checks passed" \
-	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" \
+	      "threads.exe: WaitOnAddress and _beginthreadex work" \
+	      "threads.exe: All thread checks passed" "winrun: threads.exe exited with code 23" \
+	      "memory.exe: All memory checks passed" "winrun: memory.exe exited with code 29" \
+	      "cxxthreads.exe: sum 6000 guarded 4000" "cxxthreads.exe: future 42" \
+	      "cxxthreads.exe: future threw across" \
+	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
+	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
+	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
+	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
+	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
+	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
+	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-maximized-$$fw.ppm 300,10=242328 1270,400=1c1b1f 5,700=1c1b1f 900,745=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=d97757 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
@@ -323,6 +405,12 @@ test: iso test-isos $(DISK)
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
+	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
+	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; \
 	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
@@ -348,6 +436,21 @@ test: iso test-isos $(DISK)
 	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
 	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
+	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
+	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
+	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
+	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
+	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
+	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
+	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
+	      "shell: Ctrl+Space, opening Claude" || exit 1; \
+	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
+	  fsck.fat -n build/usb-$$fw.img || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
@@ -369,11 +472,12 @@ test: iso test-isos $(DISK)
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
-	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
+	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \

@@ -63,6 +63,10 @@ pub enum Object {
     DeviceMemory,
     /// A process started by the holder (to watch it or read its exit code).
     Process(Arc<crate::proc::ProcessStatus>),
+    /// Root right over the whole system: list and end processes, change
+    /// their priority, power off and restart (held by init, handed to the
+    /// shell and the Task Manager).
+    System,
     /// Root right to create virtual machines.
     Hypervisor,
     /// A virtual machine's guest-physical address space.

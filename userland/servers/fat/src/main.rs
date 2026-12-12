@@ -8,6 +8,7 @@
 //! removed; every change is written to the disk at once.
 //!
 //! Capabilities: 0 = the fat endpoint (receive), 1 = the block endpoint.
+//! Start argument 0 = 1 for a removable disk (USB, mounted as `/usb`).
 
 #![no_std]
 #![no_main]
@@ -15,6 +16,7 @@
 mod dir;
 mod volume;
 
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use dir::{Node, Slot};
 use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
@@ -105,34 +107,71 @@ fn serve_no_volume() {
     }
 }
 
-fn main() -> i32 {
-    // Share a buffer with the block driver.
-    let setup = (|| {
-        let mem = ipc::mem_create(BUF_SIZE as u64)?;
-        ipc::mem_map(mem, BLK_BUF_ADDR)?;
-        let mut msg = Message::new(fs::BLK_ATTACH);
-        msg.cap = mem as u64;
+/// Set once the block driver took our buffer.
+static BLOCK_ATTACHED: AtomicBool = AtomicBool::new(false);
+
+/// Shares a buffer with the block driver.
+fn attach_block() -> Result<&'static mut [u8], i64> {
+    let mem = ipc::mem_create(BUF_SIZE as u64)?;
+    ipc::mem_map(mem, BLK_BUF_ADDR)?;
+    let mut msg = Message::new(fs::BLK_ATTACH);
+    msg.cap = mem as u64;
+    ipc::call(BLOCK, &mut msg)?;
+    fs::check(&msg)?;
+    BLOCK_ATTACHED.store(true, Relaxed);
+    // SAFETY: the buffer was just mapped there, writable, BUF_SIZE bytes.
+    Ok(unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) })
+}
+
+/// Mounts the volume on the disk. A removable disk is asked for its size
+/// first: after a disk change its driver refuses reads until then.
+fn mount(buf: &'static mut [u8], removable: bool) -> Result<Volume, i64> {
+    if removable {
+        let mut msg = Message::new(fs::BLK_INFO);
         ipc::call(BLOCK, &mut msg)?;
         fs::check(&msg)?;
-        // SAFETY: the buffer was just mapped there, writable, BUF_SIZE bytes.
-        let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) };
-        Volume::mount(Disk { buf, start: 0, block: BLOCK })
-    })();
-    let mut vol = match setup {
-        Ok(v) => v,
+    }
+    Volume::mount(Disk { buf, start: 0, block: BLOCK })
+}
+
+fn report_mount(v: &Volume, removable: bool) {
+    let what = if removable { "FAT32 volume on the USB disk" } else { "FAT32 volume" };
+    println!("fat: {what} mounted, {} clusters of {} bytes", v.cluster_count, v.cluster_bytes());
+}
+
+fn block_buf() -> &'static mut [u8] {
+    // SAFETY: mapped by `attach_block`; one user at a time (the volume).
+    unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) }
+}
+
+fn main() -> i32 {
+    // Start argument 0 = 1: a removable disk (USB). Its volume may come
+    // and go: without one, requests answer "no device" and the server
+    // tries to mount again (at most once a second); when the disk goes
+    // away, open files are forgotten.
+    let removable = libfoddi::start_args()[0] == 1;
+    let mounted = match attach_block() {
+        Ok(buf) => mount(buf, removable),
+        Err(e) => Err(e),
+    };
+    let mut vol = match mounted {
+        Ok(v) => Some(v),
+        // A removable disk may come later, if a driver serves it.
+        Err(_) if removable && BLOCK_ATTACHED.load(Relaxed) => None,
         Err(e) => {
-            println!("fat: no FAT32 volume on the disk: error {e}");
+            if !removable {
+                println!("fat: no FAT32 volume on the disk: error {e}");
+            }
             // Stay and answer: exiting would leave clients waiting on a
             // dead endpoint (and init would restart us for nothing).
             serve_no_volume();
             return 1;
         }
     };
-    println!(
-        "fat: FAT32 volume mounted, {} clusters of {} bytes",
-        vol.cluster_count,
-        vol.cluster_bytes()
-    );
+    if let Some(v) = &vol {
+        report_mount(v, removable);
+    }
+    let mut last_try = libfoddi::syscall::uptime_ms();
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut open = Open([None; MAX_OPEN]);
@@ -148,9 +187,17 @@ fn main() -> i32 {
                 return clients.attach(badge, msg.cap as Handle);
             }
             let buf = clients.buffer(badge).ok_or(EINVAL)?;
+            if vol.is_none() && removable && libfoddi::syscall::uptime_ms() - last_try >= 1000 {
+                last_try = libfoddi::syscall::uptime_ms();
+                if let Ok(v) = mount(block_buf(), true) {
+                    report_mount(&v, true);
+                    vol = Some(v);
+                }
+            }
+            let vol = vol.as_mut().ok_or(ENODEV)?;
             match msg.label {
                 fs::FS_OPEN => {
-                    let node = dir::lookup(&mut vol, arg(buf, msg.data[0])?)?;
+                    let node = dir::lookup(vol, arg(buf, msg.data[0])?)?;
                     let id = open.add(badge, node)?;
                     describe(&mut reply, id, &node);
                     Ok(())
@@ -161,7 +208,7 @@ fn main() -> i32 {
                         return Err(EISDIR);
                     }
                     let len = (msg.data[2] as usize).min(buf.len());
-                    reply.data[0] = dir::read(&mut vol, node, msg.data[1], &mut buf[..len])? as u64;
+                    reply.data[0] = dir::read(vol, node, msg.data[1], &mut buf[..len])? as u64;
                     Ok(())
                 }
                 fs::FS_READDIR => {
@@ -170,7 +217,7 @@ fn main() -> i32 {
                         return Err(ENOTDIR);
                     }
                     let mut index = msg.data[1];
-                    let found = dir::scan_dir(&mut vol, node.cluster, |_| {
+                    let found = dir::scan_dir(vol, node.cluster, |_| {
                         let hit = index == 0;
                         index = index.wrapping_sub(1);
                         hit
@@ -194,7 +241,7 @@ fn main() -> i32 {
                     Ok(())
                 }
                 fs::FS_CREATE => {
-                    let node = dir::create(&mut vol, arg(buf, msg.data[0])?, msg.data[1] != 0)?;
+                    let node = dir::create(vol, arg(buf, msg.data[0])?, msg.data[1] != 0)?;
                     let id = open.add(badge, node)?;
                     describe(&mut reply, id, &node);
                     Ok(())
@@ -202,7 +249,7 @@ fn main() -> i32 {
                 fs::FS_WRITE => {
                     let mut node = open.get(badge, msg.data[0])?;
                     let len = (msg.data[2] as usize).min(buf.len());
-                    let n = dir::write(&mut vol, &mut node, msg.data[1], &buf[..len]);
+                    let n = dir::write(vol, &mut node, msg.data[1], &buf[..len]);
                     // Even a failed write may have grown the file.
                     if let Some(slot) = node.entry {
                         open.update(slot, Some(node));
@@ -213,7 +260,7 @@ fn main() -> i32 {
                 }
                 fs::FS_TRUNCATE => {
                     let mut node = open.get(badge, msg.data[0])?;
-                    let result = dir::truncate(&mut vol, &mut node, msg.data[1]);
+                    let result = dir::truncate(vol, &mut node, msg.data[1]);
                     if let Some(slot) = node.entry {
                         open.update(slot, Some(node));
                     }
@@ -222,12 +269,12 @@ fn main() -> i32 {
                 fs::FS_RENAME => {
                     let (a, b) = (msg.data[0] as usize, msg.data[1] as usize);
                     let names = buf.get(..a.checked_add(b).ok_or(EINVAL)?).ok_or(EINVAL)?;
-                    let (old, node) = dir::rename(&mut vol, &names[..a], &names[a..])?;
+                    let (old, node) = dir::rename(vol, &names[..a], &names[a..])?;
                     open.update(old, Some(node));
                     Ok(())
                 }
                 fs::FS_REMOVE => {
-                    let slot = dir::remove(&mut vol, arg(buf, msg.data[0])?)?;
+                    let slot = dir::remove(vol, arg(buf, msg.data[0])?)?;
                     open.update(slot, None);
                     Ok(())
                 }
@@ -242,6 +289,10 @@ fn main() -> i32 {
         })();
         if let Err(e) = result {
             reply = Message::new(e as u64);
+            if e == ENODEV && removable && vol.take().is_some() {
+                println!("fat: the removable disk is gone");
+                open = Open([None; MAX_OPEN]);
+            }
         }
         let _ = ipc::reply(token, &reply);
         match ipc::recv_badged(ENDPOINT, &mut msg) {
