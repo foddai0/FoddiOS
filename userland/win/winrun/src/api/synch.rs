@@ -359,6 +359,12 @@ extern "win64" fn SwitchToThread() -> BOOL {
 // ---- Objects behind handles ------------------------------------------------
 
 /// The waitable object behind a handle.
+/// Whether the object behind `handle` is signalled now (taking it, as a
+/// wait would).
+pub(super) fn poll(handle: u64) -> bool {
+    object(handle).is_some_and(|o| sync::wait(&[o], false, 0).is_some())
+}
+
 pub(super) fn object(handle: u64) -> Option<Arc<Waitable>> {
     if handle == CURRENT_THREAD {
         return threads::current().object.clone();

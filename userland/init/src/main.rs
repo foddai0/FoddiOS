@@ -171,6 +171,8 @@ fn main() -> i32 {
     let dlls_exe = text_object(DLLS_EXE, 0x5000_b000);
     const REGISTRY_EXE: &[u8] = b"/boot/registry.exe";
     let registry_exe = text_object(REGISTRY_EXE, 0x5000_c000);
+    const GUI_EXE: &[u8] = b"/boot/gui.exe";
+    let gui_exe = text_object(GUI_EXE, 0x5000_d000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -376,6 +378,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(registry_exe, rights::READ)],
             [REGISTRY_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows and drawing (no display: the windows are drawn in memory).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gui_exe, rights::READ)],
+            [GUI_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

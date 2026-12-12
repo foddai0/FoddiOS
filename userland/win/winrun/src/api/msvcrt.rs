@@ -18,8 +18,8 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
-    data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    data: __initenv, __mb_cur_max, __winitenv, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
 /// A static the program may write to (a C global it imports).
@@ -45,6 +45,10 @@ pub(super) static _commode: Global<i32> = Global::new(0);
 static __mb_cur_max: Global<i32> = Global::new(1);
 pub(super) static __initenv: Global<u64> = Global::new(0);
 pub(super) static __winitenv: Global<u64> = Global::new(0);
+/// The command line, as `GetCommandLineA`/`W` return it (the start-up
+/// code of GUI programs reads these to find `WinMain`'s argument).
+static _acmdln: Global<u64> = Global::new(0);
+static _wcmdln: Global<u64> = Global::new(0);
 static ERRNO: Global<i32> = Global::new(0);
 static RAND: Global<u32> = Global::new(1);
 pub(super) static EXIT_FUNCTIONS: Global<Vec<u64>> = Global::new(Vec::new());
@@ -420,6 +424,18 @@ extern "win64" fn __pctype_func() -> *const u16 {
 /// Sets `_pctype` before the program starts (it may read it directly).
 pub fn init() {
     __pctype_func();
+    let p = crate::process::get();
+    // SAFETY: winrun's own statics, before the program runs.
+    unsafe {
+        *_acmdln.ptr() = p.command_line.as_ptr() as u64;
+        *_wcmdln.ptr() = p.command_line_w.as_ptr() as u64;
+    }
+}
+
+/// `_ismbblead`: the multibyte code page is UTF-8, which has no lead bytes
+/// in the DBCS sense.
+extern "win64" fn _ismbblead(_c: u32) -> i32 {
+    0
 }
 
 fn ctype(c: i32, mask: u16) -> i32 {

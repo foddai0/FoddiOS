@@ -7,6 +7,7 @@ use foddi_pe::ImportName;
 pub mod advapi32;
 pub mod cxx;
 pub mod fileapi;
+pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
@@ -14,6 +15,7 @@ pub mod procapi;
 pub mod seh;
 pub mod synch;
 pub mod ucrt;
+pub mod user32;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -41,6 +43,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
+    Dll { name: "user32.dll", lookup: user32::lookup },
+    Dll { name: "gdi32.dll", lookup: gdi32::lookup },
 ];
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
@@ -63,10 +67,12 @@ const DATA: &[&str] = &[
     "__initenv",
     "__mb_cur_max",
     "__winitenv",
+    "_acmdln",
     "_commode",
     "_fmode",
     "_iob",
     "_pctype",
+    "_wcmdln",
     "??_7type_info@@6B@",
 ];
 

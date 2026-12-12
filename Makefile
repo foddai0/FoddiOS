@@ -22,11 +22,13 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe
+# Graphical (GUI subsystem) programs.
+MINGW_GUI_FIXTURES := build/win/gui.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -54,6 +56,10 @@ build/win/%.lib: userland/win/fixtures/%.def
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+
+$(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lgdi32 -luser32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -296,8 +302,8 @@ test: iso test-isos $(DISK)
 	      "hello.exe: Command line: hello.exe" "hello.exe: Relocated table: red, green, blue" "hello.exe: Heap sum: 500500" \
 	      "hello.exe: VirtualAlloc: 1 MiB ok" "hello.exe: GetProcAddress: ok" "hello.exe: Missing DLL reported: error 126" \
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
-	      "winrun: missing.exe: missing USER32.dll!MessageBoxA" "missing.exe: Before the missing function" \
-	      "winrun: missing.exe called USER32.dll!MessageBoxA, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
+	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -342,8 +348,12 @@ test: iso test-isos $(DISK)
 	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" \
 	      "registry.exe: Text = Ciao, registro!" "registry.exe: values: Number Big Text Wide Bytes List " \
 	      "registry.exe: ProductName = FoddiOS" "registry.exe: child read Shared = 17" \
-	      "registry.exe: All registry checks passed" "winrun: registry.exe exited with code 41" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "registry.exe: All registry checks passed" "winrun: registry.exe exited with code 41" \
+	      "gui.exe: window created, client area 400x300" "gui.exe: title: Finestra di prova" \
+	      "gui.exe: painted and checked the pixels" "gui.exe: three timer ticks" \
+	      "gui.exe: the other thread got 42 from SendMessage" "gui.exe: message loop ended with 43" \
+	      "gui.exe: All window checks passed" "winrun: gui.exe exited with code 43" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

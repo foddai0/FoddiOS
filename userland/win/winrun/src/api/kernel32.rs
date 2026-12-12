@@ -19,7 +19,7 @@ const FALSE: BOOL = 0;
 exports! {
     DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
     GetTimeZoneInformation, LocalAlloc, LocalFree,
-    GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+    GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
     GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
@@ -64,6 +64,23 @@ extern "win64" fn GetCurrentThreadId() -> u32 {
 
 extern "win64" fn GetCommandLineA() -> *const u8 {
     process::get().command_line.as_ptr()
+}
+
+/// `GetStartupInfo`: nothing was asked of the program's window or
+/// standard handles (`STARTUPINFO` is 104 bytes, `cb` first).
+extern "win64" fn GetStartupInfoA(info: *mut u8) {
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: the program's STARTUPINFO.
+    unsafe {
+        core::ptr::write_bytes(info, 0, 104);
+        (info as *mut u32).write_unaligned(104);
+    }
+}
+
+extern "win64" fn GetStartupInfoW(info: *mut u8) {
+    GetStartupInfoA(info)
 }
 
 extern "win64" fn GetCommandLineW() -> *const u16 {
