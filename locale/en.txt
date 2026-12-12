@@ -226,6 +226,24 @@ claude.action.open_app = Opened {}
 claude.action.list_windows = Looked at the open windows
 claude.action.focus = Brought "{}" to the front
 
+app.taskmgr = Task Manager
+taskmgr.cpu = Processor
+taskmgr.memory = Memory
+taskmgr.free = {} free
+taskmgr.col.name = Name
+taskmgr.col.pid = PID
+taskmgr.col.state = Status
+taskmgr.col.cpu = CPU
+taskmgr.col.memory = Memory
+taskmgr.state.running = Running
+taskmgr.state.waiting = Waiting
+taskmgr.state.sleeping = Sleeping
+taskmgr.state.ending = Ending
+taskmgr.summary = {} processes
+taskmgr.end = End task
+menu.restart = Restart
+menu.shutdown = Shut down
+
 # Browser (ADR-0015)
 app.browser = Browser
 browser.address = Search or type an address

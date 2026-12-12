@@ -63,7 +63,7 @@ pub fn pid(process: Handle) -> u64 {
 
 /// Ends another process with exit `code` (the capability needs `WRITE`;
 /// a process's own handle is refused, use `exit`).
-pub fn kill(process: Handle, code: i32) -> Result<(), i64> {
-    let r = syscall2(PROC_KILL, process as u64, code as u32 as u64);
+pub fn terminate(process: Handle, code: i32) -> Result<(), i64> {
+    let r = syscall2(PROC_TERMINATE, process as u64, code as u32 as u64);
     if r < 0 { Err(r) } else { Ok(()) }
 }

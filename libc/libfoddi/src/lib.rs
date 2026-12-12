@@ -15,6 +15,7 @@ pub mod net;
 pub mod process;
 pub mod shell;
 pub mod syscall;
+pub mod system;
 pub mod vm;
 
 static mut START_ARGS: [u64; 4] = [0; 4];

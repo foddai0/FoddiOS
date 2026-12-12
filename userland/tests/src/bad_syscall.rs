@@ -21,14 +21,21 @@ fn main() -> i32 {
     let r5 = syscall::syscall3(syscall::MEM_MAP, mem as u64, 0x6000_0000, 1 << 7);
     // A kernel address as fault handler.
     let r6 = syscall::set_fault_handler(0xffff_8000_0000_0000);
-    let ok = r1 == syscall::EFAULT
+    // The last page of the lower half must stay unmapped (a `syscall`
+    // instruction at its end would return to a non-canonical address).
+    let r7 = syscall::syscall3(syscall::MEM_MAP, mem as u64, 0x7fff_ffff_f000, 0);
+    // Unmapping something that is not mapped.
+    let r8 = syscall::syscall1(syscall::MEM_UNMAP, 0x6000_0000);
+    let ok = r7 == syscall::EINVAL
+        && r8 == syscall::EINVAL
+        && r1 == syscall::EFAULT
         && r2 == syscall::EFAULT
         && r3 == syscall::ENOSYS
         && r4 == syscall::EINVAL
         && r5 == syscall::EINVAL
         && r6 == syscall::EINVAL;
     libfoddi::println!(
-        "bad-syscall: results {r1} {r2} {r3} {r4} {r5} {r6} -> {}",
+        "bad-syscall: results {r1} {r2} {r3} {r4} {r5} {r6} {r7} {r8} -> {}",
         if ok { "rejected as expected" } else { "WRONG" }
     );
     if ok { 0 } else { 1 }

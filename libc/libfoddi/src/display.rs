@@ -29,6 +29,10 @@ pub const SURFACE_SHOW: u64 = 6;
 pub const SURFACE_MOVE: u64 = 7;
 /// Destroy surface `data[0]`.
 pub const SURFACE_DESTROY: u64 = 8;
+/// Surface `data[0]` now has `data[1]` = `w << 32 | h` pixels, already
+/// drawn: in the memory it had, or in new memory `cap` when that was too
+/// small. Programs send it to answer [`EventKind::Resize`].
+pub const SURFACE_RESIZE: u64 = 9;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
@@ -93,6 +97,10 @@ pub const FLAG_POPUP: u64 = 1 << 9;
 /// the server blends them over what is below (floating bars, menus with
 /// rounded corners, shadows).
 pub const FLAG_ALPHA: u64 = 1 << 10;
+/// Flag (decorated windows): the program redraws its window at another
+/// size when asked with [`EventKind::Resize`], so the maximize button
+/// works.
+pub const FLAG_RESIZABLE: u64 = 1 << 11;
 
 /// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
@@ -100,6 +108,10 @@ pub const TASKBAR_SPACE: i32 = 80;
 /// Height of the menu bar at the top of the main screen: window title bars
 /// stay below it.
 pub const MENU_BAR_SPACE: i32 = 30;
+
+/// Height of the taskbar at the bottom of the main screen: maximized
+/// windows end above it.
+pub const TASKBAR_HEIGHT: i32 = 48;
 
 /// Lets the server choose a window's position.
 pub const PLACE_AUTO: i32 = i32::MIN;
@@ -159,6 +171,10 @@ pub enum EventKind {
     /// The mouse wheel turned over the surface: `code` is the number of
     /// steps as an `i32`, positive towards the user (scroll down).
     Scroll = 11,
+    /// The user maximized or restored a resizable window: the program
+    /// should redraw it `x` pixels wide and `y` high and answer with
+    /// [`SURFACE_RESIZE`] (see [`Display::resize`]).
+    Resize = 12,
 }
 
 /// One input event.
@@ -248,6 +264,10 @@ pub struct Surface {
     pub width: i32,
     pub height: i32,
     addr: u64,
+    /// Bytes of memory mapped at `addr`.
+    capacity: u64,
+    /// New memory the display server has not been told about yet.
+    fresh: Option<Handle>,
 }
 
 impl Surface {
@@ -332,7 +352,14 @@ impl Display {
         msg.data[2] = layer_flags;
         ipc::call(self.ep, &mut msg)?;
         check(&msg)?;
-        let s = Surface { id: msg.data[0] as u32, width: w, height: h, addr };
+        let s = Surface {
+            id: msg.data[0] as u32,
+            width: w,
+            height: h,
+            addr,
+            capacity: size,
+            fresh: None,
+        };
         if !title.is_empty() {
             self.set_title(&s, title)?;
         }
@@ -373,6 +400,44 @@ impl Display {
 
     pub fn move_to(&self, s: &Surface, x: i32, y: i32) -> Result<(), i64> {
         self.call(SURFACE_MOVE, &[s.id as u64, pack(x, y)]).map(|_| ())
+    }
+
+    /// First half of a resize (see [`EventKind::Resize`]): gives `s` room
+    /// for `w` x `h` pixels, in new memory when what it has is too small
+    /// (memory only grows: nothing can be unmapped yet). The program then
+    /// draws the whole surface and calls [`Display::resized`].
+    pub fn resize(&mut self, s: &mut Surface, w: i32, h: i32) -> Result<(), i64> {
+        if w <= 0 || h <= 0 {
+            return Err(crate::syscall::EINVAL);
+        }
+        let size = (w as u64 * h as u64 * 4).div_ceil(4096) * 4096;
+        if size > s.capacity {
+            let mem = ipc::mem_create(size)?;
+            let addr = self.next_addr;
+            if let Err(e) = ipc::mem_map(mem, addr) {
+                let _ = ipc::cap_close(mem);
+                return Err(e);
+            }
+            self.next_addr += size.div_ceil(0x20_0000) * 0x20_0000;
+            if let Some(old) = s.fresh.replace(mem) {
+                let _ = ipc::cap_close(old);
+            }
+            (s.addr, s.capacity) = (addr, size);
+        }
+        (s.width, s.height) = (w, h);
+        Ok(())
+    }
+
+    /// Second half of a resize: shows the surface at its new size.
+    pub fn resized(&self, s: &mut Surface) -> Result<(), i64> {
+        let mut msg = Message::new(SURFACE_RESIZE);
+        msg.data[0] = s.id as u64;
+        msg.data[1] = pack(s.width, s.height);
+        if let Some(mem) = s.fresh.take() {
+            msg.cap = mem as u64;
+        }
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)
     }
 
     pub fn destroy(&self, s: Surface) -> Result<(), i64> {

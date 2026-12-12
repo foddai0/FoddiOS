@@ -12,6 +12,7 @@ members = [
     "apps/shell",
     "apps/welcome",
     "apps/about",
+    "apps/taskmgr",
     "apps/settings",
     "apps/files",
     "drivers/virtio-blk",

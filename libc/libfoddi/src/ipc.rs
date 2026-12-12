@@ -71,7 +71,8 @@ pub fn notify_wait(n: Handle) -> Result<u64, i64> {
 
 /// Creates a shared memory object of `size` bytes.
 pub fn mem_create(size: u64) -> Result<Handle, i64> {
-    // The second argument holds flags: none (the kernel reads it).
+    // The flags must be passed: the kernel reads them, and a register left
+    // as it was could ask for contiguous memory (at most 1 MiB).
     result(syscall2(MEM_CREATE, size, 0)).map(|h| h as Handle)
 }
 
@@ -79,6 +80,13 @@ pub fn mem_create(size: u64) -> Result<Handle, i64> {
 /// the size of the object (a whole number of pages).
 pub fn mem_map(mem: Handle, addr: u64) -> Result<u64, i64> {
     mem_map_with(mem, addr, 0)
+}
+
+/// Removes the mapping made by [`mem_map`] at `addr` (the address given
+/// then). The memory itself is freed once nothing maps or holds it.
+pub fn mem_unmap(addr: u64) -> Result<(), i64> {
+    let r = crate::syscall::mem_unmap(addr);
+    if r < 0 { Err(r) } else { Ok(()) }
 }
 
 /// `mem_map` flag: map the object executable (and never writable).

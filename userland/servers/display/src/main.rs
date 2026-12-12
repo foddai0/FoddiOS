@@ -10,7 +10,8 @@
 //! a back buffer, draws title bars, borders and shadows of windows, copies
 //! the result to the framebuffer and draws the pointer on top. Input from
 //! the PS/2 driver goes to the surface under the pointer or to the focused
-//! one. Windows are moved by their title bar without the program's help.
+//! one. Windows are moved by their title bar and minimized without the
+//! program's help; maximizing asks the program to redraw (ADR-0016).
 //! Protocol: `docs/abi/display.md`; design: ADR-0008.
 
 #![no_std]
@@ -22,7 +23,7 @@ mod pointer;
 use output::Output;
 
 use foddi_gfx::fonts::Fonts;
-use foddi_gfx::{Canvas, Color, Rect, round_rect_coverage};
+use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
 use libfoddi::display::*;
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
@@ -33,9 +34,13 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
 const FB_ADDR: u64 = 0x1_0000_0000;
-/// Client rings and surfaces are mapped one after another from here.
-/// Mappings are never removed (no unmap call yet); the space is large.
+/// Client rings and surfaces are mapped from here, in slots of whole
+/// 2 MiB steps. A slot is unmapped when its surface or client goes away
+/// and reused by a later mapping that fits.
 const MAP_BASE: u64 = 0x2_0000_0000;
+const MAP_STEP: u64 = 0x20_0000;
+/// Most freed slots remembered for reuse.
+const MAX_FREE_SLOTS: usize = 64;
 
 const MAX_CLIENTS: usize = 16;
 const MAX_SURFACES: usize = 32;
@@ -53,16 +58,26 @@ const FRAME_BORDER: Color = Color::hex(0x3e3d44);
 const TITLE_SEPARATOR: Color = Color::hex(0x2c2b30);
 const TEXT: Color = Color::hex(0xe8e7ea);
 const MUTED: Color = Color::hex(0x85838b);
-const CLOSE: Color = Color::hex(0xff5f57);
-const CLOSE_PRESSED: Color = Color::hex(0xc9443e);
-const CLOSE_IDLE: Color = Color::hex(0x4a4950);
-const CLOSE_MARK: Color = Color::hex(0x4d0f0c);
+/// Caption buttons (minimize, maximize or restore, close) at the right end
+/// of the title bar, as tall as the bar.
+const BUTTON_W: i32 = 46;
+const BUTTON_ICON: i32 = 16;
+const BUTTON_HOVER: Color = Color::hex(0x34333a);
+const BUTTON_PRESSED: Color = Color::hex(0x3d3c43);
+const BUTTON_DISABLED: Color = Color::hex(0x55545b);
+const CLOSE_HOVER: Color = Color::hex(0xe5484d);
+const CLOSE_PRESSED: Color = Color::hex(0xc23a3f);
+const CLOSE_MARK: Color = Color::hex(0xffffff);
+/// Two presses on a title bar within this time are a double click.
+const DOUBLE_CLICK_MS: u64 = 400;
 const SHADOW_COLOR: Color = Color::hex(0x000000);
 
 #[derive(Clone, Copy)]
 struct Client {
     badge: u64,
     ring: u64,
+    /// Bytes mapped at `ring`.
+    ring_size: u64,
     notify: Option<(Handle, u64)>,
 }
 
@@ -82,7 +97,25 @@ struct Surface {
     z: u32,
     title: [u8; 32],
     title_len: usize,
+    /// The program redraws at a new size when asked (`FLAG_RESIZABLE`).
+    resizable: bool,
+    /// Bytes of pixel memory mapped at `addr`.
+    capacity: u64,
+    /// Maximized: the content rectangle to go back to.
+    restore: Option<Rect>,
+    /// The content rectangle the program was asked to resize to.
+    target: Option<Rect>,
 }
+
+/// A button of the title bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Caption {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+const CAPTIONS: [Caption; 3] = [Caption::Minimize, Caption::Maximize, Caption::Close];
 
 impl Surface {
     /// The window including title bar (decorated) or just the content.
@@ -104,10 +137,16 @@ impl Surface {
         Rect::new(f.x - SHADOW, f.y - SHADOW, f.w + 2 * SHADOW, f.h + 2 * SHADOW + SHADOW_OFFSET)
     }
 
-    fn close_button(&self) -> Rect {
+    /// A caption button: they sit at the right end of the title bar, close
+    /// last, between the border and the separator above the content.
+    fn button(&self, b: Caption) -> Rect {
         let f = self.frame();
-        // A round button at the left end of the title bar.
-        Rect::new(f.x + 10, f.y + (TITLE_HEIGHT - 20) / 2, 20, 20)
+        let k = match b {
+            Caption::Close => 1,
+            Caption::Maximize => 2,
+            Caption::Minimize => 3,
+        };
+        Rect::new(f.right() - 1 - k * BUTTON_W, f.y + 1, BUTTON_W, TITLE_HEIGHT - 2)
     }
 
     fn title(&self) -> &str {
@@ -129,7 +168,7 @@ enum Hit {
     None,
     Content(usize),
     Title(usize),
-    Close(usize),
+    Button(usize, Caption),
 }
 
 struct Server {
@@ -144,7 +183,7 @@ struct Server {
     next_id: u32,
     next_z: u32,
     next_badge: u64,
-    next_map: u64,
+    slots: Slots,
     x: i32,
     y: i32,
     buttons: u64,
@@ -154,7 +193,11 @@ struct Server {
     capture: Option<usize>,
     /// Window being dragged and the pointer offset from its content origin.
     drag: Option<(usize, i32, i32)>,
-    pressed_close: Option<usize>,
+    /// Caption button that got the button press.
+    pressed: Option<(usize, Caption)>,
+    /// Window and time (milliseconds since boot) of the last press on a
+    /// title bar, for double clicks.
+    title_click: Option<(usize, u64)>,
     hover: Hit,
     placed: i32,
 }
@@ -162,8 +205,58 @@ struct Server {
 fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
     let addr = *next;
     let size = ipc::mem_map(mem, addr)?;
-    *next += size.div_ceil(0x20_0000).max(1) * 0x20_0000;
+    *next += size.div_ceil(MAP_STEP).max(1) * MAP_STEP;
     Ok((addr, size))
+}
+
+/// Address space for client memory: fresh slots from a growing end, and
+/// the slots of surfaces and clients that went away.
+struct Slots {
+    next: u64,
+    /// Freed slots: (address, steps).
+    free: [(u64, u64); MAX_FREE_SLOTS],
+    free_count: usize,
+}
+
+impl Slots {
+    /// Maps `mem`, expected to hold `expect` bytes, in a freed slot that
+    /// fits, else at the end. Returns the address and the size mapped.
+    fn map(&mut self, mem: Handle, expect: u64) -> Result<(u64, u64), i64> {
+        let want = expect.div_ceil(MAP_STEP).max(1);
+        if let Some(i) = (0..self.free_count).find(|&i| self.free[i].1 >= want) {
+            let (addr, steps) = self.free[i];
+            match ipc::mem_map(mem, addr) {
+                Ok(size) if size.div_ceil(MAP_STEP).max(1) <= steps => {
+                    // Keep what the mapping does not use.
+                    let used = size.div_ceil(MAP_STEP).max(1);
+                    self.free[i] = (addr + used * MAP_STEP, steps - used);
+                    if used == steps {
+                        self.free_count -= 1;
+                        self.free[i] = self.free[self.free_count];
+                    }
+                    return Ok((addr, size));
+                }
+                // The object is larger than the program said: it does not
+                // belong in this slot.
+                Ok(_) => {
+                    let _ = ipc::mem_unmap(addr);
+                }
+                Err(_) => {}
+            }
+        }
+        map(&mut self.next, mem)
+    }
+
+    /// Unmaps the `size` bytes mapped at `addr` and keeps the slot for reuse.
+    fn unmap(&mut self, addr: u64, size: u64) {
+        if ipc::mem_unmap(addr).is_err() {
+            return;
+        }
+        if self.free_count < MAX_FREE_SLOTS {
+            self.free[self.free_count] = (addr, size.div_ceil(MAP_STEP).max(1));
+            self.free_count += 1;
+        }
+    }
 }
 
 impl Server {
@@ -243,11 +336,11 @@ impl Server {
     fn gpu_output(&mut self, g: Handle, index: usize, rect: Rect) -> Result<Output, i64> {
         let size = rect.w as u64 * rect.h as u64 * 4;
         let back = ipc::mem_create(size)?;
-        let mapped = map(&mut self.next_map, back);
+        let mapped = map(&mut self.slots.next, back);
         let _ = ipc::cap_close(back);
         let (back, _) = mapped?;
         let mem = ipc::mem_create(size)?;
-        let (scan, _) = map(&mut self.next_map, mem)?;
+        let (scan, _) = map(&mut self.slots.next, mem)?;
         let shared = ipc::cap_dup(mem, rights::READ | rights::WRITE | rights::GRANT)?;
         let _ = ipc::cap_close(mem);
         let mut msg = Message::new(gpu::GPU_SETUP);
@@ -372,13 +465,11 @@ impl Server {
                 t.rect = Rect::new(s.rect.x - ox, s.rect.y - oy, s.rect.w, s.rect.h);
                 if s.decorated {
                     let focused = self.focus == Some(i);
-                    let over = self.hover == Hit::Close(i);
-                    let close = match (self.pressed_close == Some(i), over) {
-                        (true, true) => 2,
-                        (true, false) | (false, true) => 1,
-                        _ => 0,
+                    let over = match self.hover {
+                        Hit::Button(h, b) if h == i => Some((b, self.pressed == Some((i, b)))),
+                        _ => None,
                     };
-                    draw_frame(&mut c, &t, focused, close, &self.fonts.medium14);
+                    draw_frame(&mut c, &t, focused, over, &self.fonts.medium14);
                 }
                 copy_content(&mut c, &t, local);
             }
@@ -499,10 +590,13 @@ impl Server {
         if self.drag.is_some_and(|d| d.0 == i) {
             self.drag = None;
         }
-        if self.pressed_close == Some(i) {
-            self.pressed_close = None;
+        if self.pressed.is_some_and(|p| p.0 == i) {
+            self.pressed = None;
         }
-        if matches!(self.hover, Hit::Content(h) | Hit::Title(h) | Hit::Close(h) if h == i) {
+        if self.title_click.is_some_and(|t| t.0 == i) {
+            self.title_click = None;
+        }
+        if matches!(self.hover, Hit::Content(h) | Hit::Title(h) | Hit::Button(h, _) if h == i) {
             self.hover = Hit::None;
         }
     }
@@ -512,6 +606,8 @@ impl Server {
         let Some(s) = self.surfaces[i].take() else { return };
         self.forget(i);
         self.compose(s.footprint());
+        // Nothing reads the pixels any more: give the memory back.
+        self.slots.unmap(s.addr, s.capacity);
         if self.focus == Some(i) {
             self.focus = None;
             self.focus_top_window();
@@ -519,6 +615,94 @@ impl Server {
         if was_window {
             self.windows_changed();
         }
+    }
+
+    /// The content rectangle of a window that fills the screen it is
+    /// mostly on, above the taskbar on the main one.
+    fn maximized_rect(&self, s: &Surface) -> Rect {
+        let f = s.frame();
+        let (cx, cy) = (f.x + f.w / 2, f.y + f.h / 2);
+        let o =
+            self.outputs().find(|o| o.rect.contains(cx, cy)).or(self.outputs().find(|o| o.primary));
+        let Some(o) = o else { return s.rect };
+        let bar = if o.primary { TASKBAR_HEIGHT } else { 0 };
+        let r = o.rect;
+        Rect::new(r.x + 1, r.y + TITLE_HEIGHT, r.w - 2, r.h - TITLE_HEIGHT - bar - 1)
+    }
+
+    /// Asks the program of a resizable window to fill the screen, or to go
+    /// back to the size it had. The window changes when the program
+    /// answers with `SURFACE_RESIZE`.
+    fn toggle_maximize(&mut self, i: usize) {
+        let Some(s) = self.surfaces[i] else { return };
+        if !s.resizable {
+            return;
+        }
+        let target = s.restore.unwrap_or_else(|| self.maximized_rect(&s));
+        if target.w <= 0 || target.h <= 0 {
+            return;
+        }
+        self.surfaces[i].as_mut().unwrap().target = Some(target);
+        self.send_to(i, EventKind::Resize, 0, target.w, target.h);
+    }
+
+    /// The program redrew surface `i` at `w` x `h`, in new memory `mem` if
+    /// the old one was too small.
+    fn resize(&mut self, i: usize, w: i32, h: i32, mem: Option<Handle>) -> Result<(), i64> {
+        let want = w.max(0) as u64 * h.max(0) as u64 * 4;
+        let mapped = mem.map(|m| {
+            let mapped = self.slots.map(m, want);
+            let _ = ipc::cap_close(m);
+            mapped
+        });
+        let new = match mapped {
+            Some(m) => Some(m?),
+            None => None,
+        };
+        let ok = w > 0 && h > 0 && w <= 4096 && h <= 4096 && self.surfaces[i].is_some();
+        let (addr, capacity) = match (new, self.surfaces[i]) {
+            (Some(n), _) => n,
+            (None, Some(s)) => (s.addr, s.capacity),
+            (None, None) => return Err(EINVAL),
+        };
+        if !ok || capacity < want {
+            if let Some((a, c)) = new {
+                self.slots.unmap(a, c);
+            }
+            return Err(EINVAL);
+        }
+        if let Some(old) = self.surfaces[i].filter(|_| new.is_some()) {
+            // The program drew into the new memory: the old one is unused.
+            self.slots.unmap(old.addr, old.capacity);
+        }
+        let s = self.surfaces[i].as_mut().unwrap();
+        let before = s.footprint();
+        (s.addr, s.capacity) = (addr, capacity);
+        match s.target.take() {
+            // The answer to a maximize or restore request.
+            Some(t) if (t.w, t.h) == (w, h) => {
+                s.restore = if s.restore.is_some() { None } else { Some(s.rect) };
+                s.rect = t;
+                println!(
+                    "display: window '{}' {} at {},{} size {w}x{h}",
+                    s.title(),
+                    if s.restore.is_some() { "maximized" } else { "restored" },
+                    t.x,
+                    t.y
+                );
+            }
+            _ => s.rect = Rect::new(s.rect.x, s.rect.y, w, h),
+        }
+        let (after, visible) = (s.footprint(), s.visible);
+        if self.drag.is_some_and(|d| d.0 == i) {
+            self.drag = None;
+        }
+        if visible {
+            // The pointer may now be over something else.
+            self.hover = self.hit(self.x, self.y);
+            self.compose(before.union(&after));
+        }
+        Ok(())
     }
 
     // ---- pointer --------------------------------------------------------
@@ -537,8 +721,8 @@ impl Server {
             if s.rect.contains(x, y) {
                 return Hit::Content(i);
             }
-            if s.close_button().contains(x, y) {
-                return Hit::Close(i);
+            if let Some(b) = CAPTIONS.into_iter().find(|&b| s.button(b).contains(x, y)) {
+                return Hit::Button(i, b);
             }
             return Hit::Title(i);
         }
@@ -581,11 +765,11 @@ impl Server {
             {
                 self.send_to(o, EventKind::Leave, 0, 0, 0);
             }
-            if let Hit::Close(o) = old {
-                self.compose(self.surfaces[o].map_or(Rect::default(), |s| s.close_button()));
+            if let Hit::Button(o, b) = old {
+                self.compose(self.surfaces[o].map_or(Rect::default(), |s| s.button(b)));
             }
-            if let Hit::Close(n) = hit {
-                self.compose(self.surfaces[n].unwrap().close_button());
+            if let Hit::Button(n, b) = hit {
+                self.compose(self.surfaces[n].unwrap().button(b));
             }
         }
         if let Hit::Content(i) = hit {
@@ -609,7 +793,7 @@ impl Server {
             }
             let hit = self.hit(self.x, self.y);
             let target = match hit {
-                Hit::Content(i) | Hit::Title(i) | Hit::Close(i) => Some(i),
+                Hit::Content(i) | Hit::Title(i) | Hit::Button(i, _) => Some(i),
                 Hit::None => None,
             };
             if let Some(i) = target
@@ -625,13 +809,27 @@ impl Server {
                 }
             }
             match hit {
-                Hit::Close(i) if button == 0 => {
-                    self.pressed_close = Some(i);
-                    self.compose(self.surfaces[i].unwrap().close_button());
+                Hit::Button(i, b) if button == 0 => {
+                    self.pressed = Some((i, b));
+                    self.compose(self.surfaces[i].unwrap().button(b));
                 }
                 Hit::Title(i) if button == 0 => {
-                    let r = self.surfaces[i].unwrap().rect;
-                    self.drag = Some((i, self.x - r.x, self.y - r.y));
+                    let now = syscall::uptime_ms();
+                    let double = self
+                        .title_click
+                        .is_some_and(|(w, t)| w == i && now.saturating_sub(t) <= DOUBLE_CLICK_MS);
+                    let s = self.surfaces[i].unwrap();
+                    if double {
+                        // Like the maximize button.
+                        self.title_click = None;
+                        self.toggle_maximize(i);
+                    } else {
+                        self.title_click = Some((i, now));
+                        // A maximized window stays where it is.
+                        if s.restore.is_none() {
+                            self.drag = Some((i, self.x - s.rect.x, self.y - s.rect.y));
+                        }
+                    }
                 }
                 Hit::Content(i) => {
                     self.capture = Some(i);
@@ -643,11 +841,21 @@ impl Server {
         } else {
             if button == 0 {
                 self.drag = None;
-                if let Some(i) = self.pressed_close.take() {
-                    let close = self.surfaces[i].unwrap().close_button();
-                    self.compose(close);
-                    if close.contains(self.x, self.y) {
-                        self.send_to(i, EventKind::Close, 0, 0, 0);
+                if let Some((i, b)) = self.pressed.take() {
+                    let r = self.surfaces[i].unwrap().button(b);
+                    self.compose(r);
+                    if r.contains(self.x, self.y) {
+                        match b {
+                            Caption::Close => self.send_to(i, EventKind::Close, 0, 0, 0),
+                            Caption::Minimize => {
+                                println!(
+                                    "display: window '{}' minimized",
+                                    self.surfaces[i].unwrap().title()
+                                );
+                                self.show(i, false);
+                            }
+                            Caption::Maximize => self.toggle_maximize(i),
+                        }
                     }
                 }
             }
@@ -752,10 +960,11 @@ impl Server {
         }
         let slot = self.surfaces.iter().position(|s| s.is_none()).ok_or(ENOMEM)?;
         let mem = msg.cap as Handle;
-        let mapped = map(&mut self.next_map, mem);
+        let mapped = self.slots.map(mem, w as u64 * h as u64 * 4);
         let _ = ipc::cap_close(mem);
-        let (addr, size) = mapped?;
-        if size < w as u64 * h as u64 * 4 {
+        let (addr, capacity) = mapped?;
+        if capacity < w as u64 * h as u64 * 4 {
+            self.slots.unmap(addr, capacity);
             return Err(EINVAL);
         }
         let layer = (msg.data[2] & 0xff).min(LAYER_TOP);
@@ -786,6 +995,10 @@ impl Server {
             z: 0,
             title: [0; 32],
             title_len: 0,
+            resizable: decorated && msg.data[2] & FLAG_RESIZABLE != 0,
+            capacity,
+            restore: None,
+            target: None,
         });
         Ok(self.next_id as u64)
     }
@@ -797,18 +1010,31 @@ impl Server {
         match msg.label {
             DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
                 let mem = msg.cap as Handle;
-                let mapped = map(&mut self.next_map, mem);
-                let _ = ipc::cap_close(mem);
-                let (ring, size) = mapped?;
-                if size < 4096 {
-                    return Err(EINVAL);
-                }
                 let slot =
                     match self.clients.iter().position(|c| c.is_some_and(|c| c.badge == badge)) {
-                        Some(i) => i,
-                        None => self.clients.iter().position(|c| c.is_none()).ok_or(ENOMEM)?,
+                        Some(i) => Some(i),
+                        None => self.clients.iter().position(|c| c.is_none()),
                     };
-                self.clients[slot] = Some(Client { badge, ring, notify: None });
+                let Some(slot) = slot else {
+                    let _ = ipc::cap_close(mem);
+                    return Err(ENOMEM);
+                };
+                let mapped = self.slots.map(mem, 4096);
+                let _ = ipc::cap_close(mem);
+                let (ring, ring_size) = mapped?;
+                if ring_size < 4096 {
+                    self.slots.unmap(ring, ring_size);
+                    return Err(EINVAL);
+                }
+                // A program that says hello again replaces its old ring.
+                if let Some(old) =
+                    self.clients[slot].replace(Client { badge, ring, ring_size, notify: None })
+                {
+                    self.slots.unmap(old.ring, old.ring_size);
+                    if let Some((n, _)) = old.notify {
+                        let _ = ipc::cap_close(n);
+                    }
+                }
                 let p = self.primary();
                 reply.data[0] = p.w as u64;
                 reply.data[1] = p.h as u64;
@@ -868,6 +1094,17 @@ impl Server {
                 let i = surface(self)?;
                 self.destroy(i);
             }
+            SURFACE_RESIZE => {
+                let mem = (msg.cap != ipc::NO_CAP).then_some(msg.cap as Handle);
+                let Ok(i) = surface(self) else {
+                    if let Some(m) = mem {
+                        let _ = ipc::cap_close(m);
+                    }
+                    return Err(EINVAL);
+                };
+                let (w, h) = unpack(msg.data[1]);
+                self.resize(i, w, h, mem)?;
+            }
             WINDOW_LIST if shell => {
                 let (order, n) = self.order();
                 let windows = order[..n].iter().copied().filter(|&i| self.is_window(i));
@@ -893,6 +1130,9 @@ impl Server {
                 if s.visible && self.focus == Some(i) {
                     self.show(i, false);
                 } else {
+                    if !s.visible {
+                        println!("display: window '{}' shown", s.title());
+                    }
                     self.show(i, true);
                 }
             }
@@ -913,10 +1153,11 @@ impl Server {
                 if let Some(slot) =
                     self.clients.iter().position(|c| c.is_some_and(|c| c.badge == gone))
                 {
-                    if let Some((n, _)) = self.clients[slot].unwrap().notify {
+                    let c = self.clients[slot].take().unwrap();
+                    if let Some((n, _)) = c.notify {
                         let _ = ipc::cap_close(n);
                     }
-                    self.clients[slot] = None;
+                    self.slots.unmap(c.ring, c.ring_size);
                 }
             }
             OUTPUT_LIST => {
@@ -998,8 +1239,15 @@ fn valid_layout(outputs: &[Option<Output>; MAX_OUTPUTS]) -> bool {
     reached[..n].iter().all(|&r| r)
 }
 
-/// Draws a window's shadow, frame, title and close button.
-fn draw_frame(c: &mut Canvas, s: &Surface, focused: bool, close: u8, font: &foddi_gfx::Font) {
+/// Draws a window's shadow, frame, title and caption buttons. `over` is
+/// the button under the pointer and whether it is held down.
+fn draw_frame(
+    c: &mut Canvas,
+    s: &Surface,
+    focused: bool,
+    over: Option<(Caption, bool)>,
+    font: &foddi_gfx::Font,
+) {
     let f = s.frame();
     let alpha = if focused { 150 } else { 90 };
     c.drop_shadow(f, RADIUS, SHADOW, SHADOW_OFFSET, SHADOW_COLOR, alpha);
@@ -1008,29 +1256,45 @@ fn draw_frame(c: &mut Canvas, s: &Surface, focused: bool, close: u8, font: &fodd
     c.fill_round_rect(f.inset(1), RADIUS - 1, bar);
     // Separator between title bar and content.
     c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), TITLE_SEPARATOR);
-    // Title centred over the whole bar, clear of the close button.
+    // Title centred over the whole bar, clear of the buttons.
     let text = if focused { TEXT } else { MUTED };
-    let cb = s.close_button();
-    let room = Rect::new(cb.right() + 8, f.y, f.right() - cb.right() - 16, TITLE_HEIGHT);
+    let buttons = s.button(Caption::Minimize);
+    let room = Rect::new(f.x + 12, f.y, buttons.x - f.x - 20, TITLE_HEIGHT);
     let tw = font.width(s.title());
-    let tx = (f.x + (f.w - tw) / 2).max(room.x);
+    let tx = (f.x + (f.w - tw) / 2).min(room.right() - tw).max(room.x);
     let old = c.set_clip(room.intersect(&c.clip()));
     font.draw_centered_v(c, tx, f.y, TITLE_HEIGHT - 1, s.title(), text);
     c.set_clip(old);
-    // Close: a red dot (grey when the window is in the background) that
-    // shows its cross under the pointer.
-    let (cx, cy) = (cb.x + cb.w / 2, cb.y + cb.h / 2);
-    let dot = match (close, focused) {
-        (2, _) => CLOSE_PRESSED,
-        (1, _) | (_, true) => CLOSE,
-        _ => CLOSE_IDLE,
-    };
-    c.fill_circle(cx, cy, 7, dot);
-    if close != 0 {
-        for k in -3..=3 {
-            c.fill_rect(Rect::new(cx + k - 1, cy + k - 1, 2, 2), CLOSE_MARK);
-            c.fill_rect(Rect::new(cx + k - 1, cy - k - 1, 2, 2), CLOSE_MARK);
+    for b in CAPTIONS {
+        let r = s.button(b);
+        let enabled = b != Caption::Maximize || s.resizable;
+        let state = over.filter(|o| o.0 == b && enabled).map(|o| o.1);
+        if let Some(pressed) = state {
+            let fill = match (b, pressed) {
+                (Caption::Close, false) => CLOSE_HOVER,
+                (Caption::Close, true) => CLOSE_PRESSED,
+                (_, false) => BUTTON_HOVER,
+                (_, true) => BUTTON_PRESSED,
+            };
+            // Filling the bar's own shape keeps the window's rounded corner
+            // under the close button.
+            let old = c.set_clip(r.intersect(&c.clip()));
+            c.fill_round_rect(f.inset(1), RADIUS - 1, fill);
+            c.set_clip(old);
         }
+        let mark = match (b, state.is_some(), enabled) {
+            (_, _, false) => BUTTON_DISABLED,
+            (Caption::Close, true, _) => CLOSE_MARK,
+            _ => text,
+        };
+        let shape = match b {
+            Caption::Minimize => icons::MINUS,
+            Caption::Maximize if s.restore.is_some() => icons::COPY,
+            Caption::Maximize => icons::SQUARE,
+            Caption::Close => icons::X,
+        };
+        let (x, y) = (r.x + (r.w - BUTTON_ICON) / 2, r.y + (r.h - BUTTON_ICON) / 2);
+        icon::draw_weight(c, shape, x, y, BUTTON_ICON, mark, 3);
     }
 }
 
@@ -1101,14 +1365,15 @@ fn main() -> i32 {
         next_id: 0,
         next_z: 0,
         next_badge: FIRST_CLIENT_BADGE,
-        next_map,
+        slots: Slots { next: next_map, free: [(0, 0); MAX_FREE_SLOTS], free_count: 0 },
         x: width as i32 / 2,
         y: height as i32 / 2,
         buttons: 0,
         focus: None,
         capture: None,
         drag: None,
-        pressed_close: None,
+        pressed: None,
+        title_click: None,
         hover: Hit::None,
         placed: 0,
     };
