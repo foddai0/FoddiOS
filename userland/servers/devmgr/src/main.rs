@@ -420,11 +420,20 @@ fn start_xhci(bus: u8, dev: u8, func: u8, vendor: u32) {
     }
     let flags = u64::from(irq.is_some()) | u64::from(index == 0) << 1;
     match process::spawn("xhci", &grants[..count], [size, flags, index, 0]) {
-        Ok(p) => println!(
-            "devmgr: started xhci (pid {}) for {bus:02x}:{dev:02x}.{func}{}",
-            process::pid(p),
-            if irq.is_some() { "" } else { " without an interrupt" }
-        ),
+        Ok(p) => {
+            // It carries keys and mouse motion, like the PS/2 driver: it
+            // must not queue behind ordinary programs.
+            let _ = libfoddi::system::set_priority(
+                SYSTEM,
+                process::pid(p),
+                libfoddi::system::PRIORITY_HIGH,
+            );
+            println!(
+                "devmgr: started xhci (pid {}) for {bus:02x}:{dev:02x}.{func}{}",
+                process::pid(p),
+                if irq.is_some() { "" } else { " without an interrupt" }
+            )
+        }
         Err(e) => println!("devmgr: cannot start xhci: error {e}"),
     }
 }
