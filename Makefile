@@ -227,14 +227,20 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
 # test page over HTTPS, follow its link, scroll the second page with the
-# wheel and go back with the Back button.
+# wheel and go back with the Back button; then open a form page (it sets a
+# cookie), type in its field and press Enter (GET), and press the button of
+# the answer page (POST); the answers name the fields and the cookie.
 # The window opens at 25,42: the page starts at 26,132, Back is at 53,106.
 BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1 dump:build/screen-browser-home-$$fw.ppm \
   h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b ret \
   until:browser:_loaded_https://foddios.test:8443/web/_ wait:1 dump:build/screen-browser-$$fw.ppm \
   move:-2000,-2000 move:110,157 press release until:browser:_loaded_https://foddios.test:8443/web/due.html wait:0.5 \
   move:-2000,-2000 move:500,400 wheel:5 until:browser:_scrolled_to wait:0.5 dump:build/screen-browser-due-$$fw.ppm \
-  move:-2000,-2000 move:53,106 press release until:browser:_history_back until:browser:_loaded_https://foddios.test:8443/web/_
+  move:-2000,-2000 move:53,106 press release until:browser:_history_back until:browser:_loaded_https://foddios.test:8443/web/_ \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash f o r m dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/form.html wait:0.5 move:-2000,-2000 move:60,142 press release until:browser:_field \
+  c i a o ret until:browser:_loaded_https://foddios.test:8443/web/echo wait:0.5 dump:build/screen-browser-form-$$fw.ppm \
+  move:-2000,-2000 move:46,142 press release until:browser:_submit_POST until:browser:_loaded_https://foddios.test:8443/web/echo
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -369,6 +375,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
 	      "browser: loaded https://foddios.test:8443/web/due.html (status 200" "title 'Pagina due')" \
 	      "browser: scrolled to" "browser: history back" \
+	      "browser: field 'q'" "browser: submit GET https://foddios.test:8443/web/echo?q=ciao&ok=si" \
+	      "title 'Eco GET q=ciao&ok=si foddi=biscotto')" "browser: submit POST https://foddios.test:8443/web/echo (8 bytes)" \
+	      "title 'Eco POST n=42&b=1 foddi=biscotto')" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \

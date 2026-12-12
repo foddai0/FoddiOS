@@ -332,7 +332,7 @@ taskmgr.end = Termina attività
 menu.restart = Riavvia
 menu.shutdown = Arresta
 
-# Browser (ADR-0015)
+# Browser (ADR-0023)
 app.browser = Browser
 browser.address = Cerca o scrivi un indirizzo
 browser.loading = Caricamento di {}…

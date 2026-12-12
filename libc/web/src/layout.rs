@@ -9,6 +9,7 @@
 //! [`Page`]: rectangles and text runs in page coordinates, plus the
 //! rectangles of links and the positions of named anchors.
 
+use crate::form;
 use crate::html::{Document, Kind, ROOT};
 use crate::style::{Align, Display, Len, ListStyle, Style, Styler};
 use alloc::string::String;
@@ -47,6 +48,17 @@ pub enum Item {
     Image { x: i32, y: i32, w: i32, h: i32, image: u32 },
 }
 
+/// A form control's area on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// The control's element in the document.
+    pub node: u32,
+}
+
 /// A link's area on the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkArea {
@@ -64,6 +76,8 @@ pub struct Page {
     /// The `href` of each link, as written in the page.
     pub links: Vec<String>,
     pub areas: Vec<LinkArea>,
+    /// Where the form controls are.
+    pub controls: Vec<ControlArea>,
     /// The `src` of each picture drawn, as written in the page.
     pub images: Vec<String>,
     /// Element ids and `<a name>` with the top of their box.
@@ -81,6 +95,19 @@ impl Page {
             .iter()
             .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
             .map(|a| self.links[a.link as usize].as_str())
+    }
+
+    /// The form control under the point, if any.
+    pub fn control_at(&self, x: i32, y: i32) -> Option<ControlArea> {
+        self.controls
+            .iter()
+            .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
+            .copied()
+    }
+
+    /// The area of a control, by its element.
+    pub fn control_area(&self, node: usize) -> Option<ControlArea> {
+        self.controls.iter().find(|a| a.node as usize == node).copied()
     }
 
     pub fn anchor(&self, name: &str) -> Option<i32> {
@@ -102,6 +129,8 @@ struct Frag {
     link: Option<u32>,
     /// A form control box of this height instead of plain text.
     boxed: Option<i32>,
+    /// The control's element, and whether it is a checked box.
+    control: Option<(u32, bool)>,
     /// A picture of this height (and width `w`) instead of text: its
     /// index in the page's list, or `None` for a picture that is missing.
     image: Option<(Option<u32>, i32)>,
@@ -210,6 +239,18 @@ impl Layouter<'_> {
             if let Some(h) = f.boxed {
                 let y = baseline - self.m.ascent(f.font) - (h - self.m.line_height(f.font)) / 2;
                 self.push(Item::Frame { x, y, w: f.w, h, color: 0x8a8a8a });
+                if let Some((node, checked)) = f.control {
+                    self.page.controls.push(ControlArea { x, y, w: f.w, h, node });
+                    if checked {
+                        self.push(Item::Rect {
+                            x: x + 3,
+                            y: y + 3,
+                            w: f.w - 6,
+                            h: h - 6,
+                            color: 0x2563eb,
+                        });
+                    }
+                }
                 if !f.text.is_empty() {
                     self.push(Item::Text {
                         x: x + 6,
@@ -335,6 +376,7 @@ impl Layouter<'_> {
             link: if s.hidden { None } else { self.link },
             boxed,
             image: None,
+            control: None,
         });
         if s.hidden {
             // Hidden content takes space but draws nothing.
@@ -533,10 +575,10 @@ impl Layouter<'_> {
         let (label, min_w, muted) = match e.name.as_str() {
             "button" => (collapse(&doc.text_of(n)), 0, false),
             "select" => {
-                let first = doc.descendants(n).into_iter().find(|&i| doc.nodes[i].is("option"));
-                (first.map(|o| collapse(&doc.text_of(o))).unwrap_or_default(), 80, false)
+                let chosen = form::selected_option(doc, n);
+                (chosen.map(|o| form::option_label(doc, o)).unwrap_or_default() + " ▾", 80, false)
             }
-            "textarea" => (collapse(&doc.text_of(n)), 240, false),
+            "textarea" => (collapse(&form::text_value(doc, n)), 240, false),
             _ => match kind.as_str() {
                 "submit" | "button" | "reset" => {
                     let v = e.attr("value").map(String::from).unwrap_or_else(|| {
@@ -565,6 +607,13 @@ impl Layouter<'_> {
         }
         let label = if kind == "password" { label.chars().map(|_| '•').collect() } else { label };
         self.frag(&st, font, label, w, Some(h));
+        if !s.hidden
+            && let Some(f) = self.line.last_mut()
+        {
+            let checked =
+                matches!(kind.as_str(), "checkbox" | "radio") && e.attr("checked").is_some();
+            f.control = form::control(doc, n).map(|_| (n as u32, checked));
+        }
         self.pen += 4;
         self.space = false;
     }
@@ -982,6 +1031,33 @@ mod tests {
         assert!(p.images.is_empty());
         assert!(!p.items.iter().any(|i| matches!(i, Item::Image { .. })));
         assert!(p.items.iter().any(|i| matches!(i, Item::Frame { w: 10, h: 10, .. })));
+    }
+
+    #[test]
+    fn form_controls() {
+        let p = page(
+            "<form><input name=q value=ciao><input type=checkbox checked><input type=hidden name=h>\
+             <select><option>uno<option selected>due</select><input type=submit disabled></form>",
+            "body { margin: 0 }",
+            800,
+        );
+        // Text field, checkbox, select; the disabled button is drawn but
+        // cannot be used.
+        assert_eq!(p.controls.len(), 3);
+        let q = p.controls[0];
+        assert_eq!(p.control_at(q.x + 2, q.y + 2), Some(q));
+        assert_eq!(p.control_area(q.node as usize), Some(q));
+        let cb = p.controls[1];
+        assert!(p.items.contains(&Item::Rect {
+            x: cb.x + 3,
+            y: cb.y + 3,
+            w: cb.w - 6,
+            h: cb.h - 6,
+            color: 0x2563eb
+        }));
+        let t: Vec<String> = texts(&p).into_iter().map(|x| x.2).collect();
+        assert!(t.iter().any(|x| x == "ciao"));
+        assert!(t.iter().any(|x| x.starts_with("due")));
     }
 
     #[test]

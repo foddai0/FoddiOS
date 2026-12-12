@@ -205,6 +205,19 @@ pub fn header<'a>(head: &'a [u8], name: &str) -> Option<&'a str> {
     })
 }
 
+/// Every value of the header `name` (such as `Set-Cookie`, which comes
+/// once per cookie).
+pub fn headers<'a>(head: &'a [u8], name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    head.split(|&c| c == b'\n').skip(1).filter_map(move |line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let colon = line.iter().position(|&c| c == b':')?;
+        if !line[..colon].eq_ignore_ascii_case(name.as_bytes()) {
+            return None;
+        }
+        core::str::from_utf8(&line[colon + 1..]).ok().map(|v| v.trim())
+    })
+}
+
 /// A response read as it arrives (for streams such as server-sent
 /// events).
 pub struct Streaming {
@@ -459,5 +472,16 @@ mod tests {
         assert_eq!(header(&head[..hl], "Content-Type"), Some("text/html"));
         assert_eq!(header(&head[..hl], "HTTP/1.1 301 Moved"), None);
         assert_eq!(header(&head[..hl], "x-missing"), None);
+    }
+
+    #[test]
+    fn repeated_fields() {
+        let head = b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nX: y\r\nset-cookie: b=2; Path=/\r\n";
+        let all: [&str; 2] = {
+            let mut it = headers(head, "Set-Cookie");
+            [it.next().unwrap(), it.next().unwrap()]
+        };
+        assert_eq!(all, ["a=1", "b=2; Path=/"]);
+        assert_eq!(headers(head, "set-cookie").count(), 2);
     }
 }

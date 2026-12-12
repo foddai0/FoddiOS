@@ -1,4 +1,4 @@
-//! foddi-web: the web engine of the FoddiOS browser (ADR-0015).
+//! foddi-web: the web engine of the FoddiOS browser (ADR-0023).
 //!
 //! Written from the WHATWG HTML and URL standards and the CSS 2.1
 //! specification; no code from other engines. It is small on purpose:
@@ -9,6 +9,8 @@
 //! - [`css`]: a parser for a subset of CSS (type, class, id and
 //!   descendant/child selectors; colours, fonts, boxes, `display`);
 //! - [`style`]: the cascade, inheritance and the built-in style sheet;
+//! - [`form`]: form controls, their state and what a form submits;
+//! - [`cookie`]: a cookie jar (RFC 6265);
 //! - [`layout`]: block and inline layout into a [`layout::Page`], a list of
 //!   rectangles and text runs with the link areas, which the browser draws.
 //!
@@ -20,8 +22,10 @@
 
 extern crate alloc;
 
+pub mod cookie;
 pub mod css;
 pub mod entity;
+pub mod form;
 pub mod html;
 pub mod layout;
 pub mod style;
