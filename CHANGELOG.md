@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased] — 0.2.0-dev
 
 ### Added
+- Browser: forms (text fields, check boxes, radio buttons, selects, GET and
+  POST) and cookies kept in memory (RFC 6265).
 - TLS 1.2 for servers without TLS 1.3: ECDHE with ECDSA or RSA, AES-128-GCM
   or ChaCha20-Poly1305, extended master secret, downgrade detection.
 - Versioning: the `VERSION` file, this changelog, the `develop` branch for

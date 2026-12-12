@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-12 (M18 in progress; USB added; web browser with PNG, JPEG and GIF pictures, gzip and the P-256 key exchange; system audit and stabilisation in `docs/AUDIT-2026-12.md`)_
+_Last updated: 2026-12-12 (M18 in progress; USB added; web browser with PNG, JPEG and GIF pictures, gzip, the P-256 key exchange, TLS 1.2, forms and cookies; system audit and stabilisation in `docs/AUDIT-2026-12.md`)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -106,7 +106,8 @@ _Last updated: 2026-12-12 (M18 in progress; USB added; web browser with PNG, JPE
 - **Browser, JPEG and GIF**: `foddi-image` also decodes baseline and progressive JPEG (T.81; grey, YCbCr, RGB, any subsampling, restart intervals; within 3 levels of libjpeg on the fixtures) and the first frame of GIFs (LZW, transparency, interlacing); `foddi_image::decode` picks the format from the first bytes. The boot test page shows a PNG, a JPEG and a GIF.
 - **Browser, P-256 key exchange**: `foddi-crypto::p256` (constant-time ECDH, complete addition formulas of Renes-Costello-Batina; checked against OpenSSL) and `foddi-tls` sends an X25519 and a secp256r1 key share, so servers without X25519 now work. The `openssl s_server` on 8446 accepts only AES-128-GCM with P-256.
 - **Browser, TLS 1.2**: `foddi-tls` falls back to TLS 1.2 when a server has no 1.3: ECDHE (X25519 or P-256) with ECDSA or RSA signatures (PKCS#1 v1.5 or PSS), AES-128-GCM or ChaCha20-Poly1305, the extended master secret (RFC 7627), downgrade detection; no renegotiation or resumption. Two `openssl s_server` instances speaking only TLS 1.2 (8447 ECDSA/ChaCha20/X25519, 8448 RSA/AES-GCM/P-256) are checked by the host test and by `net-check`.
-- **Browser, next steps** (ADR-0023): AES-256-GCM/SHA-384; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
+- **Browser, forms and cookies**: `foddi-web` has `form` (text fields, password fields, text areas, check boxes, radio groups, selects, submit/reset buttons; GET and POST submission as `application/x-www-form-urlencoded`, `formaction`/`formmethod`) and `cookie` (an RFC 6265 cookie jar: Domain, Path, Expires, Max-Age, Secure; 400 cookies; kept in memory only). The browser focuses a field on click (blue ring), types into it, toggles boxes, cycles select options, submits with Enter or a button, sends `Cookie` and stores `Set-Cookie`, and turns POST into GET after a 301/302/303 redirect. The boot test fills `/web/form.html`, submits it with GET and then a POST form, and checks the echoed data and cookie.
+- **Browser, next steps** (ADR-0023): AES-256-GCM/SHA-384; floats/flexbox basics; loading in a thread; later JavaScript.
 
 ## Open problems / notes
 - Browser: servers that offer only TLS 1.1 or older, only CBC ciphers or only AES-256-GCM fail the handshake, and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).

@@ -94,6 +94,22 @@ def image_fixture(name):
 # declared by the header, and a long second page. The first page is
 # always sent gzip-compressed (see GZIP), as some servers do.
 GZIP = {"/web/"}
+
+# Forms and cookies (browser test): form.html sets a cookie; its text
+# field sends a GET to echo, whose button sends a POST to echo. The echo
+# page names the method, the fields and the cookie in its title, which
+# the browser logs.
+FORM_PAGE = b"""<!doctype html><title>Modulo</title><body style="margin:0">
+<form action="echo"><input name="q" size="20"> <input type="checkbox" name="ok" value="si" checked>
+<input type="submit" value="Cerca"></form>"""
+
+
+def echo_page(method, data, cookie):
+    import html as h
+    title = f"Eco {method} {data} {cookie}".strip()
+    return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
+            f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
+            f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -125,7 +141,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def send_page(self, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path == "/web/echo" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+            self.send_page(echo_page("POST", data, self.headers.get("Cookie", "")))
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
     def do_GET(self):
+        if self.path == "/web/form.html":
+            self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
+                                             ("Set-Cookie", "altro=1; Path=/elsewhere")])
+            return
+        if self.path.startswith("/web/echo"):
+            query = self.path.partition("?")[2]
+            self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
+            return
         if self.path in WEB:
             ctype, body = WEB[self.path]
             self.send_response(200)
