@@ -164,6 +164,10 @@ impl Endpoint {
     pub fn recv(&self) -> (Message, ThreadId) {
         let me = sched::current();
         loop {
+            if sched::current_killed() {
+                // The process is ending: return so the thread can exit.
+                return (Self::notification_message(0), NO_TOKEN);
+            }
             let got = crate::arch::context::without_interrupts(|| {
                 let pending = {
                     let mut st = self.state.lock();
@@ -274,6 +278,10 @@ impl Notification {
     pub fn wait(&self) -> u64 {
         let me = sched::current();
         loop {
+            if sched::current_killed() {
+                // The process is ending: return so the thread can exit.
+                return 0;
+            }
             let bits = crate::arch::context::without_interrupts(|| {
                 {
                     let mut st = self.state.lock();

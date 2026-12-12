@@ -113,6 +113,15 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    handle(frame);
+    if frame.cs & 3 == 3 && crate::sched::current_killed() {
+        // The process ended while this thread was preempted in user mode.
+        // Interrupts are re-enabled by the next thread's saved RFLAGS.
+        crate::sched::exit();
+    }
+}
+
+fn handle(frame: &mut InterruptFrame) {
     // An exception raised by user code goes to the thread's fault handler
     // if it has one; otherwise it kills the process, not the kernel.
     if frame.vector < 32 && frame.cs & 3 == 3 {
@@ -268,6 +277,7 @@ fn kill_user_process(frame: &InterruptFrame) -> ! {
         crate::kprintln!("[kernel] process {pid} ({name}) killed: {what}, rip {:#x}", frame.rip);
     }
     crate::proc::record_exit(crate::proc::KILLED);
+    crate::sched::kill_process_threads();
     // Interrupts are re-enabled by the next thread's saved RFLAGS.
     crate::sched::exit();
 }
