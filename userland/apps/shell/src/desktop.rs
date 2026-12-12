@@ -647,7 +647,7 @@ impl<'a> Desktop<'a> {
                 // administrator bit, a new one for each start.
                 self.net_badge += 1;
                 let badge = libfoddi::net::BADGE_ADMIN | self.net_badge;
-                match ipc::cap_mint(crate::NET, rights::SEND, badge) {
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, badge) {
                     Ok(h) => {
                         net_cap = Some(h);
                         settings_grants = [
