@@ -1,0 +1,8 @@
+[package]
+name = "foddi-slots"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS system slots: the A/B state file and the Limine configuration written from it"
+publish = false
+
+[dependencies]

@@ -48,6 +48,44 @@ impl Disk {
     }
 }
 
+/// Which volume of a partitioned disk to serve.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// User files: `/disk`.
+    Data,
+    /// The boot partition (bootloader, system slots): `/system`.
+    Boot,
+}
+
+/// Names of the partitions written by the installer.
+pub const DATA_NAME: &str = "FoddiOS data";
+pub const BOOT_NAME: &str = "FoddiOS boot";
+
+/// Finds the partition for `which` in the disk's GPT; returns its first
+/// sector. Only partitions the installer made count when `ours` is set
+/// (always for the boot partition: another system's EFI partition is
+/// never ours to use).
+fn gpt_partition(disk: &mut Disk, which: Which, ours: bool) -> Result<u64, i64> {
+    let mut header = [0u8; SECTOR];
+    header.copy_from_slice(disk.read(1, 1)?);
+    let info = foddi_part::parse_header(&header).map_err(|_| EIO)?;
+    let bytes = info.entries_bytes();
+    if bytes > BUF_SIZE {
+        return Err(EIO);
+    }
+    let entries = disk.read(info.entries_lba, info.entries_sectors() as usize)?;
+    // The size only bounds the usable area; any value past it will do.
+    let gpt = foddi_part::Gpt::parse(u64::MAX, &header, entries).map_err(|_| EIO)?;
+    let entry = match which {
+        Which::Boot => gpt.find_name(BOOT_NAME),
+        Which::Data if ours => gpt.find_name(DATA_NAME),
+        Which::Data => {
+            gpt.find_name(DATA_NAME).or_else(|| gpt.find_kind(foddi_part::Guid::BASIC_DATA))
+        }
+    };
+    entry.map(|e| e.first_lba).ok_or(EIO)
+}
+
 pub struct Volume {
     disk: Disk,
     pub sectors_per_cluster: u32,
@@ -87,10 +125,23 @@ fn is_fat32(b: &[u8]) -> bool {
 }
 
 impl Volume {
-    pub fn mount(mut disk: Disk) -> Result<Volume, i64> {
+    /// Mounts the volume `which` of the disk: on a GPT disk the FoddiOS
+    /// data partition (or, unless `ours` is set, the first basic data
+    /// partition) for `Which::Data`, the FoddiOS boot partition for
+    /// `Which::Boot`; on other disks the whole disk or the first MBR
+    /// partition, data only and not with `ours`.
+    pub fn mount(mut disk: Disk, which: Which, ours: bool) -> Result<Volume, i64> {
         let mut boot = [0u8; SECTOR];
         boot.copy_from_slice(disk.read(0, 1)?);
-        if !is_fat32(&boot) {
+        if foddi_part::is_protective_mbr(&boot) {
+            disk.start = gpt_partition(&mut disk, which, ours)?;
+            boot.copy_from_slice(disk.read(0, 1)?);
+            if !is_fat32(&boot) {
+                return Err(EIO);
+            }
+        } else if which == Which::Boot || ours {
+            return Err(EIO);
+        } else if !is_fat32(&boot) {
             // Maybe a partitioned disk: try the first MBR partition.
             let lba = le32(&boot, 0x1be + 8) as u64;
             if boot[510] != 0x55 || boot[511] != 0xaa || lba == 0 {

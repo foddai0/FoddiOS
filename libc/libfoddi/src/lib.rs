@@ -15,6 +15,7 @@ pub mod net;
 pub mod process;
 pub mod shell;
 pub mod syscall;
+pub mod update;
 pub mod system;
 pub mod vm;
 
