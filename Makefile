@@ -472,7 +472,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
 	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" \
 	      "storaged: mirror 'MIRROR' created on disks 2 and 3" "storaged: mirror on disks 2 and 3 mounted as /vol2" \
-	      "disk-check: /vol2 holds mirror.txt" "storaged: member 2 of the mirror taken out (disk 3)" "disk-check: mirror degraded" \
+	      "disk-check: /vol2 holds mirror.txt" "disk-check: mirror in sync" "storaged: member 2 of the mirror taken out (disk 3)" "disk-check: mirror degraded" \
 	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \

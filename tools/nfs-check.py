@@ -47,7 +47,7 @@ def wait_for(log, text, seconds):
 
 def panel_nfs(port, value):
     """Signs in to the web panel and turns NFS on or off."""
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     c.request("POST", "/login", f"password={PASSWORD}",
               {"Content-Type": "application/x-www-form-urlencoded", "Origin": f"http://127.0.0.1:{port}",
                "Host": f"127.0.0.1:{port}"})

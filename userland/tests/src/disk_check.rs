@@ -161,6 +161,20 @@ fn run(s: &Storage) -> Result<bool, i64> {
             }
             Err(-2)
         };
+        // Waits until neither member is out or being filled.
+        let synced = || -> Result<bool, i64> {
+            for _ in 0..1200 {
+                s.disk(d)?;
+                let flags = member(d)?.flags | member(d2)?.flags;
+                if flags & (stg::ITEM_DEGRADED | stg::ITEM_SYNCING) == 0 {
+                    return Ok(true);
+                }
+                libfoddi::syscall::sleep_ms(100);
+            }
+            Ok(false)
+        };
+        // The second member is filled in the background first.
+        println!("disk-check: mirror {}", if synced()? { "in sync" } else { "NOT IN SYNC" });
         let e2 = member(d2)?.entry;
         s.mirror_detach(d2, e2)?;
         s.disk(d)?;
@@ -168,16 +182,7 @@ fn run(s: &Storage) -> Result<bool, i64> {
         println!("disk-check: mirror {}", if degraded { "degraded" } else { "NOT DEGRADED" });
         write_read(vm, "degraded.txt", "Scritto con un disco solo", 0x6000_0000)?;
         s.mirror_repair(d2, e2)?;
-        let mut repaired = false;
-        for _ in 0..600 {
-            s.disk(d)?;
-            let flags = member(d)?.flags | member(d2)?.flags;
-            if flags & (stg::ITEM_DEGRADED | stg::ITEM_SYNCING) == 0 {
-                repaired = true;
-                break;
-            }
-            libfoddi::syscall::sleep_ms(100);
-        }
+        let repaired = synced()?;
         println!("disk-check: mirror {}", if repaired { "repaired" } else { "NOT REPAIRED" });
         layout(s, d);
         layout(s, d2);

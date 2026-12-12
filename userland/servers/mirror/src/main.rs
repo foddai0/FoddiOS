@@ -14,7 +14,8 @@
 //!
 //! Capabilities: 0 = own endpoint (receive), 1 = the block driver (a badge
 //! of its own). Start arguments: 0 = member 0's disk | member 1's disk
-//! << 8 | present members << 16 (bit 0: member 0, bit 1: member 1),
+//! << 8 | present members << 16 (bit 0: member 0, bit 1: member 1) |
+//! members being filled << 18 (their headers say from where),
 //! 1 and 2 = the first sector of each member's partition, 3 = data size
 //! in sectors. In pacer mode (argument 0 = `PACER`), capability 0 is the
 //! mirror's endpoint and the process sends steps until the copy ends.
@@ -265,6 +266,7 @@ fn main() -> i32 {
         return pace();
     }
     let present = (disks >> 16) & 3;
+    let filling = (disks >> 18) & 3;
     let member = |i: u64, first: u64| Member {
         disk: ((disks >> (8 * i)) & 0xff) as usize,
         first,
@@ -293,6 +295,16 @@ fn main() -> i32 {
         next_read: 0,
         failed: [false; 2],
     };
+    // Members being filled go on from where their header says.
+    for m in 0..2 {
+        if filling & (1 << m) != 0 && mirror.members[m].ok {
+            let next = match mirror.header(m).map(|h| h.state) {
+                Some(State::Resyncing { next }) => next,
+                _ => 0,
+            };
+            mirror.members[m].sync = Some(next);
+        }
+    }
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };

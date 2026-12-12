@@ -438,15 +438,32 @@ impl State {
                     present |= 1 << k;
                 }
             }
+            let mut filling = 0u64;
+            for (k, m) in members.iter().enumerate() {
+                if present & (1 << k) != 0
+                    && m.is_some_and(|m| matches!(m.2.state, mirror::State::Resyncing { .. }))
+                {
+                    filling |= 1 << k;
+                }
+            }
+            if filling == present {
+                // No complete copy to fill from.
+                present = 0;
+            }
             if present != 0 {
-                let _ = self.start_mirror(&members, present);
+                let _ = self.start_mirror(&members, present, filling);
             }
         }
     }
 
     /// Starts a `mirror` server for the members in `present` and mounts
     /// the volume it serves.
-    fn start_mirror(&mut self, members: &[Option<Found>; 2], present: u64) -> Result<u32, i64> {
+    fn start_mirror(
+        &mut self,
+        members: &[Option<Found>; 2],
+        present: u64,
+        filling: u64,
+    ) -> Result<u32, i64> {
         let slot = self.volumes.iter().position(Option::is_none).ok_or(ENOSPC)?;
         let number = (1..=MAX_VOLUMES as u32)
             .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
@@ -457,8 +474,12 @@ impl State {
         let endpoint = ipc::endpoint_create()?;
         let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_MIRROR + slot as u64)?;
         let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
-        let args =
-            [at(0).0 as u64 | (at(1).0 as u64) << 8 | present << 16, at(0).1, at(1).1, sectors];
+        let args = [
+            at(0).0 as u64 | (at(1).0 as u64) << 8 | present << 16 | filling << 18,
+            at(0).1,
+            at(1).1,
+            sectors,
+        ];
         let spawned = process::spawn("mirror", &grants, args);
         let _ = ipc::cap_close(blk);
         let process = match spawned {
@@ -487,6 +508,10 @@ impl State {
         };
         let fat_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
         let n = self.start_volume(slot, volume, fat_blk, 1, 0)?;
+        if filling != 0 {
+            start_pacer(endpoint)?;
+            println!("storaged: mirror /vol{n}: copying onto its second disk");
+        }
         if both {
             println!(
                 "storaged: mirror on disks {} and {} mounted as /vol{n}",
@@ -547,11 +572,7 @@ impl State {
         msg.data[2] = first;
         ipc::call(m.endpoint, &mut msg)?;
         fs::check(&msg)?;
-        let pacer = ipc::cap_mint(m.endpoint, rights::SEND | rights::GRANT, 0x7ace)?;
-        let spawned =
-            process::spawn("mirror", &[Grant::only(pacer, rights::SEND)], [PACER, 0, 0, 0]);
-        let _ = ipc::cap_close(pacer);
-        let _ = ipc::cap_close(spawned?);
+        start_pacer(m.endpoint)?;
         println!("storaged: repairing the mirror: copying onto disk {}", disk + 1);
         Ok(())
     }
@@ -601,7 +622,13 @@ impl State {
                 mirror: id,
                 sectors: data,
                 generation: 1,
-                state: mirror::State::Clean,
+                // Member 1 is filled from member 0 in the background, so
+                // the copies match in unused sectors too.
+                state: if k == 0 {
+                    mirror::State::Clean
+                } else {
+                    mirror::State::Resyncing { next: 0 }
+                },
             };
             self.disks.write(disk, start, &header.encode())?;
         }
@@ -616,12 +643,6 @@ impl State {
             cluster_sectors: 0,
         };
         let members = [(a, sa + mirror::DATA_OFFSET), (b, sb + mirror::DATA_OFFSET)];
-        // Both copies must match from the start, unused sectors too: old
-        // data left in a free area would make reads differ by member.
-        // (Step 3 of ADR-0024 replaces this with a background copy.)
-        for (disk, start) in members {
-            self.disks.zero(disk, start, data)?;
-        }
         let mut dev = Mirrored { disks: &mut self.disks, members };
         foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
             foddi_fatfmt::Error::BadSize => ENOSPC,
@@ -818,6 +839,16 @@ fn stop(v: &Volume) {
         let _ = ipc::cap_close(m.process);
         let _ = ipc::cap_close(m.endpoint);
     }
+}
+
+/// Starts a `mirror` process in pacer mode for the mirror at `endpoint`:
+/// it sends copy steps until the member being filled is complete.
+fn start_pacer(endpoint: Handle) -> Result<(), i64> {
+    let pacer = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 0x7ace)?;
+    let spawned = process::spawn("mirror", &[Grant::only(pacer, rights::SEND)], [PACER, 0, 0, 0]);
+    let _ = ipc::cap_close(pacer);
+    let _ = ipc::cap_close(spawned?);
+    Ok(())
 }
 
 /// A mirror server's members: bit K when member K works, bit K + 2 when
