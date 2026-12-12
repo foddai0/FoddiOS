@@ -8,7 +8,7 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
-- HTTPS on TCP 127.0.0.1:8447: the update server of the update test
+- HTTPS on TCP 127.0.0.1:8449: the update server of the update test
   (ADR-0018): files from build/updates/ under /stable/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again.
@@ -462,5 +462,5 @@ threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
-threading.Thread(target=https_server, args=(8447, "ec", UpdateHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

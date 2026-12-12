@@ -657,13 +657,13 @@ test-install:
 	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
-	  echo https://foddios.test:8447/stable | mcopy -o -i $$ESP - ::/foddios/server
+	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
 	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.2.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.0-dev" "updated: update server foddios.test:8447/stable" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.0-dev" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \

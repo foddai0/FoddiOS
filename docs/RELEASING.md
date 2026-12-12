@@ -65,7 +65,7 @@ address is then `https://updates.example.org/stable`.
 ## Testing locally
 
 `make test-install` runs the whole path against `tools/nethelper.py`, which
-serves `build/updates/` over HTTPS as `https://foddios.test:8447/stable`
+serves `build/updates/` over HTTPS as `https://foddios.test:8449/stable`
 (the test image trusts the test key and the test certificate only when the
 kernel command line has `updatetest`): a tampered manifest is refused, the
 real update is downloaded and installed into slot B, the machine restarts

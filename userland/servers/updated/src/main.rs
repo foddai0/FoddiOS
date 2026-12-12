@@ -101,7 +101,7 @@ impl Server {
     }
 
     fn test() -> Server {
-        Server::for_test(Server::parse("https://foddios.test:8447/stable").unwrap())
+        Server::for_test(Server::parse("https://foddios.test:8449/stable").unwrap())
     }
 
     fn for_test(mut s: Server) -> Server {
