@@ -35,6 +35,8 @@ members = [
     "servers/storaged",
     "servers/mirror",
     "apps/browser",
+    "vm/vmm",
+    "vm/guest",
 ]
 
 [profile.dev]

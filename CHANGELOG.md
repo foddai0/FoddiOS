@@ -57,6 +57,10 @@ release moves it under its version when `develop` is merged into `main`.
   `docs/RELEASING.md`); Settings > Updates. New drivers: NVMe, Intel
   e1000/e1000e/igb, Realtek RTL8169/8168/8111 (untested on hardware), and
   several disks at once.
+- Virtual machines get their own IP address: the first virtual machine
+  monitor (`vmm`: ELF direct boot, serial port, PCI, virtio-net) and an
+  external virtual switch in netd (`PORT_OPEN/SEND/RECV`), tested by the
+  `vmnettest` boot image with two VMs (ADR-0015).
 
 ### Fixed
 - Desktop boot tests: the test tool sends a step's mouse motion and clicks

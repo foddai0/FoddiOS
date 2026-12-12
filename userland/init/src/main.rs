@@ -32,6 +32,7 @@ const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
 const SYSTEM: Handle = 9;
+const HYPERVISOR: Handle = 10;
 
 /// Give up on a service after this many restarts in a row: a service that
 /// then ran for [`STABLE_MS`] starts counting from zero again, so a rare
@@ -111,7 +112,8 @@ fn main() -> i32 {
     // Text mode (`textmode` on the kernel command line): no desktop and no
     // demos, so the kernel's log on the screen is a short hardware report.
     let text_mode = shifts >> 58 & 1 != 0;
-    let shifts = shifts & !(0x3f << 58);
+    let vm_net_test = shifts >> 57 & 1 != 0;
+    let shifts = shifts & !(0x7f << 57);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -562,6 +564,9 @@ fn main() -> i32 {
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
+    if vm_net_test {
+        start_test_vms(HYPERVISOR, vfs_ep, netd_ep);
+    }
     if text_mode {
         // Give the drivers time to find their devices and the network.
         libfoddi::syscall::sleep_ms(10_000);
@@ -604,6 +609,25 @@ fn main() -> i32 {
 
 /// A memory object holding `text`, for programs that take a path. It is
 /// mapped at `at` in init to fill it.
+/// Starts two virtual machines running the test guest, each with its own
+/// port on netd's virtual switch (ADR-0015).
+fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
+    for vm in 1..=2u64 {
+        let Ok(port) = ipc::cap_mint(netd, rights::SEND | rights::GRANT, 0x100 + vm) else {
+            continue;
+        };
+        let grants = [
+            Grant::all(hypervisor),
+            Grant::only(vfs, rights::SEND),
+            Grant::only(port, rights::SEND),
+        ];
+        match process::spawn("vmm", &grants, [vm, 0, 0, 0]) {
+            Ok(p) => println!("init: started vmm for vm{vm} (pid {})", process::pid(p)),
+            Err(e) => println!("init: cannot start vmm: error {e}"),
+        }
+    }
+}
+
 fn text_object(text: &[u8], at: u64) -> Handle {
     let mem = ipc::mem_create(4096).expect("init: memory");
     ipc::mem_map(mem, at).expect("init: map");
