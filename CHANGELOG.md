@@ -13,6 +13,11 @@ release moves it under its version when `develop` is merged into `main`.
   or ChaCha20-Poly1305, extended master secret, downgrade detection.
 - Versioning: the `VERSION` file, this changelog, the `develop` branch for
   day-to-day work and `main` for releases (ADR-0022).
+- Server and NAS features (ADR-0020): a web administration panel on port
+  80 (sign-in, overview, file browsing, uploads and downloads), SMB file
+  sharing (SMB 2.0.2 to 3.1.1, NTLMv2, signing, AES-CCM and AES-GCM
+  encryption) and NFSv3 sharing limited to the local network; the
+  `foddi-http` and `foddi-smb` libraries; CMAC and CCM in `foddi-crypto`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
