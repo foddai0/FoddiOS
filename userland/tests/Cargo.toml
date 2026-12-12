@@ -18,6 +18,10 @@ name = "bad-syscall"
 path = "src/bad_syscall.rs"
 
 [[bin]]
+name = "threads"
+path = "src/threads.rs"
+
+[[bin]]
 name = "ipc-server"
 path = "src/ipc_server.rs"
 
