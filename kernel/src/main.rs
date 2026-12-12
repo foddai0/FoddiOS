@@ -66,7 +66,7 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        ["selftest", "panictest", "divtest", "pftest", "stacktest", "usertest"]
+        ["selftest", "panictest", "divtest", "pftest", "stacktest", "smaptest", "usertest"]
             .iter()
             .any(|f| has_flag(f)),
         Ordering::Relaxed,
@@ -96,10 +96,11 @@ extern "C" fn kmain() -> ! {
         mem.free_frames,
         mm::heap::mapped_bytes() / 1024
     ));
-    let apic_hz = arch::interrupts::start_timer(has_flag("nopit"));
+    let apic_hz = arch::interrupts::start_timer(has_flag("nopit"), has_flag("x2apic"));
     log::ok(format_args!(
-        "Local APIC {} timer at {} Hz (bus {} MHz), calibrated from {}",
+        "Local APIC {}{} timer at {} Hz (bus {} MHz), calibrated from {}",
         arch::apic::id(),
+        if arch::apic::x2apic() { " (x2APIC mode)" } else { "" },
         arch::interrupts::TICK_HZ,
         apic_hz / 1_000_000,
         arch::apic::calibration_source()
@@ -134,6 +135,17 @@ extern "C" fn kmain() -> ! {
         // SAFETY: deliberately invalid; the page-fault handler panics.
         let _ = unsafe { core::ptr::read_volatile(0xffff_e000_dead_0000 as *const u64) };
     }
+    if has_flag("smaptest") {
+        // Read a user page from the kernel: with SMAP on this must fault.
+        const VIRT: u64 = 0x4000_0000;
+        let phys = mm::frame::alloc_zeroed().expect("smaptest: no memory");
+        let flags = mm::paging::Flags::PRESENT.union(mm::paging::Flags::USER);
+        mm::paging::map(VIRT, phys, flags).expect("smaptest: cannot map");
+        // SAFETY: deliberately touches user memory; the page-fault handler
+        // panics when SMAP works.
+        let _ = unsafe { core::ptr::read_volatile(VIRT as *const u64) };
+        panic!("SMAP test: the kernel could read a user page");
+    }
     if has_flag("stacktest") {
         // Unbounded recursion in a thread must hit the stack guard page.
         let t = sched::spawn("overflow", sched::Priority::Normal, || {
@@ -162,6 +174,20 @@ extern "C" fn kmain() -> ! {
         core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }
+    ));
+    let p = arch::cpu::protections();
+    let on: alloc::vec::Vec<&str> = [(p.smep, "SMEP"), (p.smap, "SMAP"), (p.umip, "UMIP")]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect();
+    log::ok(format_args!(
+        "Kernel protections: {}",
+        if on.is_empty() {
+            alloc::string::String::from("none (not supported by this processor)")
+        } else {
+            on.join(", ")
+        }
     ));
     match power::init() {
         Some(f) => log::ok(format_args!(
