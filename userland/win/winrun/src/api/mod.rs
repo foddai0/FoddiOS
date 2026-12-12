@@ -9,7 +9,9 @@ pub mod fileapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
+pub mod procapi;
 pub mod seh;
+pub mod synch;
 pub mod ucrt;
 
 /// Windows error codes (`GetLastError`).
@@ -17,7 +19,6 @@ pub mod error {
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_PARAMETER: u32 = 87;
-    pub const CALL_NOT_IMPLEMENTED: u32 = 120;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
@@ -41,7 +42,124 @@ pub static DLLS: &[Dll] = &[
 ];
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
-    kernel32::lookup(name).or_else(|| fileapi::lookup(name)).or_else(|| seh::lookup(name))
+    kernel32::lookup(name)
+        .or_else(|| fileapi::lookup(name))
+        .or_else(|| synch::lookup(name))
+        .or_else(|| procapi::lookup(name))
+        .or_else(|| seh::lookup(name))
+}
+
+/// Exported variables: a program gets their address as it is.
+const DATA: &[&str] = &[
+    "__initenv",
+    "__mb_cur_max",
+    "__winitenv",
+    "_commode",
+    "_fmode",
+    "_iob",
+    "_pctype",
+    "??_7type_info@@6B@",
+];
+
+/// Functions a program calls directly, without the thunk that takes the
+/// winrun lock (see `threads`). The exception entry points need the
+/// caller's real return address and take the lock themselves; the others
+/// use nothing but the caller's memory, the thread's TEB and system calls.
+const RAW: &[&str] = &[
+    "RaiseException",
+    "RtlCaptureContext",
+    "RtlUnwindEx",
+    "RtlUnwind",
+    "RtlRestoreContext",
+    "_CxxThrowException",
+    "InitializeCriticalSection",
+    "InitializeCriticalSectionAndSpinCount",
+    "InitializeCriticalSectionEx",
+    "EnterCriticalSection",
+    "TryEnterCriticalSection",
+    "LeaveCriticalSection",
+    "DeleteCriticalSection",
+    "InitializeSRWLock",
+    "AcquireSRWLockExclusive",
+    "AcquireSRWLockShared",
+    "TryAcquireSRWLockExclusive",
+    "TryAcquireSRWLockShared",
+    "ReleaseSRWLockExclusive",
+    "ReleaseSRWLockShared",
+    "InitializeConditionVariable",
+    "SleepConditionVariableCS",
+    "SleepConditionVariableSRW",
+    "WakeConditionVariable",
+    "WakeAllConditionVariable",
+    "InitOnceExecuteOnce",
+    "WaitOnAddress",
+    "WakeByAddressSingle",
+    "WakeByAddressAll",
+    "GetLastError",
+    "SetLastError",
+    "GetCurrentThreadId",
+    "GetCurrentProcessId",
+    "GetCurrentThread",
+    "GetCurrentProcess",
+    "TlsGetValue",
+    "TlsSetValue",
+    "Sleep",
+    "SleepEx",
+    "SwitchToThread",
+    "GetTickCount",
+    "GetTickCount64",
+    "QueryPerformanceCounter",
+    "QueryPerformanceFrequency",
+    "lstrlenA",
+    "lstrlenW",
+    // C library functions that only read and write the caller's memory.
+    "memchr",
+    "memcmp",
+    "memcpy",
+    "memmove",
+    "memset",
+    "strcat",
+    "strchr",
+    "strcmp",
+    "strcpy",
+    "strcspn",
+    "strpbrk",
+    "strspn",
+    "strlen",
+    "strncat",
+    "strncmp",
+    "strncpy",
+    "strrchr",
+    "strstr",
+    "wcscmp",
+    "wcscpy",
+    "wcslen",
+    "isalnum",
+    "isalpha",
+    "isdigit",
+    "islower",
+    "isprint",
+    "isspace",
+    "isupper",
+    "isxdigit",
+    "tolower",
+    "toupper",
+];
+
+/// What a program gets for the export at `address`: the address itself
+/// for variables and raw functions, else a thunk.
+fn exported(name: &[u8], address: usize) -> Option<u64> {
+    let listed = |list: &[&str]| list.iter().any(|n| n.as_bytes() == name);
+    if listed(DATA) || listed(RAW) {
+        return Some(address as u64);
+    }
+    crate::threads::thunk(address as u64)
+}
+
+/// The export `name` of built-in DLL number `index`, as a program calls it.
+pub fn export(index: usize, name: &[u8]) -> Option<u64> {
+    let address = (DLLS[index].lookup)(name)?;
+    exported(name, address)
 }
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.
@@ -84,9 +202,9 @@ pub fn module_index(handle: u64) -> Option<usize> {
 
 /// The address of an imported function, if FoddiOS provides it.
 pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
-    let d = &DLLS[find(dll)?];
+    let index = find(dll)?;
     match name {
-        ImportName::Name { name, .. } => (d.lookup)(name).map(|a| a as u64),
+        ImportName::Name { name, .. } => export(index, name),
         // Built-in DLLs export by name only.
         ImportName::Ordinal(_) => None,
     }

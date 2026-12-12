@@ -3,7 +3,8 @@
 
 use crate::console::Console;
 use crate::layout::*;
-use crate::memory::{Virtual, map_fresh};
+use crate::memory::{ImagePages, Virtual, map_fresh};
+use crate::threads::current_teb;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -22,6 +23,9 @@ pub mod teb {
     pub const LAST_ERROR: u64 = 0x68;
     pub const TLS_SLOTS: u64 = 0x1480;
     pub const TLS_SLOT_COUNT: usize = 64;
+    /// Not part of the Windows layout: the address of winrun's record for
+    /// the thread (`threads::Thread`), in the unused end of the TEB pages.
+    pub const WINRUN: u64 = 0x1f00;
 }
 
 /// Offsets in the process environment block.
@@ -51,14 +55,18 @@ pub struct Process {
     pub exception_table: (u32, u32),
     pub console: Console,
     pub virt: Virtual,
+    pub image_pages: ImagePages,
     pub tls_used: [bool; teb::TLS_SLOT_COUNT],
     /// Command line, NUL-terminated, in ANSI (UTF-8) and UTF-16.
     pub command_line: Vec<u8>,
     pub command_line_w: Vec<u16>,
     /// Imports FoddiOS does not provide: (DLL, function), by stub index.
     pub missing: Vec<(String, String)>,
-    /// The array of static TLS blocks (`ThreadLocalStoragePointer`), or 0.
-    pub tls_array: u64,
+    /// The initial contents of each module's static TLS block, by TLS
+    /// index (the program's and its DLLs'; see `threads::add_tls_module`).
+    pub tls_templates: Vec<Vec<u8>>,
+    /// Default stack size of a thread (the image's stack reserve).
+    pub stack_size: u64,
     /// TLS callbacks, called before the entry point.
     pub tls_callbacks: Vec<u64>,
     pub entry: u64,
@@ -68,29 +76,40 @@ pub struct Process {
     pub mounts: Vec<(String, libfoddi::fs::Mount)>,
     /// Objects behind file and search handles.
     pub handles: Vec<Option<crate::files::Object>>,
+    /// DLL files loaded (`modules`), and those whose `DllMain` still has to
+    /// be called, dependencies first.
+    pub dlls: Vec<crate::modules::Module>,
+    pub dll_order: Vec<usize>,
+    /// Standard input, output and error when they are not the console:
+    /// a file or pipe handle (`SetStdHandle`, or passed on by the parent).
+    pub std: [Option<u64>; 3],
 }
 
 struct Global(UnsafeCell<Option<Process>>);
 
-// SAFETY: winrun has a single thread.
+// SAFETY: only touched while holding the winrun lock (`threads`), or
+// before the program has a second thread.
 unsafe impl Sync for Global {}
 
 static PROCESS: Global = Global(UnsafeCell::new(None));
 
 /// The running program's state.
 pub fn get() -> &'static mut Process {
-    // SAFETY: single-threaded; set once by `init` before any Win32 call.
-    // API functions take the reference only for the duration of a call and
-    // never call each other while holding it across a callback.
+    // SAFETY: set once by `init` before any Win32 call. Callers hold the
+    // winrun lock; API functions take the reference only for the duration
+    // of a call and never keep it across a callback into the program.
     unsafe { (*PROCESS.0.get()).as_mut().expect("process not set up") }
 }
 
-pub fn init(name: &str, path: &str, cwd: &str) {
+/// `command_line` is the one `CreateProcess` passed; without it, the
+/// program's name.
+pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
     let mut console = Console::new();
     console.set_prefix(name);
+    let line = command_line.unwrap_or(name);
     let mut command_line: Vec<u8> = Vec::new();
-    command_line.extend_from_slice(name.as_bytes());
-    let command_line_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    command_line.extend_from_slice(line.as_bytes());
+    let command_line_w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
     command_line.push(0);
     let p = Process {
         name: name.into(),
@@ -100,16 +119,21 @@ pub fn init(name: &str, path: &str, cwd: &str) {
         exception_table: (0, 0),
         console,
         virt: Virtual::new(),
+        image_pages: ImagePages::new(),
         tls_used: [false; teb::TLS_SLOT_COUNT],
         command_line,
         command_line_w,
         missing: Vec::new(),
-        tls_array: 0,
+        tls_templates: Vec::new(),
+        stack_size: 1 << 20,
         tls_callbacks: Vec::new(),
         entry: 0,
         cwd: String::from(cwd),
         mounts: Vec::new(),
         handles: Vec::new(),
+        std: [None; 3],
+        dlls: Vec::new(),
+        dll_order: Vec::new(),
     };
     // SAFETY: called once, before anything reads it.
     unsafe { *PROCESS.0.get() = Some(p) };
@@ -125,53 +149,85 @@ fn read64(addr: u64) -> u64 {
     unsafe { (addr as *const u64).read() }
 }
 
-/// Maps and fills the TEB and PEB, and points GS at the TEB.
-pub fn setup_environment(stack_size: u64) -> Result<(), i64> {
+/// Maps the first thread's TEB and the PEB and points GS at the TEB.
+/// Done first: everything else may set the thread's last error.
+pub fn early_environment() -> Result<(), i64> {
     map_fresh(TEB, TEB_SIZE, 0, None)?;
     map_fresh(PEB, PAGE, 0, None)?;
-    let pid = syscall::getpid();
-    write64(TEB + teb::STACK_BASE, STACK_TOP);
-    write64(TEB + teb::STACK_LIMIT, STACK_TOP - stack_size);
-    write64(TEB + teb::SELF, TEB);
-    write64(TEB + teb::PROCESS_ID, pid);
-    write64(TEB + teb::THREAD_ID, pid + 1);
-    write64(TEB + teb::PEB, PEB);
-    write64(TEB + teb::TLS_POINTER, get().tls_array);
-    write64(PEB + peb::IMAGE_BASE, get().image_base);
     write64(PEB + peb::PROCESS_HEAP, PROCESS_HEAP);
-    let r = syscall::set_gs_base(TEB);
-    if r < 0 { Err(r) } else { Ok(()) }
+    crate::threads::init_main()
+}
+
+/// Completes the TEB and PEB once the program is loaded.
+pub fn setup_environment(stack_size: u64) {
+    get().stack_size = stack_size;
+    write64(PEB + peb::IMAGE_BASE, get().image_base);
+    crate::threads::finish_main(stack_size);
 }
 
 pub fn set_last_error(code: u32) {
-    // SAFETY: the TEB is mapped before the program runs.
-    unsafe { ((TEB + teb::LAST_ERROR) as *mut u32).write(code) };
+    // SAFETY: the running thread's TEB.
+    unsafe { ((current_teb() + teb::LAST_ERROR) as *mut u32).write(code) };
 }
 
 pub fn last_error() -> u32 {
     // SAFETY: as above.
-    unsafe { ((TEB + teb::LAST_ERROR) as *const u32).read() }
+    unsafe { ((current_teb() + teb::LAST_ERROR) as *const u32).read() }
 }
 
 pub fn tls_get(slot: usize) -> u64 {
-    read64(TEB + teb::TLS_SLOTS + slot as u64 * 8)
+    read64(current_teb() + teb::TLS_SLOTS + slot as u64 * 8)
 }
 
 pub fn tls_set(slot: usize, value: u64) {
-    write64(TEB + teb::TLS_SLOTS + slot as u64 * 8, value);
+    write64(current_teb() + teb::TLS_SLOTS + slot as u64 * 8, value);
 }
 
-pub fn thread_id() -> u64 {
-    read64(TEB + teb::THREAD_ID)
-}
-
-/// Ends the program: flushes its output and reports the exit code.
+/// Ends the program: flushes its output and reports the exit code. Any
+/// other thread stops at its next call into winrun, and for good when the
+/// process exits.
 pub fn exit(code: u32) -> ! {
+    crate::threads::ensure_locked();
     let p = get();
     p.console.finish();
+    // Pipe ends close, so the processes at their other ends see it.
+    for h in p.handles.iter_mut() {
+        if matches!(h, Some(crate::files::Object::Pipe(_))) {
+            *h = None;
+        }
+    }
     println!("winrun: {} exited with code {}", p.name, code);
     if let Some(w) = crate::window::get() {
         w.ended(code);
     }
     syscall::exit(code as i32)
+}
+
+/// Writes to standard output (1) or error (2): the console, or the file or
+/// pipe they were redirected to. False when that fails.
+pub fn std_write(which: usize, bytes: &[u8]) -> bool {
+    use crate::files::Object;
+    let p = get();
+    let Some(h) = p.std[which] else {
+        p.console.write(bytes);
+        return true;
+    };
+    match crate::files::get(h) {
+        Some(Object::Pipe(e)) => e.write(bytes).is_ok(),
+        Some(Object::File(f)) => f.write(bytes).is_ok(),
+        _ => false,
+    }
+}
+
+/// Reads standard input: the console, or the file or pipe it was
+/// redirected to. 0 at the end of the input.
+pub fn std_read(out: &mut [u8]) -> usize {
+    use crate::files::Object;
+    let p = get();
+    let Some(h) = p.std[0] else { return p.console.read(out) };
+    match crate::files::get(h) {
+        Some(Object::Pipe(e)) => e.read(out).unwrap_or(0),
+        Some(Object::File(f)) => f.read(out).unwrap_or(0),
+        _ => 0,
+    }
 }
