@@ -37,7 +37,7 @@ const STABLE_MS: u64 = 60_000;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 10],
+    grants: [Option<Grant>; 12],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -52,7 +52,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 10];
+        let mut grants = [None; 12];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -74,7 +74,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 10];
+        let mut grants = [Grant::all(0); 12];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -122,6 +122,9 @@ fn main() -> i32 {
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
     let fat_ep = ipc::endpoint_create().expect("init: endpoint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
+    // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
+    let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
+    let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -159,6 +162,19 @@ fn main() -> i32 {
     let ucrt_exe = text_object(UCRT_EXE, 0x5000_5000);
     const VCXX_EXE: &[u8] = b"/boot/vcxx.exe";
     let vcxx_exe = text_object(VCXX_EXE, 0x5000_6000);
+    const THREADS_EXE: &[u8] = b"/boot/threads.exe";
+    let threads_exe = text_object(THREADS_EXE, 0x5000_7000);
+    const MEMORY_EXE: &[u8] = b"/boot/memory.exe";
+    let memory_exe = text_object(MEMORY_EXE, 0x5000_8000);
+    const CXXTHREADS_EXE: &[u8] = b"/boot/cxxthreads.exe";
+    let cxxthreads_exe = text_object(CXXTHREADS_EXE, 0x5000_9000);
+    const PROCS_EXE: &[u8] = b"/boot/procs.exe";
+    let procs_exe = text_object(PROCS_EXE, 0x5000_a000);
+    const DLLS_EXE: &[u8] = b"/boot/dlls.exe";
+    let dlls_exe = text_object(DLLS_EXE, 0x5000_b000);
+    // winrun passes the filesystem on to the programs it starts
+    // (`CreateProcess`), so it may grant its capability.
+    const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
 
     let mut services = [
         Service::new(
@@ -198,6 +214,9 @@ fn main() -> i32 {
                 Grant::only(display_gpu, rights::SEND | rights::GRANT),
                 // To raise the priority of the screen's driver.
                 Grant::all(SYSTEM),
+                // For USB keyboards and mice, and the USB disk.
+                Grant::only(display_input, rights::SEND | rights::GRANT),
+                Grant::all(usb_block_ep),
             ],
             [0; 4],
             false,
@@ -215,9 +234,21 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // The USB disk (removable: start argument 1).
+        Service::new(
+            "fat",
+            &[Grant::only(usb_fat_ep, rights::RECV), Grant::only(usb_block_ep, rights::SEND)],
+            [1, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "vfs",
-            &[Grant::only(vfs_ep, rights::RECV), Grant::all(initfs_ep), Grant::all(fat_ep)],
+            &[
+                Grant::only(vfs_ep, rights::RECV),
+                Grant::all(initfs_ep),
+                Grant::all(fat_ep),
+                Grant::all(usb_fat_ep),
+            ],
             [0; 4],
             true,
         ),
@@ -273,52 +304,87 @@ fn main() -> i32 {
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.
-        Service::new("winrun", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        Service::new("winrun", &[Grant::only(vfs_ep, WINRUN_VFS)], [0; 4], false),
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(missing_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(missing_exe, rights::READ)],
             [MISSING_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // A C program built with MinGW-w64 (msvcrt, TLS).
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(crt_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crt_exe, rights::READ)],
             [CRT_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Files on drive C: (the disk).
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(files_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(files_exe, rights::READ)],
             [FILES_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Exceptions: __try/__except (clang) and C++ throw/catch (MinGW).
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(seh_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(seh_exe, rights::READ)],
             [SEH_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(cxx_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(cxx_exe, rights::READ)],
             [CXX_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // A program on the Universal C Runtime (as Visual C++ builds them).
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(ucrt_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(ucrt_exe, rights::READ)],
             [UCRT_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // C++ exceptions as Visual C++ programs use them.
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(vcxx_exe, rights::READ)],
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(vcxx_exe, rights::READ)],
             [VCXX_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Threads and synchronization.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(threads_exe, rights::READ)],
+            [THREADS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Virtual memory and code generated at run time.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(memory_exe, rights::READ)],
+            [MEMORY_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The C++ standard library's threads (GCC's libstdc++).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(cxxthreads_exe, rights::READ)],
+            [CXXTHREADS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Starting other programs: procs.exe runs copies of itself.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(procs_exe, rights::READ)],
+            [PROCS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // DLL files next to the program (mathlib.dll, plugin.dll).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dlls_exe, rights::READ)],
+            [DLLS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

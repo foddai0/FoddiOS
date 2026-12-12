@@ -1,0 +1,9 @@
+[package]
+name = "xhci"
+version = "0.1.0"
+edition = "2024"
+description = "USB driver: xHCI host controller, hubs, HID keyboards and mice, mass storage"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

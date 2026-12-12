@@ -67,6 +67,7 @@ pub const PROC_LIST: u64 = 46;
 pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
+pub const PROC_TERMINATE: u64 = 50;
 
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
@@ -424,6 +425,30 @@ fn process_status(handle: u64) -> Result<Arc<crate::proc::ProcessStatus>, i64> {
     }
 }
 
+/// `proc_terminate`: ends the process behind a process capability with
+/// exit code `code` (needs `WRITE` on it). The code is recorded and the
+/// watcher notified at once; the threads end as with `proc_kill`.
+fn proc_terminate(handle: u64, code: u64) -> Result<i64, i64> {
+    let cap = get_cap(handle)?;
+    let Object::Process(status) = cap.object else { return Err(EBADF) };
+    if !cap.rights.contains(Rights::WRITE) {
+        return Err(EPERM);
+    }
+    if sched::current_pid() == Some(status.pid) {
+        return Err(EINVAL);
+    }
+    if status.ended(code as i32 as i64) {
+        crate::proc::kill(status.pid);
+        let by = sched::current_pid().unwrap_or(0);
+        crate::serial_println!(
+            "[kernel] process {} ended by process {by} with code {}",
+            status.pid,
+            code as i32
+        );
+    }
+    Ok(0)
+}
+
 /// `proc_spawn`: starts a program from the initrd. The request in user
 /// memory is 8 words: name pointer, name length, pointer to an array of
 /// capability entries, entry count, 4 start arguments. Each entry is a
@@ -596,6 +621,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         PROC_STATUS => process_status(a0)?.exit_code().ok_or(EAGAIN),
         PROC_PID => Ok(process_status(a0)?.pid as i64),
+        PROC_TERMINATE => proc_terminate(a0, a1),
         IRQ_BIND => {
             let source = irq_source(a0)?;
             let n = notification(a1, Rights::SEND)?;
