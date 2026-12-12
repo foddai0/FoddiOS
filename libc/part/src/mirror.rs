@@ -1,4 +1,4 @@
-//! Mirror member headers (RAID1, ADR-0024).
+//! Mirror member headers (RAID1, ADR-0025).
 //!
 //! Each member of a mirror is a GPT partition of type [`MEMBER`]. Its first
 //! sector holds a [`Header`]; the mirrored data starts at [`DATA_OFFSET`]

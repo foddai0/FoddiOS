@@ -1,4 +1,4 @@
-//! The STG protocol of `storaged` (disk management, ADR-0023) and a client
+//! The STG protocol of `storaged` (disk management, ADR-0024) and a client
 //! for it. See `docs/abi/storage.md`.
 //!
 //! Everything fits in message words: a disk or a partition per call. A
@@ -35,7 +35,7 @@ pub const STG_FORMAT: u64 = 7;
 /// [`crate::fs::BLK_HEALTH`]; a disk whose driver cannot tell is reported
 /// as not monitored.
 pub const STG_HEALTH: u64 = 8;
-/// Makes a mirrored volume (RAID1, ADR-0024) from the largest free area
+/// Makes a mirrored volume (RAID1, ADR-0025) from the largest free area
 /// of disk `data[0]` and of disk `data[1]` (the smaller size for both),
 /// formats it as FAT32 labelled by `data[3..6]` and mounts it. Reply:
 /// `data[0]` the volume number.

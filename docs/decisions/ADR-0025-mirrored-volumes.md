@@ -1,9 +1,9 @@
-# ADR-0024: Mirrored volumes (RAID1)
+# ADR-0025: Mirrored volumes (RAID1)
 
 Status: accepted (2026-12-12)
 
 ## Context
-A NAS keeps people's files on disks that will fail one day. The server track (ADR-0020, S4) asks for a mirror: the same data on two disks, so that one can break without losing anything, and the broken one can be replaced while the files stay available. Disk management (ADR-0023) already lists disks, creates GPT partitions and mounts volumes at run time through `storaged`; the block drivers serve several disks behind one endpoint (`BLK_SELECT`).
+A NAS keeps people's files on disks that will fail one day. The server track (ADR-0020, S4) asks for a mirror: the same data on two disks, so that one can break without losing anything, and the broken one can be replaced while the files stay available. Disk management (ADR-0024) already lists disks, creates GPT partitions and mounts volumes at run time through `storaged`; the block drivers serve several disks behind one endpoint (`BLK_SELECT`).
 
 ## Decision
 - **A mirror pairs two GPT partitions of the same size on two different disks.** `storaged` creates them together (`STG_MIRROR`: two disks with free space; each partition gets the size of the smaller free area) with the GPT type "FoddiOS mirror member" (a FoddiOS GUID), then formats the mirror as FAT32 and mounts it like any volume (`/volN`, labelled). Member 1 starts in the "resyncing" state and is filled from member 0 in the background, so the copies also match in sectors the file system has not used yet (old data in a free area would otherwise make reads differ by member).

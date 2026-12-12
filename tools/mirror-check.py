@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks a mirrored volume (ADR-0024) on two disk images after a test.
+"""Checks a mirrored volume (ADR-0025) on two disk images after a test.
 
 Finds the partition of type "FoddiOS mirror member" on each image, checks
 both member headers (same mirror, members 0 and 1, clean), checks that the

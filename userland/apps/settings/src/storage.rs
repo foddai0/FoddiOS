@@ -1,6 +1,6 @@
 //! The Storage page (System > Storage): the disks `storaged` sees, the
 //! layout of the chosen one as a bar and a list, and what can be done
-//! with the chosen item (ADR-0023): give an empty disk a partition table,
+//! with the chosen item (ADR-0024): give an empty disk a partition table,
 //! make a partition in free space, format or delete a partition. Deleting
 //! and formatting ask for a second click. `storaged` enforces the rules
 //! (the system disk is never changed); the page only offers what it

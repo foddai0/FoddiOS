@@ -1,4 +1,4 @@
-//! `mirror`: serves a mirrored volume (RAID1, ADR-0024) as a one-disk
+//! `mirror`: serves a mirrored volume (RAID1, ADR-0025) as a one-disk
 //! block device, so a `fat` server can mount it as it would a partition.
 //!
 //! Reads go to one member, alternating per request; writes go to every

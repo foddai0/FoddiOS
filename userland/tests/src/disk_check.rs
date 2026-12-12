@@ -1,4 +1,4 @@
-//! Disk management check (S1, ADR-0023). Only acts on a disk whose model
+//! Disk management check (S1, ADR-0024). Only acts on a disk whose model
 //! is "FoddiOS scratch" (set by the test with QEMU_DISK2_MODEL) and that
 //! holds nothing: it writes a GPT, creates two partitions, formats both as
 //! FAT32, writes and reads a file on each volume through vfs, then deletes
@@ -21,7 +21,7 @@ libfoddi::entry!(main);
 const VFS: Handle = 0;
 const STORAGED: Handle = 1;
 const SCRATCH_MODEL: &str = "FoddiOS scratch";
-/// A third disk for the mirror test (ADR-0024).
+/// A third disk for the mirror test (ADR-0025).
 const SECOND_MODEL: &str = "FoddiOS scratch 2";
 
 fn vol_name(n: u32, out: &mut [u8; 8]) -> &str {

@@ -20,6 +20,16 @@ release moves it under its version when `develop` is merged into `main`.
   sharing (SMB 2.0.2 to 3.1.1, NTLMv2, signing, AES-CCM and AES-GCM
   encryption) and NFSv3 sharing limited to the local network; the
   `foddi-http` and `foddi-smb` libraries; CMAC and CCM in `foddi-crypto`.
+- Disk management (ADR-0024): `storaged` lists disks and partitions (GPT
+  and MBR), creates, formats and removes FAT32 partitions and mounts them
+  at run time as `/volN`; Settings > System > Storage, volumes in Files,
+  each volume shared over SMB and NFS and listed in the web panel.
+- Disk health from S.M.A.R.T. (temperature, hours on, reallocated sectors)
+  in Settings and the web panel.
+- Mirrored volumes (RAID1, ADR-0025): a `mirror` server keeps two
+  partitions on different disks identical, fills a new member in the
+  background, keeps working when a member is taken out or fails, and
+  repairs it from Settings.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).

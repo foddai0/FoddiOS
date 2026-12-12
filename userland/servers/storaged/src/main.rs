@@ -1,4 +1,4 @@
-//! `storaged`: disk management (ADR-0023, protocol in `docs/abi/storage.md`).
+//! `storaged`: disk management (ADR-0024, protocol in `docs/abi/storage.md`).
 //!
 //! It lists the disks of the block driver and their partitions, creates
 //! and deletes GPT partitions, formats them as FAT32, and mounts the FAT32
@@ -582,7 +582,7 @@ impl State {
     }
 
     /// Makes a mirrored volume from the largest free area of disks `a` and
-    /// `b` (ADR-0024), formats it and mounts it.
+    /// `b` (ADR-0025), formats it and mounts it.
     fn make_mirror(&mut self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
         self.editable(a)?;
         self.editable(b)?;

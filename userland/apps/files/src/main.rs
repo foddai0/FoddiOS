@@ -85,7 +85,7 @@ enum Place {
     System,
     /// The USB disk (a stick or an external disk), when one is plugged in.
     Usb,
-    /// A volume of another disk (`/volN`, ADR-0023): index into
+    /// A volume of another disk (`/volN`, ADR-0024): index into
     /// `Explorer::vols`.
     Vol(u8),
 }

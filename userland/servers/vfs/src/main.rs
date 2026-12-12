@@ -11,7 +11,7 @@
 //! partition, or the whole first disk), `system` (the boot partition of an
 //! installed system: bootloader and system slots) and `usb` (the USB disk,
 //! when one is plugged in). `storaged` adds and removes the volumes of
-//! other disks at run time (`VFS_MOUNT`, `VFS_UNMOUNT`; ADR-0023).
+//! other disks at run time (`VFS_MOUNT`, `VFS_UNMOUNT`; ADR-0024).
 
 #![no_std]
 #![no_main]
