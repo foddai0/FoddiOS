@@ -315,6 +315,6 @@ pub fn init() {
 
 /// Starts the Local APIC timer at [`TICK_HZ`]. Needs the memory manager.
 /// Returns the measured APIC timer base frequency in Hz.
-pub fn start_timer(no_pit: bool) -> u64 {
-    super::apic::init(TICK_HZ, no_pit)
+pub fn start_timer(no_pit: bool, force_x2apic: bool) -> u64 {
+    super::apic::init(TICK_HZ, no_pit, force_x2apic)
 }

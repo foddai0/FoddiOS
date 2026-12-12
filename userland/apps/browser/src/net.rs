@@ -1,5 +1,5 @@
 //! Fetching pages: DNS through netd, a TCP connection, TLS 1.3 for
-//! `https`, an HTTP/1.1 GET, and redirects.
+//! `https`, an HTTP/1.1 GET, redirects, and gzip-compressed bodies.
 //!
 //! Hosts under `.test` (a name reserved for testing, RFC 6761) are looked
 //! up with the boot test's DNS helper and trusted only with the test root
@@ -22,6 +22,8 @@ const NETD: Handle = 1;
 const NET_BUF: u64 = 0x1000_0000;
 /// Largest body read; the rest of a page is cut.
 pub const MAX_BODY: usize = 3 << 20;
+/// Largest body after gzip decompression.
+const MAX_UNPACKED: usize = 8 << 20;
 const MAX_REDIRECTS: usize = 8;
 
 static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
@@ -39,7 +41,7 @@ pub enum FetchError {
     Connect(i64),
     /// The TLS handshake or a record failed.
     Tls(Error),
-    /// The response is not valid HTTP.
+    /// The response is not valid HTTP, or its compression is broken.
     Protocol,
     TooManyRedirects,
 }
@@ -120,14 +122,12 @@ fn connect(url: &Url) -> Result<Tcp, FetchError> {
 /// One request, no redirects. Returns the response and its head.
 fn get_once(
     url: &Url,
+    accept: &str,
     body: &mut [u8],
     head: &mut [u8],
 ) -> Result<(http::Response, usize), FetchError> {
-    let headers: [(&str, &str); 3] = [
-        ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5"),
-        ("Accept-Language", "en,it;q=0.8"),
-        ("Accept-Encoding", "identity"),
-    ];
+    let headers: [(&str, &str); 3] =
+        [("Accept", accept), ("Accept-Language", "en,it;q=0.8"), ("Accept-Encoding", "gzip")];
     let host = url.host_port();
     let tcp = connect(url)?;
     if !url.is_https() {
@@ -168,13 +168,20 @@ fn get_once(
     })
 }
 
-/// Fetches `url`, following redirects.
-pub fn fetch(url: &Url) -> Result<Fetched, FetchError> {
+/// What a page asks for.
+pub const ACCEPT_PAGE: &str =
+    "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5";
+/// What a picture asks for: the formats the browser can show.
+pub const ACCEPT_IMAGE: &str = "image/png,image/jpeg,image/gif;q=0.9";
+
+/// Fetches `url`, following redirects, with `accept` as the Accept
+/// header. Bodies the server compressed with gzip are unpacked.
+pub fn fetch(url: &Url, accept: &str) -> Result<Fetched, FetchError> {
     let mut url = url.clone();
     let mut body = vec![0u8; MAX_BODY];
     let mut head = vec![0u8; 16 * 1024];
     for _ in 0..MAX_REDIRECTS {
-        let (resp, head_len) = get_once(&url, &mut body, &mut head)?;
+        let (resp, head_len) = get_once(&url, accept, &mut body, &mut head)?;
         let head = &head[..head_len];
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
             && let Some(next) = http::header(head, "location").and_then(|l| url.join(l))
@@ -190,14 +197,23 @@ pub fn fetch(url: &Url) -> Result<Fetched, FetchError> {
         let mime = ctype.split(';').next().unwrap_or("").trim().to_string();
         let charset = foddi_web::text::charset_in(&ctype);
         body.truncate(resp.body_len);
-        return Ok(Fetched {
-            url,
-            status: resp.status,
-            mime,
-            charset,
-            body,
-            truncated: resp.truncated,
-        });
+        let mut truncated = resp.truncated;
+        let packed = http::header(head, "content-encoding")
+            .is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip"));
+        if packed {
+            use foddi_image::inflate::{self, Error as Inflate};
+            let mut unpacked = Vec::new();
+            match inflate::gzip_into(&body, &mut unpacked, MAX_UNPACKED) {
+                Ok(()) => {}
+                // A body cut short, by the server or by the size limits,
+                // still gives the part that arrived.
+                Err(Inflate::Truncated) if truncated => {}
+                Err(Inflate::TooBig) => truncated = true,
+                Err(_) => return Err(FetchError::Protocol),
+            }
+            body = unpacked;
+        }
+        return Ok(Fetched { url, status: resp.status, mime, charset, body, truncated });
     }
     Err(FetchError::TooManyRedirects)
 }

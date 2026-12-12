@@ -1,0 +1,8 @@
+[package]
+name = "foddi-image"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS image decoding: DEFLATE (zlib, gzip), PNG, JPEG and GIF"
+publish = false
+
+[dependencies]

@@ -11,3 +11,4 @@ foddi-gfx = { path = "../../../libc/gfx" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-tls = { path = "../../../libc/tls" }
 foddi-web = { path = "../../../libc/web" }
+foddi-image = { path = "../../../libc/image" }
