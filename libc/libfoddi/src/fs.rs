@@ -432,6 +432,13 @@ impl Mount {
         msg.data[0] = file.id;
         let _ = ipc::call(self.server, &mut msg);
     }
+
+    /// Lets go of the mount: unmaps the shared buffer (its window can be
+    /// used again) and closes the capability to the server.
+    pub fn detach(self) {
+        let _ = ipc::mem_unmap(self.buf.as_ptr() as u64);
+        let _ = ipc::cap_close(self.server);
+    }
 }
 
 /// Server side: the shared buffers of up to `MAX_CLIENTS` clients, found by

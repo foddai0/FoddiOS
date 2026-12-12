@@ -468,7 +468,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "storaged: ready, 2 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
-	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" || exit 1; \
+	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
@@ -476,6 +476,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  dd if=build/scratch-$$fw.img of=build/scratch-part1-$$fw.img bs=512 skip=2048 count=262110 status=none; \
 	  fsck.fat -n build/scratch-part1-$$fw.img || exit 1; \
 	  mtype -i build/scratch-part1-$$fw.img ::/alpha.txt | grep -qx "Prima partizione" || exit 1; \
+	  mtype -i build/scratch-part1-$$fw.img ::/via-smb.txt | grep -qx "Scritto sul volume via SMB" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \
@@ -564,7 +565,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
-	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
+	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: done" || exit 1; \
 	done

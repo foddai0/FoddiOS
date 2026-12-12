@@ -28,6 +28,7 @@ use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EEXIST, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms};
+use libfoddi::volumes::Volumes;
 
 libfoddi::entry!(main);
 
@@ -120,6 +121,8 @@ static mut CONNS: [Conn; MAX_CONNS] = [const { Conn::new() }; MAX_CONNS];
 struct Server {
     net: Net,
     disk: Option<Mount>,
+    /// Volumes of other disks (`/volN`), shown on the overview.
+    vols: Volumes<{ pages::MAX_VOLS }>,
     auth: Auth,
     /// The panel's address, as people type it in a browser.
     url: [u8; 32],
@@ -311,6 +314,12 @@ impl Server {
             }
         }
         let space = self.disk.as_mut().and_then(|m| m.statfs().ok());
+        self.vols.refresh(VFS, |_| {});
+        let mut vols = [pages::Vol::EMPTY; pages::MAX_VOLS];
+        for (i, v) in self.vols.iter_mut() {
+            let space = v.mount.statfs().ok();
+            vols[i] = pages::Vol::new(v.title(), v.share_name(), space);
+        }
         pages::Status {
             address,
             uptime_ms: uptime_ms(),
@@ -319,6 +328,7 @@ impl Server {
             local_net: self.local_net(),
             nfs,
             nfs_len,
+            vols,
         }
     }
 
@@ -959,7 +969,8 @@ fn main() -> i32 {
     if !auth.has_password() {
         println!("webadmin: setup code {}", auth.setup_code());
     }
-    let mut server = Server { net, disk, auth, url: [0; 32], url_len: 0 };
+    let vols = Volumes::new(FS_BUF + libfoddi::volumes::WINDOW);
+    let mut server = Server { net, disk, vols, auth, url: [0; 32], url_len: 0 };
     {
         use core::fmt::Write;
         let mut text = foddi_locale::Text::<32>::new();

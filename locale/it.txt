@@ -291,6 +291,7 @@ web.overview.nfs.on = consentito da
 web.overview.nfs.off = Spento (NFS non ha password: si fida degli indirizzi di rete).
 web.overview.nfs.turn_on = Accendi per
 web.overview.nfs.turn_off = Spegni
+web.overview.volumes = Volumi su altri dischi
 web.files.name = Nome
 web.files.size = Dimensione
 web.files.modified = Ultima modifica

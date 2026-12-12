@@ -141,6 +141,44 @@ pub struct Status {
     /// The network NFS is allowed for (empty: NFS is off).
     pub nfs: [u8; 40],
     pub nfs_len: usize,
+    /// Volumes of other disks.
+    pub vols: [Vol; MAX_VOLS],
+}
+
+pub const MAX_VOLS: usize = 4;
+
+/// A volume of another disk, as the overview shows it.
+#[derive(Clone, Copy)]
+pub struct Vol {
+    title: [u8; 16],
+    title_len: usize,
+    share: [u8; 16],
+    share_len: usize,
+    /// Size and free space in bytes.
+    pub space: Option<(u64, u64)>,
+}
+
+impl Vol {
+    pub const EMPTY: Vol =
+        Vol { title: [0; 16], title_len: 0, share: [0; 16], share_len: 0, space: None };
+
+    pub fn new(title: &str, share: &str, space: Option<(u64, u64)>) -> Vol {
+        let mut v = Vol::EMPTY;
+        v.title_len = title.len().min(16);
+        v.title[..v.title_len].copy_from_slice(&title.as_bytes()[..v.title_len]);
+        v.share_len = share.len().min(16);
+        v.share[..v.share_len].copy_from_slice(&share.as_bytes()[..v.share_len]);
+        v.space = space;
+        v
+    }
+
+    fn title(&self) -> &str {
+        core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
+    }
+
+    fn share(&self) -> &str {
+        core::str::from_utf8(&self.share[..self.share_len]).unwrap_or("")
+    }
 }
 
 pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
@@ -227,8 +265,34 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
         }
         o.str("</dd></dl></div>");
     }
+    volumes(o, lang, s);
     o.str("</main>");
     end(o);
+}
+
+/// The volumes card: each volume of another disk, its space and where
+/// to find it over SMB.
+fn volumes(o: &mut Out, lang: Lang, s: &Status) {
+    if s.vols.iter().all(|v| v.title_len == 0) {
+        return;
+    }
+    let _ = write!(o, "<div class=\"card\"><h2>{}</h2><dl>", tr(lang, "web.overview.volumes"));
+    for v in s.vols.iter().filter(|v| v.title_len > 0) {
+        o.str("<dt>");
+        o.html(v.title());
+        o.str("</dt><dd>");
+        if let Some((total, free)) = v.space {
+            size(o, lang, free);
+            let _ = write!(o, " {} ", tr(lang, "web.overview.disk.free_of"));
+            size(o, lang, total);
+        }
+        if let Some([ip, _, _]) = s.address {
+            let _ = write!(o, " · \\\\{ip}\\");
+            o.html(v.share());
+        }
+        o.str("</dd>");
+    }
+    o.str("</dl></div>");
 }
 
 /// A size in bytes, in the largest unit that keeps it at least 1.

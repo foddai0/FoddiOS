@@ -212,6 +212,14 @@ def main():
     r = rpc.call(NFS, 3, 3, opaque(root) + opaque(b"linux.bin"))
     check(u32(r, 0) == 2, "removed file is gone")
 
+    # The web panel lists the volume disk-check leaves on the scratch disk.
+    if wait_for(log, "disk-check: done", 120):
+        ok, page = panel_nfs(panel, "on")
+        check(ok and b"Volumes on other disks" in page and b"<dt>ALPHA</dt>" in page
+              and b"\\\\10.0.2.15\\ALPHA" in page and b"BETA" not in page, "panel lists the volumes")
+    else:
+        check(False, "disk-check finished")
+
     print("nfs-check: %s" % ("all checks passed" if failures == 0 else "%d failure(s)" % failures))
     return 1 if failures else 0
 

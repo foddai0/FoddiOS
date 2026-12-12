@@ -27,10 +27,10 @@ def check(ok, what):
         failures += 1
 
 
-def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=()):
-    """Runs smbclient commands against //127.0.0.1/Disk; returns (rc, output)."""
+def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=(), share="Disk"):
+    """Runs smbclient commands against //127.0.0.1/<share>; returns (rc, output)."""
     args = [
-        "smbclient", "//127.0.0.1/Disk", "-p", str(port), "-U", "admin%" + password,
+        "smbclient", "//127.0.0.1/" + share, "-p", str(port), "-U", "admin%" + password,
         "-m", dialect, "--option=client min protocol=SMB2_02",
         "--option=client signing=required", *extra, "-c", commands,
     ]
@@ -39,6 +39,44 @@ def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=()
     except subprocess.TimeoutExpired:
         return 1, "timeout"
     return p.returncode, p.stdout + p.stderr
+
+
+def list_shares(port):
+    """The share list as `smbclient -L` prints it ("" on failure)."""
+    p = subprocess.run(
+        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB3_11",
+         "--option=client min protocol=SMB2_02", "--option=client signing=required"],
+        capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        print(p.stdout + p.stderr)
+        return ""
+    return p.stdout
+
+
+def check_volumes(log, port):
+    """The volume disk-check leaves on the scratch disk (ALPHA, /vol1) is
+    shared too; the one it deleted (BETA) is not."""
+    if not wait_for(log, "disk-check: done", 120):
+        check(False, "disk-check finished")
+        return
+    check(wait_for(log, "smbd: sharing /vol1 as 'ALPHA'", 10), "volume ALPHA shared")
+    # Shares follow vfs every 2 seconds.
+    time.sleep(3)
+    shares = list_shares(port)
+    check("ALPHA" in shares and "FoddiOS volume" in shares and "BETA" not in shares,
+          "volume listed, deleted one gone")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "via-smb.txt"), "w") as f:
+            f.write("Scritto sul volume via SMB\n")
+        rc, out = smb(port, "get alpha.txt alpha.txt; put via-smb.txt", cwd=tmp, share="ALPHA")
+        data = open(os.path.join(tmp, "alpha.txt"), "rb").read() if rc == 0 else b""
+        check(rc == 0 and b"Prima partizione" in data, "file read from the volume, file written")
+        if rc != 0:
+            print(out)
+    rc, out = smb(port, "ls", share="vol1")
+    check(rc == 0 and "via-smb.txt" in out, "volume reached by its vfs name")
+    rc, out = smb(port, "ls", share="BETA")
+    check(rc != 0 and "BAD_NETWORK_NAME" in out, "deleted volume not reachable")
 
 
 def wait_for(log, text, seconds):
@@ -63,15 +101,8 @@ def main():
     rc, out = smb(port, "ls", password="wrong-password")
     check(rc != 0 and "LOGON_FAILURE" in out, "wrong password refused")
 
-    p = subprocess.run(
-        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB3_11",
-         "--option=client min protocol=SMB2_02", "--option=client signing=required"],
-        capture_output=True, text=True, timeout=60)
-    shares = p.stdout + p.stderr
-    check(p.returncode == 0 and "Disk" in shares and "FoddiOS disk" in shares, "shares listed (srvsvc)")
-    if p.returncode != 0:
-        print(shares)
-
+    shares = list_shares(port)
+    check("Disk" in shares and "FoddiOS disk" in shares, "shares listed (srvsvc)")
     # Every dialect: HMAC-SHA256 signing for SMB 2, AES-CMAC for SMB 3,
     # with the pre-authentication integrity hash for 3.1.1.
     for dialect in ("SMB2_02", "SMB2_10", "SMB3_00", "SMB3_02", "SMB3_11"):
@@ -125,6 +156,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         rc, out = smb(port, "get FoddiOS/admin admin", cwd=tmp)
         check(not os.path.exists(os.path.join(tmp, "admin")), "system folder refused")
+
+    check_volumes(log, port)
 
     print("smb-check: %s" % ("all checks passed" if failures == 0 else "%d failure(s)" % failures))
     return 1 if failures else 0
