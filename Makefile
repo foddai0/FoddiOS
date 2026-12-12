@@ -614,9 +614,11 @@ test: iso test-isos $(DISK) $(USB_DISK)
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
-	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
+	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
-	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: done" || exit 1; \
+	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
