@@ -980,6 +980,26 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
             }
             ((a & 0xffff) | (b & 0xffff) << 16) as i64
         }
+        // WM_CUT, WM_COPY, WM_PASTE, WM_CLEAR: as Ctrl+X, Ctrl+C, Ctrl+V and
+        // Delete on the selection.
+        0x0300 => {
+            edit_char(h, '\u{18}');
+            0
+        }
+        0x0301 => {
+            copy(h);
+            0
+        }
+        0x0302 => {
+            edit_char(h, '\u{16}');
+            0
+        }
+        0x0303 => {
+            if style(h) & ES_READONLY == 0 {
+                replace_selection(h, "", true);
+            }
+            0
+        }
         EM_SETSEL => {
             let n = chars(h).len();
             let (a, b) = (wparam as i64, lparam as i64);

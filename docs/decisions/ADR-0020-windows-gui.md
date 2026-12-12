@@ -93,6 +93,10 @@ presented to the display when the thread runs out of messages (and on
   they close (surfaces cannot yet show anything past their own edges);
   what they covered is repainted by the program. `menus.exe` checks the
   menu and accelerator functions (exit code 46).
+- Step 4 adds `xnote.exe`, a small editor written for the tests, and the
+  first check of a GUI program through the display: the persistence test
+  drives it with keys and the mouse, checks a screenshot of its open menu
+  and the file it saved.
 - Not yet: list boxes, combo boxes, scroll bars, word
   wrap in multi-line edits, icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred

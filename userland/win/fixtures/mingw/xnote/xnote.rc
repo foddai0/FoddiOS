@@ -1,0 +1,32 @@
+/* Resources of xnote: its menu bar and keyboard shortcuts. */
+#include <windows.h>
+#include "xnote.h"
+
+IDM_MAIN MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&New\tCtrl+N", IDM_NEW
+        MENUITEM "&Save\tCtrl+S", IDM_SAVE
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", IDM_EXIT
+    END
+    POPUP "&Edit"
+    BEGIN
+        MENUITEM "Cu&t\tCtrl+X", IDM_CUT
+        MENUITEM "&Copy\tCtrl+C", IDM_COPY
+        MENUITEM "&Paste\tCtrl+V", IDM_PASTE
+        MENUITEM SEPARATOR
+        MENUITEM "Select &all\tCtrl+A", IDM_SELALL
+    END
+    POPUP "&Help"
+    BEGIN
+        MENUITEM "&About xnote", IDM_ABOUT
+    END
+END
+
+IDA_MAIN ACCELERATORS
+BEGIN
+    "N", IDM_NEW, VIRTKEY, CONTROL
+    "S", IDM_SAVE, VIRTKEY, CONTROL
+END
