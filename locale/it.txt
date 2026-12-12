@@ -110,6 +110,7 @@ taskbar.lang = ITA
 # File (esplora file)
 files.place.disk = Disco locale
 files.place.system = Sistema (sola lettura)
+files.place.usb = Unità USB
 files.side.this_pc = Questo computer
 files.cmd.new_folder = Nuova cartella
 files.cmd.new_file = Nuovo file di testo
@@ -225,6 +226,24 @@ settings.claude.log = Tutto ciò che Claude modifica sul disco è elencato in Fo
 claude.action.open_app = Ha aperto {}
 claude.action.list_windows = Ha guardato le finestre aperte
 claude.action.focus = Ha portato in primo piano "{}"
+
+app.taskmgr = Gestione attività
+taskmgr.cpu = Processore
+taskmgr.memory = Memoria
+taskmgr.free = {} liberi
+taskmgr.col.name = Nome
+taskmgr.col.pid = PID
+taskmgr.col.state = Stato
+taskmgr.col.cpu = CPU
+taskmgr.col.memory = Memoria
+taskmgr.state.running = In esecuzione
+taskmgr.state.waiting = In attesa
+taskmgr.state.sleeping = In pausa
+taskmgr.state.ending = In chiusura
+taskmgr.summary = {} processi
+taskmgr.end = Termina attività
+menu.restart = Riavvia
+menu.shutdown = Arresta
 
 # Browser (ADR-0015)
 app.browser = Browser

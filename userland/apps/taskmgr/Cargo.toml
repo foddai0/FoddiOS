@@ -1,0 +1,11 @@
+[package]
+name = "taskmgr"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS app: Task Manager (processes, processor and memory use)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }

@@ -260,7 +260,10 @@ impl Window {
         let mut line: Vec<char> = Vec::new();
         self.set_cursor(true);
         loop {
-            let Ok(_) = self.d.wait() else { self.closed() };
+            // Other threads of the program run while this one waits for a
+            // key (see `threads`).
+            let d = &mut self.d;
+            let Ok(_) = crate::threads::call_out(|| d.wait()) else { self.closed() };
             while let Some(e) = self.d.next_event() {
                 if e.is(EventKind::Close) {
                     self.closed();

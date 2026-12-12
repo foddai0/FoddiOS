@@ -2,9 +2,13 @@
 # Boots an ISO headless in QEMU and checks its serial output.
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
-#   failure, e.g. an expected panic) or "timeout" (kernel kept running).
+#   failure, e.g. an expected panic), "timeout" (kernel kept running) or
+#   "off" (the system turned the machine off or restarted it: QEMU ended
+#   by itself, as it does for a restart with -no-reboot).
 # Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card (QEMU_NET_FWD: host ports forwarded into the guest, as hostfwd options); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
+#   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
+#   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -37,6 +41,21 @@ if [[ -n "${QEMU_NET:-}" ]]; then
     QEMU_ARGS+=(-netdev "user,id=net0${QEMU_NET_FWD:+,$QEMU_NET_FWD}" -device virtio-net-pci,netdev=net0,disable-legacy=off)
 else
     QEMU_ARGS+=(-nic none)
+fi
+if [[ -n "${QEMU_USB:-}" ]]; then
+    QEMU_ARGS+=(-device qemu-xhci,id=xhci)
+    if [[ -n "${QEMU_USB_HUB:-}" ]]; then
+        QEMU_ARGS+=(-device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1,id=usbkbd
+            -device usb-mouse,bus=xhci.0,port=1.2,id=usbmouse)
+    else
+        QEMU_ARGS+=(-device usb-kbd,bus=xhci.0,id=usbkbd -device usb-mouse,bus=xhci.0,id=usbmouse)
+    fi
+    if [[ -n "${QEMU_USB_DISK:-}" ]]; then
+        # A -blockdev survives `device_del usbstick`, so the test can plug
+        # the stick in again with `device_add usb-storage,drive=stick,...`.
+        QEMU_ARGS+=(-blockdev "driver=raw,node-name=stick,file.driver=file,file.filename=$QEMU_USB_DISK"
+            -device usb-storage,bus=xhci.0,drive=stick,id=usbstick)
+    fi
 fi
 SCREEN_PIDS=()
 if [[ -n "${QEMU_GPU:-}" ]]; then
@@ -102,6 +121,7 @@ case "$EXPECT" in
     pass) WANT=33 ;;     # (0x10 << 1) | 1
     fail) WANT=35 ;;     # (0x11 << 1) | 1
     timeout) WANT=124 ;; # killed by `timeout`
+    off) WANT=0 ;;       # QEMU ended by itself
     *) echo "unknown expectation $EXPECT"; exit 2 ;;
 esac
 

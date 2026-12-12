@@ -13,8 +13,10 @@ helper `Clients`). See ADR-0006 for the design. Messages use the layout in
 |-------|---------|-------|
 | 1 `LOOKUP` | `data[0..5]` mount name bytes, `data[5]` length (≤ 40) | `cap`: badged capability (send + grant) to the filesystem server |
 
-Mounts: `boot` (initfs over the initrd, read-only) and `disk` (fat on the
-first virtio disk).
+Mounts: `boot` (initfs over the initrd, read-only), `disk` (fat on the
+first virtio or SATA disk) and `usb` (a second fat on the USB disk served
+by the xHCI driver; requests answer `ENODEV` while no stick is plugged
+in). See ADR-0019.
 
 ## Filesystem servers
 
@@ -59,3 +61,8 @@ Lookups ignore ASCII case; `RENAME` can move an item to another folder
 | 2 `INFO` | – | `data[0]` number of 512-byte sectors |
 | 3 `READ` | `data[0]` first sector, `data[1]` count | sectors in the buffer, `data[0]` count |
 | 4 `WRITE` | `data[0]` first sector, `data[1]` count, data in the buffer | `data[0]` count |
+
+A removable disk (the USB disk) can change under its client. After a
+change, `READ` and `WRITE` answer `ENODEV` until the client has sent
+`INFO` again; the removable `fat` (start argument 1) then drops what it
+knew of the volume and mounts it again on its next request.

@@ -14,6 +14,8 @@ type BOOL = i32;
 const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 const INVALID_HANDLE_VALUE: u64 = u64::MAX;
+const ERROR_BROKEN_PIPE: u32 = 109;
+const ERROR_NO_DATA: u32 = 232;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 const INVALID_SET_FILE_POINTER: u32 = u32::MAX;
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -67,6 +69,7 @@ extern "win64" fn GetFileType(handle: u64) -> u32 {
     match handle {
         STDIN | STDOUT | STDERR => 2,
         h if files::file(h).is_some() => 1,
+        h if matches!(files::get(h), Some(Object::Pipe(_))) => 3,
         _ => fail(werr::INVALID_HANDLE, 0),
     }
 }
@@ -129,9 +132,23 @@ pub(super) extern "win64" fn ReadFile(
         if size > 0 {
             // SAFETY: the program passed a buffer of `size` bytes.
             let out = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
-            store(read, process::get().console.read(out) as u32);
+            store(read, process::std_read(out) as u32);
         }
         return TRUE;
+    }
+    if let Some(Object::Pipe(end)) = files::get(handle) {
+        if end.write {
+            return fail(werr::ACCESS_DENIED, FALSE);
+        }
+        // SAFETY: the program passed a buffer of `size` bytes.
+        let out = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
+        return match end.read(out) {
+            Ok(n) => {
+                store(read, n as u32);
+                TRUE
+            }
+            Err(_) => fail(ERROR_BROKEN_PIPE, FALSE),
+        };
     }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     if size == 0 {
@@ -163,9 +180,24 @@ pub(super) extern "win64" fn WriteFile(
         unsafe { core::slice::from_raw_parts(data, size as usize) }
     };
     if handle == STDOUT || handle == STDERR {
-        process::get().console.write(bytes);
+        let which = if handle == STDOUT { 1 } else { 2 };
+        if !process::std_write(which, bytes) {
+            return fail(ERROR_NO_DATA, FALSE);
+        }
         store(written, size);
         return TRUE;
+    }
+    if let Some(Object::Pipe(end)) = files::get(handle) {
+        if !end.write {
+            return fail(werr::ACCESS_DENIED, FALSE);
+        }
+        return match end.write(bytes) {
+            Ok(n) => {
+                store(written, n as u32);
+                TRUE
+            }
+            Err(_) => fail(ERROR_NO_DATA, FALSE),
+        };
     }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     match f.write(bytes) {

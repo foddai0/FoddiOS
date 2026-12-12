@@ -3,7 +3,7 @@
 
 use crate::api;
 use crate::layout::*;
-use crate::memory::map_fresh;
+use crate::memory::{ImagePages, map_fresh};
 use crate::process;
 use alloc::string::String;
 use core::fmt;
@@ -14,6 +14,7 @@ use libfoddi::{println, syscall};
 pub enum LoadError {
     Format(pe::Error),
     Dll,
+    NotDll,
     SmallAlignment(u32),
     TooBig,
     AddressInUse(u64),
@@ -29,6 +30,7 @@ impl fmt::Display for LoadError {
             }
             LoadError::Format(e) => write!(f, "damaged file ({e:?})"),
             LoadError::Dll => write!(f, "a DLL, not a program"),
+            LoadError::NotDll => write!(f, "a program, not a DLL"),
             LoadError::SmallAlignment(a) => {
                 write!(f, "sections aligned to {a} bytes, less than a page (not supported yet)")
             }
@@ -75,11 +77,27 @@ fn choose_base(img: &Image) -> u64 {
     range + random_slot() * 0x1_0000
 }
 
-pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
-    let img = Image::parse(file)?;
-    if img.is_dll() {
-        return Err(LoadError::Dll);
-    }
+/// An image mapped at its base, relocated, before its imports are
+/// resolved.
+struct Placed {
+    base: u64,
+    end: u64,
+    /// The writable view of the image.
+    image: &'static mut [u8],
+    pages: ImagePages,
+    exceptions: (u32, u32),
+}
+
+/// Whether [base, base + size) overlaps the program or a loaded DLL.
+fn overlaps(base: u64, size: u64) -> bool {
+    let p = process::get();
+    let clash = |b: u64, s: u64| s != 0 && base < b + s && b < base + size;
+    clash(p.image_base, p.image_size) || p.dlls.iter().any(|m| clash(m.base, m.size))
+}
+
+/// Maps the image's sections at a base address with their own protection
+/// (and writable at `alias`), copies them in and applies relocations.
+fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
     if (img.section_alignment as u64) < PAGE {
         return Err(LoadError::SmallAlignment(img.section_alignment));
     }
@@ -95,10 +113,18 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     if end > MAX_IMAGE {
         return Err(LoadError::TooBig);
     }
-    let base = choose_base(&img);
+    let mut base = choose_base(img);
+    // A relocatable image tries other random places if this one is taken.
+    for _ in 0..32 {
+        if !img.relocatable() || !overlaps(base, end) {
+            break;
+        }
+        base = choose_base(img);
+    }
     if !base.is_multiple_of(0x1_0000)
         || base < IMAGE_LOW
         || base.checked_add(end).is_none_or(|e| e > 0x7000_0000_0000)
+        || overlaps(base, end)
     {
         return Err(LoadError::AddressInUse(base));
     }
@@ -111,13 +137,9 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
         if !start.is_multiple_of(PAGE) || stop < start {
             return Err(LoadError::Format(pe::Error::Malformed));
         }
+        // A writable and executable section starts executable; a write to
+        // it switches the page over (see `memory::fault`).
         let flags = if s.executable() {
-            if s.writable() {
-                println!(
-                    "winrun: section {} is writable and executable; mapped executable only",
-                    s.name()
-                );
-            }
             MAP_EXECUTE
         } else if s.writable() {
             0
@@ -128,20 +150,18 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     }
     for &(start, stop, flags) in &regions {
         if stop > start {
-            map_fresh(base + start, stop - start, flags, Some(IMAGE_WRITABLE + start)).map_err(
-                |e| {
-                    if e == libfoddi::syscall::EEXIST {
-                        LoadError::AddressInUse(base)
-                    } else {
-                        LoadError::Memory(e)
-                    }
-                },
-            )?;
+            map_fresh(base + start, stop - start, flags, Some(alias + start)).map_err(|e| {
+                if e == libfoddi::syscall::EEXIST {
+                    LoadError::AddressInUse(base)
+                } else {
+                    LoadError::Memory(e)
+                }
+            })?;
         }
     }
-    // SAFETY: [IMAGE_WRITABLE, + end) was just mapped writable, and only
-    // this function uses it while loading.
-    let image = unsafe { core::slice::from_raw_parts_mut(IMAGE_WRITABLE as *mut u8, end as usize) };
+    // SAFETY: [alias, + end) was just mapped writable, and only the loader
+    // uses it.
+    let image = unsafe { core::slice::from_raw_parts_mut(alias as *mut u8, end as usize) };
     let headers = img.headers();
     image[..headers.len()].copy_from_slice(headers);
     for s in &sections {
@@ -156,25 +176,85 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
             img.directory(pe::DIR_BASERELOC),
             base.wrapping_sub(img.image_base),
         )?;
-        println!("winrun: {} loaded at {base:#x} ({n} relocations)", process::get().name);
+        println!("winrun: {name} loaded at {base:#x} ({n} relocations)");
     } else {
-        println!("winrun: {} loaded at {base:#x}", process::get().name);
+        println!("winrun: {name} loaded at {base:#x}");
     }
-    let p = process::get();
-    p.image_base = base;
-    p.image_size = end;
+    let mut pages = ImagePages::new();
+    pages.loaded(0, first, crate::memory::PAGE_READONLY);
+    for (i, s) in sections.iter().enumerate() {
+        let start = s.virtual_address as u64;
+        let stop = sections.get(i + 1).map_or(end, |n| n.virtual_address as u64);
+        let protect = match (s.executable(), s.writable()) {
+            (true, true) => crate::memory::PAGE_EXECUTE_READWRITE,
+            (true, false) => crate::memory::PAGE_EXECUTE_READ,
+            (false, true) => crate::memory::PAGE_READWRITE,
+            (false, false) => crate::memory::PAGE_READONLY,
+        };
+        pages.loaded(start, stop - start, protect);
+    }
     let pdata = img.directory(pe::DIR_EXCEPTION);
-    p.exception_table = (pdata.rva, pdata.size);
+    Ok(Placed { base, end, image, pages, exceptions: (pdata.rva, pdata.size) })
+}
 
-    resolve_imports(image, &img)?;
-    let tls_callbacks = static_tls(image, &img, base)?;
+/// Loads the program.
+pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
+    let img = Image::parse(file)?;
+    if img.is_dll() {
+        return Err(LoadError::Dll);
+    }
+    let name = process::get().name.clone();
+    let placed = place(&img, IMAGE_WRITABLE, &name)?;
+    let p = process::get();
+    p.image_base = placed.base;
+    p.image_size = placed.end;
+    p.image_pages = placed.pages;
+    p.exception_table = placed.exceptions;
+    resolve_imports(placed.image, &img, &name)?;
+    let tls_callbacks = static_tls(placed.image, &img, placed.base, &name)?;
     let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
     Ok(Loaded {
-        entry: base + img.entry_point as u64,
+        entry: placed.base + img.entry_point as u64,
         stack_size,
         gui: img.subsystem == pe::SUBSYSTEM_WINDOWS_GUI,
         tls_callbacks,
     })
+}
+
+/// Loads a DLL file (`name` in lower case, `path` its Windows path) and
+/// the DLLs it imports. Returns its index in the process's DLL list.
+pub fn load_dll(file: &[u8], name: &str, path: &str) -> Result<usize, LoadError> {
+    let img = Image::parse(file)?;
+    if !img.is_dll() {
+        return Err(LoadError::NotDll);
+    }
+    let index = process::get().dlls.len();
+    // Each DLL gets its own writable view, one maximum image size apart.
+    let alias = IMAGE_WRITABLE + (index as u64 + 1) * MAX_IMAGE;
+    if alias + MAX_IMAGE > STUBS {
+        return Err(LoadError::TooBig);
+    }
+    let placed = place(&img, alias, name)?;
+    // Listed before its imports are resolved, so that DLLs importing each
+    // other find it.
+    process::get().dlls.push(crate::modules::Module {
+        name: name.into(),
+        path: path.into(),
+        base: placed.base,
+        size: placed.end,
+        exceptions: placed.exceptions,
+        pages: placed.pages,
+        entry: if img.entry_point != 0 { placed.base + img.entry_point as u64 } else { 0 },
+        tls_callbacks: alloc::vec::Vec::new(),
+        attached: false,
+        no_thread_calls: false,
+    });
+    resolve_imports(placed.image, &img, name)?;
+    let callbacks = static_tls(placed.image, &img, placed.base, name)?;
+    let p = process::get();
+    p.dlls[index].tls_callbacks = callbacks;
+    p.dll_order.push(index);
+    Ok(index)
 }
 
 fn read_u64(image: &[u8], at: u64) -> Result<u64, LoadError> {
@@ -183,10 +263,15 @@ fn read_u64(image: &[u8], at: u64) -> Result<u64, LoadError> {
     Ok(u64::from_le_bytes(b.try_into().unwrap()))
 }
 
-/// Static thread-local storage (the TLS directory): copies the template
-/// into a block for the one thread, writes the module's TLS index (0) and
-/// returns the callbacks. The TEB's TLS pointer is set with the TEB.
-fn static_tls(image: &mut [u8], img: &Image, base: u64) -> Result<alloc::vec::Vec<u64>, LoadError> {
+/// Static thread-local storage (the TLS directory): registers the template
+/// (every thread gets a copy), writes the module's TLS index and returns
+/// the callbacks.
+fn static_tls(
+    image: &mut [u8],
+    img: &Image,
+    base: u64,
+    name: &str,
+) -> Result<alloc::vec::Vec<u64>, LoadError> {
     let dir = img.directory(pe::DIR_TLS);
     let mut callbacks = alloc::vec::Vec::new();
     if dir.size == 0 {
@@ -207,13 +292,15 @@ fn static_tls(image: &mut [u8], img: &Image, base: u64) -> Result<alloc::vec::Ve
         _ => return Err(bad),
     };
     let size = template.len() + zero_fill as usize;
-    let block = alloc::vec![0u8; size.max(16)].leak();
-    block[..template.len()].copy_from_slice(template);
-    let array = alloc::vec![block.as_ptr() as u64; 4].leak();
-    process::get().tls_array = array.as_ptr() as u64;
+    let mut initial = alloc::vec![0u8; size.max(16)];
+    initial[..template.len()].copy_from_slice(template);
+    let slot = crate::threads::add_tls_module(initial).ok_or(LoadError::TooBig)?;
     if index != 0 {
         let r = rva(index).ok_or(LoadError::Format(pe::Error::Malformed))? as usize;
-        image.get_mut(r..r + 4).ok_or(LoadError::Format(pe::Error::Truncated))?.fill(0);
+        image
+            .get_mut(r..r + 4)
+            .ok_or(LoadError::Format(pe::Error::Truncated))?
+            .copy_from_slice(&slot.to_le_bytes());
     }
     if list != 0 {
         let mut at = rva(list).ok_or(LoadError::Format(pe::Error::Malformed))?;
@@ -226,27 +313,28 @@ fn static_tls(image: &mut [u8], img: &Image, base: u64) -> Result<alloc::vec::Ve
             at += 8;
         }
     }
-    println!(
-        "winrun: {}: {} bytes of thread-local storage, {} callbacks",
-        process::get().name,
-        size,
-        callbacks.len()
-    );
+    println!("winrun: {name}: {size} bytes of thread-local storage, {} callbacks", callbacks.len());
     Ok(callbacks)
 }
 
-fn resolve_imports(image: &mut [u8], img: &Image) -> Result<(), LoadError> {
+fn resolve_imports(image: &mut [u8], img: &Image, name: &str) -> Result<(), LoadError> {
     let dir = img.directory(pe::DIR_IMPORT);
     // Collect first: the import tables live in the image being patched.
     let mut slots: alloc::vec::Vec<(u32, u64)> = alloc::vec::Vec::new();
     let mut stubs_mapped = false;
     let mut provided = 0;
+    let missing_before = process::get().missing.len();
     for dll in pe::imports(image, dir) {
         let dll = dll?;
         let dll_name = String::from_utf8_lossy(dll.dll).into_owned();
         for f in dll.functions() {
             let f = f?;
-            let addr = api::resolve(dll.dll, f.name);
+            // FoddiOS's own DLLs first, then DLL files.
+            let addr = if api::find(dll.dll).is_some() {
+                api::resolve(dll.dll, f.name)
+            } else {
+                crate::modules::import(dll.dll, f.name)
+            };
             let addr = match addr {
                 Some(a) => {
                     provided += 1;
@@ -273,13 +361,10 @@ fn resolve_imports(image: &mut [u8], img: &Image) -> Result<(), LoadError> {
         let slot = image.get_mut(at..at + 8).ok_or(LoadError::Format(pe::Error::Truncated))?;
         slot.copy_from_slice(&addr.to_le_bytes());
     }
-    let missing = process::get().missing.len();
-    println!(
-        "winrun: {}: {provided} imported functions provided, {missing} missing",
-        process::get().name
-    );
-    for (dll, name) in &process::get().missing {
-        println!("winrun: {}: missing {dll}!{name}", process::get().name);
+    let missing = &process::get().missing[missing_before..];
+    println!("winrun: {name}: {provided} imported functions provided, {} missing", missing.len());
+    for (dll, function) in missing {
+        println!("winrun: {name}: missing {dll}!{function}");
     }
     Ok(())
 }
@@ -316,6 +401,7 @@ fn make_stub(dll: &str, name: String) -> Option<u64> {
 /// and stop at the first call, which lets many programs run that import
 /// functions they never call.
 extern "win64" fn missing_function(index: u64) -> ! {
+    crate::threads::ensure_locked();
     let p = process::get();
     p.console.finish();
     let (dll, name) = p.missing.get(index as usize).cloned().unwrap_or_default();
@@ -326,18 +412,7 @@ extern "win64" fn missing_function(index: u64) -> ! {
 
 /// Looks up a function the program itself exports (`GetProcAddress` on its
 /// own module handle).
-pub fn own_export(name: &[u8]) -> Option<u64> {
+pub fn own_export(name: ImportName) -> Option<u64> {
     let p = process::get();
-    // SAFETY: the whole image range is mapped (readable) after loading.
-    let image =
-        unsafe { core::slice::from_raw_parts(p.image_base as *const u8, p.image_size as usize) };
-    let img = Image::parse(image).ok()?;
-    let dir = img.directory(pe::DIR_EXPORT);
-    if dir.size == 0 {
-        return None;
-    }
-    match pe::Exports::parse(image, dir).ok()?.by_name(name).ok()?? {
-        pe::Export::Rva(rva) => Some(p.image_base + rva as u64),
-        pe::Export::Forward(_) => None,
-    }
+    crate::modules::export_of(p.image_base, p.image_size, name, 0)
 }
