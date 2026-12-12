@@ -78,6 +78,9 @@ pub struct Process {
     pub mounts: Vec<(String, libfoddi::fs::Mount)>,
     /// Objects behind file and search handles.
     pub handles: Vec<Option<crate::files::Object>>,
+    /// Standard input, output and error when they are not the console:
+    /// a file or pipe handle (`SetStdHandle`, or passed on by the parent).
+    pub std: [Option<u64>; 3],
 }
 
 struct Global(UnsafeCell<Option<Process>>);
@@ -127,6 +130,7 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         cwd: String::from(cwd),
         mounts: Vec::new(),
         handles: Vec::new(),
+        std: [None; 3],
     };
     // SAFETY: called once, before anything reads it.
     unsafe { *PROCESS.0.get() = Some(p) };
@@ -183,9 +187,44 @@ pub fn exit(code: u32) -> ! {
     crate::threads::ensure_locked();
     let p = get();
     p.console.finish();
+    // Pipe ends close, so the processes at their other ends see it.
+    for h in p.handles.iter_mut() {
+        if matches!(h, Some(crate::files::Object::Pipe(_))) {
+            *h = None;
+        }
+    }
     println!("winrun: {} exited with code {}", p.name, code);
     if let Some(w) = crate::window::get() {
         w.ended(code);
     }
     syscall::exit(code as i32)
+}
+
+/// Writes to standard output (1) or error (2): the console, or the file or
+/// pipe they were redirected to. False when that fails.
+pub fn std_write(which: usize, bytes: &[u8]) -> bool {
+    use crate::files::Object;
+    let p = get();
+    let Some(h) = p.std[which] else {
+        p.console.write(bytes);
+        return true;
+    };
+    match crate::files::get(h) {
+        Some(Object::Pipe(e)) => e.write(bytes).is_ok(),
+        Some(Object::File(f)) => f.write(bytes).is_ok(),
+        _ => false,
+    }
+}
+
+/// Reads standard input: the console, or the file or pipe it was
+/// redirected to. 0 at the end of the input.
+pub fn std_read(out: &mut [u8]) -> usize {
+    use crate::files::Object;
+    let p = get();
+    let Some(h) = p.std[0] else { return p.console.read(out) };
+    match crate::files::get(h) {
+        Some(Object::Pipe(e)) => e.read(out).unwrap_or(0),
+        Some(Object::File(f)) => f.read(out).unwrap_or(0),
+        _ => 0,
+    }
 }

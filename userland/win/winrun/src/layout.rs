@@ -35,6 +35,9 @@ pub const THREAD_SLOTS: u64 = 250;
 pub const GRANULE: u64 = 0x1_0000;
 /// Where `CreateProcess` writes the launch block of a new process.
 pub const LAUNCH_BUFFER: u64 = 0x7e20_0000_0000;
+/// Mappings of pipes (`pipe`), 64 KiB each.
+pub const PIPES: u64 = 0x7e30_0000_0000;
+pub const PIPE_SLOTS: u64 = 1024;
 /// Thread environment block and process environment block.
 pub const TEB: u64 = 0x7f00_0000_0000;
 pub const TEB_SIZE: u64 = 0x2000;

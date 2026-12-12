@@ -13,7 +13,9 @@
 //! is start argument 0;
 //! 2 (optional) = a display server endpoint: console programs then get a
 //! console window (the shell starts programs this way). Start argument 1
-//! is the interface language, argument 2 is 1 when capability 2 is given. Without a path, winrun runs the demo
+//! is the interface language, argument 2 is 1 when capability 2 is given,
+//! argument 3 tells which standard handles are pipes passed on as the next
+//! capabilities (see `api::procapi::adopt_std_handles`). Without a path, winrun runs the demo
 //! program `/boot/hello.exe`.
 
 #![no_std]
@@ -27,6 +29,7 @@ mod files;
 mod layout;
 mod loader;
 mod memory;
+mod pipe;
 mod process;
 mod sync;
 mod threads;
@@ -117,6 +120,10 @@ fn main() -> i32 {
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
     let cwd = launch.cwd.unwrap_or(cwd);
     process::init(name, &win_path, &cwd, launch.command_line.as_deref());
+    // Standard handles passed on by the parent follow the launch block and
+    // the display capability.
+    let start = libfoddi::start_args();
+    api::procapi::adopt_std_handles(start[3], DISPLAY + (start[2] == 1) as Handle);
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
         return 3;

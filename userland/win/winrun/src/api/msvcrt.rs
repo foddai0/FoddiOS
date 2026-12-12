@@ -92,10 +92,7 @@ fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
 
 pub(super) fn write_stream(file: *const IoBuf, bytes: &[u8]) -> bool {
     match stream(file) {
-        Some(1) | Some(2) => {
-            process::get().console.write(bytes);
-            return true;
-        }
+        Some(n @ (1 | 2)) => return process::std_write(n, bytes),
         Some(_) => {}
         None => {
             if let Some(s) = file_stream(file) {
@@ -878,7 +875,7 @@ extern "win64" fn _read(fd: i32, buf: *mut u8, n: u32) -> i32 {
     }
     // SAFETY: the program passed room for `n` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n as usize) };
-    process::get().console.read(out) as i32
+    process::std_read(out) as i32
 }
 
 /// Reads a byte of standard input (typed into the console window).
@@ -994,7 +991,7 @@ static STDIN_END: Global<bool> = Global::new(false);
 fn read_stdin(out: &mut [u8]) -> usize {
     let mut n = 0;
     while n < out.len() {
-        let got = crate::process::get().console.read(&mut out[n..]);
+        let got = crate::process::std_read(&mut out[n..]);
         if got == 0 {
             // SAFETY: single-threaded.
             unsafe { *STDIN_END.ptr() = true };

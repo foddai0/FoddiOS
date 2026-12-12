@@ -30,7 +30,7 @@ exports! {
     IsProcessorFeaturePresent, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
     QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
-    SetConsoleOutputCP, SetLastError, Sleep, TlsAlloc, TlsFree,
+    SetConsoleOutputCP, SetLastError, SetStdHandle, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
     WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW, ReadConsoleA, ReadConsoleW,
 }
@@ -102,13 +102,29 @@ extern "win64" fn SetLastError(code: u32) {
 
 // ---- Handles and the console -----------------------------------------------
 
-extern "win64" fn GetStdHandle(which: u32) -> u64 {
+/// The index (0 = input, 1 = output, 2 = error) of a `STD_*_HANDLE`.
+fn std_index(which: u32) -> Option<usize> {
     match which as i32 {
-        -10 => STDIN,
-        -11 => STDOUT,
-        -12 => STDERR,
-        _ => fail(error::INVALID_HANDLE, u64::MAX),
+        -10 => Some(0),
+        -11 => Some(1),
+        -12 => Some(2),
+        _ => None,
     }
+}
+
+/// The console pseudo handles, or the handle a standard stream was
+/// redirected to.
+extern "win64" fn GetStdHandle(which: u32) -> u64 {
+    let Some(i) = std_index(which) else { return fail(error::INVALID_HANDLE, u64::MAX) };
+    process::get().std[i].unwrap_or([STDIN, STDOUT, STDERR][i])
+}
+
+/// Redirects a standard stream to a file or pipe handle, or back to the
+/// console with one of its pseudo handles.
+extern "win64" fn SetStdHandle(which: u32, handle: u64) -> BOOL {
+    let Some(i) = std_index(which) else { return fail(error::INVALID_HANDLE, FALSE) };
+    process::get().std[i] = (![STDIN, STDOUT, STDERR].contains(&handle)).then_some(handle);
+    TRUE
 }
 
 pub(super) fn store(out: *mut u32, value: u32) {

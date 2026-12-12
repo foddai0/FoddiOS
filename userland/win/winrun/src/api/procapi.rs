@@ -6,8 +6,10 @@
 //! its command line and its current directory, separated by NUL bytes
 //! (see `main::launch_block`). The new process gets the filesystem
 //! service and no console window: its output goes to the system log,
-//! prefixed with its name. Handles, environment blocks and console
-//! sharing are not inherited yet.
+//! prefixed with its name, unless its standard handles are pipes: those
+//! are passed on as capabilities (`STARTUPINFO.hStd*` with
+//! `STARTF_USESTDHANDLES`, else the parent's own redirections). Other
+//! handles, environment blocks and console sharing are not inherited yet.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
@@ -17,6 +19,7 @@ use super::kernel32::{fail, store};
 use super::{cstr, utf16_to_string, wstr};
 use crate::files::{self, Object, werr};
 use crate::layout::{LAUNCH_BUFFER, page_up};
+use crate::pipe;
 use crate::process::{CURRENT_PROCESS, set_last_error};
 use crate::sync::{Kind, STILL_ACTIVE, Waitable};
 use alloc::string::String;
@@ -30,7 +33,7 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId,
+    CreatePipe, CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
 }
 
 /// The longest command line Windows accepts (in characters).
@@ -89,7 +92,12 @@ fn program_file(application: Option<&str>, command_line: &str) -> Result<String,
 
 /// Starts winrun for `path` (a Windows path); returns the kernel's
 /// process handle and the process id.
-fn launch(path: &str, command_line: &str, cwd: &str) -> Result<(ipc::Handle, u32), u32> {
+fn launch(
+    path: &str,
+    command_line: &str,
+    cwd: &str,
+    std: [Option<u64>; 3],
+) -> Result<(ipc::Handle, u32), u32> {
     let r = files::resolve(path)?;
     let foddi_path = alloc::format!("/{}/{}", r.mount, r.path);
     let mut block = alloc::vec::Vec::new();
@@ -110,10 +118,32 @@ fn launch(path: &str, command_line: &str, cwd: &str) -> Result<(ipc::Handle, u32
     };
     syscall::mem_unmap(LAUNCH_BUFFER);
     let lang = libfoddi::start_args()[1];
-    let grants = [Grant::only(crate::VFS, rights::SEND | rights::GRANT), Grant::all(mem)];
-    let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, 0]);
+    let mut grants =
+        alloc::vec![Grant::only(crate::VFS, rights::SEND | rights::GRANT), Grant::all(mem)];
+    // Standard handles that are pipes: capabilities 2, 3... and two bits
+    // each in start argument 3 (see `adopt_std_handles`).
+    let mut passed = alloc::vec::Vec::new();
+    let mut bits = 0u64;
+    for (i, h) in std.iter().enumerate() {
+        if let Some(Object::Pipe(end)) = h.and_then(files::get) {
+            grants.push(Grant::all(end.pass_on()));
+            passed.push(h.unwrap());
+            bits |= (1 + end.write as u64) << (2 * i);
+        }
+    }
+    let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
     let _ = ipc::cap_close(mem);
-    let child = result.map_err(|_| error::NOT_ENOUGH_MEMORY)?;
+    let child = match result {
+        Ok(c) => c,
+        Err(_) => {
+            for h in passed {
+                if let Some(Object::Pipe(end)) = files::get(h) {
+                    end.undo_pass_on();
+                }
+            }
+            return Err(error::NOT_ENOUGH_MEMORY);
+        }
+    };
     Ok((child, process::pid(child) as u32))
 }
 
@@ -122,6 +152,8 @@ fn create_process(
     application: Option<String>,
     command_line: Option<String>,
     cwd: Option<String>,
+    inherit: BOOL,
+    startup: *const u8,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let line = match (&command_line, &application) {
@@ -147,7 +179,8 @@ fn create_process(
         Ok(full) => full,
         Err(e) => return fail(e, FALSE),
     };
-    let (child, pid) = match launch(&full, &line, &cwd) {
+    let std = std_handles(inherit, startup);
+    let (child, pid) = match launch(&full, &line, &cwd, std) {
         Ok(c) => c,
         Err(e) => return fail(e, FALSE),
     };
@@ -174,6 +207,91 @@ fn create_process(
     TRUE
 }
 
+/// `STARTUPINFO.dwFlags`: the `hStd*` fields are set.
+const STARTF_USESTDHANDLES: u32 = 0x100;
+/// Offsets in `STARTUPINFOA/W` (the same layout for both).
+const STARTUP_FLAGS: usize = 60;
+const STARTUP_STD_INPUT: usize = 80;
+
+/// The standard handles of a new process: those in `STARTUPINFO` when it
+/// asks for them and handles are inherited, else the parent's own.
+fn std_handles(inherit: BOOL, startup: *const u8) -> [Option<u64>; 3] {
+    // SAFETY: null or a STARTUPINFO (104 bytes) from the program.
+    let flags = if startup.is_null() {
+        0
+    } else {
+        unsafe { (startup.add(STARTUP_FLAGS) as *const u32).read_unaligned() }
+    };
+    if flags & STARTF_USESTDHANDLES != 0 {
+        if inherit == 0 {
+            return [None; 3];
+        }
+        // SAFETY: as above.
+        return core::array::from_fn(|i| {
+            Some(unsafe { (startup.add(STARTUP_STD_INPUT + 8 * i) as *const u64).read_unaligned() })
+        });
+    }
+    crate::process::get().std
+}
+
+/// Opens the standard handles the parent passed on (start argument 3, two
+/// bits per handle: 1 = read end of a pipe, 2 = write end; their
+/// capabilities follow the launch block and the display, in order).
+pub fn adopt_std_handles(bits: u64, first_cap: ipc::Handle) {
+    let mut cap = first_cap;
+    for i in 0..3 {
+        let kind = (bits >> (2 * i)) & 3;
+        if kind == 0 {
+            continue;
+        }
+        if let Some(end) = pipe::adopt(cap, kind == 2) {
+            crate::process::get().std[i] = Some(files::insert(Object::Pipe(end)));
+        }
+        cap += 1;
+    }
+}
+
+/// `CreatePipe`: an anonymous pipe; the buffer size is fixed.
+extern "win64" fn CreatePipe(
+    read_out: *mut u64,
+    write_out: *mut u64,
+    _sa: u64,
+    _size: u32,
+) -> BOOL {
+    if read_out.is_null() || write_out.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let Some((r, w)) = pipe::create() else { return fail(error::NOT_ENOUGH_MEMORY, FALSE) };
+    // SAFETY: the program passes two pointers to handles.
+    unsafe {
+        read_out.write_unaligned(files::insert(Object::Pipe(r)));
+        write_out.write_unaligned(files::insert(Object::Pipe(w)));
+    }
+    TRUE
+}
+
+/// `PeekNamedPipe`: how many bytes wait in a pipe. Copying them without
+/// taking them is not supported: `buf` must be null.
+extern "win64" fn PeekNamedPipe(
+    handle: u64,
+    buf: u64,
+    _size: u32,
+    read_out: *mut u32,
+    available_out: *mut u32,
+    left_out: *mut u32,
+) -> BOOL {
+    let Some(Object::Pipe(end)) = files::get(handle) else {
+        return fail(error::INVALID_HANDLE, FALSE);
+    };
+    if buf != 0 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    store(read_out, 0);
+    store(available_out, end.available().min(u32::MAX as u64) as u32);
+    store(left_out, 0);
+    TRUE
+}
+
 /// Decodes an optional NUL-terminated string.
 fn narrow(p: *const u8) -> Option<String> {
     // SAFETY: null or a NUL-terminated string.
@@ -191,14 +309,15 @@ extern "win64" fn CreateProcessA(
     command_line: *mut u8,
     _process_attributes: u64,
     _thread_attributes: u64,
-    _inherit_handles: BOOL,
+    inherit_handles: BOOL,
     _flags: u32,
     _environment: u64,
     cwd: *const u8,
-    _startup_info: u64,
+    startup_info: *const u8,
     info: *mut ProcessInformation,
 ) -> BOOL {
-    create_process(narrow(application), narrow(command_line), narrow(cwd), info)
+    let (a, l, c) = (narrow(application), narrow(command_line), narrow(cwd));
+    create_process(a, l, c, inherit_handles, startup_info, info)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,14 +326,15 @@ extern "win64" fn CreateProcessW(
     command_line: *mut u16,
     _process_attributes: u64,
     _thread_attributes: u64,
-    _inherit_handles: BOOL,
+    inherit_handles: BOOL,
     _flags: u32,
     _environment: u64,
     cwd: *const u16,
-    _startup_info: u64,
+    startup_info: *const u8,
     info: *mut ProcessInformation,
 ) -> BOOL {
-    create_process(wide(application), wide(command_line), wide(cwd), info)
+    let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
+    create_process(a, l, c, inherit_handles, startup_info, info)
 }
 
 fn process_object(handle: u64) -> Option<Arc<Waitable>> {

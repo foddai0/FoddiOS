@@ -178,8 +178,10 @@ pub struct Search {
 pub enum Object {
     File(OpenFile),
     Search(Search),
-    /// An event, mutex, semaphore or thread.
+    /// An event, mutex, semaphore, thread or process.
     Waitable(alloc::sync::Arc<crate::sync::Waitable>),
+    /// One end of a pipe.
+    Pipe(crate::pipe::End),
 }
 
 /// Handles of files and searches: 0x100, 0x104, ...
@@ -228,7 +230,7 @@ pub fn close(handle: u64) -> bool {
             }
             true
         }
-        Some(Object::Search(_)) | Some(Object::Waitable(_)) => true,
+        Some(Object::Search(_)) | Some(Object::Waitable(_)) | Some(Object::Pipe(_)) => true,
         None => false,
     }
 }
