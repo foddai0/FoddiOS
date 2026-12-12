@@ -83,6 +83,39 @@ const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 1
 const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
+const VFS: libfoddi::ipc::Handle = 2;
+const DISK_BUF: u64 = 0x2000_0000;
+
+/// How to reach the web administration panel, as `webadmin` publishes it
+/// in `FoddiOS/server`.
+struct Remote {
+    url: Text<40>,
+    /// Shown until the administrator password is set.
+    code: Text<16>,
+}
+
+/// Reads `FoddiOS/server` from the disk.
+fn read_remote() -> Option<Remote> {
+    let mut m = libfoddi::fs::Mount::connect(VFS, "disk", DISK_BUF).ok()?;
+    let f = m.open("FoddiOS/server").ok()?;
+    let mut buf = [0u8; 128];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    let text = core::str::from_utf8(&buf[..n]).ok()?;
+    let mut r = Remote { url: Text::new(), code: Text::new() };
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some(("url", v)) => {
+                let _ = r.url.write_str(v);
+            }
+            Some(("setup_code", v)) => {
+                let _ = r.code.write_str(v);
+            }
+            _ => {}
+        }
+    }
+    (!r.url.as_str().is_empty()).then_some(r)
+}
 
 /// Rows of the System page: title and description keys and icon. Only
 /// the first one (Displays) exists so far.
@@ -198,6 +231,8 @@ struct Settings<'a> {
     key_len: usize,
     /// What happened to the last key (catalog key, is an error).
     key_note: Option<(&'static str, bool)>,
+    /// The web administration panel, if it runs.
+    remote: Option<Remote>,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -548,6 +583,38 @@ impl Settings<'_> {
                 let soon = tr(self.lang, "settings.soon");
                 let w = f.regular14.width(soon);
                 f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::MUTED);
+            }
+        }
+        // The web administration panel: its address and, until the
+        // password is set, the setup code it asks for.
+        let r = Self::row_rect(SYSTEM_ROWS.len());
+        Self::card(c, r, State::Normal);
+        let ready = self.remote.is_some();
+        self.icon(c, r.x + 18, r.y + 16, icons::SERVER, ready);
+        f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, "settings.remote"), color::FOREGROUND);
+        match &self.remote {
+            Some(remote) => {
+                let desc = tr(self.lang, "settings.remote.open");
+                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+                let mut code = [0u8; 64];
+                let (right, accent) = if remote.code.as_str().is_empty() {
+                    (tr(self.lang, "settings.remote.ready"), false)
+                } else {
+                    (
+                        tr_fmt(self.lang, "settings.remote.code", remote.code.as_str(), &mut code),
+                        true,
+                    )
+                };
+                let url = remote.url.as_str();
+                let w = f.medium14.width(url);
+                f.medium14.draw(c, r.right() - 20 - w, r.y + 28, url, color::NAV_ACTIVE_TEXT);
+                let w = f.regular14.width(right);
+                let tint = if accent { color::FOREGROUND } else { color::MUTED };
+                f.regular14.draw(c, r.right() - 20 - w, r.y + 48, right, tint);
+            }
+            None => {
+                let desc = tr(self.lang, "settings.remote.none");
+                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
             }
         }
     }
@@ -1115,7 +1182,11 @@ fn main() -> i32 {
         key: [0; KEY_MAX],
         key_len: 0,
         key_note: None,
+        remote: read_remote(),
     };
+    if let Some(r) = &s.remote {
+        println!("settings: remote administration at {}", r.url.as_str());
+    }
     // Home shows whether Claude is connected.
     s.claude = Claude::connect(1, CLAUDE_BUF).ok();
     s.claude_status = s.claude.as_mut().and_then(|c| c.status().ok());

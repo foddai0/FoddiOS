@@ -1,0 +1,10 @@
+[package]
+name = "nfsd"
+version = "0.1.0"
+edition = "2024"
+description = "NFS 3 server: lets Linux and macOS computers mount the disk"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-locale = { path = "../../../libc/locale" }

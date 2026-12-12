@@ -1,5 +1,5 @@
-//! SHA-256, SHA-384 and SHA-512 (FIPS 180-4), HMAC (RFC 2104) and HKDF
-//! (RFC 5869).
+//! SHA-256, SHA-384 and SHA-512 (FIPS 180-4), HMAC (RFC 2104), HKDF
+//! (RFC 5869) and PBKDF2 (RFC 8018).
 
 /// The largest digest of any supported hash, in bytes.
 pub const MAX_OUT: usize = 64;
@@ -430,10 +430,64 @@ pub fn hkdf_expand<H: Hash>(prk: &[u8], info: &[&[u8]], out: &mut [u8]) {
     crate::wipe(&mut t);
 }
 
+// ---------------------------------------------------------------- PBKDF2
+
+/// PBKDF2 with HMAC over `H` (RFC 8018 section 5.2): fills `out` from the
+/// password, the salt and the iteration count. Used to store passwords.
+pub fn pbkdf2<H: Hash>(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
+    let keyed = Hmac::<H>::new(password);
+    for (block, chunk) in (1u32..).zip(out.chunks_mut(H::OUT)) {
+        let mut mac = keyed.clone();
+        mac.update(salt);
+        mac.update(&block.to_be_bytes());
+        let mut u = [0u8; MAX_OUT];
+        mac.finish(&mut u);
+        let mut t = u;
+        for _ in 1..iterations {
+            let mut mac = keyed.clone();
+            mac.update(&u[..H::OUT]);
+            mac.finish(&mut u);
+            for (a, b) in t.iter_mut().zip(&u).take(H::OUT) {
+                *a ^= b;
+            }
+        }
+        chunk.copy_from_slice(&t[..chunk.len()]);
+        crate::wipe(&mut u);
+        crate::wipe(&mut t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::hex;
+
+    #[test]
+    fn pbkdf2_sha256_vectors() {
+        // Published PBKDF2-HMAC-SHA256 vectors (the RFC 6070 inputs).
+        let mut out = [0u8; 32];
+        pbkdf2::<Sha256>(b"password", b"salt", 1, &mut out);
+        assert_eq!(
+            out.to_vec(),
+            hex("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+        );
+        pbkdf2::<Sha256>(b"password", b"salt", 4096, &mut out);
+        assert_eq!(
+            out.to_vec(),
+            hex("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+        );
+        let mut long = [0u8; 40];
+        pbkdf2::<Sha256>(
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+            &mut long,
+        );
+        assert_eq!(
+            long.to_vec(),
+            hex("348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9")
+        );
+    }
 
     fn h<H: Hash>(data: &[u8]) -> [u8; 64] {
         let mut out = [0u8; 64];

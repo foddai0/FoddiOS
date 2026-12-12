@@ -21,6 +21,7 @@ pub mod aes;
 pub mod bignum;
 pub mod chacha;
 pub mod hash;
+pub mod legacy;
 pub mod p256;
 pub mod sig;
 pub mod x25519;
