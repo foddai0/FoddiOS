@@ -221,7 +221,7 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (after a look at the Network page, where it turns the answer
 # to pings off and on again, then opens the Firewall page, allows TCP 8080
-# for the local network and UDP 9090 for anyone (after the four default
+# for the local network and UDP 9090 for anyone (after the five default
 # rules) and removes the second; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
@@ -245,7 +245,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
   move:-2000,-2000 move:740,225 press release move:-2000,-2000 move:930,225 press release \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
-  move:-2000,-2000 move:1068,552 press release until:removed_UDP_port_9090 wait:0.3 \
+  move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
