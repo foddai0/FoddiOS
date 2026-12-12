@@ -14,6 +14,10 @@ release moves it under its version when `develop` is merged into `main`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- Windows programs (winrun): the registry (M20); windows, messages and GDI
+  drawing, resources, dialogs and the standard controls (BUTTON, STATIC,
+  EDIT, LISTBOX, COMBOBOX, SCROLLBAR), menus and accelerators, scroll bars,
+  and the Open and Save As dialogs of COMDLG32 (M21, ADR-0020).
 
 ## [0.1.0] — 2026-12-12
 
