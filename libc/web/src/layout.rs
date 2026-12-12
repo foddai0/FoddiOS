@@ -614,16 +614,15 @@ pub fn layout(doc: &Document, styler: &Styler, width: i32, metrics: &dyn Metrics
         marker: None,
         link: None,
     };
-    // The page background comes from html, or from body.
+    // The page background comes from html, or from body (CSS 2.1,
+    // section 14.2), even when the page leaves those tags out.
     let html_el = doc.nodes[ROOT].children.iter().copied().find(|&c| doc.nodes[c].is("html"));
-    if let Some(h) = html_el {
-        let hs = styler.compute(doc, h, &root);
-        if let Some(bg) = hs.background {
-            l.page.background = bg;
-        } else if let Some(b) =
-            doc.nodes[h].children.iter().copied().find(|&c| doc.nodes[c].is("body"))
-            && let Some(bg) = styler.compute(doc, b, &hs).background
-        {
+    let hs = html_el.map(|h| styler.compute(doc, h, &root));
+    if let Some(bg) = hs.as_ref().and_then(|s| s.background) {
+        l.page.background = bg;
+    } else if let Some(&b) = doc.elements_named("body").first() {
+        let parent = hs.unwrap_or_else(|| root.clone());
+        if let Some(bg) = styler.compute(doc, b, &parent).background {
             l.page.background = bg;
         }
     }
@@ -806,6 +805,9 @@ mod tests {
         // The browser passes the <style> text as a sheet.
         let p = page(src, "body{background:#123456}", 800);
         assert_eq!(p.background, 0x123456);
+        let p = page("<body style='background: #fef3c7'><p>x</p>", "", 800);
+        assert_eq!(p.background, 0xfef3c7);
+        assert!(!p.items.iter().any(|i| matches!(i, Item::Rect { .. })));
     }
 
     #[test]
