@@ -151,3 +151,47 @@ fn png_damage_behind_valid_crcs() {
         }
     }
 }
+
+fn check(name: &str, image: &foddi_image::Image) {
+    let want = data(&format!("{name}.rgba"));
+    assert_eq!(image.pixels.len() * 4, want.len(), "{name}");
+    for (i, (got, rgba)) in image.pixels.iter().zip(want.chunks(4)).enumerate() {
+        let want = u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]]);
+        assert_eq!(*got, want, "{name}: pixel {i}");
+    }
+}
+
+#[test]
+fn every_gif() {
+    use foddi_image::gif;
+    for name in ["gif-2colors", "gif-16colors-interlaced", "gif-transparent", "gif-256colors-big"] {
+        let file = data(&format!("{name}.gif"));
+        let image = gif::decode(&file, 1 << 20).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(gif::size(&file), Some((image.width, image.height)), "{name}");
+        check(name, &image);
+    }
+    let big = data("gif-256colors-big.gif");
+    assert_eq!(gif::decode(&big, 300 * 200 - 1), Err(gif::Error::TooBig));
+    assert_eq!(gif::decode(b"\x89PNG", 1 << 20), Err(gif::Error::NotGif));
+}
+
+/// Cut short or damaged, a GIF gives an error or some picture, never a
+/// panic.
+#[test]
+fn gif_damage() {
+    use foddi_image::gif;
+    for name in ["gif-2colors", "gif-16colors-interlaced", "gif-transparent", "gif-256colors-big"] {
+        let good = data(&format!("{name}.gif"));
+        let step = (good.len() / 400).max(1);
+        for cut in (0..good.len()).step_by(step) {
+            let _ = gif::decode(&good[..cut], 1 << 20);
+        }
+        for at in (0..good.len()).step_by(step) {
+            for bit in [0x01, 0x10, 0x80] {
+                let mut bad = good.clone();
+                bad[at] ^= bit;
+                let _ = gif::decode(&bad, 1 << 20);
+            }
+        }
+    }
+}

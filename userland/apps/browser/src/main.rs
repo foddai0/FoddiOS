@@ -9,7 +9,7 @@
 //! or words to search for), the page below it, and a status line that
 //! shows where the link under the pointer leads. Pages load over HTTP and
 //! HTTPS (TLS 1.3), gzip-compressed or not; their HTML, style sheets and
-//! PNG pictures are laid out by the engine. No scripts or forms yet.
+//! PNG and GIF pictures are laid out by the engine. No scripts or forms yet.
 
 #![no_std]
 #![no_main]
@@ -28,7 +28,7 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, color};
 use foddi_gfx::{Canvas, Rect};
-use foddi_image::{Image, png};
+use foddi_image::Image;
 use foddi_locale::{Lang, tr, tr_fmt};
 use foddi_web::css;
 use foddi_web::html;
@@ -352,7 +352,7 @@ impl App<'_> {
         self.present(d);
     }
 
-    /// Fetches and decodes the page's pictures (PNG only so far), within
+    /// Fetches and decodes the page's pictures (PNG and GIF so far), within
     /// the limits on their number and size. Returns them by `src`.
     fn load_images(
         &mut self,
@@ -371,9 +371,7 @@ impl App<'_> {
             }
             // Formats that cannot be shown yet are not fetched at all.
             let path = u.path.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-            if [".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico"]
-                .iter()
-                .any(|e| path.ends_with(e))
+            if [".jpg", ".jpeg", ".webp", ".svg", ".avif", ".ico"].iter().any(|e| path.ends_with(e))
             {
                 continue;
             }
@@ -386,7 +384,7 @@ impl App<'_> {
                 continue;
             }
             let room = MAX_IMAGE_PIXELS.min(MAX_PAGE_PIXELS - pixels);
-            match png::decode(&r.body, room) {
+            match foddi_image::decode(&r.body, room) {
                 Ok(img) => {
                     pixels += img.pixels.len();
                     println!("browser: image {} ({}x{})", u.to_text(), img.width, img.height);

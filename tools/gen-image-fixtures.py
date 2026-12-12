@@ -6,7 +6,9 @@ files are written here chunk by chunk so that every colour type, bit
 depth, filter and the Adam7 interlacing are covered. Next to each PNG
 goes the expected picture as raw RGBA bytes. When Pillow is installed
 the 8-bit pictures are also checked against its decoder, as a second
-opinion on the expected bytes.
+opinion on the expected bytes. The GIF files are made with Pillow
+(needed to regenerate them), with Pillow's reading of their first frame
+as the expected picture.
 
 The output is deterministic: running this again changes nothing.
 """
@@ -211,7 +213,42 @@ def png_fixtures():
     png("tiny-1x9-adam7", 0, 1, 1, 9, True, seed=109)
 
 
+def gif(name, w, h, colors, seed, **save):
+    from PIL import Image
+    rng = Rng(seed)
+    im = Image.new("P", (w, h))
+    im.putpalette([rng.next() & 0xFF for _ in range(3 * colors)])
+    # Runs of colours, so LZW finds repeated strings.
+    px, c = [], 0
+    for _ in range(w * h):
+        if rng.next() % 3 == 0:
+            c = rng.next() % colors
+        px.append(c)
+    im.putdata(px)
+    buf = io.BytesIO()
+    im.save(buf, "GIF", **save)
+    data = buf.getvalue()
+    write(name + ".gif", data)
+    seen = Image.open(io.BytesIO(data))
+    seen.seek(0)
+    rgba = bytearray(seen.convert("RGBA").tobytes())
+    # Transparent pixels are transparent black in foddi-image.
+    for i in range(0, len(rgba), 4):
+        if rgba[i + 3] == 0:
+            rgba[i:i + 4] = b"\0\0\0\0"
+    write(name + ".rgba", bytes(rgba))
+
+
+def gif_fixtures():
+    gif("gif-2colors", 17, 11, 2, 201)
+    gif("gif-16colors-interlaced", 33, 29, 16, 202, interlace=True)
+    gif("gif-transparent", 20, 20, 8, 203, transparency=3)
+    # Big enough that the code table fills up and is cleared.
+    gif("gif-256colors-big", 300, 200, 256, 204)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     deflate_fixtures()
     png_fixtures()
+    gif_fixtures()
