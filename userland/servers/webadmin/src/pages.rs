@@ -25,7 +25,7 @@ input[type=password],input.wide{width:100%;box-sizing:border-box}\
 .err{background:#4a1f1a;color:#ffb4a6;padding:10px 14px;border-radius:10px;margin-bottom:14px}\
 .narrow{max-width:440px;margin:70px auto}label{display:block;margin:14px 0 4px;color:#a9a7b0}\
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}form.inline{display:inline;margin:0}\
-.muted{color:#a9a7b0}.ok{color:#6fd39a}.bad{color:#ffb4a6;font-weight:600}";
+.muted{color:#a9a7b0}.ok{color:#6fd39a}.bad{color:#ffb4a6;font-weight:600}.warn{color:#f0c070;font-weight:600}";
 
 /// The tabs of the navigation bar.
 #[derive(Clone, Copy, PartialEq)]
@@ -302,10 +302,11 @@ fn disks(o: &mut Out, lang: Lang, s: &Status) {
         }
         let h = row.health;
         if h.monitored {
-            let (class, key) = if h.failing {
-                ("bad", "web.overview.disks.failing")
-            } else {
-                ("ok", "web.overview.disks.good")
+            use libfoddi::storage::{Verdict, verdict};
+            let (class, key) = match verdict(&h) {
+                Verdict::Failing => ("bad", "web.overview.disks.failing"),
+                Verdict::Attention => ("warn", "web.overview.disks.attention"),
+                Verdict::Good => ("ok", "web.overview.disks.good"),
             };
             let _ = write!(o, "<br><span class=\"{class}\">{}</span>", tr(lang, key));
             if let Some(t) = h.temperature {

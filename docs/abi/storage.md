@@ -20,6 +20,9 @@ zero padded.
 | 9 `MIRROR` | `data[0]`, `data[1]` two disks, `data[3..6]` label | `data[0]` volume number (a mirror of the largest free area of each, ADR-0025) |
 | 10 `MIRROR_DETACH` | `data[0]` disk, `data[1]` GPT entry of a mirror member | – (the mirror goes on with the other member) |
 | 11 `MIRROR_REPAIR` | `data[0]` disk, `data[1]` GPT entry of a member taken out | – (the copy runs in the background; item flags 2 degraded, 4 copying) |
+| 12 `WATCH` | `cap` a notification (SEND), `data[0]` bits | – (the bits are signalled when the disk alerts change; replaces the earlier watcher) |
+| 13 `ALERTS` | – | `data[0]` failing disks, `data[1]` disks needing attention (a bit per disk), `data[2]` a counter that grows on every change |
+| 14 `TEST_HEALTH` | `data[0]` disk, `data[1]` 0 as read, 1 failing, 2 needs attention | – (only with the test badge `0x7e57`, which init gives to `disk-check`) |
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another
@@ -32,3 +35,9 @@ requests 4–7, so do MBR disks (`EINVAL`) and, for `NEW_TABLE`, disks that
 are not empty. `CREATE` aligns the start to 1 MiB. `DELETE` and `FORMAT`
 unmount the partition's volume first. Every FAT32 volume on another disk is
 mounted at start and after each change.
+
+Disk alerts (ADR-0026): `storaged` reads every disk's self-monitoring at
+start and every 6 hours. A disk is *failing* when it predicts its own
+failure, and *needs attention* when it has reallocated or pending sectors
+or is at 60 °C or more (`storage::verdict`). The desktop shell watches the
+alerts and shows a notification for each new one.

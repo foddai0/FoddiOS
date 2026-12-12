@@ -142,6 +142,10 @@ fn main() -> i32 {
     // Disk management (ADR-0024): storaged registers volumes with vfs
     // under its own badge; Settings and the web panel call it.
     let storaged_ep = ipc::endpoint_create().expect("init: endpoint");
+    // disk-check's badge lets it set a disk's health verdict (tests only).
+    let storaged_test =
+        ipc::cap_mint(storaged_ep, rights::SEND | rights::GRANT, libfoddi::storage::TEST_BADGE)
+            .expect("init: mint");
     let storaged_vfs = ipc::cap_mint(vfs_ep, rights::SEND | rights::GRANT, fs::VFS_STORAGED_BADGE)
         .expect("init: mint");
     // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
@@ -382,7 +386,7 @@ fn main() -> i32 {
         // Checks disk management on a scratch disk (only tests attach one).
         Service::new(
             "disk-check",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(storaged_ep, rights::SEND)],
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(storaged_test, rights::SEND)],
             [0; 4],
             false,
         ),

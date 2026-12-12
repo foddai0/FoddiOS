@@ -314,19 +314,44 @@ impl Settings<'_> {
             let tint = if chosen { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
             f.medium14.draw(c, r.x + 58, r.y + 26, title, tint);
             if let Some(h) = page.health[i] {
-                let key = if h.failing {
-                    "settings.storage.health.failing"
-                } else {
-                    "settings.storage.health.good"
+                let verdict = stg::verdict(&h);
+                let (key, short, tint) = match verdict {
+                    stg::Verdict::Failing => (
+                        "settings.storage.health.failing",
+                        "settings.storage.health.failing_short",
+                        color::DANGER,
+                    ),
+                    stg::Verdict::Attention => (
+                        "settings.storage.health.attention",
+                        "settings.storage.health.attention_short",
+                        color::WARNING,
+                    ),
+                    stg::Verdict::Good => ("settings.storage.health.good", "", color::MUTED),
                 };
+                // The whole text when it fits beside the title, else a
+                // short one (or only the temperature for a healthy disk).
+                let room = r.right() - 14 - (r.x + 58 + f.medium14.width(title) + 12);
                 let mut text = Text::<48>::new();
                 let _ = write!(text, "{}", tr(l, key));
                 if let Some(t) = h.temperature {
                     let _ = write!(text, " · {t} °C");
                 }
+                if f.regular14.width(text.as_str()) > room {
+                    text = Text::new();
+                    match (short, h.temperature) {
+                        ("", Some(t)) => {
+                            let _ = write!(text, "{t} °C");
+                        }
+                        ("", None) => {}
+                        (short, _) => {
+                            let _ = write!(text, "{}", tr(l, short));
+                        }
+                    }
+                }
                 let w = f.regular14.width(text.as_str());
-                let tint = if h.failing { color::WARNING } else { color::MUTED };
-                f.regular14.draw(c, r.right() - 14 - w, r.y + 26, text.as_str(), tint);
+                if w <= room {
+                    f.regular14.draw(c, r.right() - 14 - w, r.y + 26, text.as_str(), tint);
+                }
             }
             let mut line = Text::<64>::new();
             let _ = write!(line, "{}", size_text(disk.sectors).as_str());

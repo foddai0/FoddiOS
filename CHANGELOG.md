@@ -30,6 +30,9 @@ release moves it under its version when `develop` is merged into `main`.
   partitions on different disks identical, fills a new member in the
   background, keeps working when a member is taken out or fails, and
   repairs it from Settings.
+- Disk health alerts (ADR-0026): storaged reads every disk's S.M.A.R.T.
+  report every 6 hours and the desktop shows a notification when a disk
+  starts failing or needs attention.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).

@@ -47,6 +47,54 @@ pub const STG_MIRROR_DETACH: u64 = 10;
 /// Puts the mirror member in GPT entry `data[1]` of disk `data[0]` back
 /// and copies the other member into it in the background.
 pub const STG_MIRROR_REPAIR: u64 = 11;
+/// Asks for a notification when the disk alerts change: `cap` = a
+/// notification (SEND), `data[0]` the bits to signal. Replaces an earlier
+/// watcher.
+pub const STG_WATCH: u64 = 12;
+/// The disk alerts. Reply: `data[0]` the disks that are failing (bit per
+/// disk), `data[1]` the disks that need attention, `data[2]` a number
+/// that grows each time the alerts change.
+pub const STG_ALERTS: u64 = 13;
+/// Tests only, with the [`TEST_BADGE`]: reports disk `data[0]` as
+/// healthy as read (`data[1]` = 0), failing (1) or needing attention (2).
+pub const STG_TEST_HEALTH: u64 = 14;
+/// The badge of the test program's capability (init gives it to
+/// `disk-check`).
+pub const TEST_BADGE: u64 = 0x7e57;
+
+/// How storaged judges a disk's self-monitoring report.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Good,
+    /// Damaged sectors or a high temperature: worth watching.
+    Attention,
+    /// The disk predicts its own failure.
+    Failing,
+}
+
+/// The temperature from which a disk needs attention (°C).
+pub const HOT: u8 = 60;
+
+pub fn verdict(h: &crate::fs::Health) -> Verdict {
+    if h.failing {
+        Verdict::Failing
+    } else if h.pending.unwrap_or(0) > 0
+        || h.reallocated.unwrap_or(0) > 0
+        || h.temperature.is_some_and(|t| t >= HOT)
+    {
+        Verdict::Attention
+    } else {
+        Verdict::Good
+    }
+}
+
+/// The disk alerts ([`STG_ALERTS`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Alerts {
+    pub failing: u64,
+    pub attention: u64,
+    pub generation: u64,
+}
 
 /// Disk flags ([`STG_DISK`]).
 pub const DISK_SYSTEM: u64 = 1 << 0;
@@ -125,15 +173,8 @@ pub struct Item {
 }
 
 impl Item {
-    pub const EMPTY: Item = Item {
-        first: 0,
-        sectors: 0,
-        kind: 0,
-        entry: 0,
-        flags: 0,
-        volume: 0,
-        name: [0; 32],
-    };
+    pub const EMPTY: Item =
+        Item { first: 0, sectors: 0, kind: 0, entry: 0, flags: 0, volume: 0, name: [0; 32] };
 
     pub fn name(&self) -> &str {
         let n = self.name.iter().position(|&c| c == 0).unwrap_or(24);
@@ -152,8 +193,7 @@ impl Item {
     }
 
     pub fn new(first: u64, sectors: u64, kind: u64, entry: usize, name: &str) -> Item {
-        let mut item =
-            Item { first, sectors, kind, entry, flags: 0, volume: 0, name: [0; 32] };
+        let mut item = Item { first, sectors, kind, entry, flags: 0, volume: 0, name: [0; 32] };
         let mut words = [0u64; 3];
         pack24(name, &mut words);
         for (w, chunk) in words.iter().zip(item.name.chunks_exact_mut(8)) {
@@ -260,6 +300,34 @@ impl Storage {
         let mut msg = Message::new(STG_HEALTH);
         msg.data[0] = disk as u64;
         Ok(crate::fs::Health::decode(&self.call(msg)?))
+    }
+
+    /// Signals `bits` on `notification` when the disk alerts change.
+    pub fn watch(&self, notification: Handle, bits: u64) -> Result<(), i64> {
+        let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+        let mut msg = Message::new(STG_WATCH);
+        msg.cap = send as u64;
+        msg.data[0] = bits;
+        let result = self.call(msg).map(|_| ());
+        let _ = ipc::cap_close(send);
+        result
+    }
+
+    pub fn alerts(&self) -> Result<Alerts, i64> {
+        let r = self.call(Message::new(STG_ALERTS))?;
+        Ok(Alerts { failing: r.data[0], attention: r.data[1], generation: r.data[2] })
+    }
+
+    /// Tests only: see [`STG_TEST_HEALTH`].
+    pub fn test_health(&self, disk: usize, verdict: Verdict) -> Result<(), i64> {
+        let mut msg = Message::new(STG_TEST_HEALTH);
+        msg.data[0] = disk as u64;
+        msg.data[1] = match verdict {
+            Verdict::Good => 0,
+            Verdict::Failing => 1,
+            Verdict::Attention => 2,
+        };
+        self.call(msg).map(|_| ())
     }
 
     /// Formats a partition as FAT32; returns the volume number it is

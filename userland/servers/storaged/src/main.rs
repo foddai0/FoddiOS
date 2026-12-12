@@ -225,7 +225,22 @@ struct State {
     system: Option<usize>,
     layouts: &'static mut [Layout; MAX_DISKS],
     volumes: [Option<Volume>; MAX_VOLUMES],
+    alerts: Alerts,
 }
+
+/// Disk health alerts: what the last check found and who wants to know.
+struct Alerts {
+    now: stg::Alerts,
+    /// The watcher's notification and bits ([`stg::STG_WATCH`]).
+    watcher: Option<(Handle, u64)>,
+    /// Verdicts set by the test program ([`stg::STG_TEST_HEALTH`]).
+    forced: [Option<stg::Verdict>; MAX_DISKS],
+}
+
+/// How often the disks' self-monitoring is read again: every 6 hours.
+const HEALTH_PERIOD_MS: u64 = 6 * 3600 * 1000;
+/// The timer's bit on storaged's own notification.
+const HEALTH_TIMER: u64 = 1;
 
 /// Working memory for GPT edits, kept off the stack.
 struct Scratch {
@@ -901,6 +916,57 @@ fn mount_disk(name: &str, buf: u64) -> Option<usize> {
 }
 
 /// One line about a disk's health, so failing disks show in the log.
+impl State {
+    /// The verdict on disk `disk`: forced by a test, else from its
+    /// self-monitoring (a disk that cannot tell counts as good).
+    fn verdict(&mut self, disk: usize) -> stg::Verdict {
+        if let Some(v) = self.alerts.forced[disk] {
+            return v;
+        }
+        match self.disks.health(disk) {
+            Ok(h) if h.monitored => stg::verdict(&h),
+            _ => stg::Verdict::Good,
+        }
+    }
+
+    /// Reads every disk's health again; on a change, logs it and signals
+    /// the watcher.
+    fn check_health(&mut self) {
+        let mut failing = 0;
+        let mut attention = 0;
+        for disk in 0..self.count {
+            match self.verdict(disk) {
+                stg::Verdict::Failing => failing |= 1 << disk,
+                stg::Verdict::Attention => attention |= 1 << disk,
+                stg::Verdict::Good => {}
+            }
+        }
+        let a = &mut self.alerts;
+        if (failing, attention) == (a.now.failing, a.now.attention) {
+            return;
+        }
+        for disk in 0..self.count {
+            let bit = 1u64 << disk;
+            let (was, now) = (
+                (a.now.failing & bit != 0, a.now.attention & bit != 0),
+                (failing & bit != 0, attention & bit != 0),
+            );
+            if was != now {
+                let state = match now {
+                    (true, _) => "failing",
+                    (_, true) => "needs attention",
+                    _ => "good again",
+                };
+                println!("storaged: alert: disk {} {state}", disk + 1);
+            }
+        }
+        a.now = stg::Alerts { failing, attention, generation: a.now.generation + 1 };
+        if let Some((n, bits)) = a.watcher {
+            let _ = ipc::notify_signal(n, bits);
+        }
+    }
+}
+
 fn log_health(disk: usize, health: Result<fs::Health, i64>) {
     let n = disk + 1;
     match health {
@@ -938,7 +1004,8 @@ fn main() -> i32 {
     let system = mount_disk("disk", MOUNT_BUF).or_else(|| mount_disk("system", MOUNT_BUF));
     // SAFETY: the only reference to LAYOUTS, taken once (single thread).
     let layouts = unsafe { &mut *core::ptr::addr_of_mut!(LAYOUTS) };
-    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES] };
+    let alerts = Alerts { now: stg::Alerts::default(), watcher: None, forced: [None; MAX_DISKS] };
+    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES], alerts };
     s.scan();
     match system {
         Some(d) => println!("storaged: ready, {count} disk(s), system on disk {}", d + 1),
@@ -947,10 +1014,30 @@ fn main() -> i32 {
     for disk in 0..count {
         log_health(disk, s.disks.health(disk));
     }
+    s.check_health();
+    // A timer on the endpoint reads the disks' health again now and then.
+    let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
+    match timer {
+        Ok(n) => {
+            let _ = ipc::notify_after(n, HEALTH_TIMER, HEALTH_PERIOD_MS);
+        }
+        Err(e) => println!("storaged: no health timer: error {e}"),
+    }
 
     let mut msg = Message::new(0);
-    let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+    let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
+        if msg.label == ipc::NOTIFICATION {
+            s.check_health();
+            if let Ok(n) = timer {
+                let _ = ipc::notify_after(n, HEALTH_TIMER, HEALTH_PERIOD_MS);
+            }
+            match ipc::recv_badged(ENDPOINT, &mut msg) {
+                Ok((t, b)) => (token, badge) = (t, b),
+                Err(_) => return 1,
+            }
+            continue;
+        }
         let mut reply = Message::new(0);
         let disk = msg.data[0] as usize;
         let mut buf = [0u8; 32];
@@ -989,7 +1076,37 @@ fn main() -> i32 {
                     None => Err(ENOENT),
                 }
             }
-            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|h| h.encode(&mut reply)),
+            stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|mut h| {
+                match s.alerts.forced[disk] {
+                    Some(stg::Verdict::Failing) => h.failing = true,
+                    Some(stg::Verdict::Attention) => {
+                        h.pending = Some(h.pending.unwrap_or(0).max(1))
+                    }
+                    _ => {}
+                }
+                h.encode(&mut reply)
+            }),
+            stg::STG_WATCH if msg.cap != ipc::NO_CAP => {
+                if let Some((old, _)) = s.alerts.watcher.take() {
+                    let _ = ipc::cap_close(old);
+                }
+                s.alerts.watcher = Some((msg.cap as Handle, msg.data[0]));
+                Ok(())
+            }
+            stg::STG_ALERTS => {
+                let a = s.alerts.now;
+                reply.data[..3].copy_from_slice(&[a.failing, a.attention, a.generation]);
+                Ok(())
+            }
+            stg::STG_TEST_HEALTH if badge == stg::TEST_BADGE && disk < s.count => {
+                s.alerts.forced[disk] = match msg.data[1] {
+                    1 => Some(stg::Verdict::Failing),
+                    2 => Some(stg::Verdict::Attention),
+                    _ => None,
+                };
+                s.check_health();
+                Ok(())
+            }
             stg::STG_MIRROR => {
                 let label = text(&msg.data[3..6], &mut buf);
                 let label = if label.is_empty() { "MIRROR" } else { label };
@@ -1026,8 +1143,8 @@ fn main() -> i32 {
             reply = Message::new(e as u64);
         }
         let _ = ipc::reply(token, &reply);
-        match ipc::recv(ENDPOINT, &mut msg) {
-            Ok(t) => token = t,
+        match ipc::recv_badged(ENDPOINT, &mut msg) {
+            Ok((t, b)) => (token, badge) = (t, b),
             Err(_) => return 1,
         }
     }

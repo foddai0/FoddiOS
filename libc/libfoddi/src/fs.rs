@@ -140,9 +140,7 @@ impl Health {
     /// worst, 6 raw bytes, reserved).
     pub fn read_attributes(&mut self, data: &[u8]) {
         for entry in data.get(2..2 + 30 * 12).unwrap_or(&[]).chunks_exact(12) {
-            let raw = |n: usize| {
-                entry[5..5 + n].iter().rev().fold(0u64, |a, &b| a << 8 | b as u64)
-            };
+            let raw = |n: usize| entry[5..5 + n].iter().rev().fold(0u64, |a, &b| a << 8 | b as u64);
             match entry[0] {
                 5 => self.reallocated = Some(raw(4) as u32),
                 9 => self.power_on_hours = Some(raw(4) as u32),
