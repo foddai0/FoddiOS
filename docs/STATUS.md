@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-12 (M18 in progress; first web browser added)_
+_Last updated: 2026-12-12 (M18 in progress; web browser: PNG pictures and gzip)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -88,7 +88,8 @@ _Last updated: 2026-12-12 (M18 in progress; first web browser added)_
 - **M19 — Installation and updates** (after M18, at Valerio's request): install FoddiOS on a disk and update it over the internet with signed packages, so a new ISO is no longer needed for each version. Valerio has to choose where updates are published (GitHub Releases of a public repository, or a server of his).
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
 - **Browser, step 2 done**: `foddi-crypto` has AES-128/256 and AES-GCM (constant-time, FIPS 197 and GCM specification vectors) and `foddi-tls` offers TLS_AES_128_GCM_SHA256 after ChaCha20; `tools/nethelper.py` runs `openssl s_server` on 8446 with that suite only, used by the host test and by `net-check`.
-- **Browser, next steps** (ADR-0015): PNG/JPEG/GIF images first; then secp256r1 and TLS 1.2 so more sites open; gzip; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
+- **Browser, step 3 done**: new host-tested crate `libc/image` (`foddi-image`): DEFLATE with zlib and gzip (RFC 1950–1952) and a PNG decoder (every colour type and depth, palettes, transparency, Adam7), tested on fixtures from `tools/gen-image-fixtures.py` and on damaged input. The browser asks for gzip and unpacks it, fetches up to 24 PNG pictures per page (4 Mpixel each, 12 Mpixel in all) and draws them scaled with alpha; `<img>` takes its size from `width`/`height`, CSS `width` or the picture, and shrinks to fit. The boot test's first page is sent gzip-compressed and shows a PNG drawn twice its size.
+- **Browser, next steps** (ADR-0015): JPEG and GIF; then secp256r1 and TLS 1.2 so more sites open; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
 
 ## Open problems / notes
 - Browser: sites that still need TLS 1.2 fail the handshake, and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).

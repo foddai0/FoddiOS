@@ -37,6 +37,14 @@ fn output_limit() {
         assert!(inflate::zlib(&data(name), plain.len()).is_ok(), "{name}");
     }
     assert_eq!(inflate::gzip(&data("text.gz"), 100), Err(inflate::Error::TooBig));
+    // What came before the limit, or before the end of a cut stream, is kept.
+    let mut out = Vec::new();
+    assert_eq!(inflate::gzip_into(&data("text.gz"), &mut out, 100), Err(inflate::Error::TooBig));
+    assert!(!out.is_empty() && plain.starts_with(&out));
+    let packed = data("text.gz");
+    let mut out = Vec::new();
+    assert!(inflate::gzip_into(&packed[..packed.len() / 2], &mut out, 1 << 20).is_err());
+    assert!(out.len() > 1000 && plain.starts_with(&out));
 }
 
 #[test]

@@ -27,6 +27,8 @@ import socket
 import struct
 import subprocess
 import threading
+import zlib
+import gzip
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
@@ -56,15 +58,36 @@ CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tls-test")
 
 TEST_KEY = "sk-ant-api03-foddios-test"
 
+def test_png():
+    """A 160x40 PNG for the browser test: violet with a teal band on the
+    right half, written chunk by chunk (Adam7 interlaced, RGB, 8 bits)."""
+    w, h = 160, 40
+    def px(x, y):
+        return b"\x0f\x76\x6e" if x >= w // 2 else b"\x7c\x3a\xed"
+    raw = b""
+    for x0, y0, dx, dy in [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+                           (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]:
+        for y in range(y0, h, dy):
+            raw += b"\x00" + b"".join(px(x, y) for x in range(x0, w, dx))
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 1))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 # Pages for the browser test (ADR-0015): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
-# left, Latin-1 bytes declared by the header, and a long second page.
+# left, a PNG picture drawn twice as large as it is, Latin-1 bytes
+# declared by the header, and a long second page. The first page is
+# always sent gzip-compressed (see GZIP), as some servers do.
+GZIP = {"/web/"}
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
 <link rel="stylesheet" href="style.css"></head>
 <body><p class="nav"><a href="due.html">Vai alla pagina due</a></p>
 <div class="main"><h1>Benvenuto nel browser di FoddiOS</h1>
+<p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"></p>
 <p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
 <ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
 <script>document.write("not shown")</script></div></body></html>""".encode()),
@@ -72,6 +95,7 @@ WEB = {
 .nav { margin: 0; padding: 12px 16px; background: #1e3a8a }
 .nav a { color: #ffffff; text-decoration: none }
 .main { padding: 0 16px } h1 { color: #b45309 } @media print { body { display: none } }"""),
+    "/web/logo.png": ("image/png", test_png()),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
@@ -91,6 +115,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ctype, body = WEB[self.path]
             self.send_response(200)
             self.send_header("Content-Type", ctype)
+            if self.path in GZIP:
+                body = gzip.compress(body, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()

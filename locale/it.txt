@@ -230,6 +230,7 @@ claude.action.focus = Ha portato in primo piano "{}"
 app.browser = Browser
 browser.address = Cerca o scrivi un indirizzo
 browser.loading = Caricamento di {}…
+browser.images = Caricamento delle immagini ({})…
 browser.cut = La pagina era troppo lunga ed è stata tagliata.
 browser.home.title = Browser di FoddiOS
 browser.home.intro = Scrivi un indirizzo o quello che cerchi nella barra qui sopra.

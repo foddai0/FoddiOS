@@ -29,7 +29,7 @@ What FoddiOS has today: a microkernel and servers written in Rust, no POSIX laye
 
 ## Next steps (in this order)
 1. **More sites over HTTPS**: AES-128-GCM (done on 2026-12-12: constant-time AES without tables in `foddi-crypto`, offered after ChaCha20, tested against `openssl s_server`), then AES-256-GCM with SHA-384, the secp256r1 key exchange and TLS 1.2 (some servers still need it); `Accept-Encoding: gzip` with an inflate decoder.
-2. **Images**: PNG, JPEG and GIF decoders, `<img>` with sizes, scaled to fit.
+2. **Images**: PNG, JPEG and GIF decoders, `<img>` with sizes, scaled to fit. (PNG and gzip done on 2026-12-12 in `libc/image`, written from RFC 1950–1952 and the PNG specification; JPEG and GIF next.)
 3. **Forms** (text fields, buttons, GET and POST), cookies, keyboard navigation of links, text selection and copy (with the clipboard, when it exists).
 4. **Layout**: floats, `inline-block` widths, simple flexbox, real tables with column widths, more font sizes (a scalable font renderer).
 5. **Responsiveness**: load in a separate thread (needs threads per process, M20) so the window keeps reacting while a page loads; tabs.

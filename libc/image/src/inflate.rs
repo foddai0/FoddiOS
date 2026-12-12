@@ -346,6 +346,15 @@ pub fn is_gzip(data: &[u8]) -> bool {
 /// Decompresses a gzip file (RFC 1952; the first member) of at most `max`
 /// output bytes.
 pub fn gzip(data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    gzip_into(data, &mut out, max)?;
+    Ok(out)
+}
+
+/// Like [`gzip`], appending to `out` (which starts empty). After an
+/// error `out` keeps what was decompressed until then, so a body that
+/// was cut short can still be shown in part.
+pub fn gzip_into(data: &[u8], out: &mut Vec<u8>, max: usize) -> Result<(), Error> {
     if data.len() < 10 {
         return Err(Error::Truncated);
     }
@@ -369,13 +378,12 @@ pub fn gzip(data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
         at += 2;
     }
     let body = data.get(at..).ok_or(Error::Truncated)?;
-    let mut out = Vec::new();
-    let used = inflate_into(body, &mut out, max)?;
+    let used = inflate_into(body, out, max)?;
     let tail = body.get(used..used + 8).ok_or(Error::Truncated)?;
     let crc = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]);
     let size = u32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]);
-    if crc != crc32(0, &out) || size != out.len() as u32 {
+    if crc != crc32(0, out) || size != out.len() as u32 {
         return Err(Error::Checksum);
     }
-    Ok(out)
+    Ok(())
 }
