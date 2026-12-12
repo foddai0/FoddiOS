@@ -38,10 +38,15 @@ ambient authority, and nothing in the kernel that a server could do instead.
   behalf of programs fail with `ENOMEM` before that. Per-process quotas would be fairer but
   need accounting that does not exist yet; the reserve only guarantees that the kernel
   survives and that the user can still open the Task Manager.
-- **`mem_unmap` removes a whole mapping**, named by the address given to `mem_map`. Partial
-  unmapping and protection changes (`mem_protect`) wait for the Windows subsystem's needs
-  (M20). Page tables that become empty are kept; the display server therefore reuses the
-  address ranges of closed windows instead of taking new ones.
+- **`mem_unmap` removes a whole mapping**, named by the address given to `mem_map`. The M20
+  work added the same call (number 14, with `mem_protect`) while this was in review; the two
+  were merged into that one and number 44 stays unused. Page tables that become empty are
+  kept; the display server therefore reuses the address ranges of closed windows instead of
+  taking new ones.
+- **Ending a process and threads.** M20 step 1 (threads) marks the threads of an ending
+  process in the scheduler; `proc_kill` uses the same mark, so there is one way out of the
+  kernel for a thread whose process ends, whatever the reason. The first thread through it
+  records the exit code.
 - **Power through ACPI without an interpreter.** Power off writes SLP_TYP and SLP_EN to the PM1
   control registers from the FADT, with the S5 values read from the `_S5_` package of the DSDT
   by pattern (it is a constant package in every firmware examined; the usual approach of small

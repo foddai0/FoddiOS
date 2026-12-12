@@ -287,6 +287,7 @@ impl Notification {
         let me = sched::current();
         loop {
             if sched::current_killed() {
+                // The process is ending: return so the thread can exit.
                 return 0;
             }
             let bits = crate::arch::context::without_interrupts(|| {

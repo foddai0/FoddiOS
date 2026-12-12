@@ -15,6 +15,7 @@ mod arch;
 mod boot;
 mod cap;
 mod console;
+mod futex;
 mod hv;
 mod initrd;
 mod ipc;
@@ -275,12 +276,16 @@ fn initrd_memory() -> cap::Object {
 /// Runs user programs that try to break isolation; each must be stopped
 /// without harming the kernel.
 fn run_user_tests() {
-    for name in ["fault", "peek-kernel", "bad-syscall", "hog"] {
+    for name in ["fault", "peek-kernel", "bad-syscall", "hog", "threads"] {
         match proc::spawn_from_initrd(name) {
             Ok((_, tid)) => sched::join(tid),
             Err(e) => panic!("cannot start user test {name}: {e}"),
         }
     }
+    // `threads` ends with a thread still waiting: it must be gone too.
+    sched::sleep_ms(100);
+    let left = sched::threads().iter().filter(|t| t.name == "user").count();
+    assert!(left == 0, "{left} user thread(s) survived their process");
     kprintln!("user tests done, kernel still alive");
     qemu::exit(qemu::ExitCode::Success);
 }

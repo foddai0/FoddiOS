@@ -1,7 +1,7 @@
 //! User processes.
 //!
 //! A process is an isolated address space plus the threads running in it
-//! (one thread per process for now). Its user half is private; the kernel
+//! (see `thread_create`). Its user half is private; the kernel
 //! half is shared by every address space but only accessible in ring 0.
 
 pub mod elf;
@@ -60,11 +60,12 @@ impl ProcessStatus {
         }
     }
 
-    fn ended(&self, code: i64) {
+    /// Returns false if the process had already ended.
+    fn ended(&self, code: i64) -> bool {
         let watch = {
             let mut st = self.state.lock();
             if st.exit_code.is_some() {
-                return;
+                return false;
             }
             st.exit_code = Some(code);
             st.watch.clone()
@@ -72,15 +73,15 @@ impl ProcessStatus {
         if let Some((n, bits)) = watch {
             n.signal(bits);
         }
+        true
     }
 }
 
 /// Records that the current process ends with `code` and notifies its
-/// watcher. The caller then exits the thread.
-pub fn record_exit(code: i64) {
-    if let Some(p) = sched::current_process() {
-        p.status.ended(code);
-    }
+/// watcher. The caller then exits the thread. Returns false if the
+/// process had already ended (only the first code counts).
+pub fn record_exit(code: i64) -> bool {
+    sched::current_process().is_some_and(|p| p.status.ended(code))
 }
 
 pub struct Process {
@@ -90,15 +91,14 @@ pub struct Process {
     /// Physical address of the PML4.
     pub root: u64,
     pub caps: SpinLock<CapTable>,
-    /// Memory objects mapped into this address space, with the address of
-    /// each mapping (kept alive while mapped).
-    pub mappings: SpinLock<Vec<(u64, Arc<MemoryObject>)>>,
+    /// Memory objects mapped into this address space (kept alive while mapped).
+    pub mappings: SpinLock<Vec<Mapping>>,
     /// Pages of its own the process holds (program image and stack).
     pub private_pages: AtomicU64,
     /// CPU time used so far, in time-stamp counter ticks.
     pub cpu_tsc: AtomicU64,
-    /// Set by `proc_kill`: the process ends as soon as it would return to
-    /// user mode or block.
+    /// Set by `proc_kill`, for threads created afterwards; the existing
+    /// ones are marked in the scheduler (`sched::interrupt_process`).
     pub killed: AtomicBool,
 }
 
@@ -106,7 +106,7 @@ impl Process {
     /// RAM the process holds: its own pages plus the memory objects it has
     /// mapped (shared objects count in full for every process mapping them).
     pub fn memory_bytes(&self) -> u64 {
-        let mapped: u64 = self.mappings.lock().iter().map(|(_, o)| o.ram_bytes()).sum();
+        let mapped: u64 = self.mappings.lock().iter().map(|m| m.object.ram_bytes()).sum();
         self.private_pages.load(Ordering::Relaxed) * PAGE_SIZE + mapped
     }
 }
@@ -132,6 +132,14 @@ pub fn kill(pid: Pid) -> bool {
     process.killed.store(true, Ordering::SeqCst);
     sched::interrupt_process(pid);
     true
+}
+
+/// A memory object mapped by `mem_map`.
+pub struct Mapping {
+    pub virt: u64,
+    pub object: Arc<MemoryObject>,
+    /// The capability it was mapped through allowed writing.
+    pub may_write: bool,
 }
 
 impl Drop for Process {
@@ -220,7 +228,7 @@ pub fn spawn_with_status(
 
     let status = process.status.clone();
     TABLE.lock().push(Arc::downgrade(&process));
-    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal)
+    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal, 0)
         .ok_or(SpawnError::OutOfMemory)?;
     Ok((pid, tid, status))
 }

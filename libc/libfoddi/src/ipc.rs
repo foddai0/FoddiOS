@@ -82,10 +82,9 @@ pub fn mem_map(mem: Handle, addr: u64) -> Result<u64, i64> {
 
 /// Removes the mapping made by [`mem_map`] at `addr` (the address given
 /// then). The memory itself is freed once nothing maps or holds it.
-/// Returns the size that was mapped.
-pub fn mem_unmap(addr: u64) -> Result<u64, i64> {
-    let r = syscall1(MEM_UNMAP, addr);
-    if r < 0 { Err(r) } else { Ok(r as u64) }
+pub fn mem_unmap(addr: u64) -> Result<(), i64> {
+    let r = crate::syscall::mem_unmap(addr);
+    if r < 0 { Err(r) } else { Ok(()) }
 }
 
 /// `mem_map` flag: map the object executable (and never writable).

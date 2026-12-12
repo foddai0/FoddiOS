@@ -108,7 +108,7 @@ fn main() -> i32 {
             (SCRATCH as *mut u64).write_volatile(round);
             ((SCRATCH + (1 << 20) - 8) as *mut u64).write_volatile(round);
         }
-        if ipc::mem_unmap(SCRATCH) != Ok(1 << 20) || ipc::cap_close(mem).is_err() {
+        if ipc::mem_unmap(SCRATCH).is_err() || ipc::cap_close(mem).is_err() {
             return fail("mem_unmap");
         }
     }
