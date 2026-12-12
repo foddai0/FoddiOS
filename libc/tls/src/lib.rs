@@ -4,7 +4,8 @@
 //!
 //! Choices, on the conservative side: TLS 1.3 only, two cipher suites
 //! (TLS_CHACHA20_POLY1305_SHA256, preferred, and TLS_AES_128_GCM_SHA256,
-//! which every TLS 1.3 server must support), one key exchange group (X25519), full
+//! which every TLS 1.3 server must support), two key exchange groups
+//! (X25519 and secp256r1, a key share for each in the ClientHello), full
 //! handshakes only (no resumption, no 0-RTT). No heap: the client works
 //! in caller-provided buffers.
 
