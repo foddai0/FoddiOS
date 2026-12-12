@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -17,7 +17,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -301,10 +301,15 @@ test: iso test-isos $(DISK)
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80" QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
-	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
+	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \

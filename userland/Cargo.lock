@@ -111,6 +111,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-web"
+version = "0.1.0"
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [
@@ -193,6 +197,16 @@ dependencies = [
 name = "virtio-net"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "webadmin"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-locale",
+ "foddi-web",
  "libfoddi",
 ]
 

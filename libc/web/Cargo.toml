@@ -1,0 +1,8 @@
+[package]
+name = "foddi-web"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS HTTP/1.1 server helpers without a heap: request parsing, URL and form decoding, HTML output"
+publish = false
+
+[dependencies]

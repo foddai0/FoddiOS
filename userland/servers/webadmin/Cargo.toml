@@ -1,0 +1,12 @@
+[package]
+name = "webadmin"
+version = "0.1.0"
+edition = "2024"
+description = "Web administration panel: server status and files over HTTP"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-web = { path = "../../../libc/web" }
+foddi-crypto = { path = "../../../libc/crypto" }
+foddi-locale = { path = "../../../libc/locale" }

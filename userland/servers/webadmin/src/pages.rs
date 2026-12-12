@@ -1,0 +1,228 @@
+//! The HTML of the panel's pages. Text comes from the locale catalogs
+//! (`web.*` keys); everything taken from requests or the disk is escaped.
+
+use core::fmt::Write;
+use foddi_locale::{Lang, tr};
+use foddi_web::Out;
+
+const STYLE: &str = ":root{color-scheme:dark}\
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:#1c1b1f;color:#f2f1f4}\
+header{display:flex;align-items:center;gap:24px;padding:12px 28px;background:#242328;border-bottom:1px solid #2f2e34}\
+.brand{font-weight:700;font-size:17px;margin-right:12px}.brand b{color:#ec7a32}\
+nav{display:flex;gap:6px;flex:1}nav a{color:#c9c7cf;text-decoration:none;padding:6px 14px;border-radius:999px}\
+nav a.on{background:#ec7a32;color:#fff}\
+main{max-width:980px;margin:28px auto;padding:0 20px}\
+.card{background:#242328;border-radius:14px;padding:20px 24px;margin-bottom:18px}\
+h1{font-size:22px;margin:0 0 16px}h2{font-size:13px;color:#a9a7b0;margin:0 0 12px;text-transform:uppercase;letter-spacing:.05em}\
+dl{display:grid;grid-template-columns:200px 1fr;gap:8px 12px;margin:0}dt{color:#a9a7b0}dd{margin:0}\
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-bottom:1px solid #2f2e34}\
+th{color:#a9a7b0;font-weight:500}td.num{text-align:right;white-space:nowrap}\
+a{color:#f5a36b;text-decoration:none}a:hover{text-decoration:underline}\
+button{background:#ec7a32;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit;cursor:pointer}\
+button.ghost{background:#3a3940}button.small{padding:3px 12px;font-size:13px}\
+input{background:#1c1b1f;color:inherit;border:1px solid #3a3940;border-radius:10px;padding:8px 12px;font:inherit}\
+input[type=password],input.wide{width:100%;box-sizing:border-box}\
+.err{background:#4a1f1a;color:#ffb4a6;padding:10px 14px;border-radius:10px;margin-bottom:14px}\
+.narrow{max-width:440px;margin:70px auto}label{display:block;margin:14px 0 4px;color:#a9a7b0}\
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}form.inline{display:inline;margin:0}\
+.muted{color:#a9a7b0}.ok{color:#6fd39a}";
+
+/// The tabs of the navigation bar.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Overview,
+    Files,
+}
+
+/// Starts a page. `nav` shows the navigation bar (signed in).
+pub fn start(o: &mut Out, lang: Lang, nav: Option<Tab>) {
+    let code = if lang == Lang::Italian { "it" } else { "en" };
+    let _ = write!(
+        o,
+        "<!DOCTYPE html><html lang=\"{code}\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{}</title><style>{STYLE}</style></head><body>",
+        tr(lang, "web.title")
+    );
+    let Some(tab) = nav else { return };
+    o.str("<header><div class=\"brand\">Foddi<b>OS</b> Server</div><nav>");
+    for (t, href, key) in
+        [(Tab::Overview, "/", "web.nav.overview"), (Tab::Files, "/files/", "web.nav.files")]
+    {
+        let class = if t == tab { " class=\"on\"" } else { "" };
+        let _ = write!(o, "<a href=\"{href}\"{class}>{}</a>", tr(lang, key));
+    }
+    let _ = write!(
+        o,
+        "</nav><form class=\"inline\" method=\"post\" action=\"/logout\">\
+         <button class=\"ghost small\">{}</button></form></header>",
+        tr(lang, "web.signout")
+    );
+}
+
+pub fn end(o: &mut Out) {
+    o.str("</body></html>");
+}
+
+fn error_box(o: &mut Out, lang: Lang, error: Option<&'static str>) {
+    if let Some(key) = error {
+        let _ = write!(o, "<div class=\"err\">{}</div>", tr(lang, key));
+    }
+}
+
+/// The first page while no password exists.
+pub fn setup(o: &mut Out, lang: Lang, error: Option<&'static str>) {
+    start(o, lang, None);
+    let _ = write!(
+        o,
+        "<main class=\"narrow\"><div class=\"card\"><h1>{}</h1><p class=\"muted\">{}</p>",
+        tr(lang, "web.setup.title"),
+        tr(lang, "web.setup.text")
+    );
+    error_box(o, lang, error);
+    let _ = write!(
+        o,
+        "<form method=\"post\" action=\"/setup\">\
+         <label for=\"code\">{}</label><input id=\"code\" name=\"code\" class=\"wide\" \
+         inputmode=\"numeric\" autocomplete=\"off\" required>\
+         <label for=\"p1\">{}</label><input id=\"p1\" type=\"password\" name=\"password\" \
+         autocomplete=\"new-password\" minlength=\"8\" required>\
+         <label for=\"p2\">{}</label><input id=\"p2\" type=\"password\" name=\"password2\" \
+         autocomplete=\"new-password\" minlength=\"8\" required>\
+         <div class=\"row\"><button>{}</button></div></form></div></main>",
+        tr(lang, "web.setup.code"),
+        tr(lang, "web.password"),
+        tr(lang, "web.password.again"),
+        tr(lang, "web.setup.save")
+    );
+    end(o);
+}
+
+pub fn login(o: &mut Out, lang: Lang, error: Option<&'static str>) {
+    start(o, lang, None);
+    let _ = write!(
+        o,
+        "<main class=\"narrow\"><div class=\"card\"><h1>{}</h1><p class=\"muted\">{}</p>",
+        tr(lang, "web.login.title"),
+        tr(lang, "web.login.text")
+    );
+    error_box(o, lang, error);
+    let _ = write!(
+        o,
+        "<form method=\"post\" action=\"/login\">\
+         <label for=\"p\">{}</label><input id=\"p\" type=\"password\" name=\"password\" \
+         autocomplete=\"current-password\" autofocus required>\
+         <div class=\"row\"><button>{}</button></div></form></div></main>",
+        tr(lang, "web.password"),
+        tr(lang, "web.login.button")
+    );
+    end(o);
+}
+
+/// A simple message page with a link back.
+pub fn message(o: &mut Out, lang: Lang, key: &'static str, back: &str) {
+    start(o, lang, Some(Tab::Files));
+    let _ =
+        write!(o, "<main><div class=\"card\"><div class=\"err\">{}</div><a href=\"", tr(lang, key));
+    o.url(back);
+    let _ = write!(o, "\">{}</a></div></main>", tr(lang, "web.back"));
+    end(o);
+}
+
+/// What the overview shows.
+pub struct Status {
+    pub address: Option<[libfoddi::net::Ipv4; 3]>,
+    pub uptime_ms: u64,
+    pub disk: bool,
+}
+
+pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
+    start(o, lang, Some(Tab::Overview));
+    let _ = write!(o, "<main><h1>{}</h1>", tr(lang, "web.nav.overview"));
+    let _ = write!(o, "<div class=\"card\"><h2>{}</h2><dl>", tr(lang, "web.overview.network"));
+    match s.address {
+        Some([ip, gw, dns]) => {
+            let _ = write!(
+                o,
+                "<dt>{}</dt><dd>{ip}</dd><dt>{}</dt><dd>{gw}</dd><dt>{}</dt><dd>{dns}</dd>",
+                tr(lang, "web.overview.address"),
+                tr(lang, "web.overview.gateway"),
+                tr(lang, "web.overview.dns")
+            );
+        }
+        None => {
+            let _ = write!(o, "<dt>{}</dt><dd>–</dd>", tr(lang, "web.overview.address"));
+        }
+    }
+    let secs = s.uptime_ms / 1000;
+    let (d, h, m) = (secs / 86400, secs / 3600 % 24, secs / 60 % 60);
+    let _ = write!(
+        o,
+        "</dl></div><div class=\"card\"><h2>{}</h2><dl><dt>{}</dt><dd>FoddiOS 0.1</dd>\
+         <dt>{}</dt><dd>",
+        tr(lang, "web.overview.system"),
+        tr(lang, "web.overview.version"),
+        tr(lang, "web.overview.uptime")
+    );
+    if d > 0 {
+        let _ = write!(o, "{d} d ");
+    }
+    let _ = write!(o, "{h} h {m} min</dd><dt>{}</dt><dd>", tr(lang, "web.overview.disk"));
+    if s.disk {
+        let _ = write!(o, "<span class=\"ok\">{}</span>", tr(lang, "web.overview.disk.ok"));
+    } else {
+        o.str(tr(lang, "web.overview.disk.none"));
+    }
+    let _ = write!(
+        o,
+        "</dd><dt>{}</dt><dd>{}</dd></dl></div></main>",
+        tr(lang, "web.overview.services"),
+        tr(lang, "web.overview.panel")
+    );
+    end(o);
+}
+
+/// A size in bytes, in the largest unit that keeps it at least 1.
+pub fn size(o: &mut Out, lang: Lang, bytes: u64) {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        let _ = write!(o, "{bytes} B");
+        return;
+    }
+    let mut value = bytes * 10 / 1000;
+    let mut unit = 0;
+    while value >= 10_000 && unit + 1 < UNITS.len() {
+        value /= 1000;
+        unit += 1;
+    }
+    let sep = if lang == Lang::Italian { ',' } else { '.' };
+    let _ = write!(o, "{}{sep}{} {}", value / 10, value % 10, UNITS[unit]);
+}
+
+/// A FAT date and time as `YYYY-MM-DD HH:MM`.
+pub fn date(o: &mut Out, fat: u32) {
+    if fat == 0 {
+        o.str("–");
+        return;
+    }
+    let (date, time) = (fat >> 16, fat & 0xffff);
+    let _ = write!(
+        o,
+        "{}-{:02}-{:02} {:02}:{:02}",
+        1980 + (date >> 9),
+        date >> 5 & 15,
+        date & 31,
+        time >> 11,
+        time >> 5 & 63
+    );
+}
+
+/// Script for the upload form: sends each chosen file with PUT to the
+/// current folder, then reloads the listing.
+pub const UPLOAD_SCRIPT: &str = "<script>\
+document.getElementById('up').onsubmit=async function(e){e.preventDefault();\
+var b=this.querySelector('button');b.disabled=true;b.textContent=b.dataset.busy;\
+var dir=location.pathname.endsWith('/')?location.pathname:location.pathname+'/';\
+for(var f of document.getElementById('pick').files){\
+var r=await fetch(dir+encodeURIComponent(f.name),{method:'PUT',headers:{'X-Foddi-Upload':'1'},body:f});\
+if(!r.ok){document.body.innerHTML=await r.text();return}}location.reload()};</script>";

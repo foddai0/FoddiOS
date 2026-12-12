@@ -102,6 +102,7 @@ fn main() -> i32 {
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -283,6 +284,14 @@ fn main() -> i32 {
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
+        // The web administration panel (port 80); ends when there is no
+        // network.
+        Service::new(
+            "webadmin",
+            &[Grant::all(webadmin_net), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
     ];
     // Without a framebuffer there is nothing to draw on.
     let graphical = |name: &str| name == "display" || name == "shell";
