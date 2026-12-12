@@ -12,6 +12,7 @@ pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
 pub mod procapi;
+pub mod rsrc;
 pub mod seh;
 pub mod synch;
 pub mod ucrt;
@@ -57,6 +58,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| fileapi::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
+        .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
         .or_else(|| seh::lookup(name))

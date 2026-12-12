@@ -9,8 +9,10 @@
 
 use super::exports;
 use super::printf::variadic;
+use crate::controls;
 use crate::gdi::{self, Object};
 use crate::process;
+use crate::resources::{self, Id};
 use crate::user::{self, Class, Create, Filter, Msg, read_text, wm, ws};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,7 +20,15 @@ use foddi_gfx::Rect;
 use libfoddi::println;
 
 exports! {
-    AdjustWindowRect, AdjustWindowRectEx, BeginPaint, CallWindowProcA, CallWindowProcW,
+    AdjustWindowRect, AdjustWindowRectEx, BeginPaint, CheckDlgButton, CheckRadioButton,
+    CloseClipboard, CountClipboardFormats, CreateDialogIndirectParamA, CreateDialogIndirectParamW,
+    CreateDialogParamA, CreateDialogParamW, DefDlgProcA, DefDlgProcW, DialogBoxIndirectParamA,
+    DialogBoxIndirectParamW, DialogBoxParamA, DialogBoxParamW, EmptyClipboard, EndDialog,
+    EnumClipboardFormats, GetClipboardData, GetClipboardOwner, GetDlgItemInt, GetDlgItemTextA,
+    GetDlgItemTextW, GetOpenClipboardWindow, IsClipboardFormatAvailable, IsDlgButtonChecked,
+    LoadStringA, LoadStringW, MapDialogRect, OpenClipboard, RegisterClipboardFormatA,
+    RegisterClipboardFormatW, SendDlgItemMessageA, SendDlgItemMessageW, SetClipboardData,
+    SetDlgItemInt, SetDlgItemTextA, SetDlgItemTextW, CallWindowProcA, CallWindowProcW,
     CharLowerA, CharLowerW, CharNextA, CharNextW, CharUpperA, CharUpperW, ClientToScreen,
     CopyRect, CreateWindowExA, CreateWindowExW, DefWindowProcA, DefWindowProcW, DestroyWindow,
     DispatchMessageA, DispatchMessageW, DrawTextA, DrawTextW, EnableWindow, EndPaint,
@@ -889,7 +899,7 @@ extern "win64" fn MapWindowPoints(from: u64, to: u64, pts: u64, n: u32) -> i32 {
 // ---- Window procedures and messages ------------------------------------------------
 
 /// What `DefWindowProc` does, from the documentation of each message.
-fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicode: bool) -> i64 {
+pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicode: bool) -> i64 {
     match msg {
         wm::NCCREATE => {
             // CREATESTRUCT.lpszName at offset 56.
@@ -1148,12 +1158,12 @@ extern "win64" fn DispatchMessageW(p: u64) -> i64 {
     user::dispatch(&get_msg(p), true)
 }
 
-extern "win64" fn IsDialogMessageA(_h: u64, _p: u64) -> BOOL {
-    FALSE
+extern "win64" fn IsDialogMessageA(h: u64, p: u64) -> BOOL {
+    controls::is_dialog_message(h, &get_msg(p)) as BOOL
 }
 
-extern "win64" fn IsDialogMessageW(_h: u64, _p: u64) -> BOOL {
-    FALSE
+extern "win64" fn IsDialogMessageW(h: u64, p: u64) -> BOOL {
+    controls::is_dialog_message(h, &get_msg(p)) as BOOL
 }
 
 extern "win64" fn GetMessagePos() -> u32 {
@@ -1721,10 +1731,15 @@ extern "win64" fn IsProcessDPIAware() -> BOOL {
 
 // ---- Message boxes -------------------------------------------------------------------
 
-/// `MessageBox`: not drawn yet. It is written to the log and answered
-/// with its first button (OK, Yes, Retry or Abort), so programs go on.
-fn message_box(text: &str, caption: &str, kind: u32) -> i32 {
+/// `MessageBox`: a dialog on the display. Without a display (programs
+/// started by init, tests) it is written to the log and answered with its
+/// first button (OK, Yes, Retry or Abort), so programs go on.
+fn message_box(owner: u64, text: &str, caption: &str, kind: u32) -> i32 {
     println!("winrun: {} message box '{caption}': {text}", process::get().name);
+    if user::has_display() {
+        let lang = foddi_locale::Lang::from_index(libfoddi::start_args()[1] & 0xff);
+        return controls::message_box(owner, text, caption, kind, lang) as i32;
+    }
     match kind & 0xf {
         2 => 3,     // MB_ABORTRETRYIGNORE: IDABORT
         3 | 4 => 6, // MB_YESNO(CANCEL): IDYES
@@ -1734,12 +1749,12 @@ fn message_box(text: &str, caption: &str, kind: u32) -> i32 {
     }
 }
 
-extern "win64" fn MessageBoxA(_h: u64, text: u64, caption: u64, kind: u32) -> i32 {
-    message_box(&read_text(text, false), &read_text(caption, false), kind)
+extern "win64" fn MessageBoxA(h: u64, text: u64, caption: u64, kind: u32) -> i32 {
+    message_box(h, &read_text(text, false), &read_text(caption, false), kind)
 }
 
-extern "win64" fn MessageBoxW(_h: u64, text: u64, caption: u64, kind: u32) -> i32 {
-    message_box(&read_text(text, true), &read_text(caption, true), kind)
+extern "win64" fn MessageBoxW(h: u64, text: u64, caption: u64, kind: u32) -> i32 {
+    message_box(h, &read_text(text, true), &read_text(caption, true), kind)
 }
 
 extern "win64" fn MessageBoxExA(h: u64, text: u64, caption: u64, kind: u32, _lang: u16) -> i32 {
@@ -1881,3 +1896,290 @@ extern "win64" fn wvsprintfW(dst: *mut u16, fmt: *const u16, args: *const u64) -
 
 variadic!(wsprintfA, 2, wvsprintfA);
 variadic!(wsprintfW, 2, wvsprintfW);
+
+// ---- Resources -------------------------------------------------------------------------
+
+/// `LoadString`: with a buffer of 0 characters (W only), stores a pointer to
+/// the read-only string itself and returns its length.
+fn load_string(instance: u64, id: u32, buf: u64, cap: i32, unicode: bool) -> i32 {
+    let Some((at, len)) = resources::string(instance, id) else {
+        if buf != 0 && cap > 0 {
+            user::write_text("", buf, cap as usize, unicode);
+        }
+        process::set_last_error(1814); // ERROR_RESOURCE_NAME_NOT_FOUND
+        return 0;
+    };
+    if unicode && cap == 0 && buf != 0 {
+        wr64(buf, 0, at);
+        return len as i32;
+    }
+    // SAFETY: the counted string inside the mapped resource section.
+    let units = unsafe { core::slice::from_raw_parts(at as *const u16, len) };
+    let s = super::utf16_to_string(units);
+    user::write_text(&s, buf, cap.max(0) as usize, unicode) as i32
+}
+
+extern "win64" fn LoadStringA(instance: u64, id: u32, buf: u64, cap: i32) -> i32 {
+    load_string(instance, id, buf, cap, false)
+}
+
+extern "win64" fn LoadStringW(instance: u64, id: u32, buf: u64, cap: i32) -> i32 {
+    load_string(instance, id, buf, cap, true)
+}
+
+// ---- Dialogs ---------------------------------------------------------------------------
+
+fn dialog_template(instance: u64, name: u64, unicode: bool) -> u64 {
+    let id = Id::from_arg(name, unicode);
+    resources::find(instance, &Id::Num(resources::RT_DIALOG), &id, None)
+        .and_then(|r| resources::data(r, instance))
+        .map_or(0, |(at, _)| at)
+}
+
+extern "win64" fn CreateDialogIndirectParamW(
+    instance: u64,
+    template: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> u64 {
+    if template == 0 {
+        return 0;
+    }
+    controls::create_dialog(instance, template, owner, f, param)
+}
+
+extern "win64" fn CreateDialogIndirectParamA(
+    instance: u64,
+    template: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> u64 {
+    CreateDialogIndirectParamW(instance, template, owner, f, param)
+}
+
+extern "win64" fn CreateDialogParamW(
+    instance: u64,
+    name: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> u64 {
+    CreateDialogIndirectParamW(instance, dialog_template(instance, name, true), owner, f, param)
+}
+
+extern "win64" fn CreateDialogParamA(
+    instance: u64,
+    name: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> u64 {
+    CreateDialogIndirectParamW(instance, dialog_template(instance, name, false), owner, f, param)
+}
+
+extern "win64" fn DialogBoxIndirectParamW(
+    instance: u64,
+    template: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> i64 {
+    if template == 0 {
+        return -1;
+    }
+    let h = controls::create_dialog(instance, template, owner, f, param);
+    if h == 0 {
+        return -1;
+    }
+    controls::run_modal(h)
+}
+
+extern "win64" fn DialogBoxIndirectParamA(
+    instance: u64,
+    template: u64,
+    owner: u64,
+    f: u64,
+    param: u64,
+) -> i64 {
+    DialogBoxIndirectParamW(instance, template, owner, f, param)
+}
+
+extern "win64" fn DialogBoxParamW(instance: u64, name: u64, owner: u64, f: u64, param: u64) -> i64 {
+    DialogBoxIndirectParamW(instance, dialog_template(instance, name, true), owner, f, param)
+}
+
+extern "win64" fn DialogBoxParamA(instance: u64, name: u64, owner: u64, f: u64, param: u64) -> i64 {
+    DialogBoxIndirectParamW(instance, dialog_template(instance, name, false), owner, f, param)
+}
+
+extern "win64" fn EndDialog(h: u64, result: i64) -> BOOL {
+    controls::end_dialog(h, result) as BOOL
+}
+
+extern "win64" fn DefDlgProcA(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
+    controls::def_dlg_proc(h, msg, wparam, lparam, false)
+}
+
+extern "win64" fn DefDlgProcW(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
+    controls::def_dlg_proc(h, msg, wparam, lparam, true)
+}
+
+fn dlg_item(h: u64, id: i32) -> u64 {
+    GetDlgItem(h, id)
+}
+
+extern "win64" fn GetDlgItemTextA(h: u64, id: i32, buf: u64, cap: i32) -> u32 {
+    GetWindowTextA(dlg_item(h, id), buf, cap) as u32
+}
+
+extern "win64" fn GetDlgItemTextW(h: u64, id: i32, buf: u64, cap: i32) -> u32 {
+    GetWindowTextW(dlg_item(h, id), buf, cap) as u32
+}
+
+extern "win64" fn SetDlgItemTextA(h: u64, id: i32, text: u64) -> BOOL {
+    SetWindowTextA(dlg_item(h, id), text)
+}
+
+extern "win64" fn SetDlgItemTextW(h: u64, id: i32, text: u64) -> BOOL {
+    SetWindowTextW(dlg_item(h, id), text)
+}
+
+extern "win64" fn GetDlgItemInt(h: u64, id: i32, ok: *mut BOOL, signed: BOOL) -> u32 {
+    let text = user::window(dlg_item(h, id)).map(|w| String::from(w.text.trim()));
+    let value = text.as_deref().and_then(|t| {
+        if signed != 0 { t.parse::<i32>().ok().map(|v| v as u32) } else { t.parse::<u32>().ok() }
+    });
+    if !ok.is_null() {
+        // SAFETY: the program's BOOL.
+        unsafe { *ok = value.is_some() as BOOL };
+    }
+    value.unwrap_or(0)
+}
+
+extern "win64" fn SetDlgItemInt(h: u64, id: i32, value: u32, signed: BOOL) -> BOOL {
+    let text =
+        if signed != 0 { alloc::format!("{}", value as i32) } else { alloc::format!("{value}") };
+    let buf = user::encode(&text, true);
+    SetWindowTextW(dlg_item(h, id), buf.as_ptr() as u64)
+}
+
+extern "win64" fn CheckDlgButton(h: u64, id: i32, check: u32) -> BOOL {
+    user::send(dlg_item(h, id), controls::BM_SETCHECK, check as u64, 0, true);
+    TRUE
+}
+
+extern "win64" fn IsDlgButtonChecked(h: u64, id: i32) -> u32 {
+    user::send(dlg_item(h, id), controls::BM_GETCHECK, 0, 0, true) as u32
+}
+
+extern "win64" fn CheckRadioButton(h: u64, first: i32, last: i32, check: i32) -> BOOL {
+    for id in first..=last {
+        user::send(dlg_item(h, id), controls::BM_SETCHECK, (id == check) as u64, 0, true);
+    }
+    TRUE
+}
+
+extern "win64" fn SendDlgItemMessageA(h: u64, id: i32, msg: u32, wparam: u64, lparam: u64) -> i64 {
+    user::send(dlg_item(h, id), msg, wparam, lparam, false)
+}
+
+extern "win64" fn SendDlgItemMessageW(h: u64, id: i32, msg: u32, wparam: u64, lparam: u64) -> i64 {
+    user::send(dlg_item(h, id), msg, wparam, lparam, true)
+}
+
+/// `MapDialogRect`: dialog units of the default font to pixels.
+extern "win64" fn MapDialogRect(_h: u64, r: u64) -> BOOL {
+    let face = gdi::DEFAULT_FACE;
+    let w = gdi::text_width(face, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+    let (bx, by) = ((w / 26 + 1) / 2, gdi::face(face).line_height);
+    let (l, t, rr, b) = ltrb(r);
+    put_ltrb(r, l * bx / 4, t * by / 8, rr * bx / 4, b * by / 8);
+    TRUE
+}
+
+// ---- Clipboard -------------------------------------------------------------------------
+
+use crate::clipboard;
+use crate::memory::HEAP;
+
+extern "win64" fn OpenClipboard(owner: u64) -> BOOL {
+    clipboard::open(owner) as BOOL
+}
+
+extern "win64" fn CloseClipboard() -> BOOL {
+    clipboard::close() as BOOL
+}
+
+extern "win64" fn EmptyClipboard() -> BOOL {
+    if !clipboard::is_open() {
+        process::set_last_error(1418); // ERROR_CLIPBOARD_NOT_OPEN
+        return FALSE;
+    }
+    for block in clipboard::empty() {
+        HEAP.free(block as *mut u8);
+    }
+    TRUE
+}
+
+/// `SetClipboardData`: the clipboard takes the block (copied here, then
+/// freed, as the system owns it after the call).
+extern "win64" fn SetClipboardData(format: u32, mem: u64) -> u64 {
+    if !clipboard::is_open() || mem == 0 {
+        return 0;
+    }
+    let Some(size) = HEAP.size(mem as *mut u8) else { return 0 };
+    // SAFETY: the program's global block of `size` bytes.
+    let data = unsafe { core::slice::from_raw_parts(mem as *const u8, size as usize) }.to_vec();
+    clipboard::set(format, data);
+    HEAP.free(mem as *mut u8);
+    mem
+}
+
+extern "win64" fn GetClipboardData(format: u32) -> u64 {
+    if !clipboard::is_open() {
+        return 0;
+    }
+    let Some(data) = clipboard::get(format) else { return 0 };
+    let p = HEAP.alloc(data.len().max(1) as u64);
+    if p.is_null() {
+        return 0;
+    }
+    // SAFETY: a fresh block of at least `data.len()` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
+    clipboard::remember(p as u64);
+    p as u64
+}
+
+extern "win64" fn IsClipboardFormatAvailable(format: u32) -> BOOL {
+    clipboard::has(format) as BOOL
+}
+
+extern "win64" fn CountClipboardFormats() -> i32 {
+    clipboard::formats().len() as i32
+}
+
+extern "win64" fn EnumClipboardFormats(format: u32) -> u32 {
+    let all = clipboard::formats();
+    match format {
+        0 => all.first().copied().unwrap_or(0),
+        f => all.iter().position(|&x| x == f).and_then(|i| all.get(i + 1)).copied().unwrap_or(0),
+    }
+}
+
+extern "win64" fn RegisterClipboardFormatA(name: u64) -> u32 {
+    clipboard::register(&read_text(name, false))
+}
+
+extern "win64" fn RegisterClipboardFormatW(name: u64) -> u32 {
+    clipboard::register(&read_text(name, true))
+}
+
+extern "win64" fn GetClipboardOwner() -> u64 {
+    clipboard::owner()
+}
+
+extern "win64" fn GetOpenClipboardWindow() -> u64 {
+    if clipboard::is_open() { clipboard::owner() } else { 0 }
+}

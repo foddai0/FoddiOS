@@ -24,7 +24,9 @@
 extern crate alloc;
 
 mod api;
+mod clipboard;
 mod console;
+mod controls;
 mod files;
 mod gdi;
 mod layout;
@@ -34,6 +36,7 @@ mod modules;
 mod pipe;
 mod process;
 mod registry;
+mod resources;
 mod sync;
 mod threads;
 mod user;

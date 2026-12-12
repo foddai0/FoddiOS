@@ -77,9 +77,16 @@ presented to the display when the thread runs out of messages (and on
 - `gui.exe` (MinGW, GUI subsystem) runs in the boot test: classes, a main
   and a child window, painting, pixel checks, DIB sections, timers, posted
   and cross-thread sent messages, window data and text (exit code 43).
-- Not yet: message boxes are only logged and answered with their first
-  button; no menus, dialogs, resources (`LoadString`, dialog templates,
-  icons), controls (BUTTON, EDIT, STATIC), clipboard, cursors, regions,
+- Step 2 adds resources, dialogs from templates, the BUTTON, STATIC and
+  EDIT controls (as window classes whose procedures are winrun functions
+  reached through thunks, so programs can subclass them) and a clipboard;
+  `dialogs.exe` checks them (exit code 45). Message boxes are dialogs made
+  in code when there is a display; without one they are logged and
+  answered with their first button, so programs started by init never
+  wait for a user. The clipboard is per process until FoddiOS has a
+  system clipboard service.
+- Not yet: menus, accelerators, list boxes, combo boxes, scroll bars, word
+  wrap in multi-line edits, icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred
   base is in the display's surface area (from 0x2_0000_0000) is not yet
   kept away from it. These are the next steps of M21.

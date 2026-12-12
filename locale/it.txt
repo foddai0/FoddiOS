@@ -150,6 +150,16 @@ files.viewer.cut = (Il file è più lungo: sono mostrati solo i primi 64 KB.)
 
 # Programmi Windows (finestra console di winrun)
 winrun.ended = Programma terminato con codice di uscita
+winrun.ok = OK
+winrun.cancel = Annulla
+winrun.abort = Interrompi
+winrun.retry = Riprova
+winrun.ignore = Ignora
+winrun.yes = Sì
+winrun.no = No
+winrun.try_again = Riprova
+winrun.continue = Continua
+winrun.error = Errore
 
 # App Claude
 app.claude = Claude

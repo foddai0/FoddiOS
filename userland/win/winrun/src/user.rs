@@ -373,12 +373,11 @@ pub fn register_class(c: Class) -> u16 {
 
 /// A class by name, or by atom given as "#<n>" (see `class_name`).
 pub fn find_class(name: &str) -> Option<usize> {
+    crate::controls::ensure_registered();
     let atom = name.strip_prefix('#').and_then(|n| n.parse::<u16>().ok());
     state().classes.iter().position(|c| {
-        c.as_ref().is_some_and(|c| match atom {
-            Some(a) => c.atom == a,
-            None => c.name.eq_ignore_ascii_case(name),
-        })
+        // "#32770" is both a name (the dialog class) and an atom form.
+        c.as_ref().is_some_and(|c| atom == Some(c.atom) || c.name.eq_ignore_ascii_case(name))
     })
 }
 
@@ -527,7 +526,8 @@ pub fn deliver(hwnd: u64, message: u32, wparam: u64, lparam: u64, unicode: bool)
         return call_proc(proc_, hwnd, message, wparam, lparam);
     }
     match message {
-        wm::SETTEXT => {
+        // EM_REPLACESEL carries text like WM_SETTEXT.
+        wm::SETTEXT | 0x00c2 => {
             let text = read_text(lparam, unicode);
             let buf = encode(&text, proc_unicode);
             call_proc(proc_, hwnd, message, wparam, buf.as_ptr() as u64)
@@ -650,6 +650,11 @@ fn display() -> Option<&'static mut Display> {
         }
     }
     state().display.as_mut()
+}
+
+/// Whether windows appear on a display (not only in memory).
+pub fn has_display() -> bool {
+    display().is_some()
 }
 
 pub fn screen_size() -> (i32, i32) {
