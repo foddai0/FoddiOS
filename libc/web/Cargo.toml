@@ -1,0 +1,8 @@
+[package]
+name = "foddi-web"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS web engine: URLs, an HTML parser, a CSS subset, styling and layout into a display list"
+publish = false
+
+[dependencies]

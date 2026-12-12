@@ -102,8 +102,8 @@ fn main() -> i32 {
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
-    // May change the firewall: for Settings (through the shell), and for
-    // net-check in the network test.
+    // May change the firewall: for net-check in the network test. (The
+    // shell mints the one for Settings from netd's endpoint.)
     let net_admin =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
             .expect("init: mint");
@@ -233,8 +233,9 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
-                // Passed on to Settings (network status, firewall).
-                Grant::all(net_admin),
+                // The browser's network access: the shell mints a badge
+                // for each start.
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
             ],
             [0; 4],
             true,

@@ -62,7 +62,7 @@ pub const FW_LOG: u64 = 34;
 /// UDP), `data[1]` port, `data[2]` scope (1 local network, 2 anyone),
 /// `data[3]` length of the rule's name held in the buffer. Replaces the
 /// rule for the same protocol and port. Administrators only
-/// ([`BADGE_ADMIN`]); others get `EPERM`.
+/// ([`is_admin`]); others get `EPERM`.
 pub const FW_ALLOW: u64 = 35;
 /// netd: remove the rule for protocol `data[0]`, port `data[1]`.
 /// Administrators only.
@@ -71,9 +71,16 @@ pub const FW_REMOVE: u64 = 36;
 /// network, 2 anyone. Administrators only.
 pub const FW_SET_PING: u64 = 37;
 
-/// Badge of the netd capabilities that may change the firewall (init
-/// gives one to Settings through the shell).
-pub const BADGE_ADMIN: u64 = 0x100;
+/// Badge bit of the netd capabilities that may change the firewall. netd
+/// keeps one shared buffer per badge, so the shell, which holds netd's
+/// endpoint unbadged, mints a badge with this bit for each start of
+/// Settings; the badges it gives other programs never have it.
+pub const BADGE_ADMIN: u64 = 1 << 63;
+
+/// True when a client's badge may change the firewall.
+pub const fn is_admin(badge: u64) -> bool {
+    badge & BADGE_ADMIN != 0
+}
 
 pub use foddi_netfilter::{Blocked, Proto, Reason, Rule, Scope};
 

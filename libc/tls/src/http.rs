@@ -118,6 +118,23 @@ pub fn request<S: Stream>(
     body: &[u8],
     buf: &mut [u8],
 ) -> Result<Response, Error> {
+    request_with_head(s, method, host, path, headers, body, buf, &mut []).map(|(r, _)| r)
+}
+
+/// Like [`request`], and also copies the response head (status line and
+/// header fields, as much as fits) into `head`; returns its length. Read
+/// fields with [`header`].
+#[allow(clippy::too_many_arguments)]
+pub fn request_with_head<S: Stream>(
+    s: &mut S,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    buf: &mut [u8],
+    head_out: &mut [u8],
+) -> Result<(Response, usize), Error> {
     send_request(s, method, host, path, headers, body)?;
 
     // Read until the server closes the connection or the buffer is full.
@@ -158,6 +175,8 @@ pub fn request<S: Stream>(
         }
         (status, chunked, content_length)
     };
+    let head_len = end.min(head_out.len());
+    head_out[..head_len].copy_from_slice(&buf[..head_len]);
     let body_start = end + 4;
     buf.copy_within(body_start..len, 0);
     let mut body_len = len - body_start;
@@ -170,7 +189,20 @@ pub fn request<S: Stream>(
             return Err(Error::Closed);
         }
     }
-    Ok(Response { status, body_len, truncated })
+    Ok((Response { status, body_len, truncated }, head_len))
+}
+
+/// The value of the first header field `name` (case-insensitive) in a
+/// response head, trimmed.
+pub fn header<'a>(head: &'a [u8], name: &str) -> Option<&'a str> {
+    head.split(|&c| c == b'\n').skip(1).find_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let colon = line.iter().position(|&c| c == b':')?;
+        if !line[..colon].eq_ignore_ascii_case(name.as_bytes()) {
+            return None;
+        }
+        core::str::from_utf8(&line[colon + 1..]).ok().map(|v| v.trim())
+    })
 }
 
 /// A response read as it arrives (for streams such as server-sent
@@ -398,5 +430,34 @@ mod tests {
         let mut d = *b"4\r\nWiki\r\n6\r\npedia \r\nE\r\nin \r\n\r\nchunks.\r\n0\r\n\r\n";
         let n = dechunk(&mut d).unwrap();
         assert_eq!(&d[..n], b"Wikipedia in \r\n\r\nchunks.");
+    }
+
+    /// Replays a canned response and swallows the request.
+    struct Canned(&'static [u8], usize);
+
+    impl Stream for Canned {
+        fn write_all(&mut self, _: &[u8]) -> Result<(), Error> {
+            Ok(())
+        }
+        fn read(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+            let n = (self.0.len() - self.1).min(out.len()).min(7);
+            out[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn head_fields() {
+        let mut s = Canned(b"HTTP/1.1 301 Moved\r\nLocation: /new \r\ncontent-type: text/html\r\nContent-Length: 2\r\n\r\nok", 0);
+        let (mut buf, mut head) = ([0u8; 256], [0u8; 256]);
+        let (r, hl) =
+            request_with_head(&mut s, "GET", "h", "/", &[], &[], &mut buf, &mut head).unwrap();
+        assert_eq!(r.status, 301);
+        assert_eq!(&buf[..r.body_len], b"ok");
+        assert_eq!(header(&head[..hl], "location"), Some("/new"));
+        assert_eq!(header(&head[..hl], "Content-Type"), Some("text/html"));
+        assert_eq!(header(&head[..hl], "HTTP/1.1 301 Moved"), None);
+        assert_eq!(header(&head[..hl], "x-missing"), None);
     }
 }

@@ -75,15 +75,20 @@ enum Service {
     Claude,
     /// claude-d with the Settings badge.
     ClaudeSettings,
+    /// netd, with a badge of its own for each start (the browser).
+    Net,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
 const WINDOWS_PROGRAM: usize = usize::MAX;
 
+/// netd badges for apps start above this (init uses 1 and 2).
+const NET_BADGE_BASE: u64 = 0x1000;
+
 /// The Claude app, opened by the Ctrl+Space shortcut too.
 const CLAUDE_APP: usize = 3;
 
-const APPS: [App; 5] = [
+const APPS: [App; 6] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -123,6 +128,14 @@ const APPS: [App; 5] = [
         color: Color::hex(0x14b8a6),
         system: false,
         service: Service::None,
+    },
+    App {
+        program: "browser",
+        title: "app.browser",
+        glyph: icons::GLOBE,
+        color: Color::hex(0x0ea5e9),
+        system: false,
+        service: Service::Net,
     },
 ];
 
@@ -179,6 +192,8 @@ pub struct Desktop<'a> {
     pressed: Option<Target>,
     /// The minute shown by the clock.
     shown_minute: i64,
+    /// The last netd badge given to an app.
+    net_badge: u64,
 }
 
 impl<'a> Desktop<'a> {
@@ -220,6 +235,7 @@ impl<'a> Desktop<'a> {
             hover: None,
             pressed: None,
             shown_minute: -1,
+            net_badge: NET_BADGE_BASE,
         };
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
@@ -353,10 +369,15 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    /// The open windows of app `i` (matched by title).
+    /// The open windows of app `i`, matched by title: the app's name, or
+    /// the name followed by " - " and what the window shows (the browser
+    /// adds the page title).
     fn windows_of(&self, i: usize) -> impl Iterator<Item = &Task> {
         let title = tr(self.lang, APPS[i].title);
-        self.tasks.iter().flatten().filter(move |t| t.title() == title)
+        self.tasks.iter().flatten().filter(move |t| {
+            t.title() == title
+                || t.title().strip_prefix(title).is_some_and(|rest| rest.starts_with(" - "))
+        })
     }
 
     // ---- drawing ------------------------------------------------------------
@@ -610,6 +631,9 @@ impl<'a> Desktop<'a> {
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
+        let mut net_cap = None;
+        let net_grants;
+        let settings_grants;
         let grants = match app.service {
             Service::None => &[Grant::all(cap)][..],
             Service::Files => &[
@@ -618,11 +642,43 @@ impl<'a> Desktop<'a> {
                 Grant::only(crate::SHELL_APPS, rights::SEND),
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
-            Service::ClaudeSettings => &[
-                Grant::all(cap),
-                Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
-                Grant::only(crate::NET_ADMIN, rights::SEND),
-            ],
+            Service::ClaudeSettings => {
+                // Settings may change the firewall: a netd badge with the
+                // administrator bit, a new one for each start.
+                self.net_badge += 1;
+                let badge = libfoddi::net::BADGE_ADMIN | self.net_badge;
+                match ipc::cap_mint(crate::NET, rights::SEND, badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        settings_grants = [
+                            Grant::all(cap),
+                            Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                            Grant::only(h, rights::SEND),
+                        ];
+                        &settings_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)][..]
+                    }
+                }
+            }
+            Service::Net => {
+                // netd keeps one shared buffer per badge, so every start
+                // gets a badge of its own.
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        net_grants = [Grant::all(cap), Grant::all(h)];
+                        &net_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        &[Grant::all(cap)][..]
+                    }
+                }
+            }
         };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {
@@ -636,6 +692,9 @@ impl<'a> Desktop<'a> {
             }
         }
         let _ = ipc::cap_close(cap);
+        if let Some(h) = net_cap {
+            let _ = ipc::cap_close(h);
+        }
     }
 
     /// Runs a Windows program in its own console window: winrun gets the

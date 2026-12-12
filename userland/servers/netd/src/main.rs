@@ -644,7 +644,7 @@ impl Stack {
     /// The firewall calls of `libfoddi::net`. Anyone may look; only an
     /// administrator's capability may change rules.
     fn firewall_request(&mut self, msg: &Message, pending: Pending, buf: &mut [u8]) {
-        let admin = pending.badge == proto::BADGE_ADMIN;
+        let admin = proto::is_admin(pending.badge);
         match msg.label {
             proto::FW_STATUS => reply_ok(
                 pending,

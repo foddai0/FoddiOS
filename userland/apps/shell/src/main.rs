@@ -7,7 +7,9 @@
 //! shell's own endpoint (RECV): claude-d calls it to open apps and bring
 //! windows to the front for Claude, 5 = a capability to call the shell's
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
-//! asks the shell to run Windows programs).
+//! asks the shell to run Windows programs), 6 = netd's endpoint without a
+//! badge (SEND and GRANT): the shell mints a new badge from it for each
+//! start of the browser.
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -41,9 +43,8 @@ pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 pub const SHELL_EP: ipc::Handle = 4;
 /// The shell's endpoint with the apps badge, passed on to Files.
 pub const SHELL_APPS: ipc::Handle = 5;
-/// The netd endpoint with the administrator badge, passed on to Settings
-/// (network status, firewall).
-pub const NET_ADMIN: ipc::Handle = 6;
+/// netd's endpoint, unbadged: the shell mints a badge for each browser.
+pub const NET: ipc::Handle = 6;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

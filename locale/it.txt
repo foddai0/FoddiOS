@@ -225,6 +225,25 @@ settings.claude.log = Tutto ciò che Claude modifica sul disco è elencato in Fo
 claude.action.open_app = Ha aperto {}
 claude.action.list_windows = Ha guardato le finestre aperte
 claude.action.focus = Ha portato in primo piano "{}"
+
+# Browser (ADR-0015)
+app.browser = Browser
+browser.address = Cerca o scrivi un indirizzo
+browser.loading = Caricamento di {}…
+browser.cut = La pagina era troppo lunga ed è stata tagliata.
+browser.home.title = Browser di FoddiOS
+browser.home.intro = Scrivi un indirizzo o quello che cerchi nella barra qui sopra.
+browser.home.note = Questa è una prima versione, con il motore web di FoddiOS: mostra testo, link e stili semplici. Immagini, moduli e script arriveranno più avanti.
+browser.home.sites = Prova questi siti
+browser.error.title = Impossibile aprire questa pagina
+browser.error.offline = Non c'è connessione di rete.
+browser.error.notfound = Non trovo l'indirizzo {}.
+browser.error.connect = Il server non ha risposto (errore {}).
+browser.error.tls = La connessione sicura non è riuscita: {}.
+browser.error.tls_hint = Per ora FoddiOS usa TLS 1.3 con ChaCha20; i siti che chiedono un'altra cifratura funzioneranno quando verrà aggiunta.
+browser.error.protocol = Il server ha mandato una risposta che il browser non capisce.
+browser.error.redirects = La pagina rimanda ad altre pagine troppe volte.
+browser.error.type = I file di questo tipo ({}) non si possono ancora mostrare.
 settings.net.connected = Connesso
 settings.net.address = Indirizzo
 settings.net.gateway = Gateway
