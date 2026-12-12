@@ -32,7 +32,7 @@ use libfoddi::display::{
 };
 use libfoddi::net::{Blocked, Config, FirewallStatus, Ipv4, Net, Proto, Rule, Scope};
 use libfoddi::println;
-use libfoddi::syscall::{EACCES, EINVAL, ENODEV};
+use libfoddi::syscall::{EACCES, EINVAL, ENODEV, ENOMEM};
 
 libfoddi::entry!(main);
 
@@ -95,12 +95,21 @@ const NET_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
 const FW_HEAD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 76);
 const PING_ROW: Rect = Rect::new(CONTENT_X, 256, CONTENT_W, 72);
 const LIST_ROW_H: i32 = 30;
-const RULES_SHOWN: usize = 2;
-const BLOCKED_SHOWN: usize = 3;
-const RULES_CARD: Rect =
-    Rect::new(CONTENT_X, 340, CONTENT_W, 44 + RULES_SHOWN as i32 * LIST_ROW_H + 8);
+const BLOCKED_SHOWN: usize = 5;
+/// The row that opens the Firewall page.
+const RULES_ROW: Rect = Rect::new(CONTENT_X, 340, CONTENT_W, ROW_H);
 const BLOCKED_CARD: Rect =
-    Rect::new(CONTENT_X, 464, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 8);
+    Rect::new(CONTENT_X, 416, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 8);
+/// The Firewall page: a card to add a rule, then the list of rules.
+const ADD_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 132);
+const PORT_FIELD: Rect = Rect::new(CONTENT_X + 20, 80 + 48, 110, 34);
+const PROTO_SEG: Rect = Rect::new(CONTENT_X + 142, 80 + 48, 140, 34);
+const SCOPE_SEG: Rect = Rect::new(CONTENT_X + 294, 80 + 48, 190, 34);
+const ADD_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 80 + 48, 100, 34);
+const RULES_SHOWN: usize = 8;
+const RULE_ROW_H: i32 = 36;
+const RULES_CARD: Rect =
+    Rect::new(CONTENT_X, 228, CONTENT_W, 44 + RULES_SHOWN as i32 * RULE_ROW_H + 8);
 
 /// What the Network page shows, read from netd when the page opens.
 #[derive(Clone, Copy)]
@@ -108,7 +117,7 @@ struct NetState {
     /// `None` while DHCP has not given an address.
     config: Option<Config>,
     firewall: FirewallStatus,
-    rules: [Option<Rule>; RULES_SHOWN],
+    rules: [Option<Rule>; libfoddi::net::MAX_RULES],
     blocked: [Option<Blocked>; BLOCKED_SHOWN],
 }
 
@@ -130,6 +139,8 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
+    /// Network & internet > Firewall: the allow rules.
+    Firewall,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -151,6 +162,16 @@ enum Target {
     FullControl,
     /// The "answer pings" switch of the Network page.
     Ping,
+    /// The row of the Network page that opens the Firewall page.
+    FirewallRules,
+    PortField,
+    /// TCP (0) or UDP (1) for a new rule.
+    RuleProto(usize),
+    /// Local network (0) or anyone (1) for a new rule.
+    RuleScope(usize),
+    AddRule,
+    /// The remove button of rule n in the list.
+    RemoveRule(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -231,6 +252,20 @@ struct Settings<'a> {
     net: Option<Net>,
     /// `None` without a network card.
     net_state: Option<NetState>,
+    /// The rule being made on the Firewall page.
+    port: Text<5>,
+    rule_proto: Proto,
+    rule_scope: Scope,
+    /// What happened to the last rule change (catalog key, is an error).
+    rule_note: Option<(&'static str, bool)>,
+}
+
+/// "TCP 8080", "UDP 53" or "Ping".
+fn port_text(proto: Proto, port: u16, out: &mut Text<48>) {
+    let _ = match proto {
+        Proto::Icmp => write!(out, "Ping"),
+        p => write!(out, "{} {}", p.name(), port),
+    };
 }
 
 fn rect(o: &Output) -> Rect {
@@ -304,9 +339,19 @@ impl Settings<'_> {
         (row.right() - 20 - ui::TOGGLE_W, row.y + (row.h - ui::TOGGLE_H) / 2)
     }
 
+    /// The section a sub-page belongs to (shown before it in the title).
+    fn parent(&self) -> usize {
+        if self.page == Page::Firewall { NAV_NETWORK } else { NAV_SYSTEM }
+    }
+
     fn crumb_rect(&self) -> Rect {
-        let w = self.f.medium28.width(tr(self.lang, "settings.nav.system"));
+        let w = self.f.medium28.width(tr(self.lang, NAV[self.parent()].0));
         Rect::new(CONTENT_X, 20, w, 40)
+    }
+
+    fn remove_rect(i: usize) -> Rect {
+        let y = RULES_CARD.y + 44 + i as i32 * RULE_ROW_H;
+        Rect::new(RULES_CARD.right() - 20 - 30, y + (RULE_ROW_H - 30) / 2, 30, 30)
     }
 
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
@@ -344,7 +389,33 @@ impl Settings<'_> {
                 None
             }
             Page::Section(NAV_NETWORK) => {
-                (self.net_state.is_some() && PING_ROW.contains(x, y)).then_some(Target::Ping)
+                self.net_state?;
+                if PING_ROW.contains(x, y) {
+                    return Some(Target::Ping);
+                }
+                RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
+            }
+            Page::Firewall => {
+                if self.crumb_rect().contains(x, y) {
+                    return Some(Target::Crumb);
+                }
+                let n = self.net_state?;
+                if PORT_FIELD.contains(x, y) {
+                    return Some(Target::PortField);
+                }
+                if ADD_BUTTON.contains(x, y) {
+                    return Some(Target::AddRule);
+                }
+                if let Some(i) = ui::segments::<2>(PROTO_SEG).iter().position(|r| r.contains(x, y))
+                {
+                    return Some(Target::RuleProto(i));
+                }
+                if let Some(i) = ui::segments::<2>(SCOPE_SEG).iter().position(|r| r.contains(x, y))
+                {
+                    return Some(Target::RuleScope(i));
+                }
+                let shown = n.rules.iter().flatten().count().min(RULES_SHOWN);
+                (0..shown).find(|&i| Self::remove_rect(i).contains(x, y)).map(Target::RemoveRule)
             }
             Page::Section(NAV_CLAUDE) => {
                 if self.connected() && self.disconnect_button().contains(x, y) {
@@ -389,6 +460,7 @@ impl Settings<'_> {
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(NAV_NETWORK) => self.draw_network(c),
+            Page::Firewall => self.draw_firewall(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
         }
@@ -407,6 +479,7 @@ impl Settings<'_> {
         let current = match self.page {
             Page::Section(i) => i,
             Page::Displays => NAV_SYSTEM,
+            Page::Firewall => NAV_NETWORK,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -680,31 +753,20 @@ impl Settings<'_> {
         let list_row = |card: Rect, i: usize| {
             Rect::new(card.x + 20, card.y + 40 + i as i32 * LIST_ROW_H, card.w - 40, LIST_ROW_H)
         };
-        let port = |proto: Proto, port: u16, out: &mut Text<48>| {
-            let _ = match proto {
-                Proto::Icmp => write!(out, "Ping"),
-                p => write!(out, "{} {}", p.name(), port),
-            };
+        let port = port_text;
+        let r = RULES_ROW;
+        Self::card(c, r, self.state(Target::FirewallRules));
+        self.icon(c, r.x + 18, r.y + 16, icons::SHIELD, true);
+        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        let mut count = Text::<8>::new();
+        let _ = write!(count, "{}", n.firewall.rules);
+        let mut buf = [0u8; 96];
+        let desc = match n.firewall.rules {
+            0 => tr(lang, "settings.fw.allowed.none"),
+            _ => tr_fmt(lang, "settings.fw.allowed.count", count.as_str(), &mut buf),
         };
-        Self::card(c, RULES_CARD, State::Normal);
-        let r = RULES_CARD;
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
-        if n.firewall.rules == 0 {
-            let none = tr(lang, "settings.fw.allowed.none");
-            f.regular14.draw_wrapped(c, r.x + 20, r.y + 56, r.w - 40, 20, none, color::MUTED);
-        }
-        for (i, rule) in n.rules.iter().flatten().enumerate() {
-            let mut value = Text::<48>::new();
-            port(rule.proto, rule.port, &mut value);
-            let scope = if rule.scope == Scope::Local {
-                "settings.fw.scope.local"
-            } else {
-                "settings.fw.scope.anyone"
-            };
-            let _ = write!(value, " \u{2022} {}", tr(lang, scope));
-            let row = list_row(r, i);
-            ui::property_row(c, &f.regular14, &f.medium14, row, rule.name(), value.as_str());
-        }
+        f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
         // Blocked senders.
         Self::card(c, BLOCKED_CARD, State::Normal);
         let r = BLOCKED_CARD;
@@ -724,6 +786,138 @@ impl Settings<'_> {
         }
     }
 
+    fn draw_firewall(&self, c: &mut Canvas) {
+        let f = self.f;
+        let lang = self.lang;
+        // Title with breadcrumb: "Network & internet > Firewall".
+        let crumb = self.crumb_rect();
+        let crumb_color =
+            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+        f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
+        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        f.medium28.draw(c, crumb.right() + 32, 52, "Firewall", color::FOREGROUND);
+        let Some(n) = self.net_state else { return };
+
+        // A new rule: port, protocol, who may connect.
+        let r = ADD_CARD;
+        Self::card(c, r, State::Normal);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.add"), color::FOREGROUND);
+        let placeholder = tr(lang, "settings.fw.port");
+        ui::text_field(c, &f.regular14, PORT_FIELD, self.port.as_str(), placeholder, true, true);
+        let hover = |t: fn(usize) -> Target| (0..2).find(|&i| self.hover == Some(t(i)));
+        let proto = usize::from(self.rule_proto == Proto::Udp);
+        ui::segmented(c, &f.medium14, PROTO_SEG, ["TCP", "UDP"], proto, hover(Target::RuleProto));
+        let scopes = [tr(lang, "settings.fw.scope.local"), tr(lang, "settings.fw.scope.anyone")];
+        let scope = usize::from(self.rule_scope == Scope::Anyone);
+        ui::segmented(c, &f.medium14, SCOPE_SEG, scopes, scope, hover(Target::RuleScope));
+        let state = if self.port.as_str().is_empty() {
+            State::Disabled
+        } else {
+            self.state(Target::AddRule)
+        };
+        let label = tr(lang, "settings.fw.allow");
+        ui::button(c, &f.medium14, ADD_BUTTON, label, ButtonKind::Primary, state);
+        let (note, col) = match self.rule_note {
+            Some((k, true)) => (tr(lang, k), color::DANGER),
+            Some((k, false)) => (tr(lang, k), color::MUTED),
+            None => (tr(lang, "settings.fw.add.hint"), color::MUTED),
+        };
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
+
+        // The rules.
+        let r = RULES_CARD;
+        Self::card(c, r, State::Normal);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        if n.firewall.rules == 0 {
+            let none = tr(lang, "settings.fw.allowed.none");
+            f.regular14.draw(c, r.x + 20, r.y + 60, none, color::MUTED);
+        }
+        for (i, rule) in n.rules.iter().flatten().take(RULES_SHOWN).enumerate() {
+            let y = r.y + 44 + i as i32 * RULE_ROW_H;
+            if i > 0 {
+                c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::SEPARATOR);
+            }
+            let name = if rule.name().is_empty() { "\u{2014}" } else { rule.name() };
+            f.regular14.draw_centered_v(c, r.x + 20, y, RULE_ROW_H, name, color::FOREGROUND);
+            let mut value = Text::<48>::new();
+            port_text(rule.proto, rule.port, &mut value);
+            let scope = if rule.scope == Scope::Local {
+                "settings.fw.scope.local"
+            } else {
+                "settings.fw.scope.anyone"
+            };
+            let _ = write!(value, " \u{2022} {}", tr(lang, scope));
+            f.medium14.draw_centered_v(
+                c,
+                r.x + 240,
+                y,
+                RULE_ROW_H,
+                value.as_str(),
+                color::FOREGROUND,
+            );
+            let b = Self::remove_rect(i);
+            if self.hover == Some(Target::RemoveRule(i)) {
+                c.fill_round_rect(b, 6, color::NAV_HOVER);
+            }
+            icon::draw(c, icons::TRASH_2, b.x + 6, b.y + 6, 18, color::MUTED);
+        }
+    }
+
+    /// Adds the rule typed on the Firewall page.
+    fn add_rule(&mut self) {
+        let Some(net) = self.net.as_mut() else { return };
+        let port = match self.port.as_str().parse::<u16>() {
+            Ok(p) if p > 0 => p,
+            _ => {
+                self.rule_note = Some(("settings.fw.port.invalid", true));
+                return;
+            }
+        };
+        let name = tr(self.lang, "settings.fw.rule.custom");
+        let rule = Rule::new(self.rule_proto, port, self.rule_scope, name);
+        self.rule_note = match net.firewall_allow(&rule) {
+            Ok(()) => {
+                println!(
+                    "settings: allowed {} port {port} for {:?}",
+                    rule.proto.name(),
+                    rule.scope
+                );
+                self.port = Text::new();
+                None
+            }
+            Err(ENOMEM) => Some(("settings.fw.full", true)),
+            Err(e) => {
+                println!("settings: cannot add the rule: error {e}");
+                Some(("settings.fw.failed", true))
+            }
+        };
+        self.load_network();
+    }
+
+    /// A key typed on the Firewall page goes into the port field.
+    fn port_key(&mut self, k: u32) -> bool {
+        if self.page != Page::Firewall || self.net_state.is_none() {
+            return false;
+        }
+        if k == key::ENTER {
+            self.add_rule();
+        } else if k == key::BACKSPACE {
+            let len = self.port.as_str().len();
+            if len == 0 {
+                return false;
+            }
+            let mut shorter = Text::<5>::new();
+            let _ = shorter.write_str(&self.port.as_str()[..len - 1]);
+            self.port = shorter;
+        } else if (u32::from(b'0')..=u32::from(b'9')).contains(&k) && self.port.as_str().len() < 5 {
+            let _ = self.port.write_char(k as u8 as char);
+        } else {
+            return false;
+        }
+        self.rule_note = None;
+        true
+    }
+
     /// Reads the connection and the firewall from netd.
     fn load_network(&mut self) {
         if self.net.is_none() {
@@ -734,7 +928,7 @@ impl Settings<'_> {
             let mut state = NetState {
                 config: net.config().ok()?,
                 firewall: net.firewall().ok()?,
-                rules: [None; RULES_SHOWN],
+                rules: [None; libfoddi::net::MAX_RULES],
                 blocked: [None; BLOCKED_SHOWN],
             };
             net.firewall_rules(&mut state.rules).ok()?;
@@ -1050,6 +1244,10 @@ impl Settings<'_> {
                 }
                 "network"
             }
+            Page::Firewall => {
+                self.load_network();
+                "firewall"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -1128,7 +1326,27 @@ impl Settings<'_> {
             }
             Target::Row(0) => self.open(Page::Displays),
             Target::Row(_) => {}
-            Target::Crumb => self.open(Page::Section(NAV_SYSTEM)),
+            Target::Crumb => self.open(Page::Section(self.parent())),
+            Target::FirewallRules => self.open(Page::Firewall),
+            Target::PortField => {}
+            Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
+            Target::RuleScope(i) => {
+                self.rule_scope = if i == 0 { Scope::Local } else { Scope::Anyone }
+            }
+            Target::AddRule => self.add_rule(),
+            Target::RemoveRule(i) => {
+                let rule = self.net_state.and_then(|n| n.rules.iter().flatten().nth(i).copied());
+                if let (Some(net), Some(rule)) = (self.net.as_mut(), rule) {
+                    match net.firewall_remove(rule.proto, rule.port) {
+                        Ok(()) => {
+                            println!("settings: removed {} port {}", rule.proto.name(), rule.port)
+                        }
+                        Err(e) => println!("settings: cannot remove the rule: error {e}"),
+                    }
+                    self.rule_note = None;
+                    self.load_network();
+                }
+            }
             Target::Monitor(i) => self.selected = i,
             Target::Main => {
                 if let Some(o) = self.outputs[self.selected].filter(|o| !o.primary) {
@@ -1215,7 +1433,7 @@ impl Settings<'_> {
             return true;
         }
         if e.is(EventKind::Key) {
-            return self.key_event(e.code);
+            return self.key_event(e.code) || self.port_key(e.code);
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -1319,6 +1537,10 @@ fn main() -> i32 {
         key_note: None,
         net: None,
         net_state: None,
+        port: Text::new(),
+        rule_proto: Proto::Tcp,
+        rule_scope: Scope::Local,
+        rule_note: None,
     };
     // Home shows whether Claude is connected.
     s.claude = Claude::connect(1, CLAUDE_BUF).ok();

@@ -1,5 +1,5 @@
 //! The FoddiOS firewall: the policy `netd` applies to packets that arrive
-//! from the network. See `docs/decisions/ADR-0020-firewall.md`.
+//! from the network. See `docs/decisions/ADR-0021-firewall.md`.
 //!
 //! The policy is *default deny* for everything that comes in unasked:
 //!
@@ -232,6 +232,40 @@ pub enum RuleError {
     Missing,
 }
 
+/// The longest text [`Firewall::save`] writes.
+pub const CONF_MAX: usize = 64 + MAX_RULES * (6 + 4 + 6 + 7 + NAME_MAX + 1);
+
+fn scope_word(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Nobody => "nobody",
+        Scope::Local => "local",
+        Scope::Anyone => "anyone",
+    }
+}
+
+fn parse_scope(word: &str) -> Option<Scope> {
+    match word {
+        "nobody" => Some(Scope::Nobody),
+        "local" => Some(Scope::Local),
+        "anyone" => Some(Scope::Anyone),
+        _ => None,
+    }
+}
+
+/// Appends text to a byte buffer, dropping what does not fit.
+struct Writer<'a> {
+    out: &'a mut [u8],
+    len: usize,
+}
+
+impl Writer<'_> {
+    fn put(&mut self, text: &str) {
+        let n = text.len().min(self.out.len() - self.len);
+        self.out[self.len..self.len + n].copy_from_slice(&text.as_bytes()[..n]);
+        self.len += n;
+    }
+}
+
 pub struct Firewall {
     rules: [Option<Rule>; MAX_RULES],
     /// Whose pings are answered.
@@ -326,6 +360,82 @@ impl Firewall {
             .ok_or(RuleError::Missing)?;
         self.rules[slot] = None;
         Ok(())
+    }
+
+    /// Writes the rules and the ping policy as text into `out` (the file
+    /// format of `FoddiOS/firewall.conf`); returns the length. `out` must
+    /// hold `CONF_MAX` bytes.
+    ///
+    /// ```text
+    /// # FoddiOS firewall
+    /// ping local
+    /// allow tcp 8080 local Web panel
+    /// ```
+    pub fn save(&self, out: &mut [u8]) -> usize {
+        let mut w = Writer { out, len: 0 };
+        w.put("# FoddiOS firewall: written by netd, see ADR-0021\n");
+        w.put("ping ");
+        w.put(scope_word(self.ping));
+        w.put("\n");
+        for r in self.rules() {
+            w.put("allow ");
+            w.put(if r.proto == Proto::Tcp { "tcp " } else { "udp " });
+            let mut digits = [0u8; 5];
+            let mut n = r.port;
+            let mut i = digits.len();
+            loop {
+                i -= 1;
+                digits[i] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            w.put(core::str::from_utf8(&digits[i..]).unwrap_or("0"));
+            w.put(" ");
+            w.put(scope_word(r.scope));
+            if !r.name().is_empty() {
+                w.put(" ");
+                w.put(r.name());
+            }
+            w.put("\n");
+        }
+        w.len
+    }
+
+    /// Reads rules and the ping policy saved by [`Firewall::save`],
+    /// replacing the current ones. Lines that do not parse are skipped.
+    /// Returns the number of rules loaded.
+    pub fn load(&mut self, text: &[u8]) -> usize {
+        self.rules = [None; MAX_RULES];
+        self.ping = Scope::Local;
+        let text = core::str::from_utf8(text).unwrap_or("");
+        for line in text.lines() {
+            let line = line.trim();
+            let mut words = line.splitn(5, ' ');
+            match words.next() {
+                Some("ping") => {
+                    if let Some(scope) = words.next().and_then(parse_scope) {
+                        self.ping = scope;
+                    }
+                }
+                Some("allow") => {
+                    let proto = match words.next() {
+                        Some("tcp") => Proto::Tcp,
+                        Some("udp") => Proto::Udp,
+                        _ => continue,
+                    };
+                    let Some(port) = words.next().and_then(|p| p.parse::<u16>().ok()) else {
+                        continue;
+                    };
+                    let Some(scope) = words.next().and_then(parse_scope) else { continue };
+                    let name = words.next().unwrap_or("");
+                    let _ = self.allow(Rule::new(proto, port, scope, name));
+                }
+                _ => {}
+            }
+        }
+        self.rules().count()
     }
 
     /// True when `src` is on this computer's network.
@@ -562,6 +672,57 @@ mod tests {
         assert_eq!(f.inbound(0, &p), (Verdict::Drop(Reason::NoRule), false));
         assert_eq!(f.dropped(), 1);
         assert_eq!(f.log().count(), 0);
+    }
+
+    #[test]
+    fn rules_survive_saving_and_loading() {
+        let mut f = fw();
+        f.set_ping(Scope::Nobody);
+        f.allow(Rule::new(Proto::Tcp, 8080, Scope::Local, "Web panel")).unwrap();
+        f.allow(Rule::new(Proto::Udp, 65535, Scope::Anyone, "Giochi è sì")).unwrap();
+        f.allow(Rule::new(Proto::Tcp, 7, Scope::Anyone, "")).unwrap();
+        let mut out = [0u8; CONF_MAX];
+        let n = f.save(&mut out);
+        let text = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(text.contains("\nping nobody\n"));
+        assert!(text.contains("\nallow tcp 8080 local Web panel\n"));
+        assert!(text.contains("\nallow udp 65535 anyone Giochi è sì\n"));
+        assert!(text.contains("\nallow tcp 7 anyone\n"));
+
+        let mut g = fw();
+        assert_eq!(g.load(&out[..n]), 3);
+        assert_eq!(g.ping(), Scope::Nobody);
+        let a: Vec<Rule> = f.rules().copied().collect();
+        let b: Vec<Rule> = g.rules().copied().collect();
+        assert_eq!(a, b);
+
+        // A full table fits in CONF_MAX.
+        let mut full = fw();
+        for port in 0..MAX_RULES as u16 {
+            let name = "nnnnnnnnnnnnnnnnnnnn";
+            full.allow(Rule::new(Proto::Udp, 60000 + port, Scope::Anyone, name)).unwrap();
+        }
+        let n = full.save(&mut out);
+        assert!(n < CONF_MAX);
+        assert_eq!(fw().load(&out[..n]), MAX_RULES);
+    }
+
+    #[test]
+    fn loading_skips_what_it_does_not_understand() {
+        let mut f = fw();
+        f.allow(Rule::new(Proto::Tcp, 1, Scope::Anyone, "old")).unwrap();
+        let text = b"# comment\nping sometimes\nallow icmp 8 local x\nallow tcp 0 local zero\n\
+                     allow tcp 99999 local big\nallow udp 53 everyone\nallow tcp 22\n\
+                     deny tcp 23 local\n  allow tcp 445 local File sharing  \n\xff\n";
+        assert_eq!(f.load(text), 0, "invalid UTF-8 loads nothing");
+        assert_eq!(f.load(&text[..text.len() - 2]), 1);
+        assert_eq!(f.ping(), Scope::Local);
+        let r = f.rules().next().unwrap();
+        assert_eq!(
+            (r.proto, r.port, r.scope, r.name()),
+            (Proto::Tcp, 445, Scope::Local, "File sharing")
+        );
+        assert_eq!(f.load(b""), 0);
     }
 
     #[test]

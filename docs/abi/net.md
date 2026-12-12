@@ -44,7 +44,7 @@ not found), `EINVAL`, `ENOMEM` (no free socket).
 
 ## Firewall (program ← netd)
 
-Design in ADR-0020. Reading is open to every client; changes need a netd
+Design in ADR-0021. Reading is open to every client; changes need a netd
 capability whose badge has the administrator bit (`BADGE_ADMIN`, bit 63), otherwise
 the reply is `EPERM`. These calls work before DHCP has finished.
 

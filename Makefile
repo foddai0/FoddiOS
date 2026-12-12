@@ -147,10 +147,12 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # stand-in lists the disk, makes a folder, writes and moves a file in it
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (after a look at the Network page, where it turns the answer
-# to pings off and on again; then the Claude page) and asks again: this time the delete runs
+# to pings off and on again, then opens the Firewall page, allows TCP 8080
+# for the local network and UDP 9090 for anyone and removes the second
+# rule; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front.
-# Window positions: Claude at 314,84, Settings at 173,44.
+# Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
   s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
@@ -164,6 +166,12 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-settings-network-$$fw.ppm \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
+  move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
+  move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
+  move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
+  move:-2000,-2000 move:740,225 press release move:-2000,-2000 move:930,225 press release \
+  9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
+  move:-2000,-2000 move:1068,408 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -185,7 +193,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
-# in Files is still there. Then a Windows program from Files: go to System (below the five disk
+# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends.
@@ -244,6 +252,8 @@ test: iso test-isos $(DISK)
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
 	      "settings: firewall on, " "settings: page network" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
+	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
+	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" \
@@ -306,14 +316,16 @@ test: iso test-isos $(DISK)
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
-	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 1 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \

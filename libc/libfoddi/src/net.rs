@@ -82,7 +82,7 @@ pub const fn is_admin(badge: u64) -> bool {
     badge & BADGE_ADMIN != 0
 }
 
-pub use foddi_netfilter::{Blocked, Proto, Reason, Rule, Scope};
+pub use foddi_netfilter::{Blocked, MAX_RULES, Proto, Reason, Rule, Scope};
 
 /// The firewall's counters and ping policy.
 #[derive(Clone, Copy, Debug)]

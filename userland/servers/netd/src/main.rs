@@ -9,10 +9,11 @@
 //! later.
 //!
 //! Capabilities: 0 = netd endpoint (receive), 1 = NIC endpoint (send),
-//! 2 = event notification (all rights).
+//! 2 = event notification (all rights), 3 = vfs endpoint (send; the
+//! firewall's rules are kept in `FoddiOS/firewall.conf` on the disk).
 //!
 //! Every packet that arrives passes the firewall (`foddi-netfilter`,
-//! ADR-0020): answers to what this computer sent are recognised here,
+//! ADR-0021): answers to what this computer sent are recognised here,
 //! anything else is dropped unless an allow rule names its port.
 //!
 //! Limits of this first version: one interface, IPv4 only, TCP client side
@@ -26,7 +27,7 @@ mod tcp;
 mod wire;
 
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
-use libfoddi::fs::{BUF_SIZE, Clients};
+use libfoddi::fs::{BUF_SIZE, Clients, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::net::{self as proto, ENETDOWN, ETIMEDOUT};
 use libfoddi::println;
@@ -38,6 +39,11 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const NIC: Handle = 1;
 const EVENTS: Handle = 2;
+const VFS: Handle = 3;
+/// The firewall's saved rules, on the disk.
+const FW_DIR: &str = "FoddiOS";
+const FW_CONF: &str = "FoddiOS/firewall.conf";
+const DISK_BUF_ADDR: u64 = 0x2000_0000;
 const EV_FRAMES: u64 = 1;
 const EV_TIMER: u64 = 2;
 const TICK_MS: u64 = 100;
@@ -131,6 +137,8 @@ pub struct Stack {
     ping_seq: u16,
     queries: [Option<DnsQuery>; 8],
     fw: Firewall,
+    /// The disk, for the firewall's rules; `None` without one.
+    disk: Option<Mount>,
     /// Rate limit of the firewall's lines on the system log.
     fw_line_second: u64,
     fw_lines: u32,
@@ -641,6 +649,37 @@ impl Stack {
 
     // ----------------------------------------------------------- firewall
 
+    /// Loads the rules saved on the disk, if there is one.
+    fn firewall_load(&mut self) {
+        self.disk = Mount::connect(VFS, "disk", DISK_BUF_ADDR).ok();
+        let Some(m) = self.disk.as_mut() else {
+            println!("netd: firewall: no disk, rules are kept in memory only");
+            return;
+        };
+        let Ok(f) = m.open(FW_CONF) else {
+            println!("netd: firewall: no saved rules");
+            return;
+        };
+        let mut text = [0u8; foddi_netfilter::CONF_MAX];
+        let n = m.read(&f, 0, &mut text).unwrap_or(0);
+        m.close(f);
+        let rules = self.fw.load(&text[..n]);
+        println!("netd: firewall: loaded {rules} rule(s), ping answered for {:?}", self.fw.ping());
+    }
+
+    /// Saves the rules after a change.
+    fn firewall_save(&mut self) {
+        let Some(m) = self.disk.as_mut() else { return };
+        let mut text = [0u8; foddi_netfilter::CONF_MAX];
+        let n = self.fw.save(&mut text);
+        if let Ok(f) = m.create(FW_DIR, true) {
+            m.close(f);
+        }
+        if let Err(e) = m.save(FW_CONF, &text[..n]) {
+            println!("netd: firewall: cannot save the rules: error {e}");
+        }
+    }
+
     /// The firewall calls of `libfoddi::net`. Anyone may look; only an
     /// administrator's capability may change rules.
     fn firewall_request(&mut self, msg: &Message, pending: Pending, buf: &mut [u8]) {
@@ -691,6 +730,7 @@ impl Stack {
                             if rule.scope == Scope::Local { "the local network" } else { "anyone" },
                             rule.name()
                         );
+                        self.firewall_save();
                         reply_ok(pending, &[]);
                     }
                     Err(RuleError::Full) => reply_err(pending, ENOMEM),
@@ -706,6 +746,7 @@ impl Stack {
                 match self.fw.remove(proto, port) {
                     Ok(()) => {
                         println!("netd: firewall: closed {} port {}", proto.name(), port);
+                        self.firewall_save();
                         reply_ok(pending, &[]);
                     }
                     Err(_) => reply_err(pending, ENOENT),
@@ -717,6 +758,7 @@ impl Stack {
                 };
                 self.fw.set_ping(scope);
                 println!("netd: firewall: ping answered for {scope:?}");
+                self.firewall_save();
                 reply_ok(pending, &[]);
             }
             _ => reply_err(pending, EINVAL),
@@ -876,6 +918,7 @@ fn main() -> i32 {
             ping_seq: 0,
             queries: [None; 8],
             fw: Firewall::new(),
+            disk: None,
             fw_line_second: 0,
             fw_lines: 0,
             // SAFETY: the only reference to SOCKETS, held by the stack.
@@ -886,6 +929,8 @@ fn main() -> i32 {
         println!("netd: cannot bind events");
         return 1;
     }
+    // The saved rules apply before the computer has an address.
+    stack.firewall_load();
     println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
     stack.dhcp_send(1);
     let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);

@@ -1,9 +1,9 @@
-# ADR-0020: Firewall and first network hardening
+# ADR-0021: Firewall and first network hardening
 
 - Status: accepted (2026-12-12, asked by Valerio: "do we have a firewall, or is every port open?")
 
 ## Context
-Until now nothing on FoddiOS listened on the network, so no port was open, but that was an accident of what had been written, not a policy. `netd` answered every ping, believed any DNS answer whose 16-bit id matched (from any sender, to a local port derived from that id), took DHCP answers from any port, learned ARP entries from whatever was announced on the network, and started TCP connections from sequential ports with a sequence number derived from the uptime. The server and NAS work (web panel, SMB, NFS) adds listening sockets, so the question "who may reach what" needs an explicit answer before those ship. (ADR numbers 0015 to 0019 are used by branches open at the same time.)
+Until now nothing on FoddiOS listened on the network, so no port was open, but that was an accident of what had been written, not a policy. `netd` answered every ping, believed any DNS answer whose 16-bit id matched (from any sender, to a local port derived from that id), took DHCP answers from any port, learned ARP entries from whatever was announced on the network, and started TCP connections from sequential ports with a sequence number derived from the uptime. The server and NAS work (web panel, SMB, NFS) adds listening sockets, so the question "who may reach what" needs an explicit answer before those ship. (ADR-0020 went to the server and NAS work, merged at the same time.)
 
 ## Decision
 - **Default deny for inbound, default allow for outbound.** Programs on FoddiOS reach the network freely, as on other desktop systems. From the network, only two kinds of packets come in: answers to what this computer sent, and packets an allow rule names.
@@ -16,7 +16,8 @@ Until now nothing on FoddiOS listened on the network, so no port was open, but t
 - **Dropped means silent.** No TCP reset and no ICMP error is sent, so a scan cannot tell a closed port from an absent computer. Each drop is counted; drops of packets sent to this computer alone are kept in a log of 32 entries, one per sender, protocol and port with a count and the time of the latest (a scan cannot grow it, repeats cannot fill it). Broadcast chatter is counted but not logged. `netd` writes one line on the system log per new entry, five per second at most.
 - **There is no "off" switch.** With no rules the firewall changes nothing for programs that only make outgoing connections, so there is nothing to gain by turning it off; a service that should be reachable gets a rule.
 - **Who may change it.** Any program may read the state (`FW_STATUS`, `FW_RULES`, `FW_LOG`). Changing rules or the ping policy (`FW_ALLOW`, `FW_REMOVE`, `FW_SET_PING`) needs a `netd` capability whose badge has the administrator bit (`BADGE_ADMIN`). The shell, which holds netd's endpoint unbadged, mints one for each start of Settings and never sets that bit for other programs; init mints one for `net-check` in the network test. This is the capability model doing the work of an "administrator" account.
-- **Settings > Network & internet** shows the connection (address, gateway, DNS), the firewall with the number of packets blocked, a switch for answering pings from the local network, the allowed incoming connections and the latest blocked senders.
+- **Settings > Network & internet** shows the connection (address, gateway, DNS), the firewall with the number of packets blocked, a switch for answering pings from the local network, a row that opens the **Firewall** page and the latest blocked senders. The Firewall page adds a rule (port, TCP or UDP, local network or anyone) and removes rules.
+- **Rules are saved** by `netd` in `FoddiOS/firewall.conf` on the disk after every change (a short text file: `ping local`, `allow tcp 8080 local Name`), and loaded when `netd` starts, before it asks for an address. `netd` gets a vfs capability for that. Without a disk the rules live in memory.
 - **Hardening of the stack itself**, in the same change:
   - DNS: random id and random local port per question (RFC 5452); an answer is accepted only from the server that was asked, from its port, to the port the question left from;
   - DHCP: only answers from the server port to the client port, and only while no lease is held;
@@ -31,6 +32,5 @@ Until now nothing on FoddiOS listened on the network, so no port was open, but t
 
 ## Consequences
 - When listening sockets arrive (server and NAS branch), a service is reachable only once it has a rule. The suggested defaults: web panel, SMB and NFS limited to the local network.
-- Rules live in memory: they are lost at reboot. Saving them (with the user's choice per service) comes with the Settings work on accounts; until then system services add their rules at start.
 - Not covered yet: outbound rules per program, rate limiting of accepted connections (SYN floods against an open port), IPv6 (not implemented at all, so nothing to filter), DHCP renewal, and protection against a hostile device on the same local network answering ARP directly (a directed forged ARP reply is still believed).
 - The firewall's log is not written to disk.

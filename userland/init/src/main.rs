@@ -203,6 +203,8 @@ fn main() -> i32 {
                 Grant::only(netd_ep, rights::RECV),
                 Grant::only(nic_ep, rights::SEND),
                 Grant::all(net_events),
+                // The firewall's rules are saved on the disk.
+                Grant::only(vfs_ep, rights::SEND),
             ],
             [0; 4],
             false,
