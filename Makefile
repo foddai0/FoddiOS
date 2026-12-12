@@ -486,6 +486,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	@echo "==> all boot tests passed"
 
 lint:
+	@v=$$(cat VERSION); \
+	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
+	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }
 	@for ws in $(WORKSPACES); do \
 	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
 	done
