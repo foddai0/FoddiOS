@@ -124,6 +124,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-update"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-slots",
+]
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [
@@ -182,6 +190,18 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "updated"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-locale",
+ "foddi-slots",
+ "foddi-tls",
+ "foddi-update",
  "libfoddi",
 ]
 

@@ -21,6 +21,7 @@ members = [
     "drivers/virtio-gpu",
     "servers/netd",
     "servers/claude-d",
+    "servers/updated",
     "apps/claude",
     "win/winrun",
 ]

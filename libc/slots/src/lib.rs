@@ -131,12 +131,23 @@ pub struct State {
     pub versions: [Option<Version>; 2],
     /// The current slot was just updated and has not yet booted well.
     pub trial: bool,
+    /// Build number of an update that failed its trial boot (0: none);
+    /// the updater does not install that build again.
+    pub failed: u64,
+    /// Boot with `updatetest` (the boot tests' update server and key).
+    pub test: bool,
 }
 
 impl State {
     /// A fresh installation in slot A.
     pub fn installed(version: Version) -> State {
-        State { current: Slot::A, versions: [Some(version), None], trial: false }
+        State {
+            current: Slot::A,
+            versions: [Some(version), None],
+            trial: false,
+            failed: 0,
+            test: false,
+        }
     }
 
     pub fn version(&self, slot: Slot) -> Option<&Version> {
@@ -151,12 +162,18 @@ impl State {
         let mut current = None;
         let mut versions = [None, None];
         let mut trial = false;
+        let mut failed = 0;
+        let mut test = false;
         for line in text.lines() {
             let line = line.trim();
+            if line == "test" {
+                test = true;
+            }
             let Some((key, rest)) = line.split_once(' ') else { continue };
             match key {
                 "current" => current = Slot::from_letter(rest.trim()),
                 "trial" => trial = Slot::from_letter(rest.trim()).is_some(),
+                "failed" => failed = rest.trim().parse().unwrap_or(0),
                 "a" => versions[0] = Version::parse(rest),
                 "b" => versions[1] = Version::parse(rest),
                 _ => {}
@@ -164,7 +181,7 @@ impl State {
         }
         let current = current?;
         versions[current.index()]?;
-        Some(State { current, versions, trial })
+        Some(State { current, versions, trial, failed, test })
     }
 
     /// Writes the state file.
@@ -177,6 +194,12 @@ impl State {
         }
         if self.trial {
             writeln!(out, "trial {}", self.current.letter())?;
+        }
+        if self.failed != 0 {
+            writeln!(out, "failed {}", self.failed)?;
+        }
+        if self.test {
+            writeln!(out, "test")?;
         }
         Ok(())
     }
@@ -198,7 +221,8 @@ impl State {
             writeln!(out, "    protocol: limine")?;
             writeln!(out, "    path: boot():{}/kernel", slot.dir())?;
             writeln!(out, "    module_path: boot():{}/initrd.tar", slot.dir())?;
-            writeln!(out, "    cmdline: slot={}", slot.letter())?;
+            let test = if self.test { " updatetest" } else { "" };
+            writeln!(out, "    cmdline: slot={}{test}", slot.letter())?;
         }
         Ok(())
     }
@@ -262,9 +286,14 @@ mod tests {
         s.set_version(Slot::B, Some(v("0.19.1 200 bbb")));
         s.current = Slot::B;
         s.trial = true;
+        s.failed = 150;
+        s.test = true;
         let mut b = Buf::<256>::default();
         s.write(&mut b).unwrap();
-        assert_eq!(b.as_str(), "current b\na 0.19.0 100 aaa\nb 0.19.1 200 bbb\ntrial b\n");
+        assert_eq!(
+            b.as_str(),
+            "current b\na 0.19.0 100 aaa\nb 0.19.1 200 bbb\ntrial b\nfailed 150\ntest\n"
+        );
         assert_eq!(State::parse(b.as_str()), Some(s));
         // The current slot must hold a version.
         assert!(State::parse("current b\na 0.19.0 100\n").is_none());

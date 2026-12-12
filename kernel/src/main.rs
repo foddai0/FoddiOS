@@ -163,7 +163,12 @@ extern "C" fn kmain() -> ! {
         Some("b") => 2,
         _ => 0,
     };
-    start_init(has_flag("crashtest"), has_flag("nettest"), slot);
+    // "updatetest": the boot tests' update server and key (bit 59).
+    start_init(
+        has_flag("crashtest"),
+        has_flag("nettest"),
+        slot | (has_flag("updatetest") as u64) << 2,
+    );
 
     kprintln!();
     kprintln!("FoddiOS M17: kernel boot complete.");
@@ -183,8 +188,8 @@ extern "C" fn kmain() -> ! {
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test, bit 62 the local
 /// network test; bits 60-61 give the system slot (0 live from the ISO,
-/// 1 slot A, 2 slot B of an installed system).
-fn start_init(crash_test: bool, net_test: bool, slot: u64) {
+/// 1 slot A, 2 slot B of an installed system), bit 59 the update test.
+fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
 
@@ -219,7 +224,8 @@ fn start_init(crash_test: bool, net_test: bool, slot: u64) {
     if net_test {
         args[3] |= 1 << 62;
     }
-    args[3] |= slot << 60;
+    // Slot in bits 60-61, the update test flag (bit 2 of slot_flags) in 59.
+    args[3] |= (slot_flags & 3) << 60 | (slot_flags >> 2 & 1) << 59;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) => {
             log::ok(format_args!("Started init (pid {pid}); handing the screen over to userspace"));

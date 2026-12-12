@@ -8,6 +8,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
+- HTTPS on TCP 127.0.0.1:8446: the update server of the update test
+  (ADR-0016): files from build/updates/ under /stable/. The first request
+  for the manifest gets a copy with one changed byte, which FoddiOS must
+  refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
@@ -260,6 +264,35 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+UPDATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "updates")
+update_requests = {"manifest": 0}
+
+
+class UpdateHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        name = self.path.removeprefix("/stable/")
+        path = os.path.join(UPDATES, name)
+        if "/" in name or name.startswith(".") or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = open(path, "rb").read()
+        if name == "manifest":
+            update_requests["manifest"] += 1
+            if update_requests["manifest"] == 1:
+                data = data.replace(b"size ", b"size 1", 1)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -273,4 +306,5 @@ threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8446, "ec", UpdateHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

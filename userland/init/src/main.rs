@@ -5,7 +5,7 @@
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
 //! 7 device memory, 8 mouse IRQ, 9 power (restart). Start argument 3
 //! carries flags in its top bits (63 crash test, 62 network test, 60-61
-//! the system slot: 0 live from the ISO, 1 A, 2 B). Init creates the IPC endpoints that connect the
+//! the system slot: 0 live from the ISO, 1 A, 2 B; 59 the update test). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -78,7 +78,8 @@ fn main() -> i32 {
     let crash_test = shifts & (1 << 63) != 0;
     let net_test = shifts & (1 << 62) != 0;
     let slot = shifts >> 60 & 3;
-    let shifts = shifts & !(0xf << 60);
+    let update_test = shifts >> 59 & 1;
+    let shifts = shifts & !(0x1f << 59);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -114,6 +115,7 @@ fn main() -> i32 {
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -236,6 +238,13 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::SEND),
             ],
             [0; 4],
+            false,
+        ),
+        // Installs updates on an installed system (exits when live).
+        Service::new(
+            "updated",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(updated_net), Grant::all(POWER)],
+            [slot, update_test, 0, 0],
             false,
         ),
         Service::new(

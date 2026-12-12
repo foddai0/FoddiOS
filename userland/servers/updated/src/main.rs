@@ -1,0 +1,510 @@
+//! `updated`: keeps an installed FoddiOS up to date (ADR-0016).
+//!
+//! At start it settles a trial boot: when the system runs a slot that was
+//! just updated, the boot loader is first pointed back at the old slot,
+//! and only after the system has run for a while is the new slot made
+//! permanent; when the system runs the old slot after an update (the new
+//! one did not start), the update is marked failed. Then, once the
+//! network is up and every few hours, it fetches the signed manifest from
+//! the update server; a newer version is downloaded into the other slot,
+//! checked (size, SHA-256, Ed25519 signature of the manifest) and made the
+//! slot to boot next, on trial. The machine restarts into it at night
+//! (03:00-04:59 local time), or at once in the boot tests.
+//!
+//! The server is `https://host[:port]/path` in `/system/foddios/server`
+//! (one line); `<path>/manifest` and the package file named in it are
+//! fetched from there.
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = netd (client badge), 2 = power.
+//! Start arguments: 0 = the running slot (1 A, 2 B; 0 live: nothing to
+//! do), 1 = 1 under the boot tests (`updatetest` on the kernel command
+//! line: the test server and the test key, short delays).
+
+#![no_std]
+#![no_main]
+
+use core::fmt::Write;
+
+use foddi_crypto::hash::{Hash, Sha256};
+use foddi_slots::{Buf, LIMINE_CONF_PATH, STATE_PATH, Slot, State, Version};
+use foddi_tls::http::Streaming;
+use foddi_tls::tls::{Buffers, Client, Config, Transport};
+use foddi_tls::x509;
+use foddi_update::{Manifest, RELEASE_KEY, TEST_KEY, TarMember};
+use libfoddi::fs::{FileInfo, Mount};
+use libfoddi::ipc::Handle;
+use libfoddi::net::{Ipv4, Net};
+use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
+use libfoddi::{println, process};
+
+libfoddi::entry!(main);
+
+const VFS: Handle = 0;
+const NETD: Handle = 1;
+const POWER: Handle = 2;
+
+const SYS_BUF: u64 = 0x1000_0000;
+const BOOT_BUF: u64 = 0x1100_0000;
+const NET_BUF: u64 = 0x1200_0000;
+
+const SERVER_PATH: &str = "/foddios/server";
+static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
+
+/// Delays, in milliseconds: (confirm a trial boot, check again, retry
+/// after an error).
+const REAL_DELAYS: (u64, u64, u64) = (120_000, 6 * 3_600_000, 1_800_000);
+const TEST_DELAYS: (u64, u64, u64) = (5_000, 3_600_000, 3_000);
+
+/// Where updates come from.
+struct Server {
+    host: Buf<128>,
+    port: u16,
+    /// Path of the folder holding the manifest, without a trailing '/'.
+    path: Buf<128>,
+    dns: Option<(Ipv4, u16)>,
+    roots: &'static [u8],
+}
+
+impl Server {
+    /// Parses `https://host[:port]/path`.
+    fn parse(url: &str) -> Option<Server> {
+        let rest = url.trim().strip_prefix("https://")?;
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (authority, 443),
+        };
+        if host.is_empty() {
+            return None;
+        }
+        let mut s = Server {
+            host: Buf::default(),
+            port,
+            path: Buf::default(),
+            dns: None,
+            roots: x509::ROOTS,
+        };
+        s.host.write_str(host).ok()?;
+        let path = path.trim_end_matches('/');
+        if !path.is_empty() {
+            write!(s.path, "/{path}").ok()?;
+        }
+        Some(s)
+    }
+
+    fn test() -> Server {
+        let mut s = Server::parse("https://foddios.test:8446/stable").unwrap();
+        s.dns = Some((Ipv4::new(10, 0, 2, 2), 5353));
+        s.roots = TEST_ROOT;
+        s
+    }
+}
+
+static mut NET: Option<Net> = None;
+static mut TLS: Buffers = Buffers::new();
+static mut STREAM: Streaming = Streaming::new();
+static mut CHUNK: [u8; 32 * 1024] = [0; 32 * 1024];
+
+fn net() -> Result<&'static mut Net, i64> {
+    // SAFETY: one thread; NET is only touched here and each caller uses the
+    // reference for one call at a time.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
+    if slot.is_none() {
+        *slot = Some(Net::connect(NETD, NET_BUF)?);
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+struct Tcp {
+    socket: u64,
+}
+
+impl Transport for Tcp {
+    fn send(&mut self, data: &[u8]) -> Result<(), i64> {
+        net()?.tcp_send(self.socket, data)
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64> {
+        net()?.tcp_recv(self.socket, buf)
+    }
+}
+
+impl Drop for Tcp {
+    fn drop(&mut self) {
+        if let Ok(n) = net() {
+            n.tcp_close(self.socket);
+        }
+    }
+}
+
+/// Starts a GET of `<server path>/<name>` and hands the body, piece by
+/// piece, to `sink`. Returns the number of bytes.
+fn fetch(
+    server: &Server,
+    name: &str,
+    mut sink: impl FnMut(&[u8]) -> Result<(), i64>,
+) -> Result<u64, i64> {
+    let host = server.host.as_str();
+    let ip = net()?.resolve(host, server.dns)?;
+    let socket = net()?.tcp_connect(ip, server.port)?;
+    let cfg = Config {
+        host,
+        now: (syscall::time_now_ms() / 1000) as i64,
+        random: syscall::random,
+        roots: server.roots,
+        alpn: Some(b"http/1.1"),
+    };
+    // SAFETY: one thread and one connection at a time.
+    let (bufs, stream, chunk) = unsafe {
+        (
+            &mut *core::ptr::addr_of_mut!(TLS),
+            &mut *core::ptr::addr_of_mut!(STREAM),
+            &mut *core::ptr::addr_of_mut!(CHUNK),
+        )
+    };
+    let mut tls = Client::connect(Tcp { socket }, bufs, &cfg).map_err(|e| {
+        println!("updated: cannot connect to {host}: {e}");
+        EIO
+    })?;
+    let mut path = Buf::<256>::default();
+    write!(path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
+    *stream = Streaming::start(
+        &mut tls,
+        "GET",
+        host,
+        path.as_str(),
+        &[("User-Agent", "FoddiOS-updated")],
+        &[],
+    )
+    .map_err(|e| {
+        println!("updated: request for {} failed: {e}", path.as_str());
+        EIO
+    })?;
+    if stream.status != 200 {
+        println!("updated: {} answered HTTP {}", path.as_str(), stream.status);
+        tls.close();
+        return Err(if stream.status == 404 { ENOENT } else { EIO });
+    }
+    let mut total = 0u64;
+    loop {
+        let n = stream.read(&mut tls, chunk).map_err(|e| {
+            println!("updated: download of {} failed: {e}", path.as_str());
+            EIO
+        })?;
+        if n == 0 {
+            break;
+        }
+        sink(&chunk[..n])?;
+        total += n as u64;
+    }
+    tls.close();
+    Ok(total)
+}
+
+/// Opens `path` empty (creating it if needed).
+fn open_empty(m: &mut Mount, path: &str) -> Result<FileInfo, i64> {
+    match m.open(path) {
+        Ok(mut f) => {
+            m.truncate(&mut f, 0)?;
+            Ok(f)
+        }
+        Err(ENOENT) => m.create(path, false),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_text<const N: usize>(m: &mut Mount, path: &str) -> Result<Buf<N>, i64> {
+    let f = m.open(path)?;
+    let mut b = Buf::<N>::default();
+    let n = m.read(&f, 0, &mut b.bytes)?;
+    m.close(f);
+    b.len = n;
+    Ok(b)
+}
+
+fn save_state(sys: &mut Mount, state: &State, boot_first: Slot) -> Result<(), i64> {
+    let mut text = Buf::<512>::default();
+    state.write(&mut text).map_err(|_| EIO)?;
+    sys.save(STATE_PATH, text.as_bytes())?;
+    let mut conf = Buf::<2048>::default();
+    state.write_limine_conf(boot_first, &mut conf).map_err(|_| EIO)?;
+    sys.save(LIMINE_CONF_PATH, conf.as_bytes())
+}
+
+/// Settles a trial boot (see the top of the file).
+fn settle_trial(
+    sys: &mut Mount,
+    state: &mut State,
+    running: Slot,
+    delays: (u64, u64, u64),
+) -> Result<(), i64> {
+    if !state.trial {
+        return Ok(());
+    }
+    if running == state.current {
+        // Until this boot is confirmed, a restart goes back to the old slot.
+        save_state(sys, state, running.other())?;
+        let v = state.version(running).copied();
+        println!(
+            "updated: trial boot of slot {} ({}), confirming in {} s",
+            running.letter(),
+            v.as_ref().map_or("?", |v| v.name()),
+            delays.0 / 1000
+        );
+        syscall::sleep_ms(delays.0);
+        state.trial = false;
+        save_state(sys, state, running)?;
+        println!("updated: slot {} confirmed", running.letter());
+    } else {
+        // The new slot did not start: the machine came back to this one.
+        let bad = state.version(state.current).map_or(0, |v| v.build);
+        println!(
+            "updated: the update in slot {} did not start; back on slot {}",
+            state.current.letter(),
+            running.letter()
+        );
+        state.failed = bad;
+        state.current = running;
+        state.trial = false;
+        save_state(sys, state, running)?;
+    }
+    Ok(())
+}
+
+/// Finds the `foddios-kernel` member of the package just written to
+/// `pkg` and copies it to `kernel`.
+fn extract_kernel(sys: &mut Mount, pkg: &FileInfo, kernel: &str) -> Result<u64, i64> {
+    // SAFETY: one thread; the download that used CHUNK is over.
+    let chunk = unsafe { &mut *core::ptr::addr_of_mut!(CHUNK) };
+    let mut at = 0u64;
+    let member = loop {
+        let mut header = [0u8; 512];
+        if sys.read(pkg, at, &mut header)? != 512 {
+            return Err(EIO);
+        }
+        let m = TarMember::parse(&header).ok_or(EIO)?;
+        if m.name() == b"foddios-kernel" {
+            break m;
+        }
+        at += m.next;
+    };
+    let mut out = open_empty(sys, kernel)?;
+    let mut done = 0u64;
+    while done < member.size {
+        let want = ((member.size - done) as usize).min(chunk.len());
+        let n = sys.read(pkg, at + 512 + done, &mut chunk[..want])?;
+        if n == 0 {
+            return Err(EIO);
+        }
+        sys.write_all(&mut out, done, &chunk[..n])?;
+        done += n as u64;
+    }
+    sys.close(out);
+    Ok(done)
+}
+
+enum Outcome {
+    UpToDate,
+    /// Installed into the other slot; restart to use it.
+    Installed,
+}
+
+/// One check: manifest, then (when newer) download and install.
+fn check(
+    sys: &mut Mount,
+    state: &mut State,
+    running: Slot,
+    current: &Version,
+    server: &Server,
+    keys: &[[u8; 32]],
+) -> Result<Outcome, i64> {
+    let mut text = Buf::<2048>::default();
+    fetch(server, "manifest", |data| {
+        text.write_str(core::str::from_utf8(data).map_err(|_| EINVAL)?).map_err(|_| EINVAL)
+    })?;
+    let m = match Manifest::parse(text.as_bytes(), keys) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("updated: manifest refused: {e:?}");
+            return Err(EINVAL);
+        }
+    };
+    if m.version.build <= current.build || m.version.build == state.failed {
+        println!(
+            "updated: up to date ({} {}; server has {})",
+            current.name(),
+            current.build,
+            m.version.build
+        );
+        return Ok(Outcome::UpToDate);
+    }
+    let target = running.other();
+    println!(
+        "updated: downloading {} {} into slot {}",
+        m.version.name(),
+        m.version.build,
+        target.letter()
+    );
+    // The other slot stops being bootable while it is rewritten.
+    state.set_version(target, None);
+    state.current = running;
+    state.trial = false;
+    save_state(sys, state, running)?;
+
+    let mut path = Buf::<64>::default();
+    let _ = write!(path, "{}/initrd.tar", target.dir());
+    let mut pkg = open_empty(sys, path.as_str())?;
+    let mut hash = Sha256::new();
+    let mut offset = 0u64;
+    let got = fetch(server, m.file(), |data| {
+        if offset + data.len() as u64 > m.size {
+            return Err(EIO);
+        }
+        hash.update(data);
+        sys.write_all(&mut pkg, offset, data)?;
+        offset += data.len() as u64;
+        Ok(())
+    })?;
+    let mut digest = [0u8; 32];
+    hash.finish(&mut digest);
+    if got != m.size || digest != m.sha256 {
+        println!(
+            "updated: package refused: {got} bytes, checksum {}",
+            if digest == m.sha256 { "ok" } else { "wrong" }
+        );
+        sys.close(pkg);
+        return Err(EIO);
+    }
+    println!("updated: package verified ({got} bytes, SHA-256 and signature ok)");
+    let mut kpath = Buf::<64>::default();
+    let _ = write!(kpath, "{}/kernel", target.dir());
+    let kernel = extract_kernel(sys, &pkg, kpath.as_str())?;
+    sys.close(pkg);
+    let mut vpath = Buf::<64>::default();
+    let _ = write!(vpath, "{}/version", target.dir());
+    let mut vline = Buf::<64>::default();
+    let _ = writeln!(vline, "{}", m.version);
+    sys.save(vpath.as_str(), vline.as_bytes())?;
+    state.set_version(target, Some(m.version));
+    state.current = target;
+    state.trial = true;
+    save_state(sys, state, target)?;
+    println!(
+        "updated: installed {} {} into slot {} (kernel {kernel} bytes); it starts at the next restart",
+        m.version.name(),
+        m.version.build,
+        target.letter()
+    );
+    Ok(Outcome::Installed)
+}
+
+/// Waits until DHCP has given an address (up to a minute).
+fn wait_network() -> Result<(), i64> {
+    for _ in 0..60 {
+        if net()?.config()?.is_some() {
+            return Ok(());
+        }
+        syscall::sleep_ms(1000);
+    }
+    Err(EIO)
+}
+
+fn main() -> i32 {
+    let [slot, test, ..] = libfoddi::start_args();
+    let test = test != 0;
+    let running = match slot {
+        1 => Slot::A,
+        2 => Slot::B,
+        _ => {
+            println!("updated: running live, nothing to update");
+            return 0;
+        }
+    };
+    let delays = if test { TEST_DELAYS } else { REAL_DELAYS };
+    let mut sys = match Mount::connect(VFS, "system", SYS_BUF) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("updated: no boot partition: error {e}");
+            return 1;
+        }
+    };
+    let current = Mount::connect(VFS, "boot", BOOT_BUF)
+        .and_then(|mut boot| read_text::<128>(&mut boot, "version"))
+        .ok()
+        .and_then(|b| Version::parse(b.as_str().trim()));
+    let Some(current) = current else {
+        println!("updated: no version in /boot");
+        return 1;
+    };
+    let mut state =
+        match read_text::<1024>(&mut sys, STATE_PATH).ok().and_then(|b| State::parse(b.as_str())) {
+            Some(s) => s,
+            None => {
+                println!("updated: no slot state on the boot partition");
+                return 1;
+            }
+        };
+    println!(
+        "updated: running {} {} from slot {}",
+        current.name(),
+        current.build,
+        running.letter()
+    );
+    if let Err(e) = settle_trial(&mut sys, &mut state, running, delays) {
+        println!("updated: cannot record the trial boot: error {e}");
+    }
+
+    let server = if test {
+        Some(Server::test())
+    } else {
+        read_text::<256>(&mut sys, SERVER_PATH).ok().and_then(|b| Server::parse(b.as_str()))
+    };
+    let Some(server) = server else {
+        println!("updated: no update server set (/system{SERVER_PATH}); not checking");
+        return 0;
+    };
+    let keys: &[[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
+    println!(
+        "updated: update server {}:{}{}",
+        server.host.as_str(),
+        server.port,
+        server.path.as_str()
+    );
+    let mut pending = false;
+    loop {
+        let wait = if pending {
+            delays.1
+        } else {
+            match wait_network()
+                .and_then(|_| check(&mut sys, &mut state, running, &current, &server, keys))
+            {
+                Ok(Outcome::UpToDate) => delays.1,
+                Ok(Outcome::Installed) => {
+                    pending = true;
+                    if test {
+                        println!("updated: restarting into the update");
+                        process::restart(POWER);
+                    }
+                    delays.1
+                }
+                Err(e) => {
+                    println!(
+                        "updated: check failed: error {e}; trying again in {} s",
+                        delays.2 / 1000
+                    );
+                    delays.2
+                }
+            }
+        };
+        // Sleep in steps, restarting at night when an update waits.
+        let until = syscall::uptime_ms() + wait;
+        while syscall::uptime_ms() < until {
+            syscall::sleep_ms(60_000.min(wait));
+            let hour = foddi_locale::time::local(syscall::time_now_ms()).hour;
+            if pending && (3..5).contains(&hour) {
+                println!("updated: restarting into the update ({hour}:00)");
+                process::restart(POWER);
+            }
+        }
+    }
+}

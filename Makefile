@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun updated
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -17,7 +17,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -354,6 +354,7 @@ test-install:
 	mkdir -p build/test
 	cp $(ISO) build/test/install.iso
 	cp $(ISO) build/test/installed.iso
+	cp $(ISO) build/test/updated.iso
 	rm -f build/install.img && truncate -s 2G build/install.img
 	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/install.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
 	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
@@ -365,12 +366,31 @@ test-install:
 	fsck.fat -n build/install-esp.img
 	mtype -i build/install-esp.img ::/boot/limine/limine.conf | grep -q "cmdline: slot=a"
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current a"
-	for fw in bios uefi; do \
-	  cp build/install.img build/install-$$fw.img; \
-	  QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/install-$$fw.img QEMU_DISK_RW=1 \
-	    tools/qemu-test.sh build/test/installed.iso $$fw timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
-	      "fat: FAT32 volume mounted" "init: all services running" "shell: ready" || exit 1; \
-	done
+	# The update test: the installed system trusts the test key and the
+	# test server (updatetest), which offers a newer build of the same
+	# system; the first manifest it serves is tampered with.
+	ESP=build/install.img@@2097152; \
+	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
+	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
+	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state
+	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --name 0.19.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	cp build/install.img build/install-bios.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.19.0" "updated: manifest refused: Signature" \
+	    "updated: package verified" "updated: installed 0.19.1" "into slot b" "updated: restarting into the update" || exit 1; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.19.1" \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.19.1" "shell: ready" || exit 1; \
+	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
+	fsck.fat -n build/install-esp.img || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
+	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
+	cp build/install-bios.img build/install-uefi.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.19.1" "updated: up to date (0.19.1" "shell: ready" || exit 1
 
 lint:
 	@for ws in $(WORKSPACES); do \

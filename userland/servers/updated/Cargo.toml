@@ -1,0 +1,14 @@
+[package]
+name = "updated"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS update service: signed updates into the other system slot"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-tls = { path = "../../../libc/tls" }
+foddi-crypto = { path = "../../../libc/crypto" }
+foddi-slots = { path = "../../../libc/slots" }
+foddi-update = { path = "../../../libc/update" }
+foddi-locale = { path = "../../../libc/locale" }
