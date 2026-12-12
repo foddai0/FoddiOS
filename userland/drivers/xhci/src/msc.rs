@@ -170,7 +170,9 @@ impl Usb {
         // SAFETY: 31 bytes at the CBW slot of the DMA region.
         unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), cbw, 31) };
         if let Err(e) = self.bulk(s.slot, s.bulk_out, cbw_phys, 31) {
-            self.reset_recovery(s);
+            if e != ENODEV {
+                self.reset_recovery(s);
+            }
             return Err(e);
         }
         if len > 0 {
@@ -179,6 +181,7 @@ impl Usb {
                 Ok(_) => {}
                 // A stalled data stage still ends with a status.
                 Err(EPIPE) => self.clear_halt(s.slot, ep),
+                Err(ENODEV) => return Err(ENODEV),
                 Err(e) => {
                     self.reset_recovery(s);
                     return Err(e);
@@ -197,6 +200,9 @@ impl Usb {
         let valid = got == Ok(13)
             && u32::from_le_bytes([r[0], r[1], r[2], r[3]]) == CSW_SIGNATURE
             && u32::from_le_bytes([r[4], r[5], r[6], r[7]]) == s.tag;
+        if got == Err(ENODEV) {
+            return Err(ENODEV);
+        }
         if !valid || r[12] >= 2 {
             // Phase error or a broken status: start over.
             self.reset_recovery(s);

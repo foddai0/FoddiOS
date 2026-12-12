@@ -174,6 +174,8 @@ pub struct Usb {
     pub dev: [Device; MAX_SLOTS + 1],
     /// Root ports with changes waiting (bit n = port n + 1).
     pub port_pending: u64,
+    /// Root ports whose device could not be set up (bit n = port n + 1).
+    pub failed_ports: u64,
     pub storage: Option<Storage>,
     /// Disks set up so far (tells one disk from the next).
     pub disks_seen: u64,
@@ -351,7 +353,9 @@ impl Usb {
                     },
                 ));
             }
-            if !self.dev[slot].used {
+            if !self.dev[slot].used || self.unplugged(slot) {
+                // The transfer will never finish; the device is removed by
+                // `service` once the request is answered.
                 return Err(ENODEV);
             }
             if syscall::uptime_ms() - start > ms {
@@ -362,6 +366,17 @@ impl Usb {
             }
             syscall::yield_now();
         }
+    }
+
+    /// Whether the device's port lost its connection (or, behind a hub,
+    /// changed): transfers to it would wait for nothing.
+    fn unplugged(&self, slot: usize) -> bool {
+        let d = &self.dev[slot];
+        if d.parent == 0 {
+            return self.hc.portsc(d.root_port) & hc::PORT_CCS == 0;
+        }
+        let hub = &self.dev[d.parent];
+        !hub.used || hub.hub_pending & 1 << d.parent_port != 0 || self.unplugged(d.parent)
     }
 
     /// Points the controller's dequeue pointer at our enqueue pointer, past
@@ -793,6 +808,27 @@ impl Usb {
         self.free_slot(slot);
     }
 
+    /// Compares the root ports with the devices we know (once a second): a
+    /// lost port status change event must not hide a device plugged in or
+    /// pulled out. Ports where setting a device up failed are left alone
+    /// until it is unplugged.
+    pub fn check_ports(&mut self) {
+        for port in 1..=self.hc.ports {
+            let sc = self.hc.portsc(port);
+            let connected = sc & hc::PORT_CCS != 0;
+            let known = (1..=MAX_SLOTS).any(|s| {
+                self.dev[s].used && self.dev[s].parent == 0 && self.dev[s].root_port == port
+            });
+            let bit = 1u64 << (port - 1);
+            if !connected {
+                self.failed_ports &= !bit;
+            }
+            if connected != known && self.failed_ports & bit == 0 {
+                self.port_pending |= bit;
+            }
+        }
+    }
+
     /// Looks at a root port whose status changed: attaches a new device or
     /// removes the one that was there.
     pub fn root_port_changed(&mut self, port: usize) {
@@ -812,7 +848,10 @@ impl Usb {
         }
         // Debounce (USB 2.0, 7.1.7.3): give the connection 100 ms.
         syscall::sleep_ms(100);
-        let Some(speed) = self.hc.reset_port(port) else { return };
+        let Some(speed) = self.hc.reset_port(port) else {
+            self.failed_ports |= 1 << (port - 1);
+            return;
+        };
         let place =
             Place { root_port: port, route: 0, tier: 0, parent: 0, parent_port: 0, tt: (0, 0) };
         let _ = self.attach(speed, place);

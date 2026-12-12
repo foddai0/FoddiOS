@@ -12,6 +12,7 @@ USER_PROGRAMS := init display ps2 shell welcome about settings files fault peek-
                  virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
+USB_DISK  := build/usb.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
@@ -186,6 +187,22 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:618,776 press release until:files:_ready wait:1
 
+# USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
+# keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
+# keyboard and mouse, so the setup and the clicks prove they work. Files
+# opens the stick ("USB drive", below System), then the stick is pulled
+# out, plugged in again and opened again, and the keyboard is unplugged
+# and plugged in again before Ctrl+Space opens Claude.
+USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:618,776 press release until:files:_ready wait:1 \
+  move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
+  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
+  mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
+  ctrl-spc until:shell:_Ctrl+Space wait:1
+
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
@@ -201,9 +218,17 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
 
+# The USB stick of the USB test: 48 MiB of FAT32 with one text file.
+$(USB_DISK):
+	mkdir -p build
+	rm -f $@
+	truncate -s 48M $@
+	mformat -i $@ -F -v USBSTICK ::
+	echo "Ciao dalla chiavetta USB!" | mcopy -i $@ - ::/usb.txt
+
 disk: $(DISK)
 
-test: iso test-isos $(DISK)
+test: iso test-isos $(DISK) $(USB_DISK)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
@@ -305,6 +330,21 @@ test: iso test-isos $(DISK)
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
+	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
+	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
+	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
+	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
+	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
+	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
+	      "shell: Ctrl+Space, opening Claude" || exit 1; \
+	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
+	  fsck.fat -n build/usb-$$fw.img || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \

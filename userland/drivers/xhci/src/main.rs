@@ -140,6 +140,7 @@ fn setup(serves_storage: bool, msi: bool) -> Result<Usb, i64> {
         // SAFETY: `skip` < 64 KiB, inside the 128 KiB bulk object.
         bulk: (unsafe { (BULK_ADDR as *mut u8).add(skip as usize) }, bulk_phys + skip),
         dev: [Device::empty(); MAX_SLOTS + 1],
+        failed_ports: 0,
         port_pending: if ports >= 64 { u64::MAX } else { (1 << ports) - 1 },
         storage: None,
         disks_seen: 0,
@@ -227,6 +228,7 @@ fn main() -> i32 {
             }
             if bits & BIT_TICK != 0 {
                 let _ = ipc::notify_after(events, BIT_TICK, 1000);
+                usb.check_ports();
             }
             if bits & BIT_POLL != 0 {
                 let _ = ipc::notify_after(events, BIT_POLL, 10);

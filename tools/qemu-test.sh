@@ -43,14 +43,16 @@ fi
 if [[ -n "${QEMU_USB:-}" ]]; then
     QEMU_ARGS+=(-device qemu-xhci,id=xhci)
     if [[ -n "${QEMU_USB_HUB:-}" ]]; then
-        QEMU_ARGS+=(-device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1
-            -device usb-mouse,bus=xhci.0,port=1.2)
+        QEMU_ARGS+=(-device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1,id=usbkbd
+            -device usb-mouse,bus=xhci.0,port=1.2,id=usbmouse)
     else
-        QEMU_ARGS+=(-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)
+        QEMU_ARGS+=(-device usb-kbd,bus=xhci.0,id=usbkbd -device usb-mouse,bus=xhci.0,id=usbmouse)
     fi
     if [[ -n "${QEMU_USB_DISK:-}" ]]; then
-        QEMU_ARGS+=(-drive "file=$QEMU_USB_DISK,if=none,format=raw,id=stick"
-            -device usb-storage,bus=xhci.0,drive=stick)
+        # A -blockdev survives `device_del usbstick`, so the test can plug
+        # the stick in again with `device_add usb-storage,drive=stick,...`.
+        QEMU_ARGS+=(-blockdev "driver=raw,node-name=stick,file.driver=file,file.filename=$QEMU_USB_DISK"
+            -device usb-storage,bus=xhci.0,drive=stick,id=usbstick)
     fi
 fi
 SCREEN_PIDS=()

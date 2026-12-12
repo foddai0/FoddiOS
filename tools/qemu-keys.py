@@ -15,6 +15,7 @@ Actions:
   until:TEXT      wait until TEXT appears in the serial log (after the
                   point where the previous until matched; _ is a space)
   wait:SECONDS    pause
+  mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
 """
 import os
 import socket
@@ -105,6 +106,8 @@ for action in actions:
             time.sleep(0.1)
     elif action.startswith("until:"):
         wait_for(action[6:].replace("_", " "))
+    elif action.startswith("mon:"):
+        monitor(action[4:].replace("+", " "), 0.5)
     elif action.startswith("wait:"):
         time.sleep(float(action[5:]))
     else:
