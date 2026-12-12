@@ -16,12 +16,31 @@ libfoddi::entry!(main);
 
 const VFS: Handle = 0;
 
+fn entries(mount: &mut Mount, dir: &FileInfo) -> usize {
+    let mut n = 0;
+    while let Ok(Some(_)) = mount.read_dir(dir, n as u64) {
+        n += 1;
+    }
+    n
+}
+
+/// Lists a directory. Entries are read by index, so a program that adds
+/// or removes entries meanwhile (the Windows demos work on `/disk` during
+/// boot) can make one slip past: list again until the directory held still.
 fn list(mount: &mut Mount, label: &str, dir: &FileInfo) -> usize {
     let mut n = 0;
-    while let Ok(Some(e)) = mount.read_dir(dir, n as u64) {
-        let kind = if e.is_dir { "dir " } else { "file" };
-        println!("fs-check: {label}{} ({kind}, {} bytes)", e.name(), e.size);
-        n += 1;
+    for _ in 0..5 {
+        let before = entries(mount, dir);
+        n = 0;
+        while let Ok(Some(e)) = mount.read_dir(dir, n as u64) {
+            let kind = if e.is_dir { "dir " } else { "file" };
+            println!("fs-check: {label}{} ({kind}, {} bytes)", e.name(), e.size);
+            n += 1;
+        }
+        if before == n && entries(mount, dir) == n {
+            break;
+        }
+        libfoddi::syscall::sleep_ms(200);
     }
     n
 }
