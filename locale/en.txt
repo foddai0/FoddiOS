@@ -110,6 +110,7 @@ taskbar.lang = ENG
 # Files (file explorer)
 files.place.disk = Local disk
 files.place.system = System (read-only)
+files.place.usb = USB drive
 files.side.this_pc = This computer
 files.cmd.new_folder = New folder
 files.cmd.new_file = New text file
@@ -232,7 +233,7 @@ settings.home.claude = Claude in FoddiOS
 settings.home.claude.off = Connect your Anthropic API key to ask Claude anything and let it work with your files.
 settings.home.claude.on = Claude is ready. Press Ctrl+Space anywhere to ask it something.
 settings.home.claude.open = Claude settings
-settings.device.version = Version 0.1.0 (M17)
+settings.device.version = Version {}
 settings.claude.key.where = Create a key at console.anthropic.com/settings/keys, then paste or type it here.
 settings.claude.connected = Claude is connected
 settings.claude.connected.desc = FoddiOS uses your Anthropic API key. Open the Claude app to chat.

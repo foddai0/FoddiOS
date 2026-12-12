@@ -53,3 +53,19 @@ The CI uploads `foddios.iso` as an artifact on every push. You can also boot it 
   Hypervisor Platform" and Memory Integrity makes VirtualBox fast again, but stops WSL 2
   and Docker; QEMU for Windows with `-accel whpx` is an alternative that works with
   Hyper-V on.
+
+## USB in QEMU
+
+FoddiOS drives xHCI controllers (ADR-0019). To try USB devices, add for
+example:
+
+```
+-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
+-drive if=none,id=stick,file=stick.img,format=raw -device usb-storage,bus=xhci.0,drive=stick
+```
+
+QEMU then sends its keyboard and mouse input to the USB devices. The stick
+must hold a FAT32 volume (whole disk or first MBR partition); it appears
+in Files as "USB drive" and to programs as `/usb`. Use `usb-mouse`, not
+`usb-tablet` (absolute pointers are not supported yet). In VirtualBox,
+enable the USB 3.0 (xHCI) controller in the machine's USB settings.

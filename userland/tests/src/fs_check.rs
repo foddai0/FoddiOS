@@ -1,5 +1,7 @@
 //! Filesystem check: lists `/boot`, then lists `/disk` and reads files from
-//! it through vfs, the fat server and the virtio block driver.
+//! it through vfs, the fat server and the virtio block driver. Last, if a
+//! USB disk shows up within 15 seconds, it lists `/usb`, reads `usb.txt`
+//! and writes `FoddiOS.txt` there.
 //!
 //! Capabilities: 0 = the vfs endpoint.
 
@@ -14,12 +16,31 @@ libfoddi::entry!(main);
 
 const VFS: Handle = 0;
 
+fn entries(mount: &mut Mount, dir: &FileInfo) -> usize {
+    let mut n = 0;
+    while let Ok(Some(_)) = mount.read_dir(dir, n as u64) {
+        n += 1;
+    }
+    n
+}
+
+/// Lists a directory. Entries are read by index, so a program that adds
+/// or removes entries meanwhile (the Windows demos work on `/disk` during
+/// boot) can make one slip past: list again until the directory held still.
 fn list(mount: &mut Mount, label: &str, dir: &FileInfo) -> usize {
     let mut n = 0;
-    while let Ok(Some(e)) = mount.read_dir(dir, n as u64) {
-        let kind = if e.is_dir { "dir " } else { "file" };
-        println!("fs-check: {label}{} ({kind}, {} bytes)", e.name(), e.size);
-        n += 1;
+    for _ in 0..5 {
+        let before = entries(mount, dir);
+        n = 0;
+        while let Ok(Some(e)) = mount.read_dir(dir, n as u64) {
+            let kind = if e.is_dir { "dir " } else { "file" };
+            println!("fs-check: {label}{} ({kind}, {} bytes)", e.name(), e.size);
+            n += 1;
+        }
+        if before == n && entries(mount, dir) == n {
+            break;
+        }
+        libfoddi::syscall::sleep_ms(200);
     }
     n
 }
@@ -95,7 +116,48 @@ fn main() -> i32 {
         Err((step, e)) => println!("fs-check: write check '{step}' failed: error {e}"),
     }
     println!("fs-check: done");
+    usb_checks();
     0
+}
+
+/// The USB disk: wait for it (it is set up after boot), list it, read
+/// `usb.txt`, write `FoddiOS.txt` and read it back.
+fn usb_checks() {
+    let Ok(mut usb) = Mount::connect(VFS, "usb", 0x3000_0000) else { return };
+    let start = libfoddi::syscall::uptime_ms();
+    let root = loop {
+        match usb.open("/") {
+            Ok(r) => break r,
+            Err(_) if libfoddi::syscall::uptime_ms() - start < 15_000 => {
+                libfoddi::syscall::sleep_ms(250)
+            }
+            Err(e) => {
+                println!("fs-check: no USB disk (error {e})");
+                return;
+            }
+        }
+    };
+    list(&mut usb, "/usb/", &root);
+    if let Err(e) = cat(&mut usb, "/usb/", "usb.txt") {
+        println!("fs-check: cannot read /usb/usb.txt: error {e}");
+    }
+    let text = b"Scritto da FoddiOS su una chiavetta USB.";
+    let _ = usb.remove("FoddiOS.txt");
+    let written = usb.create("FoddiOS.txt", false).and_then(|mut f| {
+        let r = usb.write_all(&mut f, 0, text);
+        usb.close(f);
+        r
+    });
+    let mut back = [0u8; 64];
+    let read = usb.open("FoddiOS.txt").and_then(|f| {
+        let n = usb.read(&f, 0, &mut back);
+        usb.close(f);
+        n
+    });
+    match (written, read) {
+        (Ok(()), Ok(n)) if back[..n] == text[..] => println!("fs-check: /usb write ok"),
+        (w, r) => println!("fs-check: /usb write failed ({w:?}, {r:?})"),
+    }
 }
 
 /// Byte `i` of the generated test file.
