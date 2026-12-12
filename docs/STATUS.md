@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (M18 in progress)_
+_Last updated: 2026-12-12 (M18 in progress; USB added in parallel)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -63,6 +63,8 @@ _Last updated: 2026-12-11 (M18 in progress)_
 
 - **Taskbar** (ADR-0014): the top menu bar and the Dock are replaced by a Windows-style taskbar at the bottom: Start button and app icons in the middle (running and front-app indicators, names on hover), Claude and language icons plus time and date at the right, the Start menu centred above it. Follow-up: shrink the window margins the display server keeps for the old menu bar.
 
+- **USB** (ADR-0019, branch `claude/project-thread-qrpj76`, for real hardware): new `drivers/xhci` (xHCI controller taken over from the firmware, MSI-X/MSI or polling, hot plugging with a once-a-second port check), USB 2 and USB 3 hubs, HID boot keyboards (key repeat, Caps Lock light) and mice (wheel), USB disks (Bulk-Only Transport, SCSI READ/WRITE 10/16) served as a second block device: `init` runs a second `fat` (removable mode: remounts after the stick changes) mounted as `/usb`, shown in Files as "USB drive". `devmgr` starts one driver per xHCI controller, can enable plain MSI, and switches Intel's shared EHCI/xHCI ports to xHCI. `fs-check` reads and writes the stick when one shows up. The new USB boot of `make test` drives the setup and the desktop through a USB keyboard and mouse (behind a hub under UEFI), opens the stick in Files, pulls it out and plugs it in again, and does the same with the keyboard; the host then checks the file written to the stick and runs `fsck.fat` on it.
+
 ## In progress
 - **M18 — Windows programs: console** (ADR-0013). Valerio asked for Windows programs in the way Wine runs them, written from scratch from public documentation only. Step 1 is done:
   - kernel: `set_gs_base` (per-thread GS base), `mem_map` flags `MAP_EXECUTE` (W^X) and `MAP_READ_ONLY`, SSE enabled and the x87/SSE state saved per thread (self test `sched::sse_state_per_thread`);
@@ -93,6 +95,7 @@ _Last updated: 2026-12-11 (M18 in progress)_
 - Boot tests of the "timeout" kind now stop as soon as the key script is done and every expected line is in the log.
 - `fs-check` and `net-check` run at every boot as demos; the terminal (M29) replaces them.
 - Keyboard layout is US only; the Italian layout comes with the setup (M28).
+- USB: one USB disk at a time (the first controller's), FAT32 with 512-byte blocks only (no exFAT), no EHCI/OHCI/UHCI (pre-2012 PCs keep the firmware's PS/2 emulation), no isochronous transfers (audio, webcams), boot-protocol HID only (QEMU's `usb-tablet` and absolute pointers do not work). Only tested in QEMU so far. When the storage manager of the NAS work lands, the xHCI driver should register each disk there instead of serving the fixed `/usb` endpoint.
 - No `mem_unmap`: the display server cannot release a surface mapping.
 - Taskbar titles are clipped without an ellipsis; window close/minimize only (no maximize or resize yet).
 - The time zone is fixed to Central Europe; a setting comes with the setup (M28).

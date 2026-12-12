@@ -38,7 +38,7 @@
 
 ## After M30 (ideas)
 
-- SMP (multiple cores), our own filesystem, audio, USB, real hardware support.
+- SMP (multiple cores), our own filesystem, audio, real hardware support (USB is done early, ADR-0019).
 - App SDK for third parties, package manager.
 - More UI languages.
 - Claude: code execution with Agent Skills, memory, MCP connectors, computer use on the FoddiOS screen.
