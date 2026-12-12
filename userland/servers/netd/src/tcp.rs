@@ -602,7 +602,9 @@ pub fn tick(st: &mut Stack, now: u64) {
         s.rto = (s.rto * 2).min(RTO_MAX);
         s.retransmit_at = 0;
         s.snd_nxt = s.snd_una;
-        if s.fin_sent && s.snd_una == s.fin_seq {
+        // Data still unacknowledged before the FIN is resent first, then
+        // the FIN again (output() sends nothing after a FIN went out).
+        if s.fin_sent && (s.snd_una.wrapping_sub(s.fin_seq) as i32) <= 0 {
             s.fin_sent = false;
             if s.state == State::FinWait1 {
                 s.state = State::Established;
