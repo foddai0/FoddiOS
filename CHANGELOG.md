@@ -44,7 +44,8 @@ release moves it under its version when `develop` is merged into `main`.
 - Desktop boot tests: the test tool sends a step's mouse motion and clicks
   again when the line the step waits for does not appear (QEMU's emulated
   PS/2 mouse sometimes loses motion or a button change), and moves the
-  pointer in smaller steps.
+  pointer in smaller steps. The desktop boot test may take up to 6 minutes
+  (it ends as soon as every expected line appeared).
 - Title bar double clicks are timed from when the mouse driver read them,
   so a busy display server no longer turns them into two single clicks
   (the intermittent UEFI desktop test failure).

@@ -39,7 +39,10 @@ FIRST_TRY_SECONDS = 30
 RETRIES = 2
 UNTIL_SECONDS = 60
 # Moves larger than this are split; each part is one monitor command.
+# Motion towards the top left corner only needs to reach it (the pointer
+# stops there), so it goes in larger steps.
 MOVE_STEP = 100
+RESET_STEP = 200
 
 # Each wait looks only at the log after the previous match, so a line
 # that appears several times (such as "created folder") is waited for anew.
@@ -85,9 +88,10 @@ def run(action):
         dx, dy = (int(v) for v in action[5:].split(","))
         # PS/2 packets carry at most 255 per axis, and QEMU drops motion
         # when many large moves come quickly: move in small steps.
+        step = RESET_STEP if dx <= 0 and dy <= 0 else MOVE_STEP
         while dx or dy:
-            sx = max(-MOVE_STEP, min(MOVE_STEP, dx))
-            sy = max(-MOVE_STEP, min(MOVE_STEP, dy))
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
             monitor(f"mouse_move {sx} {sy}", 0.1)
             dx -= sx
             dy -= sy
