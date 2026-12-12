@@ -94,7 +94,17 @@ fn main() -> i32 {
         Ok(()) => println!("fs-check: write checks ok"),
         Err((step, e)) => println!("fs-check: write check '{step}' failed: error {e}"),
     }
-    match space_check(&mut disk) {
+    // Other services (the web panel's test upload) may write at the same
+    // time; a few tries keep their writes from failing the check.
+    let mut space = space_check(&mut disk);
+    for _ in 0..4 {
+        if space.is_ok() {
+            break;
+        }
+        libfoddi::syscall::sleep_ms(500);
+        space = space_check(&mut disk);
+    }
+    match space {
         Ok((total, free)) => println!("fs-check: space ok, {total} bytes, {free} free"),
         Err((step, e)) => println!("fs-check: space check '{step}' failed: error {e}"),
     }
