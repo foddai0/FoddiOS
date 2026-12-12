@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd vm-check browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image libc/netfilter
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -106,6 +106,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/smaptest.iso smaptest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
@@ -113,6 +114,10 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+
+# A processor model with the supervisor protections (SMEP, SMAP, UMIP),
+# which the default qemu64 model lacks.
+PROTECTED_CPU := qemu64,+smep,+smap,+umip
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
                   -device virtio-blk-pci,drive=disk0,disable-legacy=off \
@@ -176,8 +181,8 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # and asks to delete it; the test refuses. It turns on full control in
 # Settings (after a look at the Network page, where it turns the answer
 # to pings off and on again, then opens the Firewall page, allows TCP 8080
-# for the local network and UDP 9090 for anyone and removes the second
-# rule; then the Claude page) and asks again: this time the delete runs
+# for the local network and UDP 9090 for anyone (after the four default
+# rules) and removes the second; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
 # click on Claude's title bar then maximizes the chat.
@@ -200,7 +205,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
   move:-2000,-2000 move:740,225 press release move:-2000,-2000 move:930,225 press release \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
-  move:-2000,-2000 move:1068,408 press release until:removed_UDP_port_9090 wait:0.3 \
+  move:-2000,-2000 move:1068,552 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -259,7 +264,8 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
-# Task Manager and power (no disk, so the first-boot setup runs): open the
+# Task Manager and power (no disk, so the first-boot setup runs; on a
+# processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
@@ -317,7 +323,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: asking (3 turns, web search on, round 0)" \
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
-	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
 	      "settings: firewall on, " "settings: page network" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
@@ -403,6 +409,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
@@ -410,7 +417,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 1 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 5 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \
@@ -425,17 +432,37 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
-	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
+	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
-	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
+	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
+	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
+	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
+	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
+	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: deleted 'linux.bin'" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Windows/leggimi.txt" | grep -q "Scritto via SMB" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img "::/Da Windows/copia.bin" >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Linux/leggimi.txt" | grep -q "Scritto via NFS" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/nfs | grep -qx "allow=10.0.2.0/24" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
+	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
@@ -460,7 +487,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_NET_FWD="hostfwd=udp:127.0.0.1:15077-:7777,hostfwd=tcp:127.0.0.1:15022-:22,hostfwd=tcp:127.0.0.1:15023-:23" \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
@@ -469,7 +497,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \
-	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: done" || exit 1; \
+	      "net-check: https-tls12-ecdsa: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-ecdsa: HTTP 200 with" \
+	      "net-check: https-tls12-rsa: TLS 1.2 handshake ok, certificate valid for www.foddios.test" "net-check: https-tls12-rsa: HTTP 200 with" \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
@@ -479,6 +509,10 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
+	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
+	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \

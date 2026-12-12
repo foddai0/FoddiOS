@@ -44,8 +44,24 @@ pub const TCP_SEND: u64 = 6;
 /// netd: receive up to `data[1]` bytes from socket `data[0]` into the
 /// buffer; waits for data. Reply: `data[0]` bytes, 0 when the peer closed.
 pub const TCP_RECV: u64 = 7;
-/// netd: close socket `data[0]`.
+/// netd: close socket `data[0]` (a connection or a listener).
 pub const TCP_CLOSE: u64 = 8;
+/// netd: listen for TCP connections on port `data[0]`. Reply: `data[0]`
+/// the listener's socket id.
+pub const TCP_LISTEN: u64 = 9;
+/// netd: take the next connection of listener `data[0]`; waits for one
+/// unless `data[1]` has `NOWAIT` (then `EAGAIN`). Reply: `data[0]` the new
+/// socket id, `data[1]` the peer's address, `data[2]` its port.
+pub const TCP_ACCEPT: u64 = 10;
+/// netd: wait until one of the client's sockets is ready or `data[1]`
+/// milliseconds pass (0: just look). `data[0]`: sockets (bit n = socket n)
+/// to report when they can take more data. Reply: `data[0]` sockets with
+/// data to read, an ended stream or a connection to accept; `data[1]` the
+/// requested sockets that can be written.
+pub const NET_WAIT: u64 = 11;
+/// Flag for `TCP_RECV` (`data[2]`) and `TCP_ACCEPT` (`data[1]`): answer
+/// `EAGAIN` at once instead of waiting.
+pub const NOWAIT: u64 = 1;
 
 /// netd: firewall state. Reply: `data[0]` packets dropped since start,
 /// `data[1]` new inbound packets accepted, `data[2]` whose pings are
@@ -231,6 +247,60 @@ impl Net {
         let n = (msg.data[0] as usize).min(out.len());
         out[..n].copy_from_slice(&self.buf[..n]);
         Ok(n)
+    }
+
+    /// Receives into `out` without waiting: `EAGAIN` when nothing is
+    /// there. Returns 0 when the peer closed.
+    pub fn tcp_recv_now(&mut self, socket: u64, out: &mut [u8]) -> Result<usize, i64> {
+        let mut msg = Message::new(TCP_RECV);
+        msg.data[0] = socket;
+        msg.data[1] = out.len().min(self.buf.len()) as u64;
+        msg.data[2] = NOWAIT;
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len());
+        out[..n].copy_from_slice(&self.buf[..n]);
+        Ok(n)
+    }
+
+    /// Queues as much of `data` as fits in the socket's send buffer
+    /// without waiting; returns the count (0 when it is full).
+    pub fn tcp_send_some(&mut self, socket: u64, data: &[u8]) -> Result<usize, i64> {
+        let n = data.len().min(self.buf.len());
+        self.buf[..n].copy_from_slice(&data[..n]);
+        let mut msg = Message::new(TCP_SEND);
+        msg.data[0] = socket;
+        msg.data[1] = n as u64;
+        call(self.server, &mut msg)?;
+        Ok((msg.data[0] as usize).min(n))
+    }
+
+    /// Listens for connections on `port`; returns the listener's id.
+    pub fn tcp_listen(&mut self, port: u16) -> Result<u64, i64> {
+        let mut msg = Message::new(TCP_LISTEN);
+        msg.data[0] = port as u64;
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0])
+    }
+
+    /// Takes the next connection of a listener: (socket, peer address,
+    /// peer port). With `wait` false, `EAGAIN` when none is waiting.
+    pub fn tcp_accept(&mut self, listener: u64, wait: bool) -> Result<(u64, Ipv4, u16), i64> {
+        let mut msg = Message::new(TCP_ACCEPT);
+        msg.data[0] = listener;
+        msg.data[1] = if wait { 0 } else { NOWAIT };
+        call(self.server, &mut msg)?;
+        Ok((msg.data[0], Ipv4(msg.data[1] as u32), msg.data[2] as u16))
+    }
+
+    /// Waits up to `ms` milliseconds for one of this client's sockets to
+    /// be ready. Returns (sockets to read or accept, sockets in
+    /// `want_write` that can be written), bit n for socket n.
+    pub fn wait(&mut self, want_write: u64, ms: u64) -> Result<(u64, u64), i64> {
+        let mut msg = Message::new(NET_WAIT);
+        msg.data[0] = want_write;
+        msg.data[1] = ms;
+        call(self.server, &mut msg)?;
+        Ok((msg.data[0], msg.data[1]))
     }
 
     pub fn tcp_close(&mut self, socket: u64) {

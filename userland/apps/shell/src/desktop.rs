@@ -698,13 +698,18 @@ impl<'a> Desktop<'a> {
                         settings_grants = [
                             Grant::all(cap),
                             Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                            Grant::only(crate::VFS, rights::SEND),
                             Grant::only(h, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
-                        &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)][..]
+                        &[
+                            Grant::all(cap),
+                            Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                            Grant::only(crate::VFS, rights::SEND),
+                        ][..]
                     }
                 }
             }

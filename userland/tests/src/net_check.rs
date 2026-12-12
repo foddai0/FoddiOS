@@ -5,8 +5,8 @@
 //! with the administrator badge (may change the firewall). Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), trusting the test
-//! root of `tools/tls-test`; then the firewall checks: the helper keeps
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting
+//! the test root of `tools/tls-test`; then the firewall checks: the helper keeps
 //! knocking on UDP 7777 and TCP 22 and 23 (forwarded by QEMU), and the
 //! firewall must block the first two and let the third through its rule.
 //! Without it, the check tries the real internet
@@ -29,10 +29,18 @@ const NETD: Handle = 0;
 const NETD_ADMIN: Handle = 1;
 const HOST: Ipv4 = Ipv4::new(10, 0, 2, 2);
 
-/// The firewall checks of the network test. `net` is an ordinary client.
-fn firewall_check(net: &mut Net) -> Result<(), &'static str> {
+/// The firewall checks of the network test. `net` is an ordinary client,
+/// `admin` one with the administrator badge.
+fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
+    // Without a disk: the default rules (the web panel, SMB and NFS, from
+    // the local network).
     let status = net.firewall().map_err(|_| "no status")?;
-    if status.ping != Scope::Local || status.rules != 0 {
+    let mut rules = [None; 8];
+    let n = net.firewall_rules(&mut rules).map_err(|_| "no rules")?;
+    let local_tcp = |port| {
+        rules.iter().flatten().any(|r| *r == Rule::new(Proto::Tcp, port, Scope::Local, r.name()))
+    };
+    if status.ping != Scope::Local || n != 4 || ![80, 445, 111, 2049].into_iter().all(local_tcp) {
         return Err("unexpected defaults");
     }
     // An ordinary program may look but not change anything.
@@ -45,10 +53,9 @@ fn firewall_check(net: &mut Net) -> Result<(), &'static str> {
     }
     println!("net-check: firewall: rule changes refused without the administrator capability");
 
-    let mut admin = Net::connect(NETD_ADMIN, 0x1100_0000).map_err(|_| "no administrator")?;
     admin.firewall_allow(&telnet).map_err(|_| "cannot add a rule")?;
-    let mut rules = [None; 4];
-    if admin.firewall_rules(&mut rules) != Ok(1) || rules[0] != Some(telnet) {
+    let mut rules = [None; 8];
+    if admin.firewall_rules(&mut rules) != Ok(5) || !rules.contains(&Some(telnet)) {
         return Err("the rule is not listed");
     }
     if admin.firewall_allow(&Rule::new(Proto::Tcp, 0, Scope::Local, "")).is_ok()
@@ -201,7 +208,8 @@ fn https_get(
     };
     let result = Client::connect(Tcp { net: &mut *net, socket }, bufs, &cfg).and_then(|mut tls| {
         println!(
-            "net-check: {label}: TLS 1.3 handshake ok, certificate valid for {host} ({} ms)",
+            "net-check: {label}: TLS 1.{} handshake ok, certificate valid for {host} ({} ms)",
+            if tls.version() == 0x0303 { 2 } else { 3 },
             syscall::uptime_ms() - start
         );
         let r = http::request(&mut tls, "GET", host, path, &[], &[], body);
@@ -224,6 +232,73 @@ fn https_get(
         }
         Err(e) => println!("net-check: {label}: HTTPS failed: {e}"),
     }
+}
+
+/// A connection of the echo server: bytes received, not yet sent back.
+struct Echo {
+    socket: u64,
+    pending: [u8; 8192],
+    len: usize,
+}
+
+/// Serves TCP echo (RFC 862) on port 7 to the host's checker
+/// (`tools/tcp-echo-check.py`, through a QEMU port forward) until three
+/// connections have ended, all in one thread with `wait`. Returns the
+/// number of connections served.
+fn echo_server(net: &mut Net) -> Result<u32, i64> {
+    let listener = net.tcp_listen(7)?;
+    println!("net-check: echo server listening on port 7");
+    let mut conns: [Option<Echo>; 4] = [const { None }; 4];
+    let (mut served, mut ended) = (0u32, 0u32);
+    let deadline = syscall::uptime_ms() + 60_000;
+    while ended < 3 && syscall::uptime_ms() < deadline {
+        let want_write =
+            conns.iter().flatten().filter(|c| c.len > 0).fold(0, |m, c| m | 1 << c.socket);
+        let (readable, writable) = net.wait(want_write, 1000)?;
+        if readable & 1 << listener != 0
+            && let Some(slot) = conns.iter_mut().find(|c| c.is_none())
+        {
+            match net.tcp_accept(listener, false) {
+                Ok((socket, ip, port)) => {
+                    println!("net-check: echo connection from {ip}:{port}");
+                    *slot = Some(Echo { socket, pending: [0; 8192], len: 0 });
+                    served += 1;
+                }
+                Err(libfoddi::syscall::EAGAIN) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for slot in conns.iter_mut() {
+            let Some(c) = slot else { continue };
+            let bit = 1u64 << c.socket;
+            if writable & bit != 0 && c.len > 0 {
+                let n = net.tcp_send_some(c.socket, &c.pending[..c.len])?;
+                c.pending.copy_within(n..c.len, 0);
+                c.len -= n;
+            }
+            if readable & bit != 0 && c.len < c.pending.len() {
+                match net.tcp_recv_now(c.socket, &mut c.pending[c.len..]) {
+                    Ok(0) => {
+                        // The peer is done: send back the rest, then close.
+                        net.tcp_send(c.socket, &c.pending[..c.len])?;
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                    Ok(n) => c.len += n,
+                    Err(libfoddi::syscall::EAGAIN) => {}
+                    Err(e) => {
+                        println!("net-check: echo connection failed: error {e}");
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                }
+            }
+        }
+    }
+    net.tcp_close(listener);
+    Ok(served)
 }
 
 fn main() -> i32 {
@@ -268,11 +343,33 @@ fn main() -> i32 {
         https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
         // A server that only offers TLS_AES_128_GCM_SHA256.
         https_get(&mut net, HOST, 8446, "foddios.test", "/", TEST_ROOT, "https-aes");
+        // TLS 1.2 only: ECDSA with ChaCha20 over X25519, and RSA (PKCS#1
+        // v1.5 signatures) with AES-128-GCM over P-256.
+        https_get(&mut net, HOST, 8447, "foddios.test", "/", TEST_ROOT, "https-tls12-ecdsa");
+        https_get(&mut net, HOST, 8448, "www.foddios.test", "/", TEST_ROOT, "https-tls12-rsa");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
-        match firewall_check(&mut net) {
+        let Ok(mut admin) = Net::connect(NETD_ADMIN, 0x1100_0000) else {
+            println!("net-check: firewall: FAILED: no administrator capability");
+            return 1;
+        };
+        match firewall_check(&mut net, &mut admin) {
             Ok(()) => println!("net-check: firewall checks passed"),
             Err(e) => println!("net-check: firewall: FAILED: {e}"),
+        }
+        // The echo server's port, and the closed port the host expects a
+        // reset from: a port the firewall lets through but nobody listens
+        // on is answered with a reset; a port without a rule gets nothing.
+        for port in [7, 9] {
+            if let Err(e) =
+                admin.firewall_allow(&Rule::new(Proto::Tcp, port, Scope::Local, "Echo test"))
+            {
+                println!("net-check: firewall: cannot open port {port}: error {e}");
+            }
+        }
+        match echo_server(&mut net) {
+            Ok(n) => println!("net-check: echo server served {n} connections"),
+            Err(e) => println!("net-check: echo server failed: error {e}"),
         }
     } else {
         match net.resolve("example.com", None) {

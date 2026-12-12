@@ -64,6 +64,8 @@ pub struct Volume {
     free_hint: u32,
     /// The FSInfo counters were marked unknown (done before the first change).
     fsinfo_cleared: bool,
+    /// Free clusters, counted on first request and kept up to date.
+    free: Option<u32>,
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -124,7 +126,35 @@ impl Volume {
             fat_cache: None,
             free_hint: 2,
             fsinfo_cleared: false,
+            free: None,
         })
+    }
+
+    /// Free clusters. The first call counts them in the table, reading
+    /// many sectors at a time; later changes keep the count current.
+    pub fn free_clusters(&mut self) -> Result<u32, i64> {
+        if let Some(f) = self.free {
+            return Ok(f);
+        }
+        let per_sector = SECTOR as u32 / 4;
+        let end = self.cluster_count + 2;
+        let sectors = end.div_ceil(per_sector);
+        let chunk = (self.disk.buf.len() / SECTOR) as u32;
+        let mut free = 0;
+        let mut s = 0;
+        while s < sectors {
+            let n = chunk.min(sectors - s);
+            let data = self.disk.read((self.fat_start + s) as u64, n as usize)?;
+            for (i, e) in data.chunks_exact(4).enumerate() {
+                let cluster = s * per_sector + i as u32;
+                if cluster >= 2 && cluster < end && le32(e, 0) & 0x0fff_ffff == 0 {
+                    free += 1;
+                }
+            }
+            s += n;
+        }
+        self.free = Some(free);
+        Ok(free)
     }
 
     pub fn cluster_bytes(&self) -> usize {
@@ -167,6 +197,13 @@ impl Volume {
         let (_, data) = self.fat_cache.as_mut().unwrap();
         let old = le32(data, at);
         let new = (old & 0xf000_0000) | (value & 0x0fff_ffff);
+        if let Some(free) = self.free.as_mut() {
+            match (old & 0x0fff_ffff == 0, value & 0x0fff_ffff == 0) {
+                (true, false) => *free = free.saturating_sub(1),
+                (false, true) => *free += 1,
+                _ => {}
+            }
+        }
         data[at..at + 4].copy_from_slice(&new.to_le_bytes());
         let copy = *data;
         for i in 0..self.fats {

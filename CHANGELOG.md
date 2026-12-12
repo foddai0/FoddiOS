@@ -9,11 +9,20 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased] — 0.2.0-dev
 
 ### Added
+- TLS 1.2 for servers without TLS 1.3: ECDHE with ECDSA or RSA, AES-128-GCM
+  or ChaCha20-Poly1305, extended master secret, downgrade detection.
 - Versioning: the `VERSION` file, this changelog, the `develop` branch for
   day-to-day work and `main` for releases (ADR-0022).
+- Server and NAS features (ADR-0020): a web administration panel on port
+  80 (sign-in, overview, file browsing, uploads and downloads), SMB file
+  sharing (SMB 2.0.2 to 3.1.1, NTLMv2, signing, AES-CCM and AES-GCM
+  encryption) and NFSv3 sharing limited to the local network; the
+  `foddi-http` and `foddi-smb` libraries; CMAC and CCM in `foddi-crypto`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- SMEP, SMAP and UMIP are turned on when the processor has them; the Local
+  APIC driver works in x2APIC mode (system audit K3, K5).
 - Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
   gzip-compressed pages, with the new `foddi-image` crate (ADR-0015).
 - TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
@@ -25,6 +34,11 @@ release moves it under its version when `develop` is merged into `main`.
   connection. Network hardening: random DNS ids and ports with answers
   checked against the asked server, stricter DHCP and ARP, UDP checksums,
   random TCP ports and initial sequence numbers.
+
+### Fixed
+- Title bar double clicks are timed from when the mouse driver read them,
+  so a busy display server no longer turns them into two single clicks
+  (the intermittent UEFI desktop test failure).
 
 ## [0.1.0] — 2026-12-12
 

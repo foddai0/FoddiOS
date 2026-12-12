@@ -11,12 +11,16 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
+- HTTPS on TCP 127.0.0.1:8447 and 8448: `openssl s_server` speaking only
+  TLS 1.2: ECDHE-ECDSA-CHACHA20-POLY1305 over X25519 on 8447, and
+  ECDHE-RSA-AES128-GCM-SHA256 over P-256 with PKCS#1 v1.5 signatures
+  (www.foddios.test) on 8448.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
-  test forwards those ports into the guest (QEMU_NET_FWD in
+  test forwards those ports into the guest (QEMU_HOSTFWD in
   tools/qemu-test.sh) as UDP 7777 and TCP 22 and 23, where the firewall
   must block the first two and let the third through.
 
@@ -357,25 +361,28 @@ def https_server(port, kind, handler=Handler):
     server.serve_forever()
 
 
-def aes_server():
-    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 and the
-    secp256r1 group (Python's ssl
-    module cannot restrict TLS 1.3 suites, so this one is OpenSSL's own
-    test server; "-www" answers every GET with a status page that names
-    the cipher). The child dies with this helper."""
+def openssl_server(port, kind, args):
+    """HTTPS on `port` from OpenSSL's own test server, for what Python's ssl
+    module cannot set up (TLS 1.3 suites, groups, signature algorithms).
+    "-www" answers every GET with a status page that names the cipher.
+    The child dies with this helper."""
     def die_with_parent():
         ctypes.CDLL("libc.so.6").prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
     subprocess.Popen(
-        ["openssl", "s_server", "-accept", "127.0.0.1:8446", "-tls1_3",
-         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256", "-www", "-quiet",
-         "-cert", os.path.join(CERTS, "server-ec.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
-         "-key", os.path.join(CERTS, "server-ec.key")],
+        ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-www", "-quiet",
+         "-cert", os.path.join(CERTS, f"server-{kind}.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
+         "-key", os.path.join(CERTS, f"server-{kind}.key")] + args,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=die_with_parent)
 
 
-aes_server()
+# 8446: TLS 1.3 with only TLS_AES_128_GCM_SHA256 and the secp256r1 group.
+openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256"])
+# 8447 and 8448: TLS 1.2 only.
+openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
+openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
+                             "-sigalgs", "RSA+SHA256"])
 
 
 def firewall_probes():
