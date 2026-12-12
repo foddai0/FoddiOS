@@ -17,6 +17,8 @@
 mod chat;
 mod text;
 
+use core::sync::atomic::{AtomicI32, Ordering};
+
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect};
@@ -24,7 +26,8 @@ use foddi_locale::{Lang, Text, tr};
 use foddi_qr::QrCode;
 use libfoddi::claude::*;
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
+    key,
 };
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
@@ -40,8 +43,22 @@ const SERVER: Handle = 1;
 /// Where the buffer shared with claude-d is mapped.
 const SHARED_BUF: u64 = 0x1000_0000;
 
+/// Window size at start.
 const W: i32 = 640;
 const H: i32 = 590;
+
+/// The window's size now (the maximize button changes it). The layout
+/// functions read it, so every screen follows the window.
+static WIDTH: AtomicI32 = AtomicI32::new(W);
+static HEIGHT: AtomicI32 = AtomicI32::new(H);
+
+fn win_w() -> i32 {
+    WIDTH.load(Ordering::Relaxed)
+}
+
+fn win_h() -> i32 {
+    HEIGHT.load(Ordering::Relaxed)
+}
 const PAD: i32 = 28;
 const TIMER_CARET: u64 = 1 << 1;
 const BLINK_MS: u64 = 530;
@@ -211,16 +228,20 @@ mod connect_layout {
 
     pub const HEADER_Y: i32 = PAD;
     pub const INTRO_Y: i32 = PAD + 74;
-    pub const QR_PANEL: Rect = Rect::new(PAD, 150, W - 2 * PAD, 190);
+    pub fn qr_panel() -> Rect {
+        Rect::new(PAD, 150, win_w() - 2 * PAD, 190)
+    }
     pub const QR_BOX: Rect = Rect::new(PAD + 20, 150 + 20, 150, 150);
     pub const LABEL_Y: i32 = 374;
-    pub const FIELD: Rect = Rect::new(PAD, 384, W - 2 * PAD, size::FIELD_HEIGHT);
+    pub fn field() -> Rect {
+        Rect::new(PAD, 384, win_w() - 2 * PAD, size::FIELD_HEIGHT)
+    }
     pub const STATUS_Y: i32 = 440;
     pub const NOTE_Y: i32 = 478;
 
     pub fn button(f: &Fonts, lang: Lang) -> Rect {
         let w = ui::button_width(&f.medium14, tr(lang, "claude.connect"));
-        Rect::new(W - PAD - w, H - PAD - size::CONTROL_HEIGHT, w, size::CONTROL_HEIGHT)
+        Rect::new(win_w() - PAD - w, win_h() - PAD - size::CONTROL_HEIGHT, w, size::CONTROL_HEIGHT)
     }
 }
 
@@ -230,24 +251,39 @@ mod chat_layout {
 
     pub const TOP_H: i32 = 56;
     pub const BOTTOM_H: i32 = 76;
-    pub const LIST: Rect = Rect::new(0, TOP_H, W, H - TOP_H - BOTTOM_H);
-    pub const FIELD: Rect =
-        Rect::new(PAD - 8, H - BOTTOM_H + 21, W - 2 * PAD + 16 - 92 - 110, size::FIELD_HEIGHT);
+    pub fn list() -> Rect {
+        Rect::new(0, TOP_H, win_w(), win_h() - TOP_H - BOTTOM_H)
+    }
+    pub fn field() -> Rect {
+        Rect::new(
+            PAD - 8,
+            win_h() - BOTTOM_H + 21,
+            win_w() - 2 * PAD + 16 - 92 - 110,
+            size::FIELD_HEIGHT,
+        )
+    }
     /// The web search switch and its label.
-    pub const WEB: Rect =
-        Rect::new(W - PAD + 8 - 92 - 102, H - BOTTOM_H + 21, 96, size::FIELD_HEIGHT);
-    pub const SEND: Rect = Rect::new(W - PAD + 8 - 84, H - BOTTOM_H + 22, 84, size::CONTROL_HEIGHT);
+    pub fn web() -> Rect {
+        Rect::new(win_w() - PAD + 8 - 92 - 102, win_h() - BOTTOM_H + 21, 96, size::FIELD_HEIGHT)
+    }
+    pub fn send() -> Rect {
+        Rect::new(win_w() - PAD + 8 - 84, win_h() - BOTTOM_H + 22, 84, size::CONTROL_HEIGHT)
+    }
     /// Room for text in the list.
     pub const TEXT_X: i32 = PAD + 36;
-    pub const TEXT_W: i32 = W - TEXT_X - PAD;
-    pub const BUBBLE_MAX_W: i32 = W * 2 / 3;
+    pub fn text_w() -> i32 {
+        win_w() - TEXT_X - PAD
+    }
+    pub fn bubble_max_w() -> i32 {
+        win_w() * 2 / 3
+    }
 
     /// The Allow and Don't allow buttons of a confirmation.
     pub fn confirm_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
-        let y = H - BOTTOM_H + 22;
+        let y = win_h() - BOTTOM_H + 22;
         let aw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.allow"));
         let dw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.deny"));
-        let allow = Rect::new(W - PAD + 8 - aw, y, aw, size::CONTROL_HEIGHT);
+        let allow = Rect::new(win_w() - PAD + 8 - aw, y, aw, size::CONTROL_HEIGHT);
         let deny = Rect::new(allow.x - 8 - dw, y, dw, size::CONTROL_HEIGHT);
         (allow, deny)
     }
@@ -257,7 +293,7 @@ mod chat_layout {
         let y = (TOP_H - h) / 2;
         let dw = ui::button_width(&f.medium14, tr(lang, "claude.disconnect"));
         let nw = ui::button_width(&f.medium14, tr(lang, "claude.new"));
-        let disconnect = Rect::new(W - PAD + 8 - dw, y, dw, h);
+        let disconnect = Rect::new(win_w() - PAD + 8 - dw, y, dw, h);
         let new = Rect::new(disconnect.x - 8 - nw, y, nw, h);
         (new, disconnect)
     }
@@ -267,7 +303,7 @@ impl<'f> App<'f> {
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
         let hit = |r: Rect, t: Target| r.contains(x, y).then_some(t);
         match self.screen {
-            Screen::Connect => hit(connect_layout::FIELD, Target::Field)
+            Screen::Connect => hit(connect_layout::field(), Target::Field)
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
             Screen::Chat if self.confirm.is_some() => {
                 let (allow, deny) = chat_layout::confirm_buttons(self.f, self.lang);
@@ -275,9 +311,9 @@ impl<'f> App<'f> {
             }
             Screen::Chat => {
                 let (new, disconnect) = chat_layout::top_buttons(self.f, self.lang);
-                hit(chat_layout::FIELD, Target::Field)
-                    .or_else(|| hit(chat_layout::SEND, Target::Send))
-                    .or_else(|| hit(chat_layout::WEB, Target::WebSearch))
+                hit(chat_layout::field(), Target::Field)
+                    .or_else(|| hit(chat_layout::send(), Target::Send))
+                    .or_else(|| hit(chat_layout::web(), Target::WebSearch))
                     .or_else(|| hit(new, Target::NewChat))
                     .or_else(|| hit(disconnect, Target::Disconnect))
             }
@@ -298,17 +334,24 @@ impl<'f> App<'f> {
 
     // ---- drawing --------------------------------------------------------
 
-    fn present(&mut self, d: &Display) {
+    /// Draws the whole window into its surface.
+    fn draw(&mut self) {
         let Some(mut win) = self.win.take() else { return };
         let f = self.f;
-        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-        c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+        let mut c = Canvas::new(win.pixels(), win_w(), win_h(), win_w() as usize);
+        c.fill_rect(Rect::new(0, 0, win_w(), win_h()), color::CANVAS);
         match self.screen {
             Screen::Connect => draw_connect(&mut c, f, self),
             Screen::Chat => draw_chat(&mut c, f, self),
         }
-        let _ = d.present_all(&win);
         self.win = Some(win);
+    }
+
+    fn present(&mut self, d: &Display) {
+        self.draw();
+        if let Some(win) = &self.win {
+            let _ = d.present_all(win);
+        }
     }
 
     // ---- actions --------------------------------------------------------
@@ -531,11 +574,11 @@ impl<'f> App<'f> {
             Screen::Chat => match k {
                 key::ENTER if self.busy == Busy::Idle => return self.send(d),
                 key::PAGE_UP => {
-                    self.scroll += chat_layout::LIST.h - 40;
+                    self.scroll += chat_layout::list().h - 40;
                     true
                 }
                 key::PAGE_DOWN => {
-                    self.scroll = (self.scroll - (chat_layout::LIST.h - 40)).max(0);
+                    self.scroll = (self.scroll - (chat_layout::list().h - 40)).max(0);
                     true
                 }
                 k => self.input.key(k),
@@ -548,10 +591,33 @@ impl<'f> App<'f> {
     }
 
     /// Handles an event; returns true when the window was closed.
+    /// The window was maximized or restored: draws it `w` x `h` and shows
+    /// it at that size.
+    fn resize(&mut self, d: &mut Display, w: i32, h: i32) {
+        let Some(mut win) = self.win.take() else { return };
+        let resized = d.resize(&mut win, w, h);
+        self.win = Some(win);
+        if resized.is_err() {
+            return;
+        }
+        WIDTH.store(w, Ordering::Relaxed);
+        HEIGHT.store(h, Ordering::Relaxed);
+        (self.hover, self.pressed) = (None, None);
+        self.draw();
+        if let Some(win) = self.win.as_mut() {
+            let _ = d.resized(win);
+        }
+        println!("claude: resized to {w}x{h}");
+    }
+
     fn event(&mut self, d: &mut Display, e: Event) -> bool {
         if e.is(EventKind::Close) {
             println!("claude: closed");
             return true;
+        }
+        if e.is(EventKind::Resize) {
+            self.resize(d, e.x.max(W), e.y.max(360));
+            return false;
         }
         if e.is(EventKind::Key) {
             self.key(d, e.code);
@@ -609,14 +675,14 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         c,
         PAD,
         INTRO_Y,
-        W - 2 * PAD,
+        win_w() - 2 * PAD,
         20,
         tr(lang, "claude.connect.intro"),
         color::FOREGROUND,
     );
 
     // The QR code and the steps beside it.
-    ui::panel(c, QR_PANEL);
+    ui::panel(c, qr_panel());
     c.fill_round_rect(QR_BOX, 8, Color::hex(0xffffff));
     if let Some(qr) = &app.qr {
         let module = (QR_BOX.w - 16) / qr.size as i32;
@@ -634,7 +700,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         }
     }
     let sx = QR_BOX.right() + 24;
-    let sw = QR_PANEL.right() - 20 - sx;
+    let sw = qr_panel().right() - 20 - sx;
     let mut y = QR_BOX.y + 16;
     f.semibold16.draw(c, sx, y, tr(lang, "claude.connect.scan"), color::FOREGROUND);
     y += 30;
@@ -657,11 +723,11 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
 
     // The key field.
     f.medium14.draw(c, PAD, LABEL_Y, tr(lang, "claude.key.label"), color::FOREGROUND);
-    let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), FIELD.w - 24);
+    let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), field().w - 24);
     ui::text_field(
         c,
         &f.regular14,
-        FIELD,
+        field(),
         shown,
         tr(lang, "claude.key.placeholder"),
         true,
@@ -680,7 +746,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         c,
         PAD,
         NOTE_Y,
-        W - 2 * PAD,
+        win_w() - 2 * PAD,
         19,
         tr(lang, "claude.key.note"),
         color::MUTED,
@@ -699,27 +765,39 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     let lang = app.lang;
 
     // Messages, bottom-aligned, scrolled.
-    let old = c.set_clip(LIST);
+    let old = c.set_clip(list());
     if app.chat.is_empty() {
-        let cy = LIST.y + LIST.h / 2 - 50;
-        mark(c, f, (W - 56) / 2, cy - 56, 56);
+        let cy = list().y + list().h / 2 - 50;
+        mark(c, f, (win_w() - 56) / 2, cy - 56, 56);
         let title = tr(lang, "claude.empty.title");
-        f.medium20.draw(c, (W - f.medium20.width(title)) / 2, cy + 30, title, color::FOREGROUND);
+        f.medium20.draw(
+            c,
+            (win_w() - f.medium20.width(title)) / 2,
+            cy + 30,
+            title,
+            color::FOREGROUND,
+        );
         let hint = tr(lang, "claude.empty.hint");
-        f.regular14.draw(c, (W - f.regular14.width(hint)) / 2, cy + 56, hint, color::MUTED);
+        f.regular14.draw(c, (win_w() - f.regular14.width(hint)) / 2, cy + 56, hint, color::MUTED);
         if app.key_unsaved {
             let note = tr(lang, "claude.key.unsaved");
-            f.regular14.draw(c, (W - f.regular14.width(note)) / 2, cy + 80, note, color::MUTED);
+            f.regular14.draw(
+                c,
+                (win_w() - f.regular14.width(note)) / 2,
+                cy + 80,
+                note,
+                color::MUTED,
+            );
         }
     } else {
         let total = layout(f, app, None, 0);
-        let start = LIST.bottom() - 16 - total + app.scroll.min((total - LIST.h + 32).max(0));
+        let start = list().bottom() - 16 - total + app.scroll.min((total - list().h + 32).max(0));
         layout(f, app, Some(c), start);
     }
     c.set_clip(old);
 
     // Top bar.
-    c.fill_rect(Rect::new(0, 0, W, TOP_H), color::CANVAS);
+    c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::CANVAS);
     mark(c, f, PAD - 8, (TOP_H - 28) / 2, 28);
     f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, "Claude", color::FOREGROUND);
     let (new, disconnect) = top_buttons(f, lang);
@@ -728,19 +806,19 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     ui::button(c, &f.medium14, new, tr(lang, "claude.new"), ButtonKind::Secondary, s);
     let s = app.state(Target::Disconnect, idle);
     ui::button(c, &f.medium14, disconnect, tr(lang, "claude.disconnect"), ButtonKind::Secondary, s);
-    c.fill_rect(Rect::new(0, TOP_H - 1, W, 1), color::SEPARATOR);
+    c.fill_rect(Rect::new(0, TOP_H - 1, win_w(), 1), color::SEPARATOR);
 
     // Input row, or the confirmation question.
-    c.fill_rect(Rect::new(0, H - BOTTOM_H, W, BOTTOM_H), color::CANVAS);
-    c.fill_rect(Rect::new(0, H - BOTTOM_H, W, 1), color::SEPARATOR);
+    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::CANVAS);
+    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::SEPARATOR);
     if let Some(q) = &app.confirm {
-        c.fill_rect(Rect::new(0, H - BOTTOM_H + 1, W, BOTTOM_H - 1), color::SURFACE);
+        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1), color::SURFACE);
         let (allow, deny) = confirm_buttons(f, lang);
         let text_w = deny.x - 16 - (PAD - 8);
         f.medium14.draw_wrapped(
             c,
             PAD - 8,
-            H - BOTTOM_H + 32,
+            win_h() - BOTTOM_H + 32,
             text_w,
             19,
             q.as_str(),
@@ -752,21 +830,21 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), ButtonKind::Primary, s);
         return;
     }
-    let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), FIELD.w - 24);
+    let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), field().w - 24);
     let placeholder = tr(lang, "claude.input.placeholder");
-    ui::text_field(c, &f.regular14, FIELD, shown, placeholder, true, app.caret);
-    let ty = WEB.y + (WEB.h - ui::TOGGLE_H) / 2;
-    ui::toggle(c, WEB.x, ty, app.web_search, app.state(Target::WebSearch, true));
+    ui::text_field(c, &f.regular14, field(), shown, placeholder, true, app.caret);
+    let ty = web().y + (web().h - ui::TOGGLE_H) / 2;
+    ui::toggle(c, web().x, ty, app.web_search, app.state(Target::WebSearch, true));
     f.regular14.draw_centered_v(
         c,
-        WEB.x + ui::TOGGLE_W + 8,
-        WEB.y,
-        WEB.h,
+        web().x + ui::TOGGLE_W + 8,
+        web().y,
+        web().h,
         tr(lang, "claude.web"),
         color::FOREGROUND,
     );
     let s = app.state(Target::Send, idle && app.input.len > 0);
-    ui::button(c, &f.medium14, SEND, tr(lang, "claude.send"), ButtonKind::Primary, s);
+    ui::button(c, &f.medium14, send(), tr(lang, "claude.send"), ButtonKind::Primary, s);
 }
 
 /// Lays out the conversation from `top`, drawing it when `c` is given.
@@ -782,7 +860,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             core::mem::replace(&mut after_action, m.action) && !m.from_user && !m.action;
         if m.from_user {
             // A bubble on the right, as wide as its longest line.
-            let max = BUBBLE_MAX_W - 28;
+            let max = bubble_max_w() - 28;
             let mut widest = 0;
             let mut lines = 0;
             text::wrap(body, m.text, max, |l: Line| {
@@ -792,7 +870,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             let bw = widest + 28;
             let bh = lines * lh + 18;
             if let Some(c) = c.as_deref_mut() {
-                let r = Rect::new(W - PAD - bw, y, bw, bh);
+                let r = Rect::new(win_w() - PAD - bw, y, bw, bh);
                 c.fill_round_rect(r, 14, USER_BUBBLE);
                 let mut by = y + 9 + 15;
                 text::wrap(body, m.text, max, |l: Line| {
@@ -804,7 +882,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
         } else if m.action {
             // A line about an action: small, muted, after a dot.
             let mut ly = y + 10;
-            text::wrap(&f.regular14, m.text, TEXT_W - 16, |l: Line| {
+            text::wrap(&f.regular14, m.text, text_w() - 16, |l: Line| {
                 if let Some(c) = c.as_deref_mut() {
                     if ly == y + 10 {
                         c.fill_circle(
@@ -828,7 +906,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                 mark(c, f, PAD, y - 3, 24);
             }
             let text = if m.text.is_empty() { "" } else { m.text };
-            text::wrap(body, text, TEXT_W, |l: Line| {
+            text::wrap(body, text, text_w(), |l: Line| {
                 if let Some(c) = c.as_deref_mut() {
                     let font = if l.heading { &f.medium14 } else { body };
                     if l.bullet {
@@ -895,7 +973,7 @@ fn main() -> i32 {
         H,
         PLACE_AUTO,
         PLACE_AUTO,
-        LAYER_NORMAL | FLAG_DECORATED,
+        LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
         tr(lang, "app.claude"),
     ) else {
         return 1;

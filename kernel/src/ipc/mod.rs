@@ -46,6 +46,8 @@ pub enum IpcError {
     PeerGone,
     /// The reply token does not belong to a pending call of this thread.
     BadToken,
+    /// The waiting process was asked to end.
+    Interrupted,
 }
 
 /// Per-thread IPC state.
@@ -161,12 +163,11 @@ impl Endpoint {
     }
 
     /// Waits for the next call. Returns the message and the reply token.
-    pub fn recv(&self) -> (Message, ThreadId) {
+    pub fn recv(&self) -> Result<(Message, ThreadId), IpcError> {
         let me = sched::current();
         loop {
             if sched::current_killed() {
-                // The process is ending: return so the thread can exit.
-                return (Self::notification_message(0), NO_TOKEN);
+                return Err(IpcError::Interrupted);
             }
             let got = crate::arch::context::without_interrupts(|| {
                 let pending = {
@@ -201,7 +202,7 @@ impl Endpoint {
                 }
             });
             if let Some(got) = got {
-                return got;
+                return Ok(got);
             }
         }
     }
@@ -220,8 +221,12 @@ pub fn reply(token: ThreadId, msg: Message) -> Result<(), IpcError> {
     if !allowed {
         return Err(IpcError::BadToken);
     }
-    with_slot(token, |s| s.reply = Some(Ok(msg)));
-    sched::wake(token);
+    // A caller that is gone (it was ended while waiting) gets nothing;
+    // storing the reply would leave a slot behind for a dead thread.
+    if sched::is_alive(token) {
+        with_slot(token, |s| s.reply = Some(Ok(msg)));
+        sched::wake(token);
+    }
     Ok(())
 }
 
@@ -231,8 +236,10 @@ pub fn thread_exiting(tid: ThreadId) {
     let slot = SLOTS.lock().remove(&tid);
     if let Some(slot) = slot {
         for caller in slot.can_reply {
-            with_slot(caller, |s| s.reply = Some(Err(IpcError::PeerGone)));
-            sched::wake(caller);
+            if sched::is_alive(caller) {
+                with_slot(caller, |s| s.reply = Some(Err(IpcError::PeerGone)));
+                sched::wake(caller);
+            }
         }
     }
 }
@@ -275,6 +282,7 @@ impl Notification {
     }
 
     /// Waits until at least one bit is set, then returns and clears them.
+    /// Returns 0 only when the waiting process was asked to end.
     pub fn wait(&self) -> u64 {
         let me = sched::current();
         loop {

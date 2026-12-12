@@ -18,6 +18,10 @@ struct Bitmap {
     free: usize,
     /// Search hint: index of a word that may contain a free bit.
     next: usize,
+    /// Frames of usable RAM (free or not).
+    usable: usize,
+    /// Frames kept back for the kernel: user requests fail below this.
+    reserve: usize,
 }
 
 static ALLOCATOR: SpinLock<Option<Bitmap>> = SpinLock::new(None);
@@ -103,7 +107,7 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     let bits =
         unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, words) };
     bits.fill(u64::MAX);
-    let mut bitmap = Bitmap { bits, frames, free: 0, next: 0 };
+    let mut bitmap = Bitmap { bits, frames, free: 0, next: 0, usable: 0, reserve: 0 };
 
     for e in usable {
         let start = align_up(e.base, PAGE_SIZE) / PAGE_SIZE;
@@ -119,9 +123,36 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     // as a sentinel.
     bitmap.set_used(0);
     bitmap.next = 0;
+    bitmap.usable = (usable_bytes / PAGE_SIZE) as usize;
+    bitmap.reserve = (bitmap.usable / 64).clamp(MIN_RESERVE, MAX_RESERVE);
 
     *ALLOCATOR.lock() = Some(bitmap);
     usable_bytes
+}
+
+/// Bounds of the kernel's reserve (1 MiB to 16 MiB; 1/64 of RAM between).
+const MIN_RESERVE: usize = 256;
+const MAX_RESERVE: usize = 4096;
+
+/// True while a request for `count` frames on behalf of a user program may
+/// be served. The last frames are kept for the kernel (stacks, heap, page
+/// tables), so a program that eats all memory gets "out of memory" errors
+/// instead of bringing the kernel down.
+pub fn user_may_take(count: usize) -> bool {
+    ALLOCATOR.lock().as_ref().is_some_and(|b| b.free >= b.reserve.saturating_add(count))
+}
+
+/// Allocates one zero-filled frame for a user program (see [`user_may_take`]).
+pub fn alloc_user_zeroed() -> Option<u64> {
+    if !user_may_take(1) {
+        return None;
+    }
+    alloc_zeroed()
+}
+
+/// Frames of usable RAM in the machine.
+pub fn usable_count() -> usize {
+    ALLOCATOR.lock().as_ref().map_or(0, |b| b.usable)
 }
 
 /// Allocates one 4 KiB physical frame. The contents are not cleared.
