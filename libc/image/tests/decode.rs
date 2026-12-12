@@ -1,0 +1,145 @@
+//! Decodes the files in `tests/data` (written by
+//! `tools/gen-image-fixtures.py`) and checks damaged input.
+
+use foddi_image::{inflate, png};
+use std::fs;
+use std::path::PathBuf;
+
+fn data(name: &str) -> Vec<u8> {
+    fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)).unwrap()
+}
+
+#[test]
+fn zlib_streams() {
+    let plain = data("text.bin");
+    for name in ["text-stored.zlib", "text-fixed.zlib", "text-dynamic.zlib", "text-blocks.zlib"] {
+        assert_eq!(inflate::zlib(&data(name), 1 << 20).as_deref(), Ok(&plain[..]), "{name}");
+    }
+}
+
+#[test]
+fn gzip_stream() {
+    let packed = data("text.gz");
+    assert!(inflate::is_gzip(&packed));
+    assert!(!inflate::is_gzip(b"<!doctype html>"));
+    assert_eq!(inflate::gzip(&packed, 1 << 20), Ok(data("text.bin")));
+}
+
+#[test]
+fn output_limit() {
+    let plain = data("text.bin");
+    for name in ["text-stored.zlib", "text-fixed.zlib", "text-dynamic.zlib"] {
+        assert_eq!(
+            inflate::zlib(&data(name), plain.len() - 1),
+            Err(inflate::Error::TooBig),
+            "{name}"
+        );
+        assert!(inflate::zlib(&data(name), plain.len()).is_ok(), "{name}");
+    }
+    assert_eq!(inflate::gzip(&data("text.gz"), 100), Err(inflate::Error::TooBig));
+}
+
+#[test]
+fn checksums() {
+    let mut z = data("text-dynamic.zlib");
+    let n = z.len();
+    z[n - 1] ^= 1;
+    assert_eq!(inflate::zlib(&z, 1 << 20), Err(inflate::Error::Checksum));
+    let mut g = data("text.gz");
+    let n = g.len();
+    g[n - 6] ^= 1;
+    assert_eq!(inflate::gzip(&g, 1 << 20), Err(inflate::Error::Checksum));
+    assert_eq!(inflate::adler32(b"Wikipedia"), 0x11e6_0398);
+    assert_eq!(inflate::crc32(0, b"123456789"), 0xcbf4_3926);
+}
+
+/// Cut short or with any one byte changed, a stream must give an error
+/// or some output, never a panic or a hang.
+#[test]
+fn damaged_streams() {
+    for name in ["text-fixed.zlib", "text-dynamic.zlib", "text-blocks.zlib", "text.gz"] {
+        let good = data(name);
+        for cut in (0..good.len()).step_by(7) {
+            assert!(inflate::zlib(&good[..cut], 1 << 20).is_err(), "{name} cut at {cut}");
+            assert!(inflate::gzip(&good[..cut], 1 << 20).is_err(), "{name} cut at {cut}");
+        }
+        for at in (0..good.len().min(600)).chain((600..good.len()).step_by(37)) {
+            let mut bad = good.clone();
+            bad[at] ^= 0x5a;
+            let _ = inflate::zlib(&bad, 1 << 20);
+            let _ = inflate::gzip(&bad, 1 << 20);
+        }
+    }
+}
+
+fn pictures() -> Vec<String> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".png").map(str::to_owned))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn every_png() {
+    let names = pictures();
+    assert_eq!(names.len(), 39);
+    for name in names {
+        let file = data(&format!("{name}.png"));
+        let want = data(&format!("{name}.rgba"));
+        let image = png::decode(&file, 1 << 20).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(png::size(&file), Some((image.width, image.height)), "{name}");
+        assert_eq!(image.pixels.len() * 4, want.len(), "{name}");
+        for (i, (got, rgba)) in image.pixels.iter().zip(want.chunks(4)).enumerate() {
+            let want = u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]]);
+            assert_eq!(*got, want, "{name}: pixel {i}");
+        }
+    }
+}
+
+#[test]
+fn png_limits_and_damage() {
+    let good = data("c6-d8.png");
+    assert_eq!(png::decode(&good, 19 * 13 - 1), Err(png::Error::TooBig));
+    assert_eq!(png::decode(b"GIF89a", 1 << 20), Err(png::Error::NotPng));
+    assert_eq!(png::size(b"\x89PNG\r\n\x1a\n"), None);
+    for name in pictures() {
+        let good = data(&format!("{name}.png"));
+        for cut in 0..good.len() {
+            assert!(png::decode(&good[..cut], 1 << 20).is_err(), "{name} cut at {cut}");
+        }
+        // Every chunk carries a CRC, so any changed byte is noticed.
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 0x21;
+            assert!(png::decode(&bad, 1 << 20).is_err(), "{name} changed at {at}");
+        }
+    }
+}
+
+/// The same damage with the CRCs repaired, so it reaches the decoder
+/// proper: it may fail or show something, but must not panic.
+#[test]
+fn png_damage_behind_valid_crcs() {
+    for name in pictures() {
+        let good = data(&format!("{name}.png"));
+        for at in 8..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 0x21;
+            let mut pos = 8;
+            while pos + 12 <= bad.len() {
+                let len = u32::from_be_bytes(bad[pos..pos + 4].try_into().unwrap()) as usize;
+                let Some(end) = pos.checked_add(8 + len).filter(|e| e + 4 <= bad.len()) else {
+                    break;
+                };
+                let crc = inflate::crc32(0, &bad[pos + 4..end]);
+                bad[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+                pos = end + 4;
+            }
+            let _ = png::decode(&bad, 1 << 16);
+        }
+    }
+}
