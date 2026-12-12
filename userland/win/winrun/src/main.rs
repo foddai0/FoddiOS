@@ -32,6 +32,7 @@ mod memory;
 mod modules;
 mod pipe;
 mod process;
+mod registry;
 mod sync;
 mod threads;
 mod window;

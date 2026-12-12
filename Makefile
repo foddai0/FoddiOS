@@ -21,7 +21,7 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -53,7 +53,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -339,8 +339,11 @@ test: iso test-isos $(DISK)
 	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
 	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
 	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
-	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" \
+	      "registry.exe: Text = Ciao, registro!" "registry.exe: values: Number Big Text Wide Bytes List " \
+	      "registry.exe: ProductName = FoddiOS" "registry.exe: child read Shared = 17" \
+	      "registry.exe: All registry checks passed" "winrun: registry.exe exited with code 41" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

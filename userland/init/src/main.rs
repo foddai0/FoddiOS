@@ -169,6 +169,8 @@ fn main() -> i32 {
     let procs_exe = text_object(PROCS_EXE, 0x5000_a000);
     const DLLS_EXE: &[u8] = b"/boot/dlls.exe";
     let dlls_exe = text_object(DLLS_EXE, 0x5000_b000);
+    const REGISTRY_EXE: &[u8] = b"/boot/registry.exe";
+    let registry_exe = text_object(REGISTRY_EXE, 0x5000_c000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -367,6 +369,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dlls_exe, rights::READ)],
             [DLLS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The registry (files under C:\FoddiOS\Registry).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(registry_exe, rights::READ)],
+            [REGISTRY_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

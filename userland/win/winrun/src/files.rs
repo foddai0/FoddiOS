@@ -182,6 +182,8 @@ pub enum Object {
     Waitable(alloc::sync::Arc<crate::sync::Waitable>),
     /// One end of a pipe.
     Pipe(crate::pipe::End),
+    /// An open registry key.
+    Key(crate::api::advapi32::OpenKey),
 }
 
 /// Handles of files and searches: 0x100, 0x104, ...
@@ -230,7 +232,7 @@ pub fn close(handle: u64) -> bool {
             }
             true
         }
-        Some(Object::Search(_)) | Some(Object::Waitable(_)) | Some(Object::Pipe(_)) => true,
+        Some(Object::Search(_) | Object::Waitable(_) | Object::Pipe(_) | Object::Key(_)) => true,
         None => false,
     }
 }

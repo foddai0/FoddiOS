@@ -4,6 +4,7 @@
 
 use foddi_pe::ImportName;
 
+pub mod advapi32;
 pub mod cxx;
 pub mod fileapi;
 pub mod kernel32;
@@ -34,6 +35,7 @@ pub struct Dll {
 
 pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
+    Dll { name: "advapi32.dll", lookup: advapi32_lookup },
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
     Dll { name: "ntdll.dll", lookup: seh::lookup },
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
@@ -41,11 +43,18 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
 ];
 
+/// ADVAPI32.dll: the registry, and what kernel32 also exports.
+fn advapi32_lookup(name: &[u8]) -> Option<usize> {
+    advapi32::lookup(name)
+}
+
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
         .or_else(|| fileapi::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
+        // KernelBase has the registry functions too (api-ms-win-core-registry).
+        .or_else(|| advapi32::lookup(name))
         .or_else(|| seh::lookup(name))
 }
 
