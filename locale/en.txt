@@ -110,6 +110,7 @@ taskbar.lang = ENG
 # Files (file explorer)
 files.place.disk = Local disk
 files.place.system = System (read-only)
+files.place.usb = USB drive
 files.side.this_pc = This computer
 files.cmd.new_folder = New folder
 files.cmd.new_file = New text file

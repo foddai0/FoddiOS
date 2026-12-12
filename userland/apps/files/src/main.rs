@@ -42,6 +42,7 @@ libfoddi::entry!(main);
 const VFS: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
+const USB_BUF: u64 = 0x1200_0000;
 const SHELL: Handle = 2;
 /// Pages that carry program paths to the shell, one per launch.
 const RUN_PAGES: u64 = 0x3000_0000;
@@ -80,6 +81,8 @@ fn entries() -> &'static mut [Entry; MAX_ENTRIES] {
 enum Place {
     Disk,
     System,
+    /// The USB disk (a stick or an external disk), when one is plugged in.
+    Usb,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,7 +108,8 @@ enum Target {
     /// Breadcrumb segment: 0 is the place, n the n-th folder.
     Crumb(usize),
     Cmd(Command),
-    /// Navigation pane row: 0 the disk, then its top folders, then System.
+    /// Navigation pane row: 0 the disk, then its top folders, then System,
+    /// then the USB drive.
     Side(usize),
     Row(usize),
     /// The empty part of the list.
@@ -264,6 +268,7 @@ struct Explorer<'a> {
     lang: Lang,
     disk: Option<Mount>,
     boot: Option<Mount>,
+    usb: Option<Mount>,
     here: Location,
     count: usize,
     top_dirs: [Entry; MAX_TOP],
@@ -355,6 +360,7 @@ impl Explorer<'_> {
         match place {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
+            Place::Usb => self.usb.as_mut(),
         }
     }
 
@@ -363,13 +369,14 @@ impl Explorer<'_> {
     }
 
     fn writable(&self) -> bool {
-        self.here.place == Place::Disk
+        self.here.place != Place::System
     }
 
     fn place_name(&self, place: Place) -> &'static str {
         match place {
             Place::Disk => tr(self.lang, "files.place.disk"),
             Place::System => tr(self.lang, "files.place.system"),
+            Place::Usb => tr(self.lang, "files.place.usb"),
         }
     }
 
@@ -494,6 +501,7 @@ impl Explorer<'_> {
         let Some(m) = (match place {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
+            Place::Usb => self.usb.as_mut(),
         }) else {
             return;
         };
@@ -509,6 +517,7 @@ impl Explorer<'_> {
         let mount = match self.here.place {
             Place::Disk => "disk",
             Place::System => "boot",
+            Place::Usb => "usb",
         };
         if write!(full, "/{mount}/{path}").is_err() || self.runs >= MAX_RUNS {
             return self.set_status("files.err.run", syscall::ENOMEM);
@@ -693,7 +702,7 @@ impl Explorer<'_> {
 
     /// Number of navigation pane rows.
     fn side_rows(&self) -> usize {
-        self.top_count + 2
+        self.top_count + 3
     }
 
     fn row_rect(&self, i: usize) -> Option<Rect> {
@@ -883,7 +892,8 @@ impl Explorer<'_> {
         let f = self.f;
         f.medium14.draw(c, 20, BODY_Y + 24, tr(self.lang, "files.side.this_pc"), color::MUTED);
         let current = match self.here.place {
-            Place::System => Some(self.side_rows() - 1),
+            Place::System => Some(self.side_rows() - 2),
+            Place::Usb => Some(self.side_rows() - 1),
             Place::Disk if self.here.path.is_root() => Some(0),
             Place::Disk => {
                 let first = self.here.path.parts().next().unwrap_or("");
@@ -903,9 +913,12 @@ impl Explorer<'_> {
             let (label, indent) = if i == 0 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, false);
                 (self.place_name(Place::Disk), 0)
-            } else if i == self.side_rows() - 1 {
+            } else if i == self.side_rows() - 2 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, true);
                 (self.place_name(Place::System), 0)
+            } else if i == self.side_rows() - 1 {
+                Self::drive_icon(c, r.x + 12, r.y + 6, false);
+                (self.place_name(Place::Usb), 0)
             } else {
                 let e = &self.top_dirs[i - 1];
                 Self::icon(c, r.x + 30, r.y + 6, e);
@@ -1123,8 +1136,10 @@ impl Explorer<'_> {
             Target::Side(i) => {
                 let to = if i == 0 {
                     Location { place: Place::Disk, path: Path::root() }
-                } else if i == self.side_rows() - 1 {
+                } else if i == self.side_rows() - 2 {
                     Location { place: Place::System, path: Path::root() }
+                } else if i == self.side_rows() - 1 {
+                    Location { place: Place::Usb, path: Path::root() }
                 } else {
                     let Ok(path) = Path::root().join(self.top_dirs[i - 1].name()) else { return };
                     Location { place: Place::Disk, path }
@@ -1264,6 +1279,7 @@ fn main() -> i32 {
         println!("files: no disk: error {e}");
     }
     let boot = Mount::connect(VFS, "boot", BOOT_BUF).ok();
+    let usb = Mount::connect(VFS, "usb", USB_BUF).ok();
     let place = if disk.is_ok() { Place::Disk } else { Place::System };
     let Ok(mut win) = d.create(
         W,
@@ -1280,6 +1296,7 @@ fn main() -> i32 {
         lang,
         disk: disk.ok(),
         boot,
+        usb,
         here: Location { place, path: Path::root() },
         count: 0,
         top_dirs: [Entry::EMPTY; MAX_TOP],

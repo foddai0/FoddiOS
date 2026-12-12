@@ -110,6 +110,7 @@ taskbar.lang = ITA
 # File (esplora file)
 files.place.disk = Disco locale
 files.place.system = Sistema (sola lettura)
+files.place.usb = Unità USB
 files.side.this_pc = Questo computer
 files.cmd.new_folder = Nuova cartella
 files.cmd.new_file = Nuovo file di testo

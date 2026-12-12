@@ -3,9 +3,11 @@
 //! that client. File operations then go straight to that server.
 //!
 //! Capabilities: 0 = the vfs endpoint (receive), 1 = `initfs` endpoint,
-//! 2 = `fat` endpoint (both with the grant right, to mint client copies).
+//! 2 = `fat` endpoint, 3 = the endpoint of the `fat` serving the USB disk
+//! (all with the grant right, to mint client copies).
 //!
-//! Mounts: `boot` (the initrd, read-only) and `disk` (the first disk).
+//! Mounts: `boot` (the initrd, read-only), `disk` (the first disk) and
+//! `usb` (the USB disk, when one is plugged in).
 
 #![no_std]
 #![no_main]
@@ -18,10 +20,10 @@ use libfoddi::syscall::ENOENT;
 libfoddi::entry!(main);
 
 const ENDPOINT: Handle = 0;
-const MOUNTS: [(&str, Handle); 2] = [("boot", 1), ("disk", 2)];
+const MOUNTS: [(&str, Handle); 3] = [("boot", 1), ("disk", 2), ("usb", 3)];
 
 fn main() -> i32 {
-    println!("vfs: ready, mounts /boot /disk");
+    println!("vfs: ready, mounts /boot /disk /usb");
     let mut next_badge = 1u64;
     let mut msg = Message::new(0);
     let Ok(mut token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
