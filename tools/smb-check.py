@@ -27,12 +27,12 @@ def check(ok, what):
         failures += 1
 
 
-def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11"):
+def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=()):
     """Runs smbclient commands against //127.0.0.1/Disk; returns (rc, output)."""
     args = [
         "smbclient", "//127.0.0.1/Disk", "-p", str(port), "-U", "admin%" + password,
         "-m", dialect, "--option=client min protocol=SMB2_02",
-        "--option=client signing=required", "-c", commands,
+        "--option=client signing=required", *extra, "-c", commands,
     ]
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=60, cwd=cwd)
@@ -79,6 +79,12 @@ def main():
         check(rc == 0 and "hello.txt" in out, f"signed session with {dialect}")
         if rc != 0:
             print(out)
+    # SMB 3.1.1 uses AES-128-GCM when the client offers it (smbclient
+    # does, first); a client that only offers AES-128-CCM gets CCM.
+    rc, out = smb(port, "ls", extra=("--option=client smb3 encryption algorithms=AES-128-CCM",))
+    check(rc == 0 and "hello.txt" in out, "SMB3_11 session with AES-128-CCM only")
+    if rc != 0:
+        print(out)
 
     rc, out = smb(port, "ls")
     check(rc == 0 and "hello.txt" in out and "Dal web" in out, "share listed")

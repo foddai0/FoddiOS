@@ -91,6 +91,7 @@ _Last updated: 2026-12-12 (M18 in progress; first web browser added)_
 - **S3 step 3 done**: share listing over the `srvsvc` pipe (DCE/RPC NetrShareEnum), so `smbclient -L`, Windows and macOS can list the shares; real disk size and free space through a new `FS_STATFS` file request (the FAT server counts free clusters once and keeps the count), shown by SMB, NFS and the panel's overview (fs-check checks it).
 - **S3 step 4 done**: SMB 3.0, 3.0.2 and 3.1.1 with AES-CMAC signing (`libc/crypto/src/aes.rs`: AES-128 and CMAC; `libc/smb/src/smb3.rs`: key derivation), pre-authentication integrity for 3.1.1, validate-negotiate for 3.0.x. smbclient signs in with every dialect in the boot test.
 - **S3 step 5 done**: SMB 3 encryption with AES-128-CCM (`aes::ccm_seal`/`ccm_open`), turned on for every session whose client supports it; unencrypted requests are then refused. smbclient runs the whole file test encrypted over 3.1.1 and signs in over 3.0 and 3.0.2.
+- **S3 step 6 done**: SMB 3.1.1 picks AES-128-GCM when the client offers it (smbclient does; Windows 10/11 and macOS do too) and AES-128-CCM otherwise; CMAC and CCM now run on the constant-time AES from main. `smb-check.py` also signs in with a CCM-only client.
 - **Next**: AES-GCM and AES-NI for speed (the software AES is simple, not fast); a "server mode" console screen; HTTPS for the panel (S6). S1 (disks) waits for `libc/part` and `libc/fatfmt` from the installer thread (PR #32) and the USB thread's removable mount (PR #34).
 
 ## Next

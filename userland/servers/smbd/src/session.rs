@@ -48,9 +48,12 @@ pub struct Session {
     /// SMB 3.1.1: the hash over the negotiate and session setup
     /// messages so far, which the signing key is derived from.
     preauth: [u8; 64],
-    /// SMB 3 encryption (AES-128-CCM): the keys the client and the
-    /// server encrypt with, and the count of messages sent (the nonce).
+    /// SMB 3 encryption: the keys the client and the server encrypt
+    /// with, and the count of messages sent (the nonce).
     cipher: Option<([u8; 16], [u8; 16])>,
+    /// The cipher is AES-128-GCM (12-byte nonce) instead of AES-128-CCM
+    /// (11-byte nonce).
+    gcm: bool,
     sent: u64,
     logged_off: bool,
 }
@@ -64,6 +67,7 @@ impl Session {
             cmac: false,
             preauth: [0; 64],
             cipher: None,
+            gcm: false,
             sent: 0,
             logged_off: false,
         }
@@ -92,6 +96,10 @@ impl Session {
     /// Decrypts a request in place: `head` is its transform header.
     pub fn open(&self, head: &[u8], data: &mut [u8]) -> bool {
         let Some((key, _)) = self.cipher.as_ref() else { return false };
+        if self.gcm {
+            let nonce: &[u8; 12] = head[20..32].try_into().unwrap();
+            return aes::open(key, nonce, &head[20..52], data, &head[4..20]);
+        }
         aes::ccm_open(&Aes::new(key), &head[20..31], &head[20..52], data, &head[4..20])
     }
 
@@ -105,10 +113,17 @@ impl Session {
         self.sent += 1;
         head[20..28].copy_from_slice(&self.sent.to_le_bytes());
         le::put32(head, 36, data.len() as u32);
-        le::put16(head, 42, 1); // encrypted (AES-128-CCM)
+        // SMB 3.0: the algorithm (1, AES-128-CCM); SMB 3.1.1: the
+        // "encrypted" flag (1), the cipher being the negotiated one.
+        le::put16(head, 42, 1);
         le::put64(head, 44, self.id);
         let (tag, aad) = head[4..].split_at_mut(16);
-        aes::ccm_seal(&Aes::new(key), &aad[..11], &aad[..32], data, tag);
+        if self.gcm {
+            let nonce: &[u8; 12] = aad[..12].try_into().unwrap();
+            tag.copy_from_slice(&aes::seal(key, nonce, &aad[..32], data));
+        } else {
+            aes::ccm_seal(&Aes::new(key), &aad[..11], &aad[..32], data, tag);
+        }
     }
 
     /// Adds a session setup message to the SMB 3.1.1 integrity hash.
@@ -169,6 +184,8 @@ struct Contexts {
     cmac: bool,
     /// AES-128-CCM is among the ciphers.
     ccm: bool,
+    /// AES-128-GCM is among the ciphers.
+    gcm: bool,
 }
 
 fn contexts(msg: &[u8], body: &[u8]) -> Contexts {
@@ -187,7 +204,10 @@ fn contexts(msg: &[u8], body: &[u8]) -> Contexts {
         };
         match le::u16(head, 0) {
             1 => out.sha512 = list(4).any(|a| a == 1),
-            2 => out.ccm = list(2).any(|a| a == 1),
+            2 => {
+                out.ccm = list(2).any(|a| a == 1);
+                out.gcm = list(2).any(|a| a == 2);
+            }
             8 => out.cmac = list(2).any(|a| a == 1),
             _ => {}
         }
@@ -258,18 +278,20 @@ pub fn negotiate(server: &mut Server, c: &mut Conn, msg: &[u8], body: &[u8], r: 
             at += 12;
             count += 1;
         }
-        if offered.ccm {
-            // Encryption: AES-128-CCM.
+        if offered.ccm || offered.gcm {
+            // Encryption: AES-128-GCM when offered (Windows 10 and later
+            // prefer it), otherwise AES-128-CCM.
             at = at.div_ceil(8) * 8;
             b[at..at + 16].fill(0);
             le::put16(b, at, 2);
             le::put16(b, at + 2, 4);
             le::put16(b, at + 8, 1);
-            le::put16(b, at + 10, 1);
+            le::put16(b, at + 10, if offered.gcm { 2 } else { 1 });
             at += 12;
             count += 1;
         }
-        c.cipher = offered.ccm;
+        c.cipher = offered.ccm || offered.gcm;
+        c.gcm = offered.gcm;
         let b = r.body();
         le::put16(b, 6, count);
         le::put32(b, 60, (64 + first) as u32);
@@ -391,6 +413,7 @@ fn start(c: &mut Conn, request: &[u8], blob: &[u8], r: &mut Reply) {
         cmac: false,
         preauth: chain(&c.preauth, request),
         cipher: None,
+        gcm: false,
         sent: 0,
         logged_off: false,
     };
@@ -462,6 +485,7 @@ fn authenticate(
         _ => key,
     });
     if c.cipher {
+        c.session.gcm = c.gcm;
         c.session.cipher = Some(if c.dialect == 0x0311 {
             let h = &c.session.preauth;
             (
@@ -480,7 +504,11 @@ fn authenticate(
         c.dialect >> 8,
         (c.dialect >> 4) & 15,
         c.dialect & 15,
-        if c.cipher { ", encrypted" } else { "" }
+        match (c.cipher, c.gcm) {
+            (false, _) => "",
+            (true, false) => ", encrypted",
+            (true, true) => ", encrypted with AES-GCM",
+        }
     );
     if spnego {
         let sig = if mic { ntlm::server_signature(&key, flags, 0, mech_list) } else { [0; 16] };

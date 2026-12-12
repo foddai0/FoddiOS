@@ -143,8 +143,10 @@ pub struct Conn {
     pub dialect: u16,
     /// SMB 3.1.1: the integrity hash over the NEGOTIATE messages.
     pub preauth: [u8; 64],
-    /// The client can encrypt with AES-128-CCM (SMB 3).
+    /// The client can encrypt (SMB 3): AES-128-CCM, or AES-128-GCM when
+    /// `gcm` is set (SMB 3.1.1 only).
     pub cipher: bool,
+    pub gcm: bool,
     pub session: session::Session,
     /// Trees: (id, is the IPC$ share).
     pub trees: [Option<(u32, bool)>; MAX_TREES],
@@ -169,6 +171,7 @@ impl Conn {
             dialect: 0,
             preauth: [0; 64],
             cipher: false,
+            gcm: false,
             session: session::Session::new(),
             trees: [None; MAX_TREES],
             opens: [None; MAX_OPENS],
@@ -188,6 +191,7 @@ impl Conn {
         self.dialect = 0;
         self.preauth = [0; 64];
         self.cipher = false;
+        self.gcm = false;
         self.session = session::Session::new();
         self.trees = [None; MAX_TREES];
         self.opens = [None; MAX_OPENS];
