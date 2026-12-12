@@ -117,10 +117,10 @@ fn copy_from_user(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
         check_user(ptr, len, false)?;
         // SAFETY: every page of the range is mapped and user-accessible in
         // the active address space, and stays so until the copy is done.
-        unsafe {
+        crate::arch::cpu::user_access(|| unsafe {
             core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
             buffer.set_len(len as usize);
-        }
+        });
         Ok::<(), i64>(())
     })?;
     Ok(buffer)
@@ -152,7 +152,9 @@ pub(crate) fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
         check_user(ptr, bytes.len() as u64, true)?;
         // SAFETY: the range is mapped, user-accessible and writable in the
         // active address space, and stays so until the copy is done.
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
+        crate::arch::cpu::user_access(|| unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len())
+        });
         Ok(())
     })
 }
@@ -940,7 +942,9 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 check_user(a0, 4, false).ok()?;
                 // SAFETY: the word is mapped and user-readable, and
                 // interrupts are disabled (see `futex::wait`).
-                Some(unsafe { (a0 as *const u32).read_volatile() })
+                Some(crate::arch::cpu::user_access(|| unsafe {
+                    (a0 as *const u32).read_volatile()
+                }))
             };
             match crate::futex::wait(pid, a0, a1 as u32, timeout, read) {
                 None => Err(EFAULT),

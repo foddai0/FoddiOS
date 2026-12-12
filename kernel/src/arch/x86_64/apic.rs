@@ -1,14 +1,17 @@
 //! Local APIC and its timer.
 //!
-//! The Local APIC registers are memory-mapped (xAPIC mode). Their physical
+//! The Local APIC registers are memory-mapped (xAPIC mode): their physical
 //! address comes from the IA32_APIC_BASE MSR and is mapped uncached into the
-//! kernel's MMIO window. The timer is calibrated against the legacy PIT
+//! kernel's MMIO window. Firmware of large machines, and some hypervisors,
+//! hand over in x2APIC mode, where the same registers are MSRs (0x800 plus
+//! the offset divided by 16; Intel SDM vol. 3, 11.12) and the memory window
+//! no longer answers: the driver then uses those. The timer is calibrated against the legacy PIT
 //! (channel 2, polled, no interrupts needed) and then runs in periodic mode.
 
 use super::port::{inb, outb};
 use crate::mm::paging;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const IA32_APIC_BASE: u32 = 0x1b;
 
@@ -28,6 +31,14 @@ pub const TIMER_VECTOR: u8 = 48;
 pub const SPURIOUS_VECTOR: u8 = 0xff;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
+/// The Local APIC is in x2APIC mode (registers are MSRs).
+static X2APIC: AtomicBool = AtomicBool::new(false);
+
+/// IA32_APIC_BASE bits: x2APIC mode, global enable.
+const APIC_EXTD: u64 = 1 << 10;
+const APIC_ENABLE: u64 = 1 << 11;
+/// First x2APIC register MSR.
+const X2APIC_MSR: u32 = 0x800;
 
 fn read_msr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
@@ -36,14 +47,35 @@ fn read_msr(msr: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+fn write_msr(msr: u32, value: u64) {
+    // SAFETY: only called for IA32_APIC_BASE and the x2APIC registers,
+    // which exist in the mode the driver is in.
+    unsafe {
+        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32,
+            options(nomem, nostack))
+    };
+}
+
 fn read(reg: u64) -> u32 {
+    if X2APIC.load(Ordering::Relaxed) {
+        return read_msr(X2APIC_MSR + (reg >> 4) as u32) as u32;
+    }
     // SAFETY: BASE maps the APIC register page; registers are 32-bit.
     unsafe { ((BASE.load(Ordering::Relaxed) + reg) as *const u32).read_volatile() }
 }
 
 fn write(reg: u64, value: u32) {
+    if X2APIC.load(Ordering::Relaxed) {
+        write_msr(X2APIC_MSR + (reg >> 4) as u32, value as u64);
+        return;
+    }
     // SAFETY: BASE maps the APIC register page; registers are 32-bit.
     unsafe { ((BASE.load(Ordering::Relaxed) + reg) as *mut u32).write_volatile(value) };
+}
+
+/// True if the Local APIC runs in x2APIC mode.
+pub fn x2apic() -> bool {
+    X2APIC.load(Ordering::Relaxed)
 }
 
 /// Signals end of interrupt to the Local APIC.
@@ -53,7 +85,8 @@ pub fn end_of_interrupt() {
 
 /// Local APIC ID of this CPU.
 pub fn id() -> u32 {
-    read(REG_ID) >> 24
+    // 32 bits in x2APIC mode, the top 8 bits of the register otherwise.
+    if x2apic() { read(REG_ID) } else { read(REG_ID) >> 24 }
 }
 
 /// Polls of port 0x61 after which the PIT is taken to be missing. A poll
@@ -140,10 +173,24 @@ pub fn calibration_source() -> &'static str {
 /// the 10 ms come from the time-stamp counter at the frequency CPUID
 /// reports, and as a last resort from an assumed 2 GHz: the system then
 /// still starts, with a clock that may run fast or slow.
-pub fn init(hz: u32, no_pit: bool) -> u64 {
-    let phys = read_msr(IA32_APIC_BASE) & 0x000f_ffff_ffff_f000;
-    let virt = paging::map_mmio(phys, 4096).expect("cannot map the Local APIC");
-    BASE.store(virt, Ordering::Relaxed);
+///
+/// `force_x2apic` switches to x2APIC mode when the processor has it, as
+/// some firmware does before the kernel starts (for tests).
+pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
+    let mut base = read_msr(IA32_APIC_BASE);
+    let has_x2apic = super::cpu::cpuid(1, 0).2 & (1 << 21) != 0;
+    if force_x2apic && has_x2apic && base & APIC_EXTD == 0 {
+        // xAPIC to x2APIC is a legal switch with the APIC enabled.
+        base |= APIC_ENABLE | APIC_EXTD;
+        write_msr(IA32_APIC_BASE, base);
+    }
+    if base & APIC_EXTD != 0 {
+        X2APIC.store(true, Ordering::Relaxed);
+    } else {
+        let phys = base & 0x000f_ffff_ffff_f000;
+        let virt = paging::map_mmio(phys, 4096).expect("cannot map the Local APIC");
+        BASE.store(virt, Ordering::Relaxed);
+    }
 
     write(REG_TPR, 0); // Accept all interrupt priorities.
     write(REG_SVR, 0x100 | SPURIOUS_VECTOR as u32); // Software-enable the APIC.
