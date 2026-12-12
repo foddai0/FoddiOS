@@ -1,10 +1,11 @@
 //! The RPC programs: portmapper 2 (RFC 1833), MOUNT 3 and NFS 3
 //! (RFC 1813).
 
+use crate::fs::{self, Fs};
 use crate::handles::{self, HANDLE_LEN, PATH_MAX};
 use crate::xdr::{Reader, Writer};
 use crate::{MAX_IO, Server};
-use libfoddi::fs::{FileInfo, Mount};
+use libfoddi::fs::FileInfo;
 use libfoddi::println;
 use libfoddi::syscall::*;
 
@@ -29,6 +30,7 @@ const ERR_NOENT: u32 = 2;
 const ERR_IO: u32 = 5;
 const ERR_ACCES: u32 = 13;
 const ERR_EXIST: u32 = 17;
+const ERR_XDEV: u32 = 18;
 const ERR_NOTDIR: u32 = 20;
 const ERR_ISDIR: u32 = 21;
 const ERR_INVAL: u32 = 22;
@@ -51,6 +53,7 @@ type Res<T> = Result<T, u32>;
 fn nfs_error(e: i64) -> u32 {
     match e {
         ENOENT => ERR_NOENT,
+        fs::EXDEV => ERR_XDEV,
         EEXIST => ERR_EXIST,
         ENOTEMPTY => ERR_NOTEMPTY,
         ENOSPC => ERR_NOSPC,
@@ -167,12 +170,17 @@ fn join<'o>(dir: &str, name: &str, out: &'o mut [u8; PATH_MAX]) -> Res<&'o str> 
 }
 
 fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(p, _)| p)
+    match path.rsplit_once('/') {
+        Some((p, _)) => p,
+        // The parent of a volume's root is the root itself.
+        None if path.starts_with(':') => path,
+        None => "",
+    }
 }
 
 impl Server {
-    fn disk(&mut self) -> Res<&mut Mount> {
-        self.disk.as_mut().ok_or(ERR_IO)
+    fn disk(&mut self) -> Res<&mut Fs> {
+        Ok(&mut self.fs)
     }
 
     /// The path of a handle in the request.
@@ -219,8 +227,8 @@ impl Server {
     /// Closes every cached open file (before names change).
     fn close_all(&mut self) {
         for i in 0..self.open.len() {
-            if let (Some((_, f)), Some(disk)) = (self.open[i].take(), self.disk.as_mut()) {
-                disk.close(f);
+            if let Some((_, f)) = self.open[i].take() {
+                self.fs.close(f);
             }
         }
     }
@@ -279,13 +287,22 @@ impl Server {
             1 => {
                 let Some(dir) = args.string(1024) else { return GARBAGE_ARGS };
                 // The export itself or a folder inside it.
+                self.refresh();
                 let trimmed = dir.trim_matches('/');
-                let sub = match (trimmed.get(..4), trimmed.get(4..)) {
-                    (Some(top), Some(rest))
-                        if top.eq_ignore_ascii_case("Disk")
-                            && (rest.is_empty() || rest.starts_with('/')) =>
-                    {
-                        rest.trim_start_matches('/')
+                let (top, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+                let mut rb = [0u8; 16];
+                let mut sb = [0u8; PATH_MAX];
+                let sub = match self.fs.export_root(top, &mut rb) {
+                    Some("") => rest,
+                    Some(root) if root.len() + 1 + rest.len() <= PATH_MAX => {
+                        let mut n = root.len();
+                        sb[..n].copy_from_slice(root.as_bytes());
+                        if !rest.is_empty() {
+                            sb[n] = b'/';
+                            sb[n + 1..n + 1 + rest.len()].copy_from_slice(rest.as_bytes());
+                            n += 1 + rest.len();
+                        }
+                        core::str::from_utf8(&sb[..n]).unwrap_or("\0")
                     }
                     _ => "\0",
                 };
@@ -315,9 +332,16 @@ impl Server {
             }
             // EXPORT
             5 => {
-                w.bool(true);
-                w.opaque(EXPORT.as_bytes());
-                w.bool(false); // no groups: everyone allowed in
+                self.refresh();
+                self.fs.exports(|name| {
+                    let mut path = [0u8; 20];
+                    let n = name.len().min(19);
+                    path[0] = b'/';
+                    path[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
+                    w.bool(true);
+                    w.opaque(&path[..1 + n]);
+                    w.bool(false); // no groups: everyone allowed in
+                });
                 w.bool(false);
                 SUCCESS
             }
@@ -628,7 +652,7 @@ impl Server {
             r.u32().ok_or(BAD)?; // dircount
         }
         let max = (r.u32().ok_or(BAD)? as usize).min(MAX_IO);
-        let disk = self.disk.as_mut().ok_or(ERR_IO)?;
+        let disk = &mut self.fs;
         let dir = disk.open(path).map_err(nfs_error)?;
         if !dir.is_dir {
             disk.close(dir);
@@ -644,9 +668,9 @@ impl Server {
         let mut eof = false;
         let mut count = 0;
         loop {
-            let entry = match self.disk.as_mut().map(|d| d.read_dir(&dir, index)) {
-                Some(Ok(Some(e))) => e,
-                Some(Ok(None)) => {
+            let entry = match self.fs.read_dir(&dir, index) {
+                Ok(Some(e)) => e,
+                Ok(None) => {
                     eof = true;
                     break;
                 }
@@ -693,9 +717,7 @@ impl Server {
             }
             index += 1;
         }
-        if let Some(d) = self.disk.as_mut() {
-            d.close(dir);
-        }
+        self.fs.close(dir);
         if count == 0 && !eof {
             return Err(10008); // NFS3ERR_TOOSMALL
         }
@@ -712,7 +734,7 @@ impl Server {
         match proc_ {
             // FSSTAT
             18 => {
-                let (total, free) = self.disk()?.statfs().map_err(nfs_error)?;
+                let (total, free) = self.fs.statfs(path).map_err(nfs_error)?;
                 w.u64(total);
                 w.u64(free);
                 w.u64(free);
@@ -755,7 +777,7 @@ impl Server {
 }
 
 /// Appends zeros to a file up to `size`.
-fn extend(disk: &mut Mount, file: &mut FileInfo, size: u64) -> Result<(), i64> {
+fn extend(disk: &mut Fs, file: &mut FileInfo, size: u64) -> Result<(), i64> {
     let zeros = [0u8; 4096];
     while file.size < size {
         let n = ((size - file.size) as usize).min(zeros.len());

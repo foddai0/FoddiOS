@@ -1,0 +1,10 @@
+[package]
+name = "mirror"
+version = "0.1.0"
+edition = "2024"
+description = "Serves a mirrored volume (RAID1) as a block device"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-part = { path = "../../../libc/part" }

@@ -1,0 +1,274 @@
+//! The STG protocol of `storaged` (disk management, ADR-0023) and a client
+//! for it. See `docs/abi/storage.md`.
+//!
+//! Everything fits in message words: a disk or a partition per call. A
+//! reply's label is 0 on success or a negative error code.
+
+use crate::ipc::{self, Handle, Message};
+use crate::syscall::ENOENT;
+
+/// The number of disks. Reply: `data[0]`.
+pub const STG_DISKS: u64 = 1;
+/// Disk `data[0]`. Reply: `data[0]` sectors, `data[1]` [`DiskFlags`]
+/// bits, `data[2..6]` the model name (32 bytes, zero padded).
+pub const STG_DISK: u64 = 2;
+/// Item `data[1]` (from 0) of disk `data[0]`'s layout, in disk order:
+/// partitions and free areas. Reply: `data[0]` first sector, `data[1]`
+/// sectors, `data[2]` kind | GPT entry << 8 | flags << 16 | volume
+/// number << 24, `data[3..6]` the name (24 bytes, zero padded: the volume
+/// label, else the partition name). `ENOENT` past the last item.
+pub const STG_ITEM: u64 = 3;
+/// Writes an empty GPT on disk `data[0]`, which must hold no partition
+/// table or no partitions.
+pub const STG_NEW_TABLE: u64 = 4;
+/// Creates a partition on disk `data[0]` in the free area that starts at
+/// sector `data[1]`, `data[2]` sectors long (0: the whole area), named
+/// by `data[3..6]`. Reply: `data[0]` its GPT entry.
+pub const STG_CREATE: u64 = 5;
+/// Deletes the partition in GPT entry `data[1]` of disk `data[0]`.
+pub const STG_DELETE: u64 = 6;
+/// Formats the partition in GPT entry `data[1]` of disk `data[0]` as
+/// FAT32, labelled by `data[3..6]` (11 characters at most), and mounts
+/// it. Reply: `data[0]` the volume number (`/volN`).
+pub const STG_FORMAT: u64 = 7;
+/// The health of disk `data[0]` from its self-monitoring. Reply: as
+/// [`crate::fs::BLK_HEALTH`]; a disk whose driver cannot tell is reported
+/// as not monitored.
+pub const STG_HEALTH: u64 = 8;
+/// Makes a mirrored volume (RAID1, ADR-0024) from the largest free area
+/// of disk `data[0]` and of disk `data[1]` (the smaller size for both),
+/// formats it as FAT32 labelled by `data[3..6]` and mounts it. Reply:
+/// `data[0]` the volume number.
+pub const STG_MIRROR: u64 = 9;
+/// Takes the mirror member in GPT entry `data[1]` of disk `data[0]` out
+/// of its mirror (before replacing the disk); the mirror goes on with the
+/// other member.
+pub const STG_MIRROR_DETACH: u64 = 10;
+/// Puts the mirror member in GPT entry `data[1]` of disk `data[0]` back
+/// and copies the other member into it in the background.
+pub const STG_MIRROR_REPAIR: u64 = 11;
+
+/// Disk flags ([`STG_DISK`]).
+pub const DISK_SYSTEM: u64 = 1 << 0;
+pub const DISK_GPT: u64 = 1 << 1;
+pub const DISK_MBR: u64 = 1 << 2;
+
+/// Item kinds ([`STG_ITEM`]).
+pub const KIND_FREE: u64 = 0;
+pub const KIND_FAT32: u64 = 1;
+pub const KIND_EFI: u64 = 2;
+pub const KIND_OTHER: u64 = 3;
+/// A member of a mirrored volume.
+pub const KIND_MIRROR: u64 = 4;
+/// Item flags.
+pub const ITEM_MOUNTED: u64 = 1 << 0;
+/// A mirror member whose mirror runs on one disk (or is being repaired).
+pub const ITEM_DEGRADED: u64 = 1 << 1;
+/// A mirror member being filled from the other one.
+pub const ITEM_SYNCING: u64 = 1 << 2;
+/// A mirror member taken out of its mirror (it can be repaired).
+pub const ITEM_OUT: u64 = 1 << 3;
+
+/// Packs up to 24 bytes of text into three message words.
+pub fn pack24(text: &str, words: &mut [u64]) {
+    let mut raw = [0u8; 24];
+    let mut n = 0;
+    // Whole characters only.
+    for (i, c) in text.char_indices() {
+        if i + c.len_utf8() > 24 {
+            break;
+        }
+        n = i + c.len_utf8();
+    }
+    raw[..n].copy_from_slice(&text.as_bytes()[..n]);
+    for (w, chunk) in words.iter_mut().zip(raw.chunks_exact(8)) {
+        *w = u64::from_le_bytes(chunk.try_into().unwrap());
+    }
+}
+
+/// Unpacks text packed by [`pack24`] (or a model name) into `out`.
+pub fn unpack<'a>(words: &[u64], out: &'a mut [u8; 32]) -> &'a str {
+    let mut n = 0;
+    for (w, chunk) in words.iter().zip(out.chunks_exact_mut(8)) {
+        chunk.copy_from_slice(&w.to_le_bytes());
+        n += 8;
+    }
+    let end = out[..n].iter().position(|&b| b == 0).unwrap_or(n);
+    core::str::from_utf8(&out[..end]).unwrap_or("").trim_end()
+}
+
+#[derive(Clone, Copy)]
+pub struct Disk {
+    pub sectors: u64,
+    pub flags: u64,
+    model: [u8; 32],
+}
+
+impl Disk {
+    pub fn model(&self) -> &str {
+        let n = self.model.iter().position(|&c| c == 0).unwrap_or(32);
+        core::str::from_utf8(&self.model[..n]).unwrap_or("").trim()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Item {
+    pub first: u64,
+    pub sectors: u64,
+    pub kind: u64,
+    /// GPT entry (meaningless for free areas and MBR partitions).
+    pub entry: usize,
+    pub flags: u64,
+    /// `/volN`, 0 if not mounted as a volume.
+    pub volume: u32,
+    name: [u8; 32],
+}
+
+impl Item {
+    pub const EMPTY: Item = Item {
+        first: 0,
+        sectors: 0,
+        kind: 0,
+        entry: 0,
+        flags: 0,
+        volume: 0,
+        name: [0; 32],
+    };
+
+    pub fn name(&self) -> &str {
+        let n = self.name.iter().position(|&c| c == 0).unwrap_or(24);
+        core::str::from_utf8(&self.name[..n]).unwrap_or("")
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.first;
+        msg.data[1] = self.sectors;
+        msg.data[2] =
+            self.kind | (self.entry as u64) << 8 | self.flags << 16 | (self.volume as u64) << 24;
+        let name = self.name();
+        let mut words = [0u64; 3];
+        pack24(name, &mut words);
+        msg.data[3..6].copy_from_slice(&words);
+    }
+
+    pub fn new(first: u64, sectors: u64, kind: u64, entry: usize, name: &str) -> Item {
+        let mut item =
+            Item { first, sectors, kind, entry, flags: 0, volume: 0, name: [0; 32] };
+        let mut words = [0u64; 3];
+        pack24(name, &mut words);
+        for (w, chunk) in words.iter().zip(item.name.chunks_exact_mut(8)) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        item
+    }
+}
+
+/// A client of `storaged`.
+pub struct Storage(pub Handle);
+
+impl Storage {
+    fn call(&self, mut msg: Message) -> Result<Message, i64> {
+        ipc::call(self.0, &mut msg)?;
+        crate::fs::check(&msg)?;
+        Ok(msg)
+    }
+
+    pub fn disks(&self) -> Result<usize, i64> {
+        Ok(self.call(Message::new(STG_DISKS))?.data[0] as usize)
+    }
+
+    pub fn disk(&self, index: usize) -> Result<Disk, i64> {
+        let mut msg = Message::new(STG_DISK);
+        msg.data[0] = index as u64;
+        let r = self.call(msg)?;
+        let mut model = [0u8; 32];
+        unpack(&r.data[2..6], &mut model);
+        Ok(Disk { sectors: r.data[0], flags: r.data[1], model })
+    }
+
+    /// Item `index` of the disk's layout; `None` past the last one.
+    pub fn item(&self, disk: usize, index: usize) -> Result<Option<Item>, i64> {
+        let mut msg = Message::new(STG_ITEM);
+        msg.data[0] = disk as u64;
+        msg.data[1] = index as u64;
+        let r = match self.call(msg) {
+            Ok(r) => r,
+            Err(ENOENT) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut name = [0u8; 32];
+        unpack(&r.data[3..6], &mut name);
+        let w = r.data[2];
+        Ok(Some(Item {
+            first: r.data[0],
+            sectors: r.data[1],
+            kind: w & 0xff,
+            entry: ((w >> 8) & 0xff) as usize,
+            flags: (w >> 16) & 0xff,
+            volume: (w >> 24) as u32,
+            name,
+        }))
+    }
+
+    pub fn new_table(&self, disk: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_NEW_TABLE);
+        msg.data[0] = disk as u64;
+        self.call(msg).map(|_| ())
+    }
+
+    /// Creates a partition; returns its GPT entry.
+    pub fn create(&self, disk: usize, first: u64, sectors: u64, name: &str) -> Result<usize, i64> {
+        let mut msg = Message::new(STG_CREATE);
+        msg.data[0] = disk as u64;
+        msg.data[1] = first;
+        msg.data[2] = sectors;
+        pack24(name, &mut msg.data[3..6]);
+        Ok(self.call(msg)?.data[0] as usize)
+    }
+
+    pub fn delete(&self, disk: usize, entry: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_DELETE);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        self.call(msg).map(|_| ())
+    }
+
+    /// Makes a mirrored volume on two disks; returns its volume number.
+    pub fn mirror(&self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+        let mut msg = Message::new(STG_MIRROR);
+        msg.data[0] = a as u64;
+        msg.data[1] = b as u64;
+        pack24(label, &mut msg.data[3..6]);
+        Ok(self.call(msg)?.data[0] as u32)
+    }
+
+    pub fn mirror_detach(&self, disk: usize, entry: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_MIRROR_DETACH);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        self.call(msg).map(|_| ())
+    }
+
+    pub fn mirror_repair(&self, disk: usize, entry: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_MIRROR_REPAIR);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        self.call(msg).map(|_| ())
+    }
+
+    pub fn health(&self, disk: usize) -> Result<crate::fs::Health, i64> {
+        let mut msg = Message::new(STG_HEALTH);
+        msg.data[0] = disk as u64;
+        Ok(crate::fs::Health::decode(&self.call(msg)?))
+    }
+
+    /// Formats a partition as FAT32; returns the volume number it is
+    /// mounted as.
+    pub fn format(&self, disk: usize, entry: usize, label: &str) -> Result<u32, i64> {
+        let mut msg = Message::new(STG_FORMAT);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        pack24(label, &mut msg.data[3..6]);
+        Ok(self.call(msg)?.data[0] as u32)
+    }
+}

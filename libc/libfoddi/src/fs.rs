@@ -23,6 +23,16 @@ pub const SECTOR: usize = 512;
 /// vfs: look up a mount. `data[0..5]` hold the name bytes, `data[5]` its
 /// length (≤ 40). The reply carries a capability to the filesystem server.
 pub const VFS_LOOKUP: u64 = 1;
+/// vfs: add a mount (only from `storaged`): the name as for
+/// [`VFS_LOOKUP`], `cap` the filesystem server's endpoint (send + grant).
+pub const VFS_MOUNT: u64 = 2;
+/// vfs: remove a mount added with [`VFS_MOUNT`] (only from `storaged`).
+pub const VFS_UNMOUNT: u64 = 3;
+/// vfs: the mount at position `data[0]` (from 0). Reply: its name as for
+/// [`VFS_LOOKUP`]; `ENOENT` past the last one.
+pub const VFS_LIST: u64 = 4;
+/// The badge of `storaged`'s capability to vfs.
+pub const VFS_STORAGED_BADGE: u64 = 0x5701;
 
 /// FS: attach the shared buffer (`cap` = memory object).
 pub const FS_ATTACH: u64 = 1;
@@ -55,7 +65,10 @@ pub const FS_RENAME: u64 = 9;
 /// (`data[0]` = length).
 pub const FS_REMOVE: u64 = 10;
 /// FS: size of the file system: replies `data[0]` = total bytes,
-/// `data[1]` = free bytes.
+/// `data[1]` = free bytes; from `fat`, also `data[2]` = the disk's number
+/// on the block driver plus one (0 when unknown) and `data[3]` = the
+/// volume's first sector on that disk, and `data[4..6]` the volume label
+/// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
 
 /// Longest name a directory entry reply carries, in bytes.
@@ -74,6 +87,84 @@ pub const BLK_WRITE: u64 = 4;
 /// BLK: make disk `data[0]` (from 0) the one this client's later
 /// requests use. The client must have attached its buffer.
 pub const BLK_SELECT: u64 = 5;
+/// BLK: the health of the client's disk, from its self-monitoring
+/// (S.M.A.R.T.). Reply: see [`Health::encode`]. Drivers without it
+/// answer `EINVAL`.
+pub const BLK_HEALTH: u64 = 6;
+
+/// A disk's health as its self-monitoring reports it ([`BLK_HEALTH`]).
+/// `None` fields are values the disk does not report.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Health {
+    /// The disk has self-monitoring and it is turned on.
+    pub monitored: bool,
+    /// The disk says an attribute passed its failure threshold.
+    pub failing: bool,
+    pub temperature: Option<u8>,
+    pub power_on_hours: Option<u32>,
+    /// Sectors moved to spare areas (attribute 5).
+    pub reallocated: Option<u32>,
+    /// Sectors waiting to be moved (attribute 197).
+    pub pending: Option<u32>,
+}
+
+impl Health {
+    const NONE: u64 = u64::MAX;
+
+    /// `data[0]`: bit 0 monitored, bit 1 failing; `data[1..5]`:
+    /// temperature (°C), power-on hours, reallocated and pending sectors,
+    /// `u64::MAX` when unknown.
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.monitored as u64 | (self.failing as u64) << 1;
+        let opt = |v: Option<u32>| v.map_or(Health::NONE, |v| v as u64);
+        msg.data[1] = opt(self.temperature.map(|t| t as u32));
+        msg.data[2] = opt(self.power_on_hours);
+        msg.data[3] = opt(self.reallocated);
+        msg.data[4] = opt(self.pending);
+    }
+
+    pub fn decode(msg: &Message) -> Health {
+        let opt = |v: u64| if v == Health::NONE { None } else { Some(v as u32) };
+        Health {
+            monitored: msg.data[0] & 1 != 0,
+            failing: msg.data[0] & 2 != 0,
+            temperature: opt(msg.data[1]).map(|t| t.min(255) as u8),
+            power_on_hours: opt(msg.data[2]),
+            reallocated: opt(msg.data[3]),
+            pending: opt(msg.data[4]),
+        }
+    }
+
+    /// Fills the attribute values from a S.M.A.R.T. READ DATA sector
+    /// (ATA8-ACS: 30 entries of 12 bytes from byte 2; id, flags, value,
+    /// worst, 6 raw bytes, reserved).
+    pub fn read_attributes(&mut self, data: &[u8]) {
+        for entry in data.get(2..2 + 30 * 12).unwrap_or(&[]).chunks_exact(12) {
+            let raw = |n: usize| {
+                entry[5..5 + n].iter().rev().fold(0u64, |a, &b| a << 8 | b as u64)
+            };
+            match entry[0] {
+                5 => self.reallocated = Some(raw(4) as u32),
+                9 => self.power_on_hours = Some(raw(4) as u32),
+                // 194: temperature; 190: airflow temperature, used when
+                // the disk has no 194.
+                194 => self.temperature = Some(entry[5]),
+                190 if self.temperature.is_none() => self.temperature = Some(entry[5]),
+                197 => self.pending = Some(raw(4) as u32),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Asks the block driver behind `block` for the health of the caller's
+/// disk.
+pub fn disk_health(block: Handle) -> Result<Health, i64> {
+    let mut msg = Message::new(BLK_HEALTH);
+    ipc::call(block, &mut msg)?;
+    check(&msg)?;
+    Ok(Health::decode(&msg))
+}
 
 /// What a block driver says about a disk ([`BLK_INFO`]).
 #[derive(Clone, Copy)]
@@ -157,6 +248,23 @@ pub fn unpack_name(msg: &Message, out: &mut [u8; 40]) -> Option<usize> {
         out[i * 8..i * 8 + 8].copy_from_slice(&msg.data[i].to_le_bytes());
     }
     Some(len)
+}
+
+/// The mounts vfs knows, in order (`VFS_LIST`): calls `f` with each name.
+pub fn list_mounts(vfs: Handle, mut f: impl FnMut(&str)) -> Result<(), i64> {
+    for index in 0..64 {
+        let mut msg = Message::new(VFS_LIST);
+        msg.data[0] = index;
+        ipc::call(vfs, &mut msg)?;
+        if msg.label as i64 == ENOENT {
+            break;
+        }
+        check(&msg)?;
+        let mut raw = [0u8; 40];
+        let Some(len) = unpack_name(&msg, &mut raw) else { break };
+        f(core::str::from_utf8(&raw[..len]).unwrap_or(""));
+    }
+    Ok(())
 }
 
 /// Turns a reply label into a result.
@@ -379,10 +487,35 @@ impl Mount {
         Ok((reply.data[0], reply.data[1]))
     }
 
+    /// The volume label (FAT32: up to 11 characters), into `out`; empty
+    /// when the volume has none.
+    pub fn label<'a>(&mut self, out: &'a mut [u8; 16]) -> Result<&'a str, i64> {
+        let reply = self.call_plain(Message::new(FS_STATFS))?;
+        out[..8].copy_from_slice(&reply.data[4].to_le_bytes());
+        out[8..].copy_from_slice(&reply.data[5].to_le_bytes());
+        let end = out.iter().rposition(|&b| b != 0 && b != b' ').map_or(0, |i| i + 1);
+        let text = core::str::from_utf8(&out[..end]).unwrap_or("");
+        Ok(if text == "NO NAME" { "" } else { text })
+    }
+
+    /// Where the volume lies: (disk index on the block driver, first
+    /// sector), if the server says.
+    pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
+        let reply = self.call_plain(Message::new(FS_STATFS))?;
+        Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
     pub fn close(&mut self, file: FileInfo) {
         let mut msg = Message::new(FS_CLOSE);
         msg.data[0] = file.id;
         let _ = ipc::call(self.server, &mut msg);
+    }
+
+    /// Lets go of the mount: unmaps the shared buffer (its window can be
+    /// used again) and closes the capability to the server.
+    pub fn detach(self) {
+        let _ = ipc::mem_unmap(self.buf.as_ptr() as u64);
+        let _ = ipc::cap_close(self.server);
     }
 }
 
@@ -405,7 +538,16 @@ impl Clients {
 
     /// Maps the buffer `mem` sent by the client with `badge`.
     pub fn attach(&mut self, badge: u64, mem: Handle) -> Result<(), i64> {
-        if self.slots[..self.used].iter().any(|s| s.0 == badge) || self.used == MAX_CLIENTS {
+        // A client that attaches again replaces its buffer (storaged
+        // reuses badges as volumes come and go).
+        if let Some(i) = self.slots[..self.used].iter().position(|s| s.0 == badge) {
+            let addr = self.base + i as u64 * WINDOW;
+            let _ = ipc::mem_unmap(addr);
+            let size = ipc::mem_map(mem, addr)?;
+            self.slots[i].1 = (size as usize).min(BUF_SIZE);
+            return Ok(());
+        }
+        if self.used == MAX_CLIENTS {
             return Err(EINVAL);
         }
         let addr = self.base + self.used as u64 * WINDOW;

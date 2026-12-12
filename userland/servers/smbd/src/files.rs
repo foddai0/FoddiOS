@@ -1,6 +1,7 @@
 //! CREATE, CLOSE, READ, WRITE, QUERY_DIRECTORY, QUERY_INFO and SET_INFO
 //! on the `Disk` share, backed by the `disk` mount of vfs.
 
+use crate::shares::{IPC, Shares};
 use crate::{
     CLOSE, Conn, Header, MAX_IO, Open, QUERY_DIRECTORY, QUERY_INFO, READ, Reply, SET_INFO, Server,
     WRITE, fs_status, pipe, status,
@@ -125,13 +126,17 @@ pub fn create(
     let Some(path) = mount_path(name, &mut pb) else {
         return r.error(status::OBJECT_NAME_INVALID);
     };
-    if c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.1) {
-        return open_pipe(c, h, path, r, last_file);
-    }
-    let Some(disk) = server.disk.as_mut() else {
+    let Some(share) = c.trees.iter().flatten().find(|t| t.0 == h.tree_id).map(|t| t.1) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
-    if hidden(path) {
+    if share == IPC {
+        return open_pipe(c, h, path, r, last_file);
+    }
+    let Some(disk) = server.shares.mount(share) else {
+        return r.error(status::NETWORK_NAME_DELETED);
+    };
+    // The system folder is on the Disk share only.
+    if share == 0 && hidden(path) {
         return r.error(status::ACCESS_DENIED);
     }
     if disposition > 5 {
@@ -195,6 +200,7 @@ pub fn create(
     let mut open = Open {
         id,
         tree: h.tree_id,
+        share,
         file,
         path: [0; 512],
         path_len: path.len(),
@@ -253,9 +259,10 @@ pub fn with_file(
         return r.error(status::FILE_CLOSED);
     };
     if c.opens[slot].is_some_and(|o| o.pipe) {
-        return pipe_op(c, slot, h, body, r);
+        return pipe_op(&server.shares, c, slot, h, body, r);
     }
-    let Some(disk) = server.disk.as_mut() else {
+    let share = c.opens[slot].map_or(IPC, |o| o.share);
+    let Some(disk) = server.shares.mount(share) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     if h.command == CLOSE {
@@ -290,6 +297,7 @@ fn open_pipe(c: &mut Conn, h: &Header, name: &str, r: &mut Reply, last_file: &mu
     c.opens[slot] = Some(Open {
         id,
         tree: h.tree_id,
+        share: IPC,
         file: FileInfo { id: 0, size: 0, is_dir: false, modified: 0 },
         path: [0; 512],
         path_len: 0,
@@ -313,7 +321,7 @@ fn open_pipe(c: &mut Conn, h: &Header, name: &str, r: &mut Reply, last_file: &mu
 }
 
 /// READ, WRITE, CLOSE and QUERY_INFO on a named pipe.
-fn pipe_op(c: &mut Conn, slot: usize, h: &Header, body: &[u8], r: &mut Reply) {
+fn pipe_op(shares: &Shares, c: &mut Conn, slot: usize, h: &Header, body: &[u8], r: &mut Reply) {
     match h.command {
         CLOSE => {
             c.opens[slot] = None;
@@ -329,7 +337,7 @@ fn pipe_op(c: &mut Conn, slot: usize, h: &Header, body: &[u8], r: &mut Reply) {
             let Some(data) = body.get(off..off + len) else {
                 return r.error(status::INVALID_PARAMETER);
             };
-            c.pipe_len = pipe::transact(data, &mut c.pipe_out);
+            c.pipe_len = pipe::transact(shares, data, &mut c.pipe_out);
             let b = r.body();
             b[..17].fill(0);
             le::put16(b, 0, 17);
@@ -371,7 +379,14 @@ fn pipe_op(c: &mut Conn, slot: usize, h: &Header, body: &[u8], r: &mut Reply) {
 }
 
 /// IOCTL FSCTL_PIPE_TRANSCEIVE.
-pub fn transceive(c: &mut Conn, h: &Header, body: &[u8], r: &mut Reply, last_file: Option<u64>) {
+pub fn transceive(
+    shares: &Shares,
+    c: &mut Conn,
+    h: &Header,
+    body: &[u8],
+    r: &mut Reply,
+    last_file: Option<u64>,
+) {
     if body.len() < 56 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -389,7 +404,7 @@ pub fn transceive(c: &mut Conn, h: &Header, body: &[u8], r: &mut Reply, last_fil
         return r.error(status::INVALID_PARAMETER);
     };
     let mut tmp = [0u8; 2048];
-    let n = pipe::transact(input, &mut tmp).min(max_out);
+    let n = pipe::transact(shares, input, &mut tmp).min(max_out);
     let b = r.body();
     b[..48].fill(0);
     le::put16(b, 0, 49);

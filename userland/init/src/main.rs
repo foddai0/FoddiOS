@@ -14,6 +14,7 @@
 #![no_main]
 
 use libfoddi::display;
+use libfoddi::fs;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
@@ -138,6 +139,11 @@ fn main() -> i32 {
     let block_fat_system =
         ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Disk management (ADR-0023): storaged registers volumes with vfs
+    // under its own badge; Settings and the web panel call it.
+    let storaged_ep = ipc::endpoint_create().expect("init: endpoint");
+    let storaged_vfs = ipc::cap_mint(vfs_ep, rights::SEND | rights::GRANT, fs::VFS_STORAGED_BADGE)
+        .expect("init: mint");
     // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
     let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -297,6 +303,16 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        Service::new(
+            "storaged",
+            &[
+                Grant::only(storaged_ep, rights::RECV),
+                Grant::only(block_ep, rights::SEND | rights::GRANT),
+                Grant::only(storaged_vfs, rights::SEND),
+            ],
+            [0; 4],
+            true,
+        ),
         // Exits when there is no network card.
         Service::new(
             "netd",
@@ -356,11 +372,20 @@ fn main() -> i32 {
                 // The browser's network access: the shell mints a badge
                 // for each start.
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                // Disk management, passed on to Settings.
+                Grant::only(storaged_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks disk management on a scratch disk (only tests attach one).
+        Service::new(
+            "disk-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(storaged_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
@@ -496,7 +521,11 @@ fn main() -> i32 {
         // network.
         Service::new(
             "webadmin",
-            &[Grant::all(webadmin_net), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::all(webadmin_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(storaged_ep, rights::SEND),
+            ],
             [0; 4],
             false,
         ),
@@ -523,7 +552,7 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
-        if text_mode && matches!(s.name, "fs-check" | "winrun" | "net-check") {
+        if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
             continue;
         }
         if s.start(events, 1 << i) {
