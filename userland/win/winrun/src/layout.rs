@@ -33,6 +33,8 @@ pub const THREAD_TEB: u64 = 0x200_0000;
 pub const THREAD_SLOTS: u64 = 250;
 /// Granularity of `VirtualAlloc` and of thread stacks.
 pub const GRANULE: u64 = 0x1_0000;
+/// Where `CreateProcess` writes the launch block of a new process.
+pub const LAUNCH_BUFFER: u64 = 0x7e20_0000_0000;
 /// Thread environment block and process environment block.
 pub const TEB: u64 = 0x7f00_0000_0000;
 pub const TEB_SIZE: u64 = 0x2000;

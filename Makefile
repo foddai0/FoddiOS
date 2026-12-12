@@ -21,7 +21,7 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
@@ -291,8 +291,10 @@ test: iso test-isos $(DISK)
 	      "memory.exe: All memory checks passed" "winrun: memory.exe exited with code 29" \
 	      "cxxthreads.exe: sum 6000 guarded 4000" "cxxthreads.exe: future 42" \
 	      "cxxthreads.exe: future threw across" \
-	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
+	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
+	      "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \

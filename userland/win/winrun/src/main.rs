@@ -8,7 +8,9 @@
 //! PE format and the Win32 API; see ADR-0013.
 //!
 //! Capabilities: 0 = the vfs endpoint; 1 (optional) = a memory object
-//! holding the program path (UTF-8), whose length is start argument 0;
+//! holding the launch block (the program path, UTF-8, and optionally its
+//! command line and current directory; see `launch_block`), whose length
+//! is start argument 0;
 //! 2 (optional) = a display server endpoint: console programs then get a
 //! console window (the shell starts programs this way). Start argument 1
 //! is the interface language, argument 2 is 1 when capability 2 is given. Without a path, winrun runs the demo
@@ -45,16 +47,35 @@ const DISPLAY: Handle = 2;
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
 const DEFAULT_PATH: &str = "/boot/hello.exe";
 const MAX_FILE: u64 = 256 << 20;
+/// The largest launch block: a path, a 32767-character command line
+/// (UTF-8) and a directory.
+const MAX_LAUNCH: u64 = 128 << 10;
 
-/// The program path from the start arguments, or the demo program.
-fn program_path() -> String {
+/// What to run, from the launch block: a memory object (capability 1)
+/// whose length is start argument 0. It holds the program's FoddiOS path,
+/// optionally followed by a NUL, the command line, another NUL and the
+/// current directory (`CreateProcess` passes all three). Without it,
+/// winrun runs the demo program.
+struct Launch {
+    path: String,
+    command_line: Option<String>,
+    cwd: Option<String>,
+}
+
+fn launch_block() -> Launch {
     let len = libfoddi::start_args()[0];
-    if len == 0 || len > 4096 || ipc::mem_map(PATH_MEMORY, PATH_BUFFER).is_err() {
-        return DEFAULT_PATH.into();
+    let none = Launch { path: DEFAULT_PATH.into(), command_line: None, cwd: None };
+    if len == 0 || len > MAX_LAUNCH || ipc::mem_map(PATH_MEMORY, PATH_BUFFER).is_err() {
+        return none;
     }
-    // SAFETY: the object is mapped there and at least one page long.
+    // SAFETY: the object is mapped there and at least `len` bytes long
+    // (whoever sent it rounded it up to whole pages).
     let bytes = unsafe { core::slice::from_raw_parts(PATH_BUFFER as *const u8, len as usize) };
-    String::from_utf8_lossy(bytes).into_owned()
+    let mut parts = bytes.split(|&b| b == 0).map(|p| String::from_utf8_lossy(p).into_owned());
+    let path = parts.next().unwrap_or_default();
+    let command_line = parts.next();
+    let cwd = parts.next().filter(|c| !c.is_empty());
+    Launch { path, command_line, cwd }
 }
 
 /// Splits "/disk/Programs/x.exe" into the mount ("disk") and the path in
@@ -83,7 +104,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 }
 
 fn main() -> i32 {
-    let path = program_path();
+    let launch = launch_block();
+    let path = launch.path;
     let Some((mount, file)) = split_path(&path) else {
         println!("winrun: bad path {path}");
         return 2;
@@ -93,7 +115,8 @@ fn main() -> i32 {
     let win_path = files::windows_path(mount, file);
     let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
-    process::init(name, &win_path, &cwd);
+    let cwd = launch.cwd.unwrap_or(cwd);
+    process::init(name, &win_path, &cwd, launch.command_line.as_deref());
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
         return 3;

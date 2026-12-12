@@ -9,6 +9,7 @@ pub mod fileapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod printf;
+pub mod procapi;
 pub mod seh;
 pub mod synch;
 pub mod ucrt;
@@ -44,6 +45,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
         .or_else(|| fileapi::lookup(name))
         .or_else(|| synch::lookup(name))
+        .or_else(|| procapi::lookup(name))
         .or_else(|| seh::lookup(name))
 }
 

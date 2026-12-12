@@ -683,7 +683,12 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        let grants = [Grant::only(crate::VFS, rights::SEND), Grant::all(path), Grant::all(cap)];
+        // GRANT: winrun passes the filesystem on to the programs it starts.
+        let grants = [
+            Grant::only(crate::VFS, rights::SEND | rights::GRANT),
+            Grant::all(path),
+            Grant::all(cap),
+        ];
         let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 0]);
         let _ = ipc::cap_close(cap);
         match result {

@@ -1,15 +1,19 @@
-//! Objects a thread can wait for: events, mutexes, semaphores and threads.
+//! Objects a thread can wait for: events, mutexes, semaphores, threads and
+//! processes.
 //!
 //! All of them change only under the winrun lock. A waiting thread checks
 //! its objects, and if none is ready sleeps (without the lock) on one
 //! futex word that every change bumps; it then checks again. Simple and
 //! correct; a wake-up may find nothing to take and go back to sleep.
+//! Other processes end without bumping that word, so a wait that includes
+//! a running process looks again every `PROCESS_POLL_MS` milliseconds.
 
 use crate::threads;
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
-use libfoddi::syscall;
+use libfoddi::ipc::{self, Handle};
+use libfoddi::{process, syscall};
 
 pub enum Kind {
     Event {
@@ -30,7 +34,17 @@ pub enum Kind {
         ended: bool,
         code: u32,
     },
+    /// Another winrun process: `process` is the kernel's process handle,
+    /// `code` its exit code once it ended.
+    Process {
+        process: Handle,
+        pid: u32,
+        code: Option<u32>,
+    },
 }
+
+/// How often a wait that includes a running process looks again.
+const PROCESS_POLL_MS: u64 = 10;
 
 pub struct Waitable(UnsafeCell<Kind>);
 
@@ -81,13 +95,32 @@ impl Waitable {
         changed();
     }
 
+    /// The exit code of a process object, once the process ended.
+    pub fn process_code(&self) -> Option<u32> {
+        let Kind::Process { process, code, .. } = self.kind() else { return None };
+        if code.is_none() {
+            // Windows exit codes are 32-bit; the kernel keeps them signed.
+            *code = process::exit_code(*process).map(|c| c as u32);
+        }
+        *code
+    }
+
+    /// Whether the object is a process that still runs.
+    fn running_process(&self) -> bool {
+        matches!(self.kind(), Kind::Process { .. }) && self.process_code().is_none()
+    }
+
     /// Whether a wait on the object by thread `me` would succeed now.
     fn ready(&self, me: u32) -> bool {
+        if let Kind::Process { .. } = self.kind() {
+            return self.process_code().is_some();
+        }
         match self.kind() {
             Kind::Event { set, .. } => *set,
             Kind::Mutex { owner, .. } => *owner == 0 || *owner == me,
             Kind::Semaphore { count, .. } => *count > 0,
             Kind::Thread { ended, .. } => *ended,
+            Kind::Process { .. } => false,
         }
     }
 
@@ -104,7 +137,7 @@ impl Waitable {
                 *count += 1;
             }
             Kind::Semaphore { count, .. } => *count -= 1,
-            Kind::Thread { .. } => {}
+            Kind::Thread { .. } | Kind::Process { .. } => {}
         }
     }
 
@@ -145,6 +178,14 @@ impl Waitable {
     }
 }
 
+impl Drop for Waitable {
+    fn drop(&mut self) {
+        if let Kind::Process { process, .. } = self.0.get_mut() {
+            let _ = ipc::cap_close(*process);
+        }
+    }
+}
+
 /// No time limit (`INFINITE`).
 pub const INFINITE: u32 = u32::MAX;
 
@@ -173,6 +214,11 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<usi
                 return None;
             }
             timeout_ms as u64 - passed
+        };
+        let left = if objects.iter().any(|o| o.running_process()) {
+            left.min(PROCESS_POLL_MS)
+        } else {
+            left
         };
         let seen = CHANGES.load(Ordering::Acquire);
         threads::call_out(|| syscall::futex_wait(CHANGES.as_ptr(), seen, left));

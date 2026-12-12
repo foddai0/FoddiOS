@@ -359,7 +359,7 @@ extern "win64" fn SwitchToThread() -> BOOL {
 // ---- Objects behind handles ------------------------------------------------
 
 /// The waitable object behind a handle.
-fn object(handle: u64) -> Option<Arc<Waitable>> {
+pub(super) fn object(handle: u64) -> Option<Arc<Waitable>> {
     if handle == CURRENT_THREAD {
         return threads::current().object.clone();
     }

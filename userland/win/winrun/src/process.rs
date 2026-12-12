@@ -96,12 +96,15 @@ pub fn get() -> &'static mut Process {
     unsafe { (*PROCESS.0.get()).as_mut().expect("process not set up") }
 }
 
-pub fn init(name: &str, path: &str, cwd: &str) {
+/// `command_line` is the one `CreateProcess` passed; without it, the
+/// program's name.
+pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
     let mut console = Console::new();
     console.set_prefix(name);
+    let line = command_line.unwrap_or(name);
     let mut command_line: Vec<u8> = Vec::new();
-    command_line.extend_from_slice(name.as_bytes());
-    let command_line_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    command_line.extend_from_slice(line.as_bytes());
+    let command_line_w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
     command_line.push(0);
     let p = Process {
         name: name.into(),
