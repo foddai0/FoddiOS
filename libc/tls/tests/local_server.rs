@@ -100,8 +100,8 @@ fn handshake_and_http() {
             Error::UnknownIssuer
         );
     }
-    // The server on 8446 only speaks TLS_AES_128_GCM_SHA256; its status
-    // page names the cipher in use.
+    // The server on 8446 only speaks TLS_AES_128_GCM_SHA256 with the
+    // P-256 key exchange; its status page names the cipher in use.
     let r = get(8446, "foddios.test", "/", TEST_ROOT, &mut body).expect("AES-GCM request");
     assert_eq!(r.status, 200);
     let page = String::from_utf8_lossy(&body[..r.body_len]);

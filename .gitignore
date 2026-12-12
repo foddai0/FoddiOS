@@ -2,3 +2,4 @@ target/
 /build/
 *.log
 libc/*/Cargo.lock
+__pycache__/

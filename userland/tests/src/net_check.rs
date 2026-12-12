@@ -5,7 +5,7 @@
 //! with the administrator badge (may change the firewall). Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM only), trusting the test
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), trusting the test
 //! root of `tools/tls-test`; then the firewall checks: the helper keeps
 //! knocking on UDP 7777 and TCP 22 and 23 (forwarded by QEMU), and the
 //! firewall must block the first two and let the third through its rule.
