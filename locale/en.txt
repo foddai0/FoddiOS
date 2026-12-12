@@ -311,7 +311,7 @@ taskmgr.end = End task
 menu.restart = Restart
 menu.shutdown = Shut down
 
-# Browser (ADR-0015)
+# Browser (ADR-0023)
 app.browser = Browser
 browser.address = Search or type an address
 browser.loading = Loading {}…

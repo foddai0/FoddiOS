@@ -1,5 +1,5 @@
 //! Browser: opens web pages with FoddiOS's own web engine (`foddi-web`,
-//! ADR-0015).
+//! ADR-0023).
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 =
 //! netd endpoint (SEND and GRANT, a badge of its own). Start arguments:
@@ -8,8 +8,10 @@
 //! A toolbar with Back, Forward, Reload and the address field (an address
 //! or words to search for), the page below it, and a status line that
 //! shows where the link under the pointer leads. Pages load over HTTP and
-//! HTTPS (TLS 1.3), gzip-compressed or not; their HTML, style sheets and
-//! PNG, JPEG and GIF pictures are laid out by the engine. No scripts or forms yet.
+//! HTTPS (TLS 1.3 and 1.2), gzip-compressed or not; their HTML, style
+//! sheets and PNG, JPEG and GIF pictures are laid out by the engine.
+//! Forms work (text fields, boxes, lists, GET and POST) and cookies are
+//! kept while the browser runs. No scripts.
 
 #![no_std]
 #![no_main]
@@ -30,7 +32,9 @@ use foddi_gfx::ui::{self, color};
 use foddi_gfx::{Canvas, Rect};
 use foddi_image::Image;
 use foddi_locale::{Lang, tr, tr_fmt};
+use foddi_web::cookie::Jar;
 use foddi_web::css;
+use foddi_web::form::{self, Control, Method};
 use foddi_web::html;
 use foddi_web::layout::{self, Page, StyleSource};
 use foddi_web::style::Styler;
@@ -118,6 +122,13 @@ struct App<'a> {
     page: Page,
     /// The page's pictures, in the order of `page.images`.
     images: Vec<Image>,
+    /// The page's document and styles, kept so that form controls can
+    /// change and the page be laid out again.
+    doc: Option<html::Document>,
+    styler: Option<Styler>,
+    /// The text field being typed into.
+    focus: Option<usize>,
+    jar: Jar,
     /// The URL the page's links are relative to.
     base: Url,
     scroll: i32,
@@ -217,6 +228,11 @@ impl App<'_> {
 
     /// Opens `url` and, with `record`, adds it to the history.
     fn open(&mut self, d: &Display, url: Url, record: bool) {
+        self.open_with(d, url, record, &net::Request::get(net::ACCEPT_PAGE));
+    }
+
+    /// Opens `url` with a given request (a form's POST).
+    fn open_with(&mut self, d: &Display, url: Url, record: bool, req: &net::Request) {
         // A link to another part of the same page only scrolls.
         let current = self.history.get(self.at);
         if let (Some(cur), Some(frag)) = (current, &url.fragment)
@@ -245,7 +261,7 @@ impl App<'_> {
         let (source, base, cut, status) = if url.scheme == "about" {
             (self.home_page(), url.clone(), false, 200)
         } else {
-            match net::fetch(&url, net::ACCEPT_PAGE) {
+            match net::fetch(&url, req, &mut self.jar) {
                 Ok(r) => {
                     let decoded = text::decode(&r.body, r.charset.as_deref());
                     let src = if r.mime.contains("html") || r.mime.is_empty() {
@@ -298,7 +314,8 @@ impl App<'_> {
                     }
                     let Some(u) = base.join(&href) else { continue };
                     external += 1;
-                    if let Ok(r) = net::fetch(&u, net::ACCEPT_PAGE)
+                    if let Ok(r) =
+                        net::fetch(&u, &net::Request::get(net::ACCEPT_PAGE), &mut self.jar)
                         && r.status == 200
                     {
                         let t = text::decode(&r.body, r.charset.as_deref());
@@ -326,6 +343,7 @@ impl App<'_> {
             })
             .collect();
         self.base = base.clone();
+        self.focus = None;
         let title = doc.title();
         let title = if title.is_empty() { base.host.clone() } else { title };
         // "Browser - page title": the shell knows its windows by the name
@@ -349,7 +367,130 @@ impl App<'_> {
             self.page.height,
             libfoddi::syscall::uptime_ms() - t0,
         );
+        self.doc = Some(doc);
+        self.styler = Some(styler);
         self.present(d);
+    }
+
+    /// Lays the page out again after a form control changed.
+    fn relayout(&mut self) {
+        let (Some(doc), Some(styler)) = (&self.doc, &self.styler) else { return };
+        let images = core::mem::take(&mut self.images);
+        let srcs = core::mem::take(&mut self.page.images);
+        let sizes = |src: &str| {
+            let i = srcs.iter().position(|s| s == src)?;
+            images.get(i).map(|im| (im.width as i32, im.height as i32))
+        };
+        let page = layout::layout_with_images(doc, styler, VIEW.w, &self.pf, &sizes);
+        // The pictures, in the new page's order.
+        let mut images: Vec<Option<Image>> = images.into_iter().map(Some).collect();
+        self.images = page
+            .images
+            .iter()
+            .filter_map(|src| srcs.iter().position(|s| s == src).and_then(|i| images[i].take()))
+            .collect();
+        self.page = page;
+        self.scroll_to(self.scroll);
+    }
+
+    /// Sends the form that `from` (a submit button or a text field)
+    /// belongs to.
+    fn submit(&mut self, d: &Display, from: usize) {
+        let Some(doc) = &self.doc else { return };
+        let Some(sub) = form::submit(doc, from) else { return };
+        let target = if sub.action.is_empty() {
+            Some(self.base.clone())
+        } else {
+            self.base.join(&sub.action)
+        };
+        let Some(mut target) = target else { return };
+        if !matches!(target.scheme.as_str(), "http" | "https") {
+            return;
+        }
+        target.fragment = None;
+        match sub.method {
+            Method::Get => {
+                let path = target.path.split('?').next().unwrap_or("/");
+                target.path = format!("{path}?{}", sub.data);
+                println!("browser: submit GET {}", target.to_text());
+                self.open(d, target, true);
+            }
+            Method::Post => {
+                println!("browser: submit POST {} ({} bytes)", target.to_text(), sub.data.len());
+                let req = net::Request {
+                    method: "POST",
+                    body: sub.data.as_bytes(),
+                    content_type: Some("application/x-www-form-urlencoded"),
+                    accept: net::ACCEPT_PAGE,
+                };
+                self.open_with(d, target, true, &req);
+            }
+        }
+    }
+
+    /// A click on a form control.
+    fn use_control(&mut self, d: &Display, node: usize) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(kind) = form::control(doc, node) else { return };
+        let name = doc.element(node).and_then(|e| e.attr("name")).unwrap_or("").to_string();
+        match kind {
+            Control::Text | Control::TextArea => {
+                println!("browser: field '{name}'");
+                self.focus = Some(node);
+                self.editing = false;
+                self.present_parts(d, TOOLBAR | PAGE);
+            }
+            Control::Checkbox | Control::Radio => {
+                form::toggle(doc, node);
+                println!("browser: checked '{name}'");
+                self.focus = None;
+                self.relayout();
+                self.present_parts(d, PAGE);
+            }
+            Control::Select => {
+                form::select_next(doc, node);
+                self.focus = None;
+                self.relayout();
+                self.present_parts(d, PAGE);
+            }
+            Control::Submit => self.submit(d, node),
+            Control::Reset | Control::Button => {}
+        }
+    }
+
+    /// A key while a text field has the focus.
+    fn field_key(&mut self, d: &Display, node: usize, k: u32) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let textarea = form::control(doc, node) == Some(Control::TextArea);
+        let mut value = form::text_value(doc, node);
+        match k {
+            key::ESCAPE => {
+                self.focus = None;
+                self.present_parts(d, PAGE);
+                return;
+            }
+            key::ENTER if !textarea => {
+                self.focus = None;
+                let from = form::default_button(doc, node).unwrap_or(node);
+                return self.submit(d, from);
+            }
+            key::ENTER => value.push('\n'),
+            key::BACKSPACE => {
+                value.pop();
+            }
+            _ => {
+                let Some(ch) = char::from_u32(k).filter(|c| !c.is_control() && k < 0xe000) else {
+                    return;
+                };
+                if value.len() >= 4096 {
+                    return;
+                }
+                value.push(ch);
+            }
+        }
+        form::set_text_value(doc, node, &value);
+        self.relayout();
+        self.present_parts(d, PAGE);
     }
 
     /// Fetches and decodes the page's pictures (PNG, JPEG and GIF), within
@@ -378,7 +519,9 @@ impl App<'_> {
             let what = format!("{}/{total}", i + 1);
             self.status = tr_fmt(self.lang, "browser.images", &what, &mut buf).to_string();
             self.present_parts(d, STATUS);
-            let Ok(r) = net::fetch(&u, net::ACCEPT_IMAGE) else { continue };
+            let Ok(r) = net::fetch(&u, &net::Request::get(net::ACCEPT_IMAGE), &mut self.jar) else {
+                continue;
+            };
             if r.status != 200 || r.truncated {
                 continue;
             }
@@ -503,6 +646,12 @@ impl App<'_> {
         }
         if parts & PAGE != 0 {
             render::draw(&mut c, &self.pf, &self.page, &self.images, VIEW, scroll);
+            if let Some(a) = self.focus.and_then(|n| self.page.control_area(n)) {
+                let r = Rect::new(VIEW.x + a.x - 2, VIEW.y + a.y - scroll - 2, a.w + 4, a.h + 4);
+                let old = c.set_clip(VIEW);
+                c.stroke_round_rect(r, 5, 2, foddi_gfx::Color::hex(0x2563eb));
+                c.set_clip(old);
+            }
             // Scroll bar.
             let track = Rect::new(W - SCROLLBAR_W, TOOLBAR_H, SCROLLBAR_W, VIEW.h);
             c.fill_rect(track, color::CANVAS);
@@ -564,6 +713,9 @@ impl App<'_> {
                 }
             }
             Target::Address => {
+                if self.focus.take().is_some() {
+                    self.present_parts(d, PAGE);
+                }
                 if !self.editing {
                     self.editing = true;
                     self.select_all = true;
@@ -584,6 +736,9 @@ impl App<'_> {
         if k == key::CTRL | 'r' as u32 {
             self.click(d, Target::Reload);
             return;
+        }
+        if let Some(node) = self.focus.filter(|_| !self.editing) {
+            return self.field_key(d, node, k);
         }
         if self.editing {
             match k {
@@ -683,6 +838,21 @@ impl App<'_> {
                 self.present_parts(d, TOOLBAR);
                 return false;
             }
+            if VIEW.contains(e.x, e.y)
+                && let Some(a) = self.page.control_at(e.x - VIEW.x, e.y - VIEW.y + self.scroll)
+            {
+                if self.editing {
+                    self.editing = false;
+                    self.address =
+                        self.history.get(self.at).map(|u| u.to_text()).unwrap_or_default();
+                }
+                self.use_control(d, a.node as usize);
+                return false;
+            }
+            if self.focus.is_some() && VIEW.contains(e.x, e.y) {
+                self.focus = None;
+                self.present_parts(d, PAGE);
+            }
             if let Some(link) = self.link_at(e.x, e.y) {
                 if let Some(u) = Url::parse(&link) {
                     println!("browser: link {}", u.to_text());
@@ -728,6 +898,10 @@ fn main() -> i32 {
         at: 0,
         page: Page::default(),
         images: Vec::new(),
+        doc: None,
+        styler: None,
+        focus: None,
+        jar: Jar::new(),
         base: home.clone(),
         scroll: 0,
         status: String::new(),
