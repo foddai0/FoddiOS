@@ -104,7 +104,7 @@ impl Page {
         })
     }
 
-    fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.disks.iter().flatten().count()
     }
 
@@ -355,7 +355,9 @@ impl Settings<'_> {
             }
             let mut line = Text::<64>::new();
             let _ = write!(line, "{}", size_text(disk.sectors).as_str());
-            if !disk.model().is_empty() {
+            if disk.flags & stg::DISK_REMOVABLE != 0 {
+                let _ = write!(line, " · {}", tr(l, "settings.storage.usb"));
+            } else if !disk.model().is_empty() {
                 let _ = write!(line, " · {}", disk.model());
             }
             let old = c.set_clip(r.inset(1));

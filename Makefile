@@ -313,10 +313,13 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
-  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
   mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
+  mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
@@ -601,6 +604,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
 	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
 	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "storaged: USB disk connected as disk 2, 48 MiB" "storaged: USB disk removed" "settings: storage: disks changed, 1 disk(s)" \
 	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
 	      "shell: Ctrl+Space, opening Claude" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \

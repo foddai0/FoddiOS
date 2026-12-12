@@ -28,6 +28,23 @@ and notifications can wake a server's endpoint (`notify_bind`).
   with the disk number. A click opens Settings; its × closes it. A closed
   alert comes back only if it clears and returns. Settings and the web
   panel show the same verdict on each disk.
+- **USB disks join the disk list while they are plugged in.** storaged
+  also attaches to the USB driver (xhci, under its own badge) and asks it
+  for its disk every 2 seconds (a second timer bit). A disk that comes
+  is added after the block driver's disks, one that goes is dropped; the
+  layouts are read again and the watchers are signalled (`STG_WATCH`
+  slot 1 is Settings, which reloads its Storage page). The USB disk's
+  volume stays served as `/usb` by its own `fat` server, so storaged does
+  not mount it again and refuses to change a USB disk that holds a FAT32
+  volume; an empty stick can be partitioned and formatted, and `/usb`
+  then finds the new volume by itself. USB disks are never mirror
+  members.
+- **SATA and NVMe hot-swap come later.** The AHCI and NVMe drivers list
+  their disks once at start and the disk multiplexer keeps that list.
+  Hot-swap bays need the drivers to watch port changes (AHCI `PxIS.PCS`,
+  PCIe slot events) and the multiplexer to grow and shrink; QEMU cannot
+  hot-plug its emulated SATA disks, so that work waits for a test setup
+  (a PCIe root port with hot-plug for NVMe).
 - **Tests force a verdict.** QEMU's emulated disks always report good
   health, so `STG_TEST_HEALTH` sets a disk's verdict. Only a capability
   with the test badge may call it; init gives that badge to `disk-check`
@@ -39,5 +56,8 @@ and notifications can wake a server's endpoint (`notify_bind`).
   can move there when a second one appears.
 - Polling from the shell every minute: simpler, but wakes storaged and
   the disks' drivers all day for nothing.
+- Polling the USB driver from storaged instead of a push from xhci: a
+  BLK_INFO call every 2 seconds costs nothing measurable, keeps xhci
+  unchanged and is what the `/usb` fat server already does.
 - Shorter health periods: S.M.A.R.T. values change slowly, and reading
   them wakes sleeping disks.

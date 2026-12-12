@@ -150,6 +150,8 @@ fn main() -> i32 {
         .expect("init: mint");
     // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
     let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
+    let storaged_usb =
+        ipc::cap_mint(usb_block_ep, rights::SEND | rights::GRANT, 0x5b).expect("init: mint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
@@ -313,6 +315,8 @@ fn main() -> i32 {
                 Grant::only(storaged_ep, rights::RECV),
                 Grant::only(block_ep, rights::SEND | rights::GRANT),
                 Grant::only(storaged_vfs, rights::SEND),
+                // The USB disk (hot-plug), under storaged's own badge.
+                Grant::only(storaged_usb, rights::SEND),
             ],
             [0; 4],
             true,

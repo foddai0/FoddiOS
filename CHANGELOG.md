@@ -33,6 +33,8 @@ release moves it under its version when `develop` is merged into `main`.
 - Disk health alerts (ADR-0026): storaged reads every disk's S.M.A.R.T.
   report every 6 hours and the desktop shows a notification when a disk
   starts failing or needs attention.
+- USB disks show up in Settings > Storage when they are plugged in and
+  disappear when they are pulled out.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).

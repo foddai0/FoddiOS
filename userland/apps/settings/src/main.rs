@@ -99,6 +99,8 @@ const VFS: libfoddi::ipc::Handle = 2;
 /// Disk management (`storaged`).
 const STORAGE: libfoddi::ipc::Handle = 4;
 const DISK_BUF: u64 = 0x2000_0000;
+/// The display notification's bit that storaged signals when disks change.
+const DISKS_CHANGED: u64 = 1 << 4;
 
 /// How to reach the web administration panel, as `webadmin` publishes it
 /// in `FoddiOS/server`.
@@ -1376,12 +1378,19 @@ fn main() -> i32 {
     redraw(&s, &mut win, &d);
     let _ = d.show(&win, true);
     println!("settings: ready, {} display(s)", s.count());
+    // storaged signals when a disk comes or goes, so the Storage page
+    // stays current.
+    let _ =
+        s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
     loop {
-        if d.wait().is_err() {
-            return 1;
-        }
+        let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
+        if bits & DISKS_CHANGED != 0 && s.page == Page::Storage {
+            s.storage.reload();
+            println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
+            dirty = true;
+        }
         while let Some(e) = d.next_event() {
             if e.is(EventKind::Close) {
                 println!("settings: closed");

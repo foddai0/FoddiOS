@@ -25,6 +25,8 @@ pub struct Layout {
     pub sectors: u64,
     /// FoddiOS runs from this disk: it is not changed.
     pub system: bool,
+    /// A removable (USB) disk: its volume is served as `/usb`.
+    pub removable: bool,
     pub items: [Item; MAX_ITEMS],
     pub count: usize,
 }
@@ -34,6 +36,7 @@ impl Layout {
         table: Table::None,
         sectors: 0,
         system: false,
+        removable: false,
         items: [Item::EMPTY; MAX_ITEMS],
         count: 0,
     };

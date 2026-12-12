@@ -47,14 +47,19 @@ pub const STG_MIRROR_DETACH: u64 = 10;
 /// Puts the mirror member in GPT entry `data[1]` of disk `data[0]` back
 /// and copies the other member into it in the background.
 pub const STG_MIRROR_REPAIR: u64 = 11;
-/// Asks for a notification when the disk alerts change: `cap` = a
-/// notification (SEND), `data[0]` the bits to signal. Replaces an earlier
-/// watcher.
+/// Asks for a notification when the disk alerts change or a disk comes
+/// or goes: `cap` = a notification (SEND), `data[0]` the bits to signal,
+/// `data[1]` the watcher slot ([`WATCH_DESKTOP`], [`WATCH_SETTINGS`]),
+/// which replaces the slot's earlier watcher.
 pub const STG_WATCH: u64 = 12;
 /// The disk alerts. Reply: `data[0]` the disks that are failing (bit per
 /// disk), `data[1]` the disks that need attention, `data[2]` a number
-/// that grows each time the alerts change.
+/// that grows each time the alerts change, `data[3]` one that grows each
+/// time a disk comes or goes.
 pub const STG_ALERTS: u64 = 13;
+/// Watcher slots.
+pub const WATCH_DESKTOP: u64 = 0;
+pub const WATCH_SETTINGS: u64 = 1;
 /// Tests only, with the [`TEST_BADGE`]: reports disk `data[0]` as
 /// healthy as read (`data[1]` = 0), failing (1) or needing attention (2).
 pub const STG_TEST_HEALTH: u64 = 14;
@@ -94,12 +99,16 @@ pub struct Alerts {
     pub failing: u64,
     pub attention: u64,
     pub generation: u64,
+    /// Grows each time a disk comes or goes.
+    pub disks: u64,
 }
 
 /// Disk flags ([`STG_DISK`]).
 pub const DISK_SYSTEM: u64 = 1 << 0;
 pub const DISK_GPT: u64 = 1 << 1;
 pub const DISK_MBR: u64 = 1 << 2;
+/// A removable (USB) disk; its volume is `/usb`.
+pub const DISK_REMOVABLE: u64 = 1 << 3;
 
 /// Item kinds ([`STG_ITEM`]).
 pub const KIND_FREE: u64 = 0;
@@ -303,11 +312,12 @@ impl Storage {
     }
 
     /// Signals `bits` on `notification` when the disk alerts change.
-    pub fn watch(&self, notification: Handle, bits: u64) -> Result<(), i64> {
+    pub fn watch(&self, notification: Handle, bits: u64, slot: u64) -> Result<(), i64> {
         let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
         let mut msg = Message::new(STG_WATCH);
         msg.cap = send as u64;
         msg.data[0] = bits;
+        msg.data[1] = slot;
         let result = self.call(msg).map(|_| ());
         let _ = ipc::cap_close(send);
         result
@@ -315,7 +325,12 @@ impl Storage {
 
     pub fn alerts(&self) -> Result<Alerts, i64> {
         let r = self.call(Message::new(STG_ALERTS))?;
-        Ok(Alerts { failing: r.data[0], attention: r.data[1], generation: r.data[2] })
+        Ok(Alerts {
+            failing: r.data[0],
+            attention: r.data[1],
+            generation: r.data[2],
+            disks: r.data[3],
+        })
     }
 
     /// Tests only: see [`STG_TEST_HEALTH`].

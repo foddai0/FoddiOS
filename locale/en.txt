@@ -72,6 +72,7 @@ settings.storage.syncing = copying
 settings.storage.take_out = Take out of the mirror
 settings.storage.repair = Repair the mirror
 settings.storage.out = taken out
+settings.storage.usb = USB disk (/usb)
 settings.storage.health.good = Healthy
 settings.storage.health.failing = Failing: back up now
 settings.storage.health.failing_short = Failing

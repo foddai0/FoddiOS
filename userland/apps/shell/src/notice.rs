@@ -55,7 +55,7 @@ impl Notice {
         let y = origin.1 + h - above - sh + MARGIN / 2;
         let surface = d.create(sw, sh, x, y, LAYER_TOP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
-        if let Err(e) = storage.watch(d.notification, bits) {
+        if let Err(e) = storage.watch(d.notification, bits, libfoddi::storage::WATCH_DESKTOP) {
             println!("shell: no disk alerts: error {e}");
         }
         Ok(Notice { surface, storage, shown: false, told: (0, 0) })
