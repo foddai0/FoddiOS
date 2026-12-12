@@ -69,7 +69,7 @@ for action in actions:
         while dx or dy:
             sx = max(-200, min(200, dx))
             sy = max(-200, min(200, dy))
-            monitor(f"mouse_move {sx} {sy}", 0.05)
+            monitor(f"mouse_move {sx} {sy}", 0.1)
             dx -= sx
             dy -= sy
         # QEMU's PS/2 mouse keeps motion that did not fit in its small
