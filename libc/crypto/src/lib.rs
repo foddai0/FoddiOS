@@ -5,6 +5,7 @@
 //!   HKDF (RFC 5869);
 //! - authenticated encryption: ChaCha20-Poly1305 (RFC 8439);
 //! - key agreement: X25519 (RFC 7748);
+//! - Ed25519 signature verification (RFC 8032), for update packages;
 //! - signatures (verification only): ECDSA over P-256 and P-384
 //!   (FIPS 186-5) and RSA PKCS#1 v1.5 and PSS (RFC 8017).
 //!
@@ -18,6 +19,7 @@
 
 pub mod bignum;
 pub mod chacha;
+pub mod ed25519;
 pub mod hash;
 pub mod sig;
 pub mod x25519;
