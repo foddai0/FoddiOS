@@ -67,8 +67,9 @@ menu has two entries:
   the address the network gave. Use it when the desktop cannot be used (for example no working
   keyboard) and send a photo of the screen with the problem report.
 
-What works today on real hardware: SATA disks on an AHCI controller (the installer lets you
-choose the disk when there are several), Intel
+What works today on real hardware: SATA disks on an AHCI controller and NVMe SSDs (the installer
+lets you choose the disk when there are several), Intel
 gigabit network cards, PS/2 keyboards and mice (or USB ones the firmware presents as PS/2, usually
-only when booting in BIOS/legacy mode). RAID, SAS and NVMe controllers and other network cards
-have no driver yet.
+only when booting in BIOS/legacy mode). RAID and SAS controllers and other network cards have no
+driver yet (on many servers the RAID controller can be switched to AHCI or HBA mode in the
+firmware setup).

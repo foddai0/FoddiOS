@@ -17,6 +17,7 @@ members = [
     "apps/installer",
     "drivers/virtio-blk",
     "drivers/ahci",
+    "drivers/nvme",
     "drivers/virtio-net",
     "drivers/e1000",
     "drivers/virtio-gpu",

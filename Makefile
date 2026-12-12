@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall threads ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check updated e1000 browser
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check updated e1000 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -361,7 +361,7 @@ test: iso test-isos $(DISK)
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
@@ -460,7 +460,7 @@ INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
 
-test-install-disks:
+test-install-disks: $(DISK)
 	mkdir -p build/test
 	cp $(ISO) build/test/install2.iso
 	cp $(ISO) build/test/installed2.iso
@@ -479,6 +479,33 @@ test-install-disks:
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
 	    "fat: it is on disk 2 of 2" "updated: running 0.19.0" "shell: ready"
 	sha256sum -c build/other.sha256
+	# The same with the second disk on NVMe: two controllers, joined by
+	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
+	# UEFI the firmware itself saves its variables in a file on the first
+	# EFI partition it finds (OVMF without flash), so only the partition
+	# table and the other system's files are compared.
+	rm -f build/install2.img && truncate -s 2G build/install2.img
+	head -c 1M build/other.img | sha256sum > build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr > build/other-bootmgr.txt
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso uefi timeout "nvme: ready" "devmgr: 2 disk(s) on 2 disk controllers" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso uefi timeout 'Command line: "slot=a"' "nvme: ready" "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "shell: ready"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	# The test disk alone, on NVMe with 4 KiB blocks: reads and writes
+	# of 512-byte sectors are translated.
+	cp $(DISK) build/disk-nvme.img
+	QEMU_DISK2=build/disk-nvme.img QEMU_DISK2_NVME=1 QEMU_NVME_BLOCK=4096 QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=60 \
+	  tools/qemu-test.sh $(ISO) bios timeout "nvme: ready, NVMe 1.4, 131072 sectors (64 MiB, 4096-byte blocks)" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
+	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
+	fsck.fat -n build/disk-nvme.img
 
 # A signed release for the update server (docs/RELEASING.md): the files to
 # upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is

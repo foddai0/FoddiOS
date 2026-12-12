@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -43,13 +43,19 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
     fi
 fi
 if [[ -n "${QEMU_DISK2:-}" ]]; then
-    # A second SATA disk; QEMU_BOOT_DISK=2 boots from it.
+    # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
+    # boots from it.
     QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on}")
-    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
-        QEMU_ARGS+=(-device ide-hd,drive=disk1,bus=ide.3,bootindex=0)
+    if [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
+        # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
+        DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
     else
-        QEMU_ARGS+=(-device ide-hd,drive=disk1,bus=ide.3)
+        DEV2=(-device ide-hd,drive=disk1,bus=ide.3)
     fi
+    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+        DEV2[1]+=",bootindex=0"
+    fi
+    QEMU_ARGS+=("${DEV2[@]}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.

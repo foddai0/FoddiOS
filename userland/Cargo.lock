@@ -191,6 +191,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "ps2"
 version = "0.1.0"
 dependencies = [

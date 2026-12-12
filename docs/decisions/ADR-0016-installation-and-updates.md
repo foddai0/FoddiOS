@@ -27,6 +27,8 @@ Offered only when FoddiOS runs live (no `slot=` on the kernel command line): the
 ### Several disks
 A block driver may have several disks; each client works on one, the first until it sends `BLK_SELECT`. The installer lists them by model and size and installs on the chosen one. At boot `fat` searches every disk for the partitions named "FoddiOS boot" and "FoddiOS data"; only for the data volume, and only when no disk has them, does it fall back to any FAT32 volume (the live system's test disks). Another system's EFI partition is never mounted.
 
+Each disk controller (virtio-blk, AHCI, NVMe) has its own driver. With more than one, devmgr gives each driver an endpoint of its own and starts a copy of itself as a multiplexer on the block endpoint: it lists the disks of all drivers in order (SATA first, where firmware usually boots), passes each client's buffer on to every driver and forwards requests under a per-client badge. A single controller keeps serving the block endpoint directly.
+
 ### Two system slots (A/B)
 `/system/foddios/state` (`libc/slots`) records the current slot, the version in each slot and whether the current slot is on trial. The Limine configuration is written from it: entry 1 (the default) boots the slot to try first with `cmdline: slot=a` or `slot=b`, entry 2 offers the other slot as the previous version. The kernel passes the slot to init, which gives it to the shell (live or installed) and to the updater.
 
