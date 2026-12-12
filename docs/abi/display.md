@@ -130,11 +130,22 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen | – (`EINVAL` if screens would overlap or not all touch) |
 | 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
+| 25 | `CLIPBOARD_SET` | `cap` = memory holding the text, `data[0]` its length in bytes (≤ 4 MiB; 0 without `cap` empties the clipboard) | `data[0]` new sequence number |
+| 26 | `CLIPBOARD_GET` | `cap` (optional) = memory to copy the text into, as much as fits | `data[0]` text length in bytes, `data[1]` sequence number |
 | 32 | `INPUT_KEY` | `data[0]` key code | – |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from
 the wrong badge), `ENOMEM` (no free slot).
+
+## Clipboard
+
+The server keeps the system clipboard: one UTF-8 text, copied into its
+own memory on `CLIPBOARD_SET`, so it outlives the program that set it.
+Lines end with `\n` (Windows programs convert their `\r\n`). The sequence
+number grows by one with every `CLIPBOARD_SET`; a program that keeps a
+copy compares it to know whether another program changed the clipboard.
+Every client may read and write it (no notification is sent on changes).
 
 ## Screens
 

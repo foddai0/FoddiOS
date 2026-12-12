@@ -66,6 +66,19 @@ pub const POINTER_EASE: u64 = 22;
 /// display server then drives the outputs through the GPU protocol.
 pub const GPU_REGISTER: u64 = 24;
 
+/// Clients: put text on the system clipboard. `cap` = memory holding
+/// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
+/// bytes empty the clipboard. The server keeps a copy. Reply: `data[0]`
+/// the clipboard's new sequence number.
+pub const CLIPBOARD_SET: u64 = 25;
+/// Clients: read the system clipboard. `cap` (optional) = memory the
+/// server copies the text into, as much as fits. Reply: `data[0]` the
+/// text's length in bytes, `data[1]` the sequence number (it grows by one
+/// with every `CLIPBOARD_SET`).
+pub const CLIPBOARD_GET: u64 = 26;
+/// The largest text the clipboard holds, in bytes.
+pub const CLIPBOARD_MAX: u64 = 4 << 20;
+
 /// Input driver: a key press. `data[0]` is a [`key`] code.
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
@@ -458,6 +471,75 @@ impl Display {
     /// Waits for events or one of the program's timers; returns the bits.
     pub fn wait(&self) -> Result<u64, i64> {
         ipc::notify_wait(self.notification)
+    }
+
+    /// Maps a fresh memory object of at least `len` bytes past the
+    /// surfaces, for one call. Returns its handle and address.
+    fn scratch(&self, len: usize) -> Result<(Handle, u64), i64> {
+        let mem = ipc::mem_create((len as u64).max(1).div_ceil(4096) * 4096)?;
+        match ipc::mem_map(mem, self.next_addr) {
+            Ok(_) => Ok((mem, self.next_addr)),
+            Err(e) => {
+                let _ = ipc::cap_close(mem);
+                Err(e)
+            }
+        }
+    }
+
+    fn drop_scratch(&self, mem: Handle, addr: u64) {
+        let _ = ipc::mem_unmap(addr);
+        let _ = ipc::cap_close(mem);
+    }
+
+    /// Puts `text` (UTF-8) on the system clipboard; empty text empties
+    /// it. Returns the new sequence number.
+    pub fn set_clipboard(&self, text: &[u8]) -> Result<u64, i64> {
+        if text.len() as u64 > CLIPBOARD_MAX {
+            return Err(crate::syscall::EINVAL);
+        }
+        let mut msg = Message::new(CLIPBOARD_SET);
+        msg.data[0] = text.len() as u64;
+        if text.is_empty() {
+            ipc::call(self.ep, &mut msg)?;
+            check(&msg)?;
+            return Ok(msg.data[0]);
+        }
+        let (mem, addr) = self.scratch(text.len())?;
+        // SAFETY: `scratch` mapped at least `text.len()` writable bytes at
+        // `addr`, used by nothing else.
+        unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), addr as *mut u8, text.len()) };
+        msg.cap = mem as u64;
+        let result = ipc::call(self.ep, &mut msg).and_then(|_| check(&msg));
+        self.drop_scratch(mem, addr);
+        result.map(|_| msg.data[0])
+    }
+
+    /// The clipboard's length in bytes and sequence number, without the
+    /// text.
+    pub fn clipboard_info(&self) -> Result<(usize, u64), i64> {
+        let msg = self.call(CLIPBOARD_GET, &[])?;
+        Ok((msg.data[0] as usize, msg.data[1]))
+    }
+
+    /// Copies the clipboard's text into `buf`, as much as fits. Returns
+    /// the whole text's length (larger than `buf` when it was cut) and
+    /// the sequence number.
+    pub fn clipboard(&self, buf: &mut [u8]) -> Result<(usize, u64), i64> {
+        if buf.is_empty() {
+            return self.clipboard_info();
+        }
+        let (mem, addr) = self.scratch(buf.len())?;
+        let mut msg = Message::new(CLIPBOARD_GET);
+        msg.cap = mem as u64;
+        let result = ipc::call(self.ep, &mut msg).and_then(|_| check(&msg));
+        if result.is_ok() {
+            let n = (msg.data[0] as usize).min(buf.len());
+            // SAFETY: the server wrote up to the mapping's size at `addr`,
+            // which is at least `buf.len()` bytes.
+            unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, buf.as_mut_ptr(), n) };
+        }
+        self.drop_scratch(mem, addr);
+        result.map(|_| (msg.data[0] as usize, msg.data[1]))
     }
 
     /// Shell only: the `index`-th window. Returns (id, focused, visible,

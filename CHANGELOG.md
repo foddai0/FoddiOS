@@ -18,6 +18,8 @@ release moves it under its version when `develop` is merged into `main`.
   drawing, resources, dialogs and the standard controls (BUTTON, STATIC,
   EDIT, LISTBOX, COMBOBOX, SCROLLBAR), menus and accelerators, scroll bars,
   word wrap in multi-line edits, and the Open and Save As dialogs of COMDLG32 (M21, ADR-0020).
+- A system clipboard kept by the display server; Windows programs copy and
+  paste text through it (M21).
 
 ## [0.1.0] — 2026-12-12
 

@@ -720,6 +720,22 @@ fn display() -> Option<&'static mut Display> {
     state().display.as_mut()
 }
 
+/// Puts text on the display's system clipboard. Returns its sequence
+/// number, or `None` without a display.
+pub fn clipboard_set(text: &[u8]) -> Option<u64> {
+    display()?.set_clipboard(text).ok()
+}
+
+/// The system clipboard's length and sequence number.
+pub fn clipboard_info() -> Option<(usize, u64)> {
+    display()?.clipboard_info().ok()
+}
+
+/// Reads the system clipboard into `buf`: its whole length and sequence.
+pub fn clipboard_read(buf: &mut [u8]) -> Option<(usize, u64)> {
+    display()?.clipboard(buf).ok()
+}
+
 /// Whether windows appear on a display (not only in memory).
 pub fn has_display() -> bool {
     display().is_some()

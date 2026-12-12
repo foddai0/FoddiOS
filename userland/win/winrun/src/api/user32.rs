@@ -36,7 +36,7 @@ exports! {
     CloseClipboard, CountClipboardFormats, CreateDialogIndirectParamA, CreateDialogIndirectParamW,
     CreateDialogParamA, CreateDialogParamW, DefDlgProcA, DefDlgProcW, DialogBoxIndirectParamA,
     DialogBoxIndirectParamW, DialogBoxParamA, DialogBoxParamW, EmptyClipboard, EndDialog,
-    EnumClipboardFormats, GetClipboardData, GetClipboardOwner, GetDlgItemInt, GetDlgItemTextA,
+    EnumClipboardFormats, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber, GetDlgItemInt, GetDlgItemTextA,
     GetDlgItemTextW, GetOpenClipboardWindow, IsClipboardFormatAvailable, IsDlgButtonChecked,
     LoadStringA, LoadStringW, MapDialogRect, OpenClipboard, RegisterClipboardFormatA,
     RegisterClipboardFormatW, SendDlgItemMessageA, SendDlgItemMessageW, SetClipboardData,
@@ -2213,6 +2213,10 @@ extern "win64" fn RegisterClipboardFormatA(name: u64) -> u32 {
 
 extern "win64" fn RegisterClipboardFormatW(name: u64) -> u32 {
     clipboard::register(&read_text(name, true))
+}
+
+extern "win64" fn GetClipboardSequenceNumber() -> u32 {
+    clipboard::sequence()
 }
 
 extern "win64" fn GetClipboardOwner() -> u64 {

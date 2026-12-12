@@ -114,6 +114,13 @@ presented to the display when the thread runs out of messages (and on
   sideways, breaking after the last space that fits. The line messages
   count lines as shown, as on Windows, so a program sees the same line
   numbers it would see there.
+- Step 8 adds a system clipboard to the display server rather than a
+  new service: the server already knows every graphical program, and a
+  clipboard only matters to them. It holds one UTF-8 text with "\n" line
+  ends and a sequence number; winrun mirrors its text formats there
+  (converting to and from "\r\n") and keeps other formats per process.
+  Any client may read it, which is acceptable while every program on the
+  desktop is started by the user; a permission may be added later.
 - Not yet: icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred
   base is in the display's surface area (from 0x2_0000_0000) is not yet
