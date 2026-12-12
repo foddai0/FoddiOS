@@ -58,7 +58,7 @@ fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
 
     admin.firewall_allow(&telnet).map_err(|_| "cannot add a rule")?;
     let mut rules = [None; 8];
-    if admin.firewall_rules(&mut rules) != Ok(5) || !rules.contains(&Some(telnet)) {
+    if admin.firewall_rules(&mut rules) != Ok(6) || !rules.contains(&Some(telnet)) {
         return Err("the rule is not listed");
     }
     if admin.firewall_allow(&Rule::new(Proto::Tcp, 0, Scope::Local, "")).is_ok()
