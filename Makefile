@@ -9,9 +9,10 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check vmm vm-guest browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check vmm vm-guest browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
+USB_DISK  := build/usb.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
@@ -21,10 +22,12 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe
-MINGW_CXX_FIXTURES := build/win/cxx.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
+MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
+# DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -51,7 +54,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -61,6 +64,20 @@ build/win/ucrt.specs:
 
 $(MINGW_UCRT_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c build/win/ucrt.specs
 	x86_64-w64-mingw32-gcc -specs=build/win/ucrt.specs -D_UCRT -D__MSVCRT_VERSION__=0xE00 -O2 -s -Wall -Werror $< -o $@
+
+# DLLs: mathlib.dll (C++, with an import library), plugin.dll (imports
+# mathlib.dll, exports by ordinal) and dlls.exe, which imports mathlib.dll.
+# The import library goes to its own directory: build/win holds minimal
+# kernel32.lib and others that would shadow MinGW's.
+build/win/mathlib.dll: userland/win/fixtures/mingw/dll/mathlib.cpp
+	mkdir -p build/win/implib
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ -shared $< -o $@ -Wl,--out-implib,build/win/implib/libmathlib.a
+
+build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def build/win/mathlib.dll
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def -o $@ -Lbuild/win/implib -lmathlib
+
+build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -214,6 +231,22 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
 
+# USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
+# keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
+# keyboard and mouse, so the setup and the clicks prove they work. Files
+# opens the stick ("USB drive", below System), then the stick is pulled
+# out, plugged in again and opened again, and the keyboard is unplugged
+# and plugged in again before Ctrl+Space opens Claude.
+USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
+  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
+  mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
+  ctrl-spc until:shell:_Ctrl+Space wait:1
+
 # Task Manager and power (no disk, so the first-boot setup runs): open the
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
@@ -239,9 +272,17 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
 
+# The USB stick of the USB test: 48 MiB of FAT32 with one text file.
+$(USB_DISK):
+	mkdir -p build
+	rm -f $@
+	truncate -s 48M $@
+	mformat -i $@ -F -v USBSTICK ::
+	echo "Ciao dalla chiavetta USB!" | mcopy -i $@ - ::/usb.txt
+
 disk: $(DISK)
 
-test: iso test-isos $(DISK)
+test: iso test-isos $(DISK) $(USB_DISK)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in bios uefi; do \
@@ -312,8 +353,20 @@ test: iso test-isos $(DISK)
 	      "ucrt.exe: snprintf: \"build-00042-bee\" wanted 16" "ucrt.exe: sprintf: 0.667|1.234568e+04|ab    |+7" \
 	      "ucrt.exe: sorted: banana mela pera uva" "ucrt.exe: wide: città and narrow, 100%" \
 	      "ucrt.exe: to stderr through __acrt_iob_func" "ucrt.exe: All UCRT checks passed" \
-	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" \
+	      "threads.exe: WaitOnAddress and _beginthreadex work" \
+	      "threads.exe: All thread checks passed" "winrun: threads.exe exited with code 23" \
+	      "memory.exe: All memory checks passed" "winrun: memory.exe exited with code 29" \
+	      "cxxthreads.exe: sum 6000 guarded 4000" "cxxthreads.exe: future 42" \
+	      "cxxthreads.exe: future threw across" \
+	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
+	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
+	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
+	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
+	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
+	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
+	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -363,6 +416,21 @@ test: iso test-isos $(DISK)
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
+	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
+	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
+	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
+	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
+	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
+	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
+	      "shell: Ctrl+Space, opening Claude" || exit 1; \
+	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
+	  fsck.fat -n build/usb-$$fw.img || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
@@ -404,6 +472,9 @@ test: iso test-isos $(DISK)
 	@echo "==> all boot tests passed"
 
 lint:
+	@v=$$(cat VERSION); \
+	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
+	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }
 	@for ws in $(WORKSPACES); do \
 	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
 	done

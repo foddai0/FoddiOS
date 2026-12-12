@@ -8,7 +8,7 @@
 
 use super::{cstr, error, exports, utf16_to_string, wstr};
 use crate::layout::PAGE;
-use crate::memory::HEAP;
+use crate::memory::{self, HEAP};
 use crate::process::{self, *};
 use libfoddi::syscall;
 
@@ -17,18 +17,20 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    DeleteCriticalSection, EnterCriticalSection, ExitProcess, FreeLibrary,
+    DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
+    GetTimeZoneInformation, LocalAlloc, LocalFree,
     GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetThreadId, TryEnterCriticalSection,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
     GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
-    GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetOEMCP,
+    GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
+    GetModuleHandleExW, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
     GetTickCount64, HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HeapReAlloc, HeapSize,
-    InitializeCriticalSection, InitializeCriticalSectionAndSpinCount, IsDBCSLeadByte, IsDBCSLeadByteEx, IsDebuggerPresent,
-    IsProcessorFeaturePresent, LeaveCriticalSection, LoadLibraryA, LoadLibraryExA,
+    IsDBCSLeadByte, IsDBCSLeadByteEx, IsDebuggerPresent,
+    IsProcessorFeaturePresent, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
     QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
-    SetConsoleOutputCP, SetLastError, Sleep, TlsAlloc, TlsFree,
+    SetConsoleOutputCP, SetLastError, SetStdHandle, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
     WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW, ReadConsoleA, ReadConsoleW,
 }
@@ -57,11 +59,7 @@ extern "win64" fn GetCurrentProcessId() -> u32 {
 }
 
 extern "win64" fn GetCurrentThreadId() -> u32 {
-    process::thread_id() as u32
-}
-
-extern "win64" fn GetThreadId(_thread: u64) -> u32 {
-    process::thread_id() as u32
+    crate::threads::current_id()
 }
 
 extern "win64" fn GetCommandLineA() -> *const u8 {
@@ -92,24 +90,6 @@ extern "win64" fn IsProcessorFeaturePresent(feature: u32) -> BOOL {
     matches!(feature, 2 | 3 | 6 | 8 | 10 | 12) as BOOL
 }
 
-/// Critical sections: winrun runs one thread, so there is nothing to wait
-/// for. The structure belongs to the program and is left alone.
-extern "win64" fn InitializeCriticalSection(_cs: u64) {}
-
-extern "win64" fn InitializeCriticalSectionAndSpinCount(_cs: u64, _spin: u32) -> BOOL {
-    TRUE
-}
-
-extern "win64" fn EnterCriticalSection(_cs: u64) {}
-
-extern "win64" fn LeaveCriticalSection(_cs: u64) {}
-
-extern "win64" fn TryEnterCriticalSection(_cs: u64) -> BOOL {
-    TRUE
-}
-
-extern "win64" fn DeleteCriticalSection(_cs: u64) {}
-
 // ---- Errors ----------------------------------------------------------------
 
 extern "win64" fn GetLastError() -> u32 {
@@ -122,13 +102,29 @@ extern "win64" fn SetLastError(code: u32) {
 
 // ---- Handles and the console -----------------------------------------------
 
-extern "win64" fn GetStdHandle(which: u32) -> u64 {
+/// The index (0 = input, 1 = output, 2 = error) of a `STD_*_HANDLE`.
+fn std_index(which: u32) -> Option<usize> {
     match which as i32 {
-        -10 => STDIN,
-        -11 => STDOUT,
-        -12 => STDERR,
-        _ => fail(error::INVALID_HANDLE, u64::MAX),
+        -10 => Some(0),
+        -11 => Some(1),
+        -12 => Some(2),
+        _ => None,
     }
+}
+
+/// The console pseudo handles, or the handle a standard stream was
+/// redirected to.
+extern "win64" fn GetStdHandle(which: u32) -> u64 {
+    let Some(i) = std_index(which) else { return fail(error::INVALID_HANDLE, u64::MAX) };
+    process::get().std[i].unwrap_or([STDIN, STDOUT, STDERR][i])
+}
+
+/// Redirects a standard stream to a file or pipe handle, or back to the
+/// console with one of its pseudo handles.
+extern "win64" fn SetStdHandle(which: u32, handle: u64) -> BOOL {
+    let Some(i) = std_index(which) else { return fail(error::INVALID_HANDLE, FALSE) };
+    process::get().std[i] = (![STDIN, STDOUT, STDERR].contains(&handle)).then_some(handle);
+    TRUE
 }
 
 pub(super) fn store(out: *mut u32, value: u32) {
@@ -261,13 +257,19 @@ extern "win64" fn OutputDebugStringW(text: *const u16) {
 // ---- Modules ---------------------------------------------------------------
 
 fn load_library(name: &[u8]) -> u64 {
-    match super::find(name) {
-        Some(i) => super::module_handle(i),
-        None => fail(error::MOD_NOT_FOUND, 0),
+    if let Some(i) = super::find(name) {
+        return super::module_handle(i);
+    }
+    match crate::modules::load(name) {
+        Ok(i) => {
+            crate::modules::attach_new();
+            process::get().dlls[i].base
+        }
+        Err(e) => fail(e, 0),
     }
 }
 
-/// Loads a DLL: only the built-in ones for now (DLL files come later).
+/// Loads a DLL: one FoddiOS provides, or a DLL file (`modules`).
 extern "win64" fn LoadLibraryA(name: *const u8) -> u64 {
     // SAFETY: the program passes a NUL-terminated string.
     load_library(unsafe { cstr(name) })
@@ -291,6 +293,7 @@ extern "win64" fn FreeLibrary(_module: u64) -> BOOL {
     TRUE
 }
 
+/// A loaded module by name (`GetModuleHandle` loads nothing).
 fn module_handle(name: &[u8]) -> u64 {
     if name.is_empty() {
         return process::get().image_base;
@@ -299,7 +302,13 @@ fn module_handle(name: &[u8]) -> u64 {
     if name.eq_ignore_ascii_case(p.name.as_bytes()) {
         return p.image_base;
     }
-    load_library(name)
+    if let Some(i) = super::find(name) {
+        return super::module_handle(i);
+    }
+    match crate::modules::find(name) {
+        Some(i) => process::get().dlls[i].base,
+        None => fail(error::MOD_NOT_FOUND, 0),
+    }
 }
 
 extern "win64" fn GetModuleHandleA(name: *const u8) -> u64 {
@@ -313,17 +322,64 @@ extern "win64" fn GetModuleHandleW(name: *const u16) -> u64 {
     module_handle(name.as_bytes())
 }
 
-extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
-    // Values below 64 Ki are ordinals; built-in DLLs export by name only.
-    if (name as u64) < 0x1_0000 {
-        return fail(error::PROC_NOT_FOUND, 0);
+/// `GetModuleHandleEx` flag: the "name" is an address inside the module.
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 4;
+
+/// The shared part of `GetModuleHandleExA/W`. Modules are never unloaded,
+/// so the flags that pin a module or skip the reference count change
+/// nothing.
+fn module_handle_ex(flags: u32, name: u64, by_name: impl FnOnce() -> u64, out: *mut u64) -> BOOL {
+    if out.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
     }
-    // SAFETY: a NUL-terminated string.
-    let name = unsafe { cstr(name) };
-    let found = match super::module_index(module) {
-        Some(i) => (super::DLLS[i].lookup)(name).map(|a| a as u64),
-        None if module == process::get().image_base => crate::loader::own_export(name),
-        None => return fail(error::MOD_NOT_FOUND, 0),
+    let handle = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        crate::modules::image_at(name).map_or(0, |i| i.base)
+    } else {
+        by_name()
+    };
+    // SAFETY: the caller passes a pointer to a writable HMODULE.
+    unsafe { out.write_unaligned(handle) };
+    if handle == 0 {
+        return fail(error::MOD_NOT_FOUND, FALSE);
+    }
+    TRUE
+}
+
+extern "win64" fn GetModuleHandleExA(flags: u32, name: *const u8, out: *mut u64) -> BOOL {
+    // SAFETY: without the address flag, null or a NUL-terminated string.
+    module_handle_ex(flags, name as u64, || module_handle(unsafe { cstr(name) }), out)
+}
+
+extern "win64" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut u64) -> BOOL {
+    module_handle_ex(
+        flags,
+        name as u64,
+        // SAFETY: without the address flag, null or a NUL-terminated string.
+        || module_handle(utf16_to_string(unsafe { wstr(name) }).as_bytes()),
+        out,
+    )
+}
+
+extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
+    use foddi_pe::ImportName;
+    // Values below 64 Ki are ordinals; built-in DLLs export by name only.
+    let wanted = if (name as u64) < 0x1_0000 {
+        ImportName::Ordinal(name as u16)
+    } else {
+        // SAFETY: a NUL-terminated string.
+        ImportName::Name { hint: 0, name: unsafe { cstr(name) } }
+    };
+    let found = if let Some(i) = super::module_index(module) {
+        match wanted {
+            ImportName::Name { name, .. } => super::export(i, name),
+            ImportName::Ordinal(_) => None,
+        }
+    } else if module == 0 || module == process::get().image_base {
+        crate::loader::own_export(wanted)
+    } else if let Some(m) = crate::modules::by_handle(module) {
+        crate::modules::export_of(m.base, m.size, wanted, 0)
+    } else {
+        return fail(error::MOD_NOT_FOUND, 0);
     };
     found.unwrap_or_else(|| fail(error::PROC_NOT_FOUND, 0))
 }
@@ -343,21 +399,41 @@ pub(super) fn copy_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) ->
     if n < text.len() { fail(error::INSUFFICIENT_BUFFER, size) } else { n as u32 }
 }
 
-extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+/// The path of the program (`module` 0 or its handle) or of a DLL file.
+fn module_path(module: u64) -> Option<alloc::string::String> {
     let p = process::get();
-    if module != 0 && module != p.image_base {
-        return fail(error::MOD_NOT_FOUND, 0);
+    if module == 0 || module == p.image_base {
+        return Some(p.path.clone());
     }
-    copy_out(p.path.as_bytes(), buf, size)
+    crate::modules::by_handle(module).map(|m| m.path.clone())
+}
+
+extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+    match module_path(module) {
+        Some(path) => copy_out(path.as_bytes(), buf, size),
+        None => fail(error::MOD_NOT_FOUND, 0),
+    }
 }
 
 extern "win64" fn GetModuleFileNameW(module: u64, buf: *mut u16, size: u32) -> u32 {
-    let p = process::get();
-    if module != 0 && module != p.image_base {
-        return fail(error::MOD_NOT_FOUND, 0);
+    match module_path(module) {
+        Some(path) => {
+            let path: alloc::vec::Vec<u16> = path.encode_utf16().collect();
+            copy_out(&path, buf, size)
+        }
+        None => fail(error::MOD_NOT_FOUND, 0),
     }
-    let path: alloc::vec::Vec<u16> = p.path.encode_utf16().collect();
-    copy_out(&path, buf, size)
+}
+
+/// Stops `DllMain` calls for threads starting and ending.
+extern "win64" fn DisableThreadLibraryCalls(module: u64) -> BOOL {
+    match crate::modules::by_handle(module) {
+        Some(m) => {
+            m.no_thread_calls = true;
+            TRUE
+        }
+        None => fail(error::INVALID_HANDLE, FALSE),
+    }
 }
 
 // ---- Memory ----------------------------------------------------------------
@@ -418,58 +494,85 @@ extern "win64" fn HeapReAlloc(_heap: u64, flags: u32, mem: *mut u8, size: usize)
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
-const PAGE_EXECUTE_FLAGS: u32 = 0xf0;
+const MEM_DECOMMIT: u32 = 0x4000;
+const MEM_RELEASE: u32 = 0x8000;
+const ERROR_INVALID_ADDRESS: u32 = 487;
 
+/// Reserves address space, commits pages in it, or both. A chosen address
+/// is only accepted inside a region reserved earlier (to commit there).
 extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) -> u64 {
     if size == 0 || kind & (MEM_COMMIT | MEM_RESERVE) == 0 {
         return fail(error::INVALID_PARAMETER, 0);
     }
-    if protect & PAGE_EXECUTE_FLAGS != 0 {
-        // Writable code is not possible (W^X) and executable allocations are
-        // not supported yet.
-        libfoddi::println!(
-            "winrun: VirtualAlloc with executable protection {protect:#x} is not supported yet"
-        );
-        return fail(error::CALL_NOT_IMPLEMENTED, 0);
-    }
+    let Some(protect) = memory::protection(protect) else {
+        return fail(error::INVALID_PARAMETER, 0);
+    };
     let v = &mut process::get().virt;
-    let base = if addr == 0 || kind & MEM_RESERVE != 0 {
+    let existing = addr != 0 && v.region(addr).is_some();
+    let start = if existing {
+        addr & !(PAGE - 1)
+    } else {
         if addr != 0 {
-            // A chosen address: not supported, Windows may also refuse.
-            return fail(error::INVALID_PARAMETER, 0);
+            // A chosen address outside our regions: Windows may refuse too,
+            // and programs then ask without one.
+            return fail(ERROR_INVALID_ADDRESS, 0);
         }
         match v.reserve(size as u64) {
             Some(b) => b,
             None => return fail(error::NOT_ENOUGH_MEMORY, 0),
         }
-    } else {
-        addr & !(PAGE - 1)
     };
     if kind & MEM_COMMIT != 0 {
-        let start = if addr == 0 { base } else { addr };
-        if !v.commit(start, size as u64) {
-            return fail(error::INVALID_PARAMETER, 0);
+        let length = if existing { size as u64 + (addr - start) } else { size as u64 };
+        if !v.commit(start, length, protect) {
+            if !existing {
+                v.release(start);
+            }
+            return fail(error::NOT_ENOUGH_MEMORY, 0);
         }
-        return if addr == 0 || kind & MEM_RESERVE != 0 { base } else { addr & !(PAGE - 1) };
     }
-    base
+    start
 }
 
-/// Nothing is unmapped yet; the range stays reserved.
-extern "win64" fn VirtualFree(addr: u64, _size: usize, _kind: u32) -> BOOL {
-    if process::get().virt.region(addr).is_some() {
-        TRUE
+/// MEM_DECOMMIT gives the pages back (size 0: the whole region);
+/// MEM_RELEASE the whole region, by its base address.
+extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> BOOL {
+    let v = &mut process::get().virt;
+    let Some((base, region_size)) = v.region(addr).map(|r| (r.base, r.size)) else {
+        return fail(ERROR_INVALID_ADDRESS, FALSE);
+    };
+    let ok = match kind {
+        MEM_RELEASE => size == 0 && addr == base && v.release(base),
+        MEM_DECOMMIT if size == 0 => addr == base && v.decommit(base, region_size),
+        MEM_DECOMMIT => {
+            let start = addr & !(PAGE - 1);
+            v.decommit(start, size as u64 + (addr - start))
+        }
+        _ => false,
+    };
+    if ok { TRUE } else { fail(error::INVALID_PARAMETER, FALSE) }
+}
+
+/// Changes the protection of committed pages or of pages of the image.
+extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut u32) -> BOOL {
+    let Some(protect) = memory::protection(protect) else {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    };
+    let p = process::get();
+    let start = addr & !(PAGE - 1);
+    let length = size as u64 + (addr - start);
+    let before = if let Some(image) = crate::modules::image_at(addr) {
+        image.pages.protect(image.base, start, length, protect)
     } else {
-        fail(error::INVALID_PARAMETER, FALSE)
+        p.virt.protect(start, length, protect)
+    };
+    match before {
+        Some(before) => {
+            store(old, before);
+            TRUE
+        }
+        None => fail(ERROR_INVALID_ADDRESS, FALSE),
     }
-}
-
-/// Protection changes are not supported yet: the call reports success when
-/// nothing would change for the program (read/write data stays read/write).
-extern "win64" fn VirtualProtect(_addr: u64, _size: usize, protect: u32, old: *mut u32) -> BOOL {
-    // PAGE_READWRITE
-    store(old, 0x04);
-    if protect == 0x04 { TRUE } else { fail(error::CALL_NOT_IMPLEMENTED, FALSE) }
 }
 
 /// Describes the memory at `addr` (`MEMORY_BASIC_INFORMATION`, 48 bytes).
@@ -479,39 +582,18 @@ extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
     }
     let page = addr & !(PAGE - 1);
     let p = process::get();
+    let image = crate::modules::image_at(addr);
     // (allocation base, region size, state, protection, type)
     let (alloc_base, size, state, protect, kind): (u64, u64, u32, u32, u32) =
-        if addr >= p.image_base && addr < p.image_base + p.image_size {
-            let rva = (addr - p.image_base) as u32;
-            // SAFETY: the image range is mapped and readable.
-            let image = unsafe {
-                core::slice::from_raw_parts(p.image_base as *const u8, p.image_size as usize)
-            };
-            let section = foddi_pe::Image::parse(image).ok().and_then(|img| {
-                img.sections()
-                    .find(|s| rva >= s.virtual_address && rva < s.virtual_address + s.memory_size())
-            });
-            let (end, protect) = match section {
-                Some(s) => {
-                    let end = p.image_base
-                        + crate::layout::page_up((s.virtual_address + s.memory_size()) as u64);
-                    let protect = if s.executable() {
-                        0x20 // PAGE_EXECUTE_READ
-                    } else if s.writable() {
-                        0x04 // PAGE_READWRITE
-                    } else {
-                        0x02 // PAGE_READONLY
-                    };
-                    (end, protect)
-                }
-                None => (page + PAGE, 0x02),
-            };
-            (p.image_base, end - page, 0x1000, protect, 0x100_0000) // MEM_COMMIT, MEM_IMAGE
-        } else if let Some(c) = p.virt.committed(addr) {
-            let r = p.virt.region(addr).unwrap();
-            let granule_end = (addr & !(crate::memory::GRANULE - 1)) + crate::memory::GRANULE;
-            let (state, protect) = if c { (0x1000, 0x04) } else { (0x2000, 0) }; // MEM_COMMIT / MEM_RESERVE
-            (r.base, granule_end - page, state, protect, 0x2_0000) // MEM_PRIVATE
+        if let Some((image_base, (s, same))) =
+            image.and_then(|i| Some((i.base, i.pages.query(page - i.base)?)))
+        {
+            (image_base, same, MEM_COMMIT, s.protect, 0x100_0000) // MEM_IMAGE
+        } else if let Some((s, same)) = p.virt.query(addr) {
+            let base = p.virt.region(addr).map_or(0, |r| r.base);
+            let (state, protect) =
+                if s.committed { (MEM_COMMIT, s.protect) } else { (MEM_RESERVE, 0) };
+            (base, same, state, protect, 0x2_0000) // MEM_PRIVATE
         } else {
             (0, PAGE, 0x1_0000, 0x01, 0) // MEM_FREE, PAGE_NOACCESS
         };
@@ -549,6 +631,7 @@ extern "win64" fn TlsFree(slot: u32) -> BOOL {
     match used.get_mut(slot as usize) {
         Some(u) if *u => {
             *u = false;
+            crate::threads::clear_tls_slot(slot as usize);
             TRUE
         }
         _ => fail(error::INVALID_PARAMETER, FALSE),
@@ -618,6 +701,96 @@ extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
         // SAFETY: the program passed a pointer to a FILETIME (8 bytes).
         unsafe { out.write_unaligned(EPOCH_1601 + syscall::time_now_ms() * 10_000) };
     }
+}
+
+/// The time zone is fixed to Central European Time for now: one hour
+/// ahead of UTC, no daylight saving information (`TIME_ZONE_ID_UNKNOWN`).
+extern "win64" fn GetTimeZoneInformation(info: *mut u8) -> u32 {
+    if !info.is_null() {
+        // SAFETY: the program passed a TIME_ZONE_INFORMATION (172 bytes);
+        // its first field is the bias in minutes (UTC = local + bias).
+        unsafe {
+            core::ptr::write_bytes(info, 0, 172);
+            (info as *mut i32).write_unaligned(-60);
+        }
+    }
+    0
+}
+
+// ---- System information ----------------------------------------------------
+
+/// `SYSTEM_INFO` for an x86-64 machine with one processor.
+extern "win64" fn GetSystemInfo(info: *mut u8) {
+    if info.is_null() {
+        return;
+    }
+    let mut b = [0u8; 48];
+    b[0..2].copy_from_slice(&9u16.to_le_bytes()); // PROCESSOR_ARCHITECTURE_AMD64
+    b[4..8].copy_from_slice(&(PAGE as u32).to_le_bytes());
+    b[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes()); // lowest application address
+    b[16..24].copy_from_slice(&0x7fff_fffe_ffffu64.to_le_bytes()); // highest
+    b[24..32].copy_from_slice(&1u64.to_le_bytes()); // active processor mask
+    b[32..36].copy_from_slice(&1u32.to_le_bytes()); // number of processors
+    b[36..40].copy_from_slice(&8664u32.to_le_bytes()); // PROCESSOR_AMD_X8664
+    b[40..44].copy_from_slice(&(crate::layout::GRANULE as u32).to_le_bytes());
+    b[44..46].copy_from_slice(&6u16.to_le_bytes()); // processor level
+    // SAFETY: the program passed a SYSTEM_INFO (48 bytes).
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), info, 48) };
+}
+
+extern "win64" fn GetNativeSystemInfo(info: *mut u8) {
+    GetSystemInfo(info)
+}
+
+// ---- Local memory and messages ---------------------------------------------
+
+const LMEM_ZEROINIT: u32 = 0x40;
+
+extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
+    HeapAlloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, size)
+}
+
+/// Null on success, the handle itself on failure.
+extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
+    if mem.is_null() || HEAP.free(mem) { core::ptr::null_mut() } else { mem }
+}
+
+const FORMAT_MESSAGE_ALLOCATE_BUFFER: u32 = 0x100;
+
+/// The text of a system error code. FoddiOS has no message tables yet:
+/// every code reads "Error N". With FORMAT_MESSAGE_ALLOCATE_BUFFER the
+/// buffer argument receives a `LocalAlloc` block instead.
+extern "win64" fn FormatMessageA(
+    flags: u32,
+    _source: u64,
+    code: u32,
+    _language: u32,
+    buffer: *mut u8,
+    size: u32,
+    _args: u64,
+) -> u32 {
+    let text = alloc::format!("Error {code}\r\n");
+    let need = text.len() + 1;
+    let out = if flags & FORMAT_MESSAGE_ALLOCATE_BUFFER != 0 {
+        let block = LocalAlloc(0, need.max(size as usize));
+        if block.is_null() || buffer.is_null() {
+            return fail(error::NOT_ENOUGH_MEMORY, 0);
+        }
+        // SAFETY: with this flag `buffer` is the address of a pointer.
+        unsafe { (buffer as *mut *mut u8).write_unaligned(block) };
+        block
+    } else {
+        if buffer.is_null() || (size as usize) < need {
+            return fail(error::INSUFFICIENT_BUFFER, 0);
+        }
+        buffer
+    };
+    // SAFETY: `out` holds at least `need` bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+        out.add(text.len()).write(0);
+    }
+    text.len() as u32
 }
 
 // ---- Strings and code pages ------------------------------------------------

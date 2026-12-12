@@ -430,13 +430,9 @@ impl Settings<'_> {
             Color::hex(0x3a3034),
         );
         f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(
-            c,
-            pic.right() + 16,
-            pic.y + 48,
-            tr(self.lang, "settings.device.version"),
-            color::MUTED,
-        );
+        let mut buf = [0u8; 48];
+        let version = tr_fmt(self.lang, "settings.device.version", libfoddi::VERSION, &mut buf);
+        f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::MUTED);
         // Quick status on the right: screens and Claude.
         let mut n = Text::<4>::new();
         let _ = write!(n, "{}", self.count());
@@ -670,7 +666,7 @@ impl Settings<'_> {
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
         f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(c, head.x + 84, head.y + 64, "0.1.0 \u{2022} M17", color::MUTED);
+        f.regular14.draw(c, head.x + 84, head.y + 64, libfoddi::VERSION, color::MUTED);
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -678,7 +674,7 @@ impl Settings<'_> {
             let _ = write!(screens, "{sep}{} \u{d7} {}", o.width, o.height);
         }
         let rows = [
-            (tr(self.lang, "about.version"), "0.1.0 (M17)"),
+            (tr(self.lang, "about.version"), libfoddi::VERSION),
             (tr(self.lang, "about.kernel"), tr(self.lang, "about.kernel.value")),
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),

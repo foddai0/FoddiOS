@@ -273,7 +273,7 @@ extern "win64" fn _execute_onexit_table(table: *mut OnexitTable) -> i32 {
         if f != 0 {
             // SAFETY: a function the program registered.
             let f: extern "win64" fn() = unsafe { core::mem::transmute(f) };
-            f();
+            crate::threads::call_out(|| f());
         }
     }
     msvcrt::free(first as *mut u8);
