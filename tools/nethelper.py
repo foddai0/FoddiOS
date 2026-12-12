@@ -466,11 +466,9 @@ openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256"
 openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
 openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
                              "-sigalgs", "RSA+SHA256"])
-<<<<<<< HEAD
 # 8451 and 8452: AES-256-GCM with SHA-384, TLS 1.3 and TLS 1.2.
 openssl_server(8451, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"])
 openssl_server(8452, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
-=======
 
 
 def firewall_probes():
@@ -489,7 +487,6 @@ def firewall_probes():
         time.sleep(0.5)
 
 
->>>>>>> origin/develop
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
