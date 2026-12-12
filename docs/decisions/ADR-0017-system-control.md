@@ -1,4 +1,4 @@
-# ADR-0016: System control, process accounting and power
+# ADR-0017: System control, process accounting and power
 
 - Status: accepted (2026-12-12, from the system audit Valerio asked for; see `docs/AUDIT-2026-12.md`)
 

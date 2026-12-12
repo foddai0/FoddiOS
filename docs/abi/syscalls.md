@@ -76,7 +76,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 
 ## System information
 
-`system` is the system control capability (ADR-0016): init holds it and passes it to the shell
+`system` is the system control capability (ADR-0017): init holds it and passes it to the shell
 and the Task Manager. `sys_info` needs no capability.
 
 The `sys_info` record is 18 little-endian 64-bit words: total RAM in bytes, free RAM, kernel
