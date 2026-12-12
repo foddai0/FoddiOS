@@ -49,8 +49,8 @@ fn start_helper() -> Option<Helper> {
             && TcpStream::connect("127.0.0.1:8446").is_ok()
             && TcpStream::connect("127.0.0.1:8447").is_ok()
             && TcpStream::connect("127.0.0.1:8448").is_ok()
-            && TcpStream::connect("127.0.0.1:8449").is_ok()
-            && TcpStream::connect("127.0.0.1:8450").is_ok()
+            && TcpStream::connect("127.0.0.1:8451").is_ok()
+            && TcpStream::connect("127.0.0.1:8452").is_ok()
         {
             return Some(helper);
         }
@@ -110,8 +110,8 @@ fn handshake_and_http() {
     assert_eq!(r.status, 200);
     let page = String::from_utf8_lossy(&body[..r.body_len]);
     assert!(page.contains("TLS_AES_128_GCM_SHA256"), "{page}");
-    // 8449 only speaks TLS_AES_256_GCM_SHA384 (the SHA-384 key schedule).
-    let r = get(8449, "foddios.test", "/", TEST_ROOT, &mut body).expect("AES-256-GCM request");
+    // 8451 only speaks TLS_AES_256_GCM_SHA384 (the SHA-384 key schedule).
+    let r = get(8451, "foddios.test", "/", TEST_ROOT, &mut body).expect("AES-256-GCM request");
     let page = String::from_utf8_lossy(&body[..r.body_len]);
     assert!(page.contains("TLS_AES_256_GCM_SHA384"), "{page}");
 
@@ -120,7 +120,7 @@ fn handshake_and_http() {
     for (port, host, cipher) in [
         (8447, "foddios.test", "ECDHE-ECDSA-CHACHA20-POLY1305"),
         (8448, "www.foddios.test", "ECDHE-RSA-AES128-GCM-SHA256"),
-        (8450, "foddios.test", "ECDHE-ECDSA-AES256-GCM-SHA384"),
+        (8452, "foddios.test", "ECDHE-ECDSA-AES256-GCM-SHA384"),
     ] {
         let r = get(port, host, "/", TEST_ROOT, &mut body).expect("TLS 1.2 request");
         assert_eq!(r.status, 200);

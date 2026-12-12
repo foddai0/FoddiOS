@@ -47,11 +47,48 @@ listener belong to the listener's client and keep their socket id after
 the peer goes away, until the client closes them, so the client always
 learns that a connection ended (`TCP_RECV` returns 0 or `EPIPE`).
 
+Virtual switch calls (labels 16-18):
+
+| Label | Name | Request | Reply |
+|-------|------|---------|-------|
+| 16 | `PORT_OPEN` | `data[0]` MAC address (as `NIC_INFO`), `cap` = notification (send right) | – |
+| 17 | `PORT_SEND` | `data[0]` frame length, frame in the buffer | – |
+| 18 | `PORT_RECV` | – | `data[0]` length of the frame copied into the buffer, 0 if none |
+
+`PORT_*` are the virtual switch (ADR-0015): a virtual machine monitor
+opens one port per client badge for its guest's network card. netd switches
+frames between the ports, its own stack and the physical card by
+destination MAC; it signals bit 0 of the port's notification when frames
+wait. A port may only send frames with its own source address, and a MAC
+address may only be used by one port.
+
 IPv4 addresses are `u32` in host byte order (`10.0.2.15` = `0x0a00020f`).
 
 Errors: `ENETDOWN` (-100, no DHCP lease yet), `ETIMEDOUT` (-110),
 `ECONNREFUSED` (-111), `EHOSTUNREACH` (-113, ARP failed), `ENOENT` (-2, name
 not found), `EINVAL`, `ENOMEM` (no free socket).
+
+## Firewall (program ← netd)
+
+Design in ADR-0021. Reading is open to every client; changes need a netd
+capability whose badge has the administrator bit (`BADGE_ADMIN`, bit 63), otherwise
+the reply is `EPERM`. These calls work before DHCP has finished.
+
+| Label | Name | Request | Reply |
+|---|---|---|---|
+| 32 | `FW_STATUS` | – | `data[0]` packets dropped, `data[1]` new inbound packets accepted, `data[2]` ping policy (0 nobody, 1 local network, 2 anyone), `data[3]` number of rules |
+| 33 | `FW_RULES` | – | `data[0]` number of rules; the buffer holds them, 25 bytes each |
+| 34 | `FW_LOG` | – | `data[0]` number of entries, `data[1]` netd's uptime in ms; the buffer holds them, most recent first, 20 bytes each |
+| 35 | `FW_ALLOW` | `data[0]` protocol (6 TCP, 17 UDP), `data[1]` port, `data[2]` scope (1 local network, 2 anyone), `data[3]` length of the rule's name in the buffer | – (replaces the rule for the same protocol and port) |
+| 36 | `FW_REMOVE` | `data[0]` protocol, `data[1]` port | – (`ENOENT` when there is no such rule) |
+| 37 | `FW_SET_PING` | `data[0]` policy | – |
+
+A rule is: protocol (1 byte), scope (1), port (2, little endian), name
+length (1), name (20, UTF-8). A log entry is: protocol (1), reason (1: 1 no
+rule, 2 not from the local network, 3 ping not answered, 4 impossible sender
+address), port (2), sender address (4), count (4), uptime of the latest
+packet in ms (8), all little endian. `foddi-netfilter` encodes and decodes
+both; `libfoddi::net::Net` has a method for each call.
 
 ## What netd implements
 
@@ -60,5 +97,6 @@ UDP, a DHCP client, DNS A-record lookups, and TCP: active and passive open
 (32 sockets, a backlog of 8 per listener), the MSS option, random initial
 sequence numbers, in-order receive, go-back-N retransmission with a 500 ms
 timeout doubling up to 8 s, FIN handling in both directions, resets for
-segments that match no connection. Not yet: IPv6, out-of-order segment
+segments that match no connection (only on ports the firewall lets through,
+see above). Not yet: IPv6, out-of-order segment
 queueing, window scaling, TIME-WAIT.

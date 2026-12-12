@@ -1,6 +1,7 @@
 //! About FoddiOS: version and system information.
 //!
-//! Capabilities: 0 = display server endpoint (SEND, client badge).
+//! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = the
+//! update service's endpoint (SEND), which knows the running version.
 //! Start arguments: as for the welcome app (language in argument 0).
 
 #![no_std]
@@ -13,6 +14,7 @@ use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, Text, tr};
 use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO};
+use libfoddi::update::Updates;
 use libfoddi::{ipc, println, syscall};
 
 libfoddi::entry!(main);
@@ -52,16 +54,21 @@ fn main() -> i32 {
     let mut screen = Text::<24>::new();
     let _ = write!(screen, "{} \u{d7} {}", d.width, d.height);
     let uptime_row = Rect::new(PAD, rows_y + 3 * ROW, W - 2 * PAD, ROW);
+    let mut version = Text::<48>::new();
+    let _ = match Updates::new(1).status() {
+        Ok(s) if s.build != 0 => write!(version, "{} (build {})", libfoddi::VERSION, s.build),
+        _ => version.write_str(libfoddi::VERSION),
+    };
 
     let draw = |win: &mut libfoddi::display::Surface, state: State| {
         let mut c = Canvas::new(win.pixels(), W, h, W as usize);
         c.fill_rect(Rect::new(0, 0, W, h), color::SURFACE);
         ui::logo(&mut c, &f.medium28, Rect::new(PAD, PAD, 48, 48));
         f.medium20.draw(&mut c, PAD + 64, PAD + 22, "FoddiOS", color::FOREGROUND);
-        f.regular14.draw(&mut c, PAD + 64, PAD + 42, libfoddi::VERSION, color::MUTED);
+        f.regular14.draw(&mut c, PAD + 64, PAD + 42, version.as_str(), color::MUTED);
         let up = uptime();
         let rows = [
-            (tr(lang, "about.version"), libfoddi::VERSION),
+            (tr(lang, "about.version"), version.as_str()),
             (tr(lang, "about.kernel"), tr(lang, "about.kernel.value")),
             (tr(lang, "about.screen"), screen.as_str()),
             (tr(lang, "about.uptime"), up.as_str()),

@@ -47,7 +47,7 @@ def wait_for(log, text, seconds):
 
 def panel_nfs(port, value):
     """Signs in to the web panel and turns NFS on or off."""
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     c.request("POST", "/login", f"password={PASSWORD}",
               {"Content-Type": "application/x-www-form-urlencoded", "Origin": f"http://127.0.0.1:{port}",
                "Host": f"127.0.0.1:{port}"})
@@ -138,6 +138,31 @@ def libnfs(args, port, cwd=None):
     return p.returncode, p.stdout + p.stderr
 
 
+def check_volume(nfs_port):
+    rpc = Rpc(nfs_port)
+    r = rpc.call(MOUNT, 3, 5, b"")
+    check(b"/Disk" in r and b"/ALPHA" in r and b"/BETA" not in r, "EXPORT lists the volume")
+    url = f"nfs://127.0.0.1/ALPHA?nfsport={nfs_port}&mountport={nfs_port}&version=3"
+    rc, out = libnfs(["nfs-ls", url], nfs_port)
+    check(rc == 0 and b"alpha.txt" in out and b"hello.txt" not in out, "nfs-ls lists the volume")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "via-nfs.txt")
+        with open(src, "w") as f:
+            f.write("Scritto sul volume via NFS\n")
+        up = f"nfs://127.0.0.1/ALPHA/via-nfs.txt?nfsport={nfs_port}&mountport={nfs_port}&version=3"
+        rc, out = libnfs(["nfs-cp", src, up], nfs_port)
+        check(rc == 0, "nfs-cp writes to the volume")
+    file_url = f"nfs://127.0.0.1/vol1/alpha.txt?nfsport={nfs_port}&mountport={nfs_port}&version=3"
+    rc, out = libnfs(["nfs-cat", file_url], nfs_port)
+    check(rc == 0 and b"Prima partizione" in out, "volume reached by its vfs name")
+    r = rpc.call(MOUNT, 3, 1, opaque(b"/BETA"))
+    check(u32(r, 0) != 0, "MOUNT of the deleted volume refused")
+    root = rpc.call(MOUNT, 3, 1, opaque(b"/ALPHA"))
+    handle = root[8:8 + u32(root, 4)] if u32(root, 0) == 0 else b""
+    r = rpc.call(NFS, 3, 3, opaque(handle) + opaque(b".."))
+    check(u32(r, 0) == 0 and r[8:8 + u32(r, 4)] == handle, "'..' of the volume root stays there")
+
+
 def main():
     log, panel, pm_port, nfs_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
     if not wait_for(log, "nfsd: ready, export", 120):
@@ -211,6 +236,18 @@ def main():
     check(u32(r, 0) == 0, "REMOVE linux.bin")
     r = rpc.call(NFS, 3, 3, opaque(root) + opaque(b"linux.bin"))
     check(u32(r, 0) == 2, "removed file is gone")
+
+    # The volume disk-check leaves on the scratch disk (ALPHA): listed by
+    # the web panel, exported over NFS.
+    if wait_for(log, "disk-check: done", 120):
+        ok, page = panel_nfs(panel, "on")
+        check(ok and b"Volumes on other disks" in page and b"<dt>ALPHA</dt>" in page
+              and b"\\\\10.0.2.15\\ALPHA" in page and b"BETA" not in page, "panel lists the volumes")
+        check(b"<h2>Disks</h2>" in page and b"FoddiOS scratch" in page and b"FoddiOS runs from it" in page
+              and b'class="ok">Healthy' in page and b"\xc2\xb0C" in page, "panel lists the disks and their health")
+        check_volume(nfs_port)
+    else:
+        check(False, "disk-check finished")
 
     print("nfs-check: %s" % ("all checks passed" if failures == 0 else "%d failure(s)" % failures))
     return 1 if failures else 0

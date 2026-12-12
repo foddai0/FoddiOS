@@ -15,6 +15,7 @@
 #![no_std]
 #![no_main]
 
+mod fs;
 mod handles;
 mod nfs;
 mod xdr;
@@ -76,7 +77,8 @@ static mut REPLY: [u8; OUT_SIZE] = [0; OUT_SIZE];
 
 pub struct Server {
     pub net: Net,
-    pub disk: Option<Mount>,
+    /// The Disk export and the volumes of other disks.
+    pub fs: fs::Fs,
     pub handles: &'static mut Handles,
     /// Files kept open between READs and WRITEs: (path hash, file).
     pub open: [Option<(u64, FileInfo)>; 4],
@@ -118,6 +120,15 @@ fn parse_net(s: &str) -> Option<(u32, u32)> {
 }
 
 impl Server {
+    /// Brings the exported volumes in line with vfs. Files kept open
+    /// are forgotten when volumes change, as their ids may now name
+    /// another volume's files.
+    pub fn refresh(&mut self) {
+        if self.fs.refresh(VFS) {
+            self.open = [None; 4];
+        }
+    }
+
     /// Handles one RPC call record; returns the reply's length in `out`.
     fn call(&mut self, record: &[u8], out: &mut [u8]) -> Option<usize> {
         let mut r = Reader::new(record);
@@ -243,7 +254,8 @@ fn main() -> i32 {
     let mut verifier = [0u8; 8];
     verifier.copy_from_slice(&seed[4..]);
     println!("nfsd: ready, export {address}:{}", nfs::EXPORT);
-    let mut server = Server { net, disk, handles, open: [None; 4], next_open: 0, verifier };
+    let fs = fs::Fs::new(disk, FS_BUF + libfoddi::volumes::WINDOW);
+    let mut server = Server { net, fs, handles, open: [None; 4], next_open: 0, verifier };
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
     loop {
@@ -262,7 +274,7 @@ fn main() -> i32 {
             while let Ok((socket, ip, _)) = server.net.tcp_accept(listener, false) {
                 let free = conns.iter_mut().find(|c| !c.used);
                 match free {
-                    Some(c) if allowed(server.disk.as_mut(), ip) => {
+                    Some(c) if allowed(server.fs.disk.as_mut(), ip) => {
                         c.used = true;
                         c.socket = socket;
                         c.in_len = 0;

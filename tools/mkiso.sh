@@ -20,6 +20,17 @@ if [[ -n "$CMDLINE" ]]; then
     # Test images boot immediately with the given command line.
     sed -i -e 's/^timeout:.*/timeout: 0/' "$STAGE/boot/limine/limine.conf"
     printf '    cmdline: %s\n' "$CMDLINE" >> "$STAGE/boot/limine/limine.conf"
+else
+    # A second menu entry: no desktop, the log stays on screen as a
+    # hardware report (for machines where the desktop cannot be used yet).
+    cat >> "$STAGE/boot/limine/limine.conf" <<'EOF2'
+
+/FoddiOS: hardware report (text mode, no desktop)
+    protocol: limine
+    path: boot():/boot/kernel
+    module_path: boot():/boot/initrd.tar
+    cmdline: textmode
+EOF2
 fi
 cp "$LIMINE/share/limine/limine-bios.sys" \
    "$LIMINE/share/limine/limine-bios-cd.bin" \

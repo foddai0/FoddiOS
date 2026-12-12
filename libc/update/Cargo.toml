@@ -1,0 +1,10 @@
+[package]
+name = "foddi-update"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS update packages: signed manifests (Ed25519) and initrd members"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }
+foddi-slots = { path = "../slots" }

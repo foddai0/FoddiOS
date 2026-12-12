@@ -6,6 +6,7 @@ The long-term goal is an OS where Claude is a first-class citizen.
 
 - [Vision](VISION.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Status](docs/STATUS.md)
 - [Building and running](docs/BUILDING.md)
+- [Publishing updates](docs/RELEASING.md)
 
 ```sh
 make iso    # build/foddios.iso

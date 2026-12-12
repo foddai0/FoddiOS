@@ -3,6 +3,7 @@
 //! shares (`smbclient -L`, the Windows network view, macOS's "Connect to
 //! Server").
 
+use crate::shares::Shares;
 use foddi_smb::{le, util};
 
 const BIND: u8 = 11;
@@ -21,9 +22,9 @@ const SRVSVC: [u8; 16] = [
     0xc8, 0x4f, 0x32, 0x4b, 0x70, 0x16, 0xd3, 0x01, 0x12, 0x78, 0x5a, 0x47, 0xbf, 0x6e, 0xe1, 0x88,
 ];
 
-/// The shares listed: (name, type, comment).
-const SHARES: [(&str, u32, &str); 2] =
-    [("Disk", 0, "FoddiOS disk"), ("IPC$", 0x8000_0003, "IPC Service")];
+/// STYPE_DISKTREE and STYPE_IPC | STYPE_SPECIAL.
+const DISKTREE: u32 = 0;
+const IPC: u32 = 0x8000_0003;
 
 /// The pipes a client may open.
 pub fn known(name: &str) -> bool {
@@ -85,14 +86,14 @@ fn header(out: &mut [u8], kind: u8, len: usize, call_id: u32) {
 
 /// Handles one PDU written to the pipe; the answer goes to `out`.
 /// Returns its length (0: nothing to answer).
-pub fn transact(input: &[u8], out: &mut [u8]) -> usize {
+pub fn transact(shares: &Shares, input: &[u8], out: &mut [u8]) -> usize {
     if input.len() < 16 || input[0] != 5 || out.len() < 512 {
         return 0;
     }
     let call_id = le::u32(input, 12);
     match input[2] {
         BIND => bind(input, out, call_id),
-        REQUEST => request(input, out, call_id),
+        REQUEST => request(shares, input, out, call_id),
         _ => 0,
     }
 }
@@ -145,7 +146,7 @@ fn fault(out: &mut [u8], call_id: u32, status: u32) -> usize {
     32
 }
 
-fn request(input: &[u8], out: &mut [u8], call_id: u32) -> usize {
+fn request(shares: &Shares, input: &[u8], out: &mut [u8], call_id: u32) -> usize {
     if input.len() < 24 {
         return 0;
     }
@@ -185,11 +186,13 @@ fn request(input: &[u8], out: &mut [u8], call_id: u32) -> usize {
         w.u32(level);
         w.u32(level);
         w.u32(0x0002_0000); // container
-        w.u32(SHARES.len() as u32);
+        // The disk shares, then IPC$.
+        let count = shares.count() as u32 + 1;
+        w.u32(count);
         w.u32(0x0002_0004); // array
-        w.u32(SHARES.len() as u32);
+        w.u32(count);
         let mut referent = 0x0002_0008;
-        for (_, kind, _) in SHARES {
+        let mut entry = |w: &mut Ndr, kind: u32| {
             w.u32(referent);
             referent += 4;
             if level == 1 {
@@ -197,14 +200,18 @@ fn request(input: &[u8], out: &mut [u8], call_id: u32) -> usize {
                 w.u32(referent);
                 referent += 4;
             }
-        }
-        for (name, _, comment) in SHARES {
+        };
+        shares.each(|_, _| entry(&mut w, DISKTREE));
+        entry(&mut w, IPC);
+        let strings = |w: &mut Ndr, name: &str, comment: &str| {
             w.string(name);
             if level == 1 {
                 w.string(comment);
             }
-        }
-        w.u32(SHARES.len() as u32);
+        };
+        shares.each(|name, comment| strings(&mut w, name, comment));
+        strings(&mut w, "IPC$", "IPC Service");
+        w.u32(count);
         w.u32(0x0002_1000); // resume handle
         w.u32(0);
         w.u32(0); // WERR_OK

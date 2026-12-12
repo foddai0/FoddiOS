@@ -8,6 +8,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
+- HTTPS on TCP 127.0.0.1:8449: the update server of the update test
+  (ADR-0018): files from build/updates/ under /stable/. The first request
+  for the manifest gets a copy with one changed byte, which FoddiOS must
+  refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -15,12 +19,17 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   TLS 1.2: ECDHE-ECDSA-CHACHA20-POLY1305 over X25519 on 8447, and
   ECDHE-RSA-AES128-GCM-SHA256 over P-256 with PKCS#1 v1.5 signatures
   (www.foddios.test) on 8448.
-- HTTPS on TCP 127.0.0.1:8449 and 8450: `openssl s_server` offering only
-  the SHA-384 suites: TLS_AES_256_GCM_SHA384 (TLS 1.3) on 8449 and
-  ECDHE-ECDSA-AES256-GCM-SHA384 (TLS 1.2) on 8450.
+- HTTPS on TCP 127.0.0.1:8451 and 8452: `openssl s_server` offering only
+  the SHA-384 suites: TLS_AES_256_GCM_SHA384 (TLS 1.3) on 8451 and
+  ECDHE-ECDSA-AES256-GCM-SHA384 (TLS 1.2) on 8452.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
+  TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
+  test forwards those ports into the guest (QEMU_HOSTFWD in
+  tools/qemu-test.sh) as UDP 7777 and TCP 22 and 23, where the firewall
+  must block the first two and let the third through.
 
 Usage: tools/nethelper.py   (runs until killed)
 """
@@ -397,6 +406,35 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+UPDATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "updates")
+update_requests = {"manifest": 0}
+
+
+class UpdateHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        name = self.path.removeprefix("/stable/")
+        path = os.path.join(UPDATES, name)
+        if "/" in name or name.startswith(".") or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = open(path, "rb").read()
+        if name == "manifest":
+            update_requests["manifest"] += 1
+            if update_requests["manifest"] == 1:
+                data = data.replace(b"size ", b"size 1", 1)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -428,11 +466,34 @@ openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256"
 openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
 openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
                              "-sigalgs", "RSA+SHA256"])
-# 8449 and 8450: AES-256-GCM with SHA-384, TLS 1.3 and TLS 1.2.
-openssl_server(8449, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"])
-openssl_server(8450, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
+<<<<<<< HEAD
+# 8451 and 8452: AES-256-GCM with SHA-384, TLS 1.3 and TLS 1.2.
+openssl_server(8451, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"])
+openssl_server(8452, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
+=======
+
+
+def firewall_probes():
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    while True:
+        try:
+            udp.sendto(b"anyone there?", ("127.0.0.1", 15077))
+        except OSError:
+            pass
+        for port in (15022, 15023):
+            try:
+                # Nobody forwards the port outside the network boot test.
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+
+>>>>>>> origin/develop
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

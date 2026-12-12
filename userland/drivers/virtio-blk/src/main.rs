@@ -207,7 +207,10 @@ fn main() -> i32 {
             fs::BLK_ATTACH if msg.cap != NO_CAP => {
                 clients.attach(badge, msg.cap as Handle).map(|_| 0)
             }
+            // One disk per driver: `data[1]` = 1 disk, no model name.
             fs::BLK_INFO => Ok(dev.sectors),
+            fs::BLK_SELECT if msg.data[0] == 0 && clients.index(badge).is_some() => Ok(0),
+            fs::BLK_SELECT => Err(libfoddi::syscall::ENODEV),
             fs::BLK_READ | fs::BLK_WRITE => {
                 let write = msg.label == fs::BLK_WRITE;
                 let (sector, count) = (msg.data[0], msg.data[1] as usize);

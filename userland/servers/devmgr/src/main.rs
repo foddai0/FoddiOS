@@ -11,9 +11,16 @@
 //! 8 = system control (to give the GPU driver the display's priority),
 //! 9 = the display server endpoint with the input badge (for USB keyboards
 //! and mice), 10 = the USB disk's block endpoint (for the USB driver).
+//!
+//! Disks: one driver per disk controller (virtio-blk, AHCI, NVMe). With a
+//! single controller its driver serves the block endpoint itself; with
+//! several, each driver gets an endpoint of its own and a copy of devmgr
+//! in multiplexer mode (`blkmux`) serves the block endpoint.
 
 #![no_std]
 #![no_main]
+
+mod blkmux;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use libfoddi::device::ports_narrow;
@@ -183,8 +190,115 @@ fn start_virtio_net(bus: u8, dev: u8, func: u8) {
     }
 }
 
-/// Starts the virtio block driver for the device at bus/dev/func.
-fn start_virtio_blk(bus: u8, dev: u8, func: u8) {
+/// The family of an Intel gigabit controller the e1000 driver knows
+/// (0 8254x, 1 8257x/82583, 2 igb), from Intel's published device ids.
+fn intel_nic_family(device: u32) -> Option<u64> {
+    const CLASSIC: &[u32] = &[
+        0x1000, 0x1001, 0x1004, 0x1008, 0x1009, 0x100c, 0x100d, 0x100e, 0x100f, 0x1010, 0x1011,
+        0x1012, 0x1013, 0x1014, 0x1015, 0x1016, 0x1017, 0x1018, 0x1019, 0x101a, 0x101d, 0x101e,
+        0x1026, 0x1027, 0x1028, 0x1075, 0x1076, 0x1077, 0x1078, 0x1079, 0x107a, 0x107b, 0x107c,
+        0x108a, 0x1099, 0x10b5,
+    ];
+    const PCIE: &[u32] = &[
+        0x105e, 0x105f, 0x1060, 0x107d, 0x107e, 0x107f, 0x108b, 0x108c, 0x109a, 0x10a4, 0x10a5,
+        0x10b9, 0x10ba, 0x10bb, 0x10bc, 0x10d3, 0x10d5, 0x10f6, 0x150c,
+    ];
+    const IGB: &[u32] = &[
+        0x10a7, 0x10a9, 0x10c9, 0x10d6, 0x10e6, 0x10e7, 0x10e8, 0x150a, 0x150d, 0x1518, 0x1526,
+        0x150e, 0x150f, 0x1510, 0x1511, 0x1516, 0x1521, 0x1522, 0x1523, 0x1524, 0x1533, 0x1536,
+        0x1537, 0x1538, 0x1539, 0x157b, 0x157c, 0x1f40, 0x1f41, 0x1f45, 0x0438, 0x043a, 0x043c,
+        0x0440,
+    ];
+    if CLASSIC.contains(&device) {
+        Some(0)
+    } else if PCIE.contains(&device) {
+        Some(1)
+    } else if IGB.contains(&device) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Starts the Intel gigabit driver; its registers are in memory BAR0.
+fn start_e1000(bus: u8, dev: u8, func: u8, device: u32, family: u64) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let size = memory_bar_size(bus, dev, func, 0).clamp(0x1000, 0x20000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: Intel network card without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    // Memory decoding and bus mastering on (the card does DMA); legacy
+    // interrupts off (the driver polls).
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the network card's registers: error {e}");
+            return;
+        }
+    };
+    let grants = [
+        Grant::all(mem),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("e1000", &grants, [size, family, device as u64, 0]) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started e1000 (pid {}) for 8086:{device:04x}", process::pid(p))
+        }
+        Err(e) => println!("devmgr: cannot start e1000: error {e}"),
+    }
+}
+
+/// Realtek cards with the RTL8169 descriptor interface: RTL8169 (8169,
+/// 8167), RTL8168/8111 (8168, 8161) and the fast-Ethernet RTL8101/8102
+/// family (8136).
+fn is_realtek_gigabit(device: u32) -> bool {
+    matches!(device, 0x8169 | 0x8167 | 0x8168 | 0x8161 | 0x8136)
+}
+
+/// Starts the Realtek driver. Its registers are in the first memory BAR
+/// (BAR1 on the RTL8169, BAR2 on the RTL8168; BAR0 is I/O space).
+fn start_r8169(bus: u8, dev: u8, func: u8, device: u32) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let Some((bar, base)) = (0..6).find_map(|i| memory_bar(bus, dev, func, i).map(|b| (i, b)))
+    else {
+        println!("devmgr: Realtek network card without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    let size = memory_bar_size(bus, dev, func, bar).clamp(0x100, 0x1000).div_ceil(4096) * 4096;
+    // Memory decoding and bus mastering on, legacy interrupts off.
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the network card's registers: error {e}");
+            return;
+        }
+    };
+    let grants = [
+        Grant::all(mem),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("r8169", &grants, [size, 0, device as u64, 0]) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started r8169 (pid {}) for 10ec:{device:04x}", process::pid(p))
+        }
+        Err(e) => println!("devmgr: cannot start r8169: error {e}"),
+    }
+}
+
+/// Starts the virtio block driver for the device at bus/dev/func, serving
+/// `endpoint`.
+fn start_virtio_blk(bus: u8, dev: u8, func: u8, endpoint: Handle) {
     let Some((base, size)) = io_bar0(bus, dev, func) else {
         println!("devmgr: virtio-blk has no I/O BAR, skipped");
         return;
@@ -199,7 +313,7 @@ fn start_virtio_blk(bus: u8, dev: u8, func: u8) {
             return;
         }
     };
-    let grants = [Grant::all(ports), Grant::only(BLOCK_ENDPOINT, rights::RECV)];
+    let grants = [Grant::all(ports), Grant::only(endpoint, rights::RECV)];
     match process::spawn("virtio-blk", &grants, [base as u64, size as u64, 0, 0]) {
         Ok(p) => {
             DISK_STARTED.store(true, Ordering::Relaxed);
@@ -221,14 +335,26 @@ fn memory_bar_size(bus: u8, dev: u8, func: u8, index: u8) -> u64 {
     (!mask).wrapping_add(1) as u64
 }
 
-/// Starts the AHCI driver for the SATA controller at bus/dev/func. Its
-/// registers are in BAR5 (ABAR).
-fn start_ahci(bus: u8, dev: u8, func: u8) {
+/// Starts the AHCI driver for the SATA controller at bus/dev/func, serving
+/// `endpoint`. Its registers are in BAR5 (ABAR).
+fn start_ahci(bus: u8, dev: u8, func: u8, endpoint: Handle) {
+    start_mmio_disk(bus, dev, func, 5, "ahci", endpoint);
+}
+
+/// Starts the NVMe driver for the controller at bus/dev/func, serving
+/// `endpoint`. Its registers are in BAR0 (64-bit).
+fn start_nvme(bus: u8, dev: u8, func: u8, endpoint: Handle) {
+    start_mmio_disk(bus, dev, func, 0, "nvme", endpoint);
+}
+
+/// Starts disk driver `program` for a controller whose registers are in
+/// memory BAR `bar`; its start argument 0 is the register window's size.
+fn start_mmio_disk(bus: u8, dev: u8, func: u8, bar: u8, program: &str, endpoint: Handle) {
     let command = read(bus, dev, func, 0x04) & 0xffff;
     write(bus, dev, func, 0x04, command & !0x2);
-    let size = memory_bar_size(bus, dev, func, 5).clamp(0x1000, 0x10000).div_ceil(4096) * 4096;
-    let Some(base) = memory_bar(bus, dev, func, 5) else {
-        println!("devmgr: SATA controller without a register BAR, skipped");
+    let size = memory_bar_size(bus, dev, func, bar).clamp(0x1000, 0x10000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, bar) else {
+        println!("devmgr: {program}: controller without a register BAR, skipped");
         write(bus, dev, func, 0x04, command);
         return;
     };
@@ -237,20 +363,20 @@ fn start_ahci(bus: u8, dev: u8, func: u8) {
     let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
         Ok(m) => m,
         Err(e) => {
-            println!("devmgr: cannot map AHCI registers: error {e}");
+            println!("devmgr: cannot map {program} registers: error {e}");
             return;
         }
     };
-    let grants = [Grant::all(mem), Grant::only(BLOCK_ENDPOINT, rights::RECV)];
-    match process::spawn("ahci", &grants, [size, 0, 0, 0]) {
+    let grants = [Grant::all(mem), Grant::only(endpoint, rights::RECV)];
+    match process::spawn(program, &grants, [size, 0, 0, 0]) {
         Ok(p) => {
             DISK_STARTED.store(true, Ordering::Relaxed);
             println!(
-                "devmgr: started ahci (pid {}) for {bus:02x}:{dev:02x}.{func}",
+                "devmgr: started {program} (pid {}) for {bus:02x}:{dev:02x}.{func}",
                 process::pid(p)
             )
         }
-        Err(e) => println!("devmgr: cannot start ahci: error {e}"),
+        Err(e) => println!("devmgr: cannot start {program}: error {e}"),
     }
 }
 
@@ -441,7 +567,9 @@ fn start_xhci(bus: u8, dev: u8, func: u8, vendor: u32) {
 fn class_name(class: u8, subclass: u8) -> &'static str {
     match (class, subclass) {
         (0x01, 0x01) => "IDE controller",
+        (0x01, 0x04) => "RAID controller",
         (0x01, 0x06) => "SATA controller",
+        (0x01, 0x07) => "SAS controller",
         (0x01, 0x08) => "NVMe controller",
         (0x01, _) => "storage controller",
         (0x02, 0x00) => "Ethernet controller",
@@ -459,12 +587,60 @@ fn class_name(class: u8, subclass: u8) -> &'static str {
     }
 }
 
+/// What FoddiOS does with a device, for the log: empty for devices that
+/// need no driver here, otherwise the driver or its absence.
+fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8) -> &'static str {
+    match (class, subclass) {
+        _ if vendor == VIRTIO_VENDOR => "",
+        (0x01, 0x06) if interface == 0x01 => " (AHCI: supported)",
+        (0x01, 0x08) if interface == 0x02 => " (NVMe: supported)",
+        (0x01, 0x06) => {
+            " (not in AHCI mode: no driver yet; switch the controller to AHCI in the firmware setup)"
+        }
+        (0x01, 0x04) => {
+            " (no driver yet; switch the controller to AHCI in the firmware setup if it can)"
+        }
+        (0x01, _) => " (no driver yet)",
+        (0x02, 0x00) if vendor == 0x8086 && intel_nic_family(device).is_some() => {
+            " (Intel gigabit: supported)"
+        }
+        (0x02, 0x00) if vendor == 0x10ec && is_realtek_gigabit(device) => {
+            " (Realtek: supported, not yet tried on real hardware)"
+        }
+        (0x02, _) => " (no driver yet)",
+        (0x0c, 0x03) => match interface {
+            0x00 => " (UHCI, USB 1: no driver yet)",
+            0x10 => " (OHCI, USB 1: no driver yet)",
+            0x20 => " (EHCI, USB 2: no driver yet)",
+            0x30 => " (xHCI, USB 3: no driver yet)",
+            _ => " (no driver yet)",
+        },
+        _ => "",
+    }
+}
+
 fn main() -> i32 {
-    if libfoddi::start_args()[0] == NO_DEVICE {
+    let [mode, summary, ..] = libfoddi::start_args();
+    if mode == NO_DEVICE {
         return serve_no_device();
     }
+    if mode == DISK_MUX {
+        return blkmux::serve(summary as usize);
+    }
+    // In text mode the log is read on the screen: list only what matters
+    // for running FoddiOS (storage, network, display, USB).
+    let summary = summary != 0;
     let mut count = 0;
     let mut ahci = None;
+    // Disk controllers, in the order their disks are listed.
+    let mut disk_controllers = [None; MAX_DISK_CONTROLLERS];
+    let mut add_disk = |c: DiskController| {
+        if let Some(free) = disk_controllers.iter_mut().find(|c| c.is_none()) {
+            *free = Some(c);
+        }
+    };
+    let mut intel_nic = None;
+    let mut realtek_nic = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -479,19 +655,41 @@ fn main() -> i32 {
                 }
                 let class = read(bus, dev, func, 0x08);
                 let (c, sc) = ((class >> 24) as u8, (class >> 16) as u8);
-                println!(
-                    "devmgr: {bus:02x}:{dev:02x}.{func} {:04x}:{:04x} {}",
-                    id & 0xffff,
-                    id >> 16,
-                    class_name(c, sc)
-                );
+                let interface = (class >> 8) as u8;
+                if !summary || matches!((c, sc), (0x01..=0x03, _) | (0x0c, 0x03)) {
+                    println!(
+                        "devmgr: {bus:02x}:{dev:02x}.{func} {:04x}:{:04x} {}{}",
+                        id & 0xffff,
+                        id >> 16,
+                        class_name(c, sc),
+                        driver_note(id & 0xffff, id >> 16, c, sc, interface)
+                    );
+                }
                 count += 1;
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_BLK_LEGACY {
-                    start_virtio_blk(bus, dev, func);
+                    add_disk(DiskController::Virtio(bus, dev, func));
+                }
+                // NVMe: mass storage, non-volatile memory, NVM Express.
+                if (c, sc, interface) == (0x01, 0x08, 0x02) {
+                    add_disk(DiskController::Nvme(bus, dev, func));
                 }
                 // AHCI: mass storage, SATA, programming interface 1.
                 if (c, sc, (class >> 8) as u8) == (0x01, 0x06, 0x01) && ahci.is_none() {
                     ahci = Some((bus, dev, func));
+                }
+                if id & 0xffff == 0x8086
+                    && c == 0x02
+                    && intel_nic.is_none()
+                    && let Some(family) = intel_nic_family(id >> 16)
+                {
+                    intel_nic = Some((bus, dev, func, id >> 16, family));
+                }
+                if id & 0xffff == 0x10ec
+                    && c == 0x02
+                    && realtek_nic.is_none()
+                    && is_realtek_gigabit(id >> 16)
+                {
+                    realtek_nic = Some((bus, dev, func, id >> 16));
                 }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
@@ -507,12 +705,27 @@ fn main() -> i32 {
         }
     }
     println!("devmgr: {count} PCI devices found");
-    // One driver serves the block endpoint: a virtio disk if there is one
-    // (QEMU), otherwise the SATA controller (VirtualBox and real PCs).
-    if !DISK_STARTED.load(Ordering::Relaxed)
-        && let Some((bus, dev, func)) = ahci
+    // The SATA controller counts unless there is a virtio disk (QEMU, whose
+    // q35 machine always has an AHCI controller, usually empty).
+    let virtio = disk_controllers.iter().flatten().any(|c| matches!(c, DiskController::Virtio(..)));
+    if !virtio && let Some((bus, dev, func)) = ahci {
+        // SATA disks come first: that is where the BIOS usually boots.
+        disk_controllers.rotate_right(1);
+        disk_controllers[0] = Some(DiskController::Ahci(bus, dev, func));
+    }
+    start_disks(&disk_controllers);
+    // One driver serves the NIC endpoint: virtio-net if there is one,
+    // otherwise the first Intel gigabit card.
+    if !NIC_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func, device, family)) = intel_nic
     {
-        start_ahci(bus, dev, func);
+        start_e1000(bus, dev, func, device, family);
+    }
+    // Then a Realtek card.
+    if !NIC_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func, device)) = realtek_nic
+    {
+        start_r8169(bus, dev, func, device);
     }
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");
@@ -524,6 +737,48 @@ fn main() -> i32 {
         answer_no_device(USB_BLOCK_ENDPOINT, "USB controller");
     }
     0
+}
+
+#[derive(Clone, Copy)]
+enum DiskController {
+    Virtio(u8, u8, u8),
+    Ahci(u8, u8, u8),
+    Nvme(u8, u8, u8),
+}
+
+const MAX_DISK_CONTROLLERS: usize = 4;
+/// Start argument that makes devmgr the disk multiplexer (argument 1:
+/// the number of drivers).
+const DISK_MUX: u64 = 0x6d75_7864_6973_6b73;
+
+/// Starts a driver for each disk controller: the only one serves the
+/// block endpoint, several are joined by the multiplexer.
+fn start_disks(controllers: &[Option<DiskController>]) {
+    let list = || controllers.iter().flatten();
+    let n = list().count();
+    let start = |c: &DiskController, ep: Handle| match *c {
+        DiskController::Virtio(b, d, f) => start_virtio_blk(b, d, f, ep),
+        DiskController::Ahci(b, d, f) => start_ahci(b, d, f, ep),
+        DiskController::Nvme(b, d, f) => start_nvme(b, d, f, ep),
+    };
+    if n <= 1 {
+        if let Some(c) = list().next() {
+            start(c, BLOCK_ENDPOINT);
+        }
+        return;
+    }
+    let mut grants = [Grant::only(BLOCK_ENDPOINT, rights::RECV); 1 + MAX_DISK_CONTROLLERS];
+    let mut drivers = 0;
+    for c in list() {
+        let Ok(ep) = ipc::endpoint_create() else { continue };
+        start(c, ep);
+        drivers += 1;
+        grants[drivers] = Grant::only(ep, rights::SEND | rights::GRANT);
+    }
+    match process::spawn("devmgr", &grants[..1 + drivers], [DISK_MUX, drivers as u64, 0, 0]) {
+        Ok(p) => println!("devmgr: {drivers} disk controllers, joined by pid {}", process::pid(p)),
+        Err(e) => println!("devmgr: cannot start the disk multiplexer: error {e}"),
+    }
 }
 
 /// Start argument that makes devmgr a "no device" responder instead.
