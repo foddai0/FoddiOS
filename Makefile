@@ -26,7 +26,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
-.PHONY: all iso test-isos test-install test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -349,6 +349,7 @@ test: iso test-isos $(DISK)
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
 	@echo "==> all boot tests passed"
 
@@ -421,6 +422,34 @@ test-install:
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.19.1" "updated: up to date (0.19.1" "shell: ready" \
 	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.19.1" || exit 1
+
+# Two disks: the first one belongs to another system (a GPT disk with
+# an EFI system partition, as Windows makes it) and must stay untouched;
+# FoddiOS is installed on the second, chosen in the installer, and finds
+# its partitions there when it boots with both disks attached.
+INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
+
+test-install-disks:
+	mkdir -p build/test
+	cp $(ISO) build/test/install2.iso
+	cp $(ISO) build/test/installed2.iso
+	rm -f build/other.img build/install2.img && truncate -s 128M build/other.img && truncate -s 2G build/install2.img
+	sgdisk -n 1:2048:+100M -t 1:ef00 -c 1:"EFI system partition" build/other.img >/dev/null
+	mformat -i build/other.img@@1M -F -c 1 -T 204800 -v SYSTEM ::
+	echo "another system's boot files" | mcopy -i build/other.img@@1M - ::/bootmgr
+	sha256sum build/other.img > build/other.sha256
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso bios timeout "ahci: also, disk on port" "installer: ready, disk of 262144 sectors (2 disk(s))" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "installer: installing on disk 2" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	sha256sum -c build/other.sha256
+	sgdisk -v build/install2.img | grep -q "No problems found"
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "updated: running 0.19.0" "shell: ready"
+	sha256sum -c build/other.sha256
 
 lint:
 	@for ws in $(WORKSPACES); do \

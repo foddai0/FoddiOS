@@ -65,6 +65,10 @@ pub struct Disk {
     block: Handle,
     buf: &'static mut [u8],
     pub sectors: u64,
+    /// The chosen disk (from 0) and how many the driver has.
+    pub index: usize,
+    pub count: usize,
+    pub info: fs::DiskInfo,
 }
 
 impl Disk {
@@ -78,12 +82,19 @@ impl Disk {
         msg.cap = mem as u64;
         ipc::call(own, &mut msg)?;
         fs::check(&msg)?;
-        let mut msg = Message::new(fs::BLK_INFO);
-        ipc::call(own, &mut msg)?;
-        fs::check(&msg)?;
+        let info = fs::disk_info(own)?;
         // SAFETY: mapped just above, writable, BUF_SIZE bytes, used only here.
         let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF as *mut u8, BUF_SIZE) };
-        Ok(Disk { block: own, buf, sectors: msg.data[0] })
+        Ok(Disk { block: own, buf, sectors: info.sectors, index: 0, count: info.disks, info })
+    }
+
+    /// Chooses disk `index` (below `count`) as the one to install on.
+    pub fn select(&mut self, index: usize) -> Result<(), i64> {
+        fs::disk_select(self.block, index)?;
+        self.info = fs::disk_info(self.block)?;
+        self.sectors = self.info.sectors;
+        self.index = index;
+        Ok(())
     }
 
     pub fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
@@ -235,11 +246,12 @@ fn copy(
 }
 
 /// Starts a fat server for one partition of the disk and connects to it.
-fn start_fat(block: Handle, which: u64, badge: u64, buf: u64) -> Result<Mount, i64> {
+fn start_fat(block: Handle, which: u64, disk: usize, badge: u64, buf: u64) -> Result<Mount, i64> {
     let ep = ipc::endpoint_create()?;
     let blk = ipc::cap_mint(block, rights::SEND | rights::GRANT, badge)?;
     let grants = [Grant::only(ep, rights::RECV), Grant::only(blk, rights::SEND)];
-    let p = process::spawn("fat", &grants, [which, 0, 0, 0])?;
+    // The server looks only at the disk being installed.
+    let p = process::spawn("fat", &grants, [which, disk as u64 + 1, 0, 0])?;
     let _ = ipc::cap_close(p);
     let _ = ipc::cap_close(blk);
     let client = ipc::cap_mint(ep, fs::CLIENT_RIGHTS, 1)?;
@@ -346,8 +358,8 @@ pub fn install(
     progress(Step::Format, 400);
 
     // 3. The system into slot A, through fat servers of our own.
-    let mut esp_fs = start_fat(block, 1, BADGE_FAT_BOOT, ESP_BUF)?;
-    let mut data_fs = start_fat(block, 0, BADGE_FAT_DATA, DATA_BUF)?;
+    let mut esp_fs = start_fat(block, 1, disk.index, BADGE_FAT_BOOT, ESP_BUF)?;
+    let mut data_fs = start_fat(block, 0, disk.index, BADGE_FAT_DATA, DATA_BUF)?;
     mkdirs(
         &mut esp_fs,
         &["/EFI", "/EFI/BOOT", "/boot", "/boot/limine", "/foddios", "/foddios/a", "/foddios/b"],

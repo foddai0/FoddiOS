@@ -118,7 +118,8 @@ fn name(which: Which) -> &'static str {
 }
 
 fn main() -> i32 {
-    let which = if libfoddi::start_args()[0] == 1 { Which::Boot } else { Which::Data };
+    let [which, only_disk, ..] = libfoddi::start_args();
+    let which = if which == 1 { Which::Boot } else { Which::Data };
     // Share a buffer with the block driver.
     let setup = (|| {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
@@ -127,11 +128,29 @@ fn main() -> i32 {
         msg.cap = mem as u64;
         ipc::call(BLOCK, &mut msg)?;
         fs::check(&msg)?;
-        // SAFETY: the buffer was just mapped there, writable, BUF_SIZE bytes.
-        let buf = unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) };
-        Volume::mount(Disk { buf, start: 0, block: BLOCK }, which)
+        let disks = fs::disk_info(BLOCK)?.disks;
+        // Start argument 1 names one disk (its number from 1: the
+        // installer's); otherwise look on every disk, first for the
+        // partitions the installer makes, then for any FAT32 volume.
+        let range =
+            if only_disk != 0 { only_disk as usize - 1..only_disk as usize } else { 0..disks };
+        let mut last = Err(ENODEV);
+        for ours in [true, false] {
+            for index in range.clone() {
+                fs::disk_select(BLOCK, index)?;
+                // SAFETY: the buffer was mapped above, writable, BUF_SIZE
+                // bytes; the volume of an earlier attempt is gone.
+                let buf =
+                    unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) };
+                match Volume::mount(Disk { buf, start: 0, block: BLOCK }, which, ours) {
+                    Ok(v) => return Ok((v, index, disks)),
+                    Err(e) => last = Err(e),
+                }
+            }
+        }
+        last
     })();
-    let mut vol = match setup {
+    let (mut vol, disk_index, disks) = match setup {
         Ok(v) => v,
         Err(e) => {
             println!("{}: no FAT32 volume on the disk: error {e}", name(which));
@@ -147,6 +166,9 @@ fn main() -> i32 {
         vol.cluster_count,
         vol.cluster_bytes()
     );
+    if disks > 1 {
+        println!("{}: it is on disk {} of {disks}", name(which), disk_index + 1);
+    }
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut open = Open([None; MAX_OPEN]);

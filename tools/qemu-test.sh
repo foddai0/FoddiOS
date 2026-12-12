@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO; QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -18,7 +18,10 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ARGS=(-M q35 -m 256M -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
-if [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
+if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+    # An installed system on the second disk (which gets the boot index).
+    :
+elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
     # An installed system: no CD, boot from the disk (the ISO path still
     # names the log).
     QEMU_ARGS+=(-boot c)
@@ -37,6 +40,15 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
         QEMU_ARGS+=(-device ide-hd,drive=disk0,bus=ide.1)
     else
         QEMU_ARGS+=(-device virtio-blk-pci,drive=disk0,disable-legacy=off)
+    fi
+fi
+if [[ -n "${QEMU_DISK2:-}" ]]; then
+    # A second SATA disk; QEMU_BOOT_DISK=2 boots from it.
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on}")
+    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+        QEMU_ARGS+=(-device ide-hd,drive=disk1,bus=ide.3,bootindex=0)
+    else
+        QEMU_ARGS+=(-device ide-hd,drive=disk1,bus=ide.3)
     fi
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then

@@ -3,7 +3,8 @@
 //!
 //! Pages: the disk and what will happen to it, a confirmation (every file
 //! on the disk is erased), progress, then "restart". Enter takes the main
-//! action of a page, Escape the other one.
+//! action of a page, Escape the other one. With several disks, the arrow
+//! keys or a click on the disk choose another one.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = vfs
 //! (SEND, for `/boot`), 2 = the block endpoint (SEND and GRANT), 3 = power
@@ -20,8 +21,10 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect, icons};
-use foddi_locale::{Lang, Text, tr};
-use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface};
+use foddi_locale::{Lang, Text, tr, tr_fmt};
+use libfoddi::display::{
+    Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+};
 use libfoddi::ipc::Handle;
 use libfoddi::syscall::{ENODEV, ENOSPC};
 use libfoddi::{println, process};
@@ -52,6 +55,9 @@ struct Ui<'a> {
     disk_label: Text<48>,
     /// Size of the disk in sectors, 0 without one.
     sectors: u64,
+    /// The chosen disk (from 0) and how many there are.
+    disk_index: usize,
+    disk_count: usize,
     page: Page,
     step: install::Step,
     permille: u32,
@@ -76,6 +82,27 @@ fn size_text(sectors: u64) -> Text<16> {
 impl Ui<'_> {
     fn can_install(&self) -> bool {
         self.sectors >= install::MIN_SECTORS
+    }
+
+    /// Takes the name and size of the chosen disk.
+    fn set_disk(&mut self, disk: &install::Disk) {
+        self.sectors = disk.sectors;
+        self.disk_index = disk.index;
+        self.disk_count = disk.count;
+        self.disk_label = Text::new();
+        let model = disk.info.model();
+        let _ = if model.is_empty() {
+            self.disk_label.write_str(tr(self.lang, "installer.disk"))
+        } else {
+            self.disk_label.write_str(model)
+        };
+    }
+
+    /// The disk card of the first page (a click on it chooses the next
+    /// disk).
+    fn disk_card(&self) -> Rect {
+        let lines = self.f.regular14.line_count(tr(self.lang, "installer.intro"), W - 2 * PAD);
+        Rect::new(PAD, PAD + 44 + 36 + lines * 22 + 12, W - 2 * PAD, 56)
     }
 
     /// The buttons of the page, right to left: (label, primary).
@@ -146,8 +173,8 @@ impl Ui<'_> {
                 if self.sectors == 0 {
                     self.text(&mut c, body, "installer.no_disk", color::MUTED);
                 } else {
-                    let y = self.text(&mut c, body, "installer.intro", color::MUTED) + 12;
-                    let card = Rect::new(PAD, y, W - 2 * PAD, 56);
+                    self.text(&mut c, body, "installer.intro", color::MUTED);
+                    let card = self.disk_card();
                     c.fill_round_rect(card, 10, color::NAV_FILL);
                     icon::draw(
                         &mut c,
@@ -164,7 +191,16 @@ impl Ui<'_> {
                         self.disk_label.as_str(),
                         color::FOREGROUND,
                     );
-                    let sz = size_text(self.sectors);
+                    let mut sz = Text::<96>::new();
+                    let _ = sz.write_str(size_text(self.sectors).as_str());
+                    if self.disk_count > 1 {
+                        // "32 GB • Disk 1 of 2: arrow keys or click to change".
+                        let mut n = Text::<16>::new();
+                        let _ = write!(n, "{}/{}", self.disk_index + 1, self.disk_count);
+                        let mut buf = [0u8; 80];
+                        let which = tr_fmt(l, "installer.disk.choose", n.as_str(), &mut buf);
+                        let _ = write!(sz, " \u{2022} {which}");
+                    }
                     self.f.regular14.draw(
                         &mut c,
                         card.x + 56,
@@ -253,18 +289,21 @@ fn main() -> i32 {
             None
         }
     };
-    let sectors = disk.as_ref().map_or(0, |d| d.sectors);
     let mut ui = Ui {
         f: &f,
         lang,
         disk_label: Text::new(),
-        sectors,
+        sectors: 0,
+        disk_index: 0,
+        disk_count: 0,
         page: Page::Start,
         step: install::Step::Partition,
         permille: 0,
         hover: None,
     };
-    let _ = write!(ui.disk_label, "{}", tr(lang, "installer.disk"));
+    if let Some(disk) = disk.as_ref() {
+        ui.set_disk(disk);
+    }
     let Ok(mut win) = d.create(
         W,
         H,
@@ -278,7 +317,7 @@ fn main() -> i32 {
     ui.draw(&mut win, None);
     let _ = d.present_all(&win);
     let _ = d.show(&win, true);
-    println!("installer: ready, disk of {sectors} sectors");
+    println!("installer: ready, disk of {} sectors ({} disk(s))", ui.sectors, ui.disk_count);
 
     let mut pressed = None;
     loop {
@@ -287,6 +326,8 @@ fn main() -> i32 {
         }
         let mut action = None;
         let mut redraw = false;
+        // How far to move in the list of disks (modulo their number).
+        let mut next_disk = None;
         while let Some(e) = d.next_event() {
             if e.is(EventKind::Close) && ui.page != Page::Working {
                 println!("installer: closed");
@@ -305,6 +346,12 @@ fn main() -> i32 {
                 }
                 pressed = None;
                 redraw = true;
+                // A click on the disk card chooses the next disk.
+                if ui.page == Page::Start && ui.sectors != 0 && ui.disk_card().contains(e.x, e.y) {
+                    next_disk = Some(1);
+                }
+            } else if e.is(EventKind::Key) && (e.code == key::DOWN || e.code == key::UP) {
+                next_disk = Some(if e.code == key::DOWN { 1 } else { ui.disk_count.max(1) - 1 });
             } else if e.is(EventKind::Key) && e.code == '\n' as u32 {
                 action = Some(0);
             } else if e.is(EventKind::Key) && e.code == 0x1b {
@@ -315,6 +362,22 @@ fn main() -> i32 {
                 redraw = true;
             }
         }
+        if let (Some(step), Page::Start, Some(disk)) = (next_disk, ui.page, disk.as_mut())
+            && disk.count > 1
+        {
+            let index = (disk.index + step) % disk.count;
+            match disk.select(index) {
+                Ok(()) => println!(
+                    "installer: chose disk {} of {}: {} sectors",
+                    index + 1,
+                    disk.count,
+                    disk.sectors
+                ),
+                Err(e) => println!("installer: cannot choose disk {}: error {e}", index + 1),
+            }
+            ui.set_disk(disk);
+            redraw = true;
+        }
         if let Some(i) = action.filter(|&i| i < ui.buttons().len()) {
             ui.hover = None;
             match (ui.page, i) {
@@ -323,7 +386,11 @@ fn main() -> i32 {
                     ui.page = Page::Working;
                     ui.draw(&mut win, None);
                     let _ = d.present_all(&win);
-                    println!("installer: installing on the disk ({sectors} sectors)");
+                    println!(
+                        "installer: installing on disk {} ({} sectors)",
+                        ui.disk_index + 1,
+                        ui.sectors
+                    );
                     let result = match disk.as_mut() {
                         Some(disk) => {
                             let mut progress = |step: install::Step, permille: u32| {

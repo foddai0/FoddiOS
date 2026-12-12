@@ -24,6 +24,9 @@ Both FAT32 volumes are made by `libc/fatfmt` (Microsoft FAT specification). The 
 ### The installer
 Offered only when FoddiOS runs live (no `slot=` on the kernel command line): the welcome window has an "Install FoddiOS…" button, which asks the shell to start the `installer` app with the block endpoint (to mint badged connections), the vfs (for `/boot`) and a new power capability (restart). The app shows the disk and its size, warns that it will be erased, asks again, then partitions, formats, starts two fat servers of its own on the new partitions and copies the system into slot A. The kernel and the initrd it copies are the running ones: the initrd carries a stripped copy of the kernel and the Limine files, and initfs serves the whole archive as `/boot/.initrd.tar`.
 
+### Several disks
+A block driver may have several disks; each client works on one, the first until it sends `BLK_SELECT`. The installer lists them by model and size and installs on the chosen one. At boot `fat` searches every disk for the partitions named "FoddiOS boot" and "FoddiOS data"; only for the data volume, and only when no disk has them, does it fall back to any FAT32 volume (the live system's test disks). Another system's EFI partition is never mounted.
+
 ### Two system slots (A/B)
 `/system/foddios/state` (`libc/slots`) records the current slot, the version in each slot and whether the current slot is on trial. The Limine configuration is written from it: entry 1 (the default) boots the slot to try first with `cmdline: slot=a` or `slot=b`, entry 2 offers the other slot as the previous version. The kernel passes the slot to init, which gives it to the shell (live or installed) and to the updater.
 

@@ -60,12 +60,74 @@ pub const NAME_MAX: usize = 255;
 
 /// BLK: attach the shared buffer (`cap` = memory object).
 pub const BLK_ATTACH: u64 = 1;
-/// BLK: device size. Reply: `data[0]` number of sectors.
+/// BLK: the client's disk (the first one until it selects another).
+/// Reply: `data[0]` number of sectors, `data[1]` number of disks the
+/// driver has, `data[2..6]` the disk's model name (32 bytes, zero padded).
 pub const BLK_INFO: u64 = 2;
 /// BLK: read `data[1]` sectors from sector `data[0]` into the buffer.
 pub const BLK_READ: u64 = 3;
 /// BLK: write `data[1]` sectors at sector `data[0]` from the buffer.
 pub const BLK_WRITE: u64 = 4;
+/// BLK: make disk `data[0]` (from 0) the one this client's later
+/// requests use. The client must have attached its buffer.
+pub const BLK_SELECT: u64 = 5;
+
+/// What a block driver says about a disk ([`BLK_INFO`]).
+#[derive(Clone, Copy)]
+pub struct DiskInfo {
+    pub sectors: u64,
+    /// How many disks the driver has.
+    pub disks: usize,
+    model: [u8; 32],
+}
+
+impl DiskInfo {
+    pub fn new(sectors: u64, disks: usize, model: &[u8]) -> DiskInfo {
+        let mut m = [0u8; 32];
+        let n = model.len().min(32);
+        m[..n].copy_from_slice(&model[..n]);
+        DiskInfo { sectors, disks, model: m }
+    }
+
+    /// The model name; empty when the driver knows none.
+    pub fn model(&self) -> &str {
+        let n = self.model.iter().position(|&c| c == 0).unwrap_or(32);
+        core::str::from_utf8(&self.model[..n]).unwrap_or("").trim()
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.sectors;
+        msg.data[1] = self.disks as u64;
+        for (i, w) in msg.data[2..6].iter_mut().enumerate() {
+            *w = u64::from_le_bytes(self.model[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+    }
+
+    pub fn decode(msg: &Message) -> DiskInfo {
+        let mut model = [0u8; 32];
+        for (i, w) in msg.data[2..6].iter().enumerate() {
+            model[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        // Drivers from before BLK_SELECT answer with the size only.
+        DiskInfo { sectors: msg.data[0], disks: (msg.data[1] as usize).max(1), model }
+    }
+}
+
+/// Asks the block driver behind `block` about the caller's disk.
+pub fn disk_info(block: Handle) -> Result<DiskInfo, i64> {
+    let mut msg = Message::new(BLK_INFO);
+    ipc::call(block, &mut msg)?;
+    check(&msg)?;
+    Ok(DiskInfo::decode(&msg))
+}
+
+/// Makes disk `index` the caller's disk on the block driver.
+pub fn disk_select(block: Handle, index: usize) -> Result<(), i64> {
+    let mut msg = Message::new(BLK_SELECT);
+    msg.data[0] = index as u64;
+    ipc::call(block, &mut msg)?;
+    check(&msg)
+}
 
 /// Packs a short name into message words (for `VFS_LOOKUP`).
 pub fn pack_name(name: &str, msg: &mut Message) -> Result<(), i64> {
@@ -342,6 +404,12 @@ impl Clients {
         self.slots[self.used] = (badge, (size as usize).min(BUF_SIZE));
         self.used += 1;
         Ok(())
+    }
+
+    /// The slot (below [`MAX_CLIENTS`]) of the client with `badge`, if it
+    /// attached a buffer: servers keep per-client state by it.
+    pub fn index(&self, badge: u64) -> Option<usize> {
+        self.slots[..self.used].iter().position(|s| s.0 == badge)
     }
 
     /// The buffer of the client with `badge`, if it attached one.

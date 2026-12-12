@@ -267,3 +267,4 @@ settings.updates.check = Controlla ora
 settings.updates.restart = Riavvia ora
 settings.updates.how = Come funzionano gli aggiornamenti
 settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e il computer si riavvia per usarli di notte, tra le 3 e le 5. Se la nuova versione non parte, FoddiOS torna a quella precedente.
+installer.disk.choose = Disco {}: clic o tasti freccia per sceglierne un altro
