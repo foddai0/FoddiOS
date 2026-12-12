@@ -57,7 +57,8 @@ if [[ -n "${QEMU_DISK2:-}" ]]; then
         # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
         DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
     else
-        DEV2=(-device ide-hd,drive=disk1,bus=ide.3)
+        # QEMU_DISK2_MODEL sets the model name the disk reports.
+        DEV2=(-device "ide-hd,drive=disk1,bus=ide.3${QEMU_DISK2_MODEL:+,model=$QEMU_DISK2_MODEL}")
     fi
     if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
         DEV2[1]+=",bootindex=0"

@@ -12,7 +12,9 @@
 //!
 //! Capabilities: 0 = the fat endpoint (receive), 1 = the block endpoint.
 //! Start argument 0: 0 the data volume (`/disk`), 1 the boot partition
-//! of an installed system (`/system`), 2 a removable disk (USB, `/usb`).
+//! of an installed system (`/system`), 2 a removable disk (USB, `/usb`),
+//! 3 a partition chosen by `storaged` (arguments 1 and 2: the disk from 1
+//! and the partition's first sector).
 
 #![no_std]
 #![no_main]
@@ -167,6 +169,16 @@ fn mount_fixed(which: Which, only_disk: u64) -> Result<(Volume, usize, usize), i
     last
 }
 
+/// Mounts the FAT32 volume at sector `first` of disk `disk` (from 1).
+fn mount_partition(disk: u64, first: u64) -> Result<(Volume, usize, usize), i64> {
+    attach_block()?;
+    let disks = fs::disk_info(BLOCK)?.disks;
+    let index = (disk as usize).checked_sub(1).filter(|&i| i < disks).ok_or(EINVAL)?;
+    fs::disk_select(BLOCK, index)?;
+    let v = Volume::mount_at(Disk { buf: block_buf(), start: first, block: BLOCK })?;
+    Ok((v, index, disks))
+}
+
 fn report_mount(v: &Volume, which: Which, removable: bool) {
     let what = if removable { "FAT32 volume on the USB disk" } else { "FAT32 volume" };
     println!(
@@ -189,11 +201,15 @@ fn main() -> i32 {
     // the server tries to mount again (at most once a second); when the
     // disk goes away, open files are forgotten. Start argument 1: see
     // `mount_fixed`.
-    let [role, only_disk, ..] = libfoddi::start_args();
+    // Role 3: the partition `storaged` names, on disk `only_disk` (from 1),
+    // first sector in start argument 2.
+    let [role, only_disk, first, _] = libfoddi::start_args();
     let removable = role == 2;
     let which = if role == 1 { Which::Boot } else { Which::Data };
     let mounted = if removable {
         attach_block().and_then(|buf| mount_removable(buf).map(|v| (v, 0, 1)))
+    } else if role == 3 {
+        mount_partition(only_disk, first)
     } else {
         mount_fixed(which, only_disk)
     };
@@ -202,7 +218,11 @@ fn main() -> i32 {
         // A removable disk may come later, if a driver serves it.
         Err(_) if removable && BLOCK_ATTACHED.load(Relaxed) => (None, 0, 1),
         Err(e) => {
-            if !removable {
+            if role == 3 {
+                println!(
+                    "fat-volume: no FAT32 volume at sector {first} of disk {only_disk}: error {e}"
+                );
+            } else if !removable {
                 println!("{}: no FAT32 volume on the disk: error {e}", name(which));
             }
             // Stay and answer: exiting would leave clients waiting on a
@@ -211,7 +231,15 @@ fn main() -> i32 {
             return 1;
         }
     };
-    if let Some(v) = &vol {
+    if let (Some(v), 3) = (&vol, role) {
+        println!(
+            "fat-volume: FAT32 volume on disk {} at sector {} mounted, {} clusters of {} bytes",
+            disk_index + 1,
+            v.start(),
+            v.cluster_count,
+            v.cluster_bytes()
+        );
+    } else if let Some(v) = &vol {
         report_mount(v, which, removable);
         if disks > 1 {
             println!("{}: it is on disk {} of {disks}", name(which), disk_index + 1);
@@ -328,6 +356,10 @@ fn main() -> i32 {
                     let unit = vol.cluster_bytes() as u64;
                     reply.data[1] = vol.free_clusters()? as u64 * unit;
                     reply.data[0] = vol.cluster_count as u64 * unit;
+                    if !removable {
+                        reply.data[2] = disk_index as u64 + 1;
+                        reply.data[3] = vol.start();
+                    }
                     Ok(())
                 }
                 _ => Err(EINVAL),

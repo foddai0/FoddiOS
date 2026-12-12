@@ -32,6 +32,7 @@ members = [
     "servers/webadmin",
     "servers/smbd",
     "servers/nfsd",
+    "servers/storaged",
     "apps/browser",
 ]
 

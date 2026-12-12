@@ -1,0 +1,158 @@
+//! Disk management check (S1, ADR-0022). Only acts on a disk whose model
+//! is "FoddiOS scratch" (set by the test with QEMU_DISK2_MODEL) and that
+//! holds nothing: it writes a GPT, creates two partitions, formats both as
+//! FAT32, writes and reads a file on each volume through vfs, then deletes
+//! the second partition and checks that its volume is gone. It also
+//! checks that the system disk is refused.
+//!
+//! Capabilities: 0 = vfs, 1 = storaged.
+
+#![no_std]
+#![no_main]
+
+use libfoddi::fs::{self, Mount};
+use libfoddi::ipc::Handle;
+use libfoddi::println;
+use libfoddi::storage::{self as stg, Storage};
+use libfoddi::syscall::EPERM;
+
+libfoddi::entry!(main);
+
+const VFS: Handle = 0;
+const STORAGED: Handle = 1;
+const SCRATCH_MODEL: &str = "FoddiOS scratch";
+
+fn vol_name(n: u32, out: &mut [u8; 8]) -> &str {
+    out[..3].copy_from_slice(b"vol");
+    let mut len = 3;
+    if n >= 10 {
+        out[len] = b'0' + (n / 10) as u8;
+        len += 1;
+    }
+    out[len] = b'0' + (n % 10) as u8;
+    len += 1;
+    core::str::from_utf8(&out[..len]).unwrap_or("vol")
+}
+
+/// Writes `text` to `name.txt` on `/volN` and reads it back.
+fn write_read(n: u32, file: &str, text: &str, buf: u64) -> Result<(), i64> {
+    let mut name = [0u8; 8];
+    let mut m = Mount::connect(VFS, vol_name(n, &mut name), buf)?;
+    m.save(file, text.as_bytes())?;
+    let f = m.open(file)?;
+    let mut back = [0u8; 64];
+    let got = m.read(&f, 0, &mut back)?;
+    m.close(f);
+    if &back[..got] != text.as_bytes() {
+        return Err(-5);
+    }
+    let (total, free) = m.statfs()?;
+    println!(
+        "disk-check: /{} holds {file} ({} of {} KiB free)",
+        vol_name(n, &mut name),
+        free / 1024,
+        total / 1024
+    );
+    Ok(())
+}
+
+fn layout(s: &Storage, disk: usize) {
+    let mut i = 0;
+    while let Ok(Some(item)) = s.item(disk, i) {
+        let kind = match item.kind {
+            stg::KIND_FREE => "free",
+            stg::KIND_FAT32 => "FAT32",
+            stg::KIND_EFI => "EFI",
+            _ => "other",
+        };
+        println!(
+            "disk-check: disk {} item {i}: {kind} '{}' at {} ({} sectors){}",
+            disk + 1,
+            item.name(),
+            item.first,
+            item.sectors,
+            if item.volume > 0 { " mounted" } else { "" }
+        );
+        i += 1;
+    }
+}
+
+fn run(s: &Storage) -> Result<bool, i64> {
+    let count = s.disks()?;
+    let mut scratch = None;
+    for d in 0..count {
+        let disk = s.disk(d)?;
+        println!(
+            "disk-check: disk {}: '{}', {} MiB{}",
+            d + 1,
+            disk.model(),
+            disk.sectors / 2048,
+            if disk.flags & stg::DISK_SYSTEM != 0 { ", system" } else { "" }
+        );
+        if disk.flags & stg::DISK_SYSTEM != 0 && s.new_table(d) != Err(EPERM) {
+            println!("disk-check: FAILED: the system disk was not refused");
+            return Err(-1);
+        }
+        if disk.model() == SCRATCH_MODEL {
+            scratch = Some((d, disk));
+        }
+    }
+    let Some((d, disk)) = scratch else { return Ok(false) };
+    if s.item(d, 0)?.is_some_and(|i| i.kind != stg::KIND_FREE)
+        || disk.flags & (stg::DISK_GPT | stg::DISK_MBR) != 0
+    {
+        println!("disk-check: the scratch disk is not empty, left alone");
+        return Ok(false);
+    }
+    s.new_table(d)?;
+    let free = s.item(d, 0)?.ok_or(-2)?;
+    let half = free.sectors / 2;
+    let first = s.create(d, free.first, half, "Alpha")?;
+    // The rest: the free area after the first partition.
+    let mut rest = None;
+    let mut i = 0;
+    while let Some(item) = s.item(d, i)? {
+        if item.kind == stg::KIND_FREE && item.first > free.first {
+            rest = Some(item);
+        }
+        i += 1;
+    }
+    let rest = rest.ok_or(-2)?;
+    let second = s.create(d, rest.first, 0, "Beta")?;
+    let va = s.format(d, first, "ALPHA")?;
+    let vb = s.format(d, second, "BETA")?;
+    layout(s, d);
+    write_read(va, "alpha.txt", "Prima partizione", 0x2000_0000)?;
+    write_read(vb, "beta.txt", "Seconda partizione", 0x3000_0000)?;
+    let mut mounts = 0;
+    fs::list_mounts(VFS, |_| mounts += 1)?;
+    println!("disk-check: {mounts} mounts");
+    s.delete(d, second)?;
+    let mut name = [0u8; 8];
+    let gone = Mount::connect(VFS, vol_name(vb, &mut name), 0x4000_0000).is_err();
+    println!(
+        "disk-check: partition 2 deleted, /{} {}",
+        vol_name(vb, &mut name),
+        if gone { "gone" } else { "STILL THERE" }
+    );
+    layout(s, d);
+    Ok(gone)
+}
+
+fn main() -> i32 {
+    let s = Storage(STORAGED);
+    match run(&s) {
+        Ok(true) => {
+            println!("disk-check: done");
+            0
+        }
+        Ok(false) => {
+            println!("disk-check: no scratch disk");
+            0
+        }
+        Err(e) => {
+            println!("disk-check: FAILED: error {e}");
+            1
+        }
+    }
+}

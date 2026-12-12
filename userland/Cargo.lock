@@ -111,6 +111,10 @@ name = "foddi-gfx"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-http"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-json"
 version = "0.1.0"
 
@@ -133,6 +137,13 @@ version = "0.1.0"
 [[package]]
 name = "foddi-slots"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-smb"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
 
 [[package]]
 name = "foddi-tls"
@@ -191,6 +202,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfsd"
+version = "0.1.0"
+dependencies = [
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "nvme"
 version = "0.1.0"
 dependencies = [
@@ -226,6 +245,24 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "smbd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-smb",
+ "libfoddi",
+]
+
+[[package]]
+name = "storaged"
+version = "0.1.0"
+dependencies = [
+ "foddi-fatfmt",
+ "foddi-part",
  "libfoddi",
 ]
 
@@ -283,6 +320,17 @@ dependencies = [
 name = "virtio-net"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "webadmin"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-http",
+ "foddi-locale",
+ "foddi-smb",
  "libfoddi",
 ]
 

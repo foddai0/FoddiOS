@@ -130,10 +130,29 @@ impl Volume {
     /// partition) for `Which::Data`, the FoddiOS boot partition for
     /// `Which::Boot`; on other disks the whole disk or the first MBR
     /// partition, data only and not with `ours`.
-    pub fn mount(mut disk: Disk, which: Which, ours: bool) -> Result<Volume, i64> {
+    pub fn mount(disk: Disk, which: Which, ours: bool) -> Result<Volume, i64> {
+        Volume::mount_inner(disk, which, ours, false)
+    }
+
+    /// Mounts the FAT32 volume that starts at `disk.start` (a partition
+    /// chosen by `storaged`), without looking at partition tables.
+    pub fn mount_at(disk: Disk) -> Result<Volume, i64> {
+        Volume::mount_inner(disk, Which::Data, false, true)
+    }
+
+    /// The volume's first sector on its disk.
+    pub fn start(&self) -> u64 {
+        self.disk.start
+    }
+
+    fn mount_inner(mut disk: Disk, which: Which, ours: bool, exact: bool) -> Result<Volume, i64> {
         let mut boot = [0u8; SECTOR];
         boot.copy_from_slice(disk.read(0, 1)?);
-        if foddi_part::is_protective_mbr(&boot) {
+        if exact {
+            if !is_fat32(&boot) {
+                return Err(EIO);
+            }
+        } else if foddi_part::is_protective_mbr(&boot) {
             disk.start = gpt_partition(&mut disk, which, ours)?;
             boot.copy_from_slice(disk.read(0, 1)?);
             if !is_fat32(&boot) {

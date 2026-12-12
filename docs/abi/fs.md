@@ -12,11 +12,15 @@ helper `Clients`). See ADR-0006 for the design. Messages use the layout in
 | Label | Request | Reply |
 |-------|---------|-------|
 | 1 `LOOKUP` | `data[0..5]` mount name bytes, `data[5]` length (≤ 40) | `cap`: badged capability (send + grant) to the filesystem server |
+| 2 `MOUNT` | name as for `LOOKUP`, `cap` the server's endpoint (send + grant); only from `storaged` | – (`EEXIST` if the name is taken, `EPERM` from anyone else) |
+| 3 `UNMOUNT` | name; only from `storaged` | – |
+| 4 `LIST` | `data[0]` position (from 0) | the mount's name as for `LOOKUP`; `ENOENT` past the last one |
 
 Mounts: `boot` (initfs over the initrd, read-only), `disk` (fat on the
 first virtio or SATA disk) and `usb` (a second fat on the USB disk served
 by the xHCI driver; requests answer `ENODEV` while no stick is plugged
-in). See ADR-0019.
+in). See ADR-0019. `storaged` adds `vol1`, `vol2`, … for the FAT32
+volumes of the other disks (ADR-0022, `storage.md`).
 
 ## Filesystem servers
 
@@ -35,7 +39,7 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 8 `TRUNCATE` | `data[0]` file id, `data[1]` new size (at most the size) | – |
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
-| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes |
+| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |

@@ -23,6 +23,16 @@ pub const SECTOR: usize = 512;
 /// vfs: look up a mount. `data[0..5]` hold the name bytes, `data[5]` its
 /// length (≤ 40). The reply carries a capability to the filesystem server.
 pub const VFS_LOOKUP: u64 = 1;
+/// vfs: add a mount (only from `storaged`): the name as for
+/// [`VFS_LOOKUP`], `cap` the filesystem server's endpoint (send + grant).
+pub const VFS_MOUNT: u64 = 2;
+/// vfs: remove a mount added with [`VFS_MOUNT`] (only from `storaged`).
+pub const VFS_UNMOUNT: u64 = 3;
+/// vfs: the mount at position `data[0]` (from 0). Reply: its name as for
+/// [`VFS_LOOKUP`]; `ENOENT` past the last one.
+pub const VFS_LIST: u64 = 4;
+/// The badge of `storaged`'s capability to vfs.
+pub const VFS_STORAGED_BADGE: u64 = 0x5701;
 
 /// FS: attach the shared buffer (`cap` = memory object).
 pub const FS_ATTACH: u64 = 1;
@@ -55,7 +65,9 @@ pub const FS_RENAME: u64 = 9;
 /// (`data[0]` = length).
 pub const FS_REMOVE: u64 = 10;
 /// FS: size of the file system: replies `data[0]` = total bytes,
-/// `data[1]` = free bytes.
+/// `data[1]` = free bytes; from `fat`, also `data[2]` = the disk's number
+/// on the block driver plus one (0 when unknown) and `data[3]` = the
+/// volume's first sector on that disk.
 pub const FS_STATFS: u64 = 11;
 
 /// Longest name a directory entry reply carries, in bytes.
@@ -157,6 +169,23 @@ pub fn unpack_name(msg: &Message, out: &mut [u8; 40]) -> Option<usize> {
         out[i * 8..i * 8 + 8].copy_from_slice(&msg.data[i].to_le_bytes());
     }
     Some(len)
+}
+
+/// The mounts vfs knows, in order (`VFS_LIST`): calls `f` with each name.
+pub fn list_mounts(vfs: Handle, mut f: impl FnMut(&str)) -> Result<(), i64> {
+    for index in 0..64 {
+        let mut msg = Message::new(VFS_LIST);
+        msg.data[0] = index;
+        ipc::call(vfs, &mut msg)?;
+        if msg.label as i64 == ENOENT {
+            break;
+        }
+        check(&msg)?;
+        let mut raw = [0u8; 40];
+        let Some(len) = unpack_name(&msg, &mut raw) else { break };
+        f(core::str::from_utf8(&raw[..len]).unwrap_or(""));
+    }
+    Ok(())
 }
 
 /// Turns a reply label into a result.
@@ -379,6 +408,13 @@ impl Mount {
         Ok((reply.data[0], reply.data[1]))
     }
 
+    /// Where the volume lies: (disk index on the block driver, first
+    /// sector), if the server says.
+    pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
+        let reply = self.call_plain(Message::new(FS_STATFS))?;
+        Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
     pub fn close(&mut self, file: FileInfo) {
         let mut msg = Message::new(FS_CLOSE);
         msg.data[0] = file.id;
@@ -405,7 +441,16 @@ impl Clients {
 
     /// Maps the buffer `mem` sent by the client with `badge`.
     pub fn attach(&mut self, badge: u64, mem: Handle) -> Result<(), i64> {
-        if self.slots[..self.used].iter().any(|s| s.0 == badge) || self.used == MAX_CLIENTS {
+        // A client that attaches again replaces its buffer (storaged
+        // reuses badges as volumes come and go).
+        if let Some(i) = self.slots[..self.used].iter().position(|s| s.0 == badge) {
+            let addr = self.base + i as u64 * WINDOW;
+            let _ = ipc::mem_unmap(addr);
+            let size = ipc::mem_map(mem, addr)?;
+            self.slots[i].1 = (size as usize).min(BUF_SIZE);
+            return Ok(());
+        }
+        if self.used == MAX_CLIENTS {
             return Err(EINVAL);
         }
         let addr = self.base + self.used as u64 * WINDOW;
