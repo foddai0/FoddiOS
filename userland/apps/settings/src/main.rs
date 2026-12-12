@@ -3,11 +3,13 @@
 //!
 //! Capabilities: 0 = display server endpoint (SEND, system client badge,
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
-//! badge, so it may turn on full control).
+//! badge, so it may turn on full control), 2 = netd endpoint (SEND,
+//! administrator badge, so it may change the firewall).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3).
 //!
-//! Pages: System (with Displays), Claude, About, and placeholders for sections
+//! Pages: System (with Displays), Network & internet (connection and
+//! firewall), Claude, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
 //! between them.
@@ -28,6 +30,7 @@ use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, MAX_OUTPUTS, Output, PLACE_AUTO,
     Surface, key,
 };
+use libfoddi::net::{Blocked, Config, FirewallStatus, Ipv4, Net, Proto, Rule, Scope};
 use libfoddi::println;
 use libfoddi::syscall::{EACCES, EINVAL, ENODEV};
 
@@ -60,6 +63,7 @@ const NAV: [(&str, Icon); 9] = [
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
+const NAV_NETWORK: usize = 3;
 const NAV_CLAUDE: usize = 7;
 const NAV_ABOUT: usize = 8;
 /// Rows of the "Recommended settings" card on Home: title key, icon and
@@ -81,6 +85,32 @@ const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 1
 const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
+
+/// The netd endpoint and where the buffer shared with it is mapped.
+const NETD: libfoddi::ipc::Handle = 2;
+const NET_BUF: u64 = 0x1100_0000;
+/// The Network page: connection, firewall, ping switch, allowed ports
+/// and blocked senders.
+const NET_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
+const FW_HEAD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 76);
+const PING_ROW: Rect = Rect::new(CONTENT_X, 256, CONTENT_W, 72);
+const LIST_ROW_H: i32 = 30;
+const RULES_SHOWN: usize = 2;
+const BLOCKED_SHOWN: usize = 3;
+const RULES_CARD: Rect =
+    Rect::new(CONTENT_X, 340, CONTENT_W, 44 + RULES_SHOWN as i32 * LIST_ROW_H + 8);
+const BLOCKED_CARD: Rect =
+    Rect::new(CONTENT_X, 464, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 8);
+
+/// What the Network page shows, read from netd when the page opens.
+#[derive(Clone, Copy)]
+struct NetState {
+    /// `None` while DHCP has not given an address.
+    config: Option<Config>,
+    firewall: FirewallStatus,
+    rules: [Option<Rule>; RULES_SHOWN],
+    blocked: [Option<Blocked>; BLOCKED_SHOWN],
+}
 
 /// Rows of the System page: title and description keys and icon. Only
 /// the first one (Displays) exists so far.
@@ -119,6 +149,8 @@ enum Target {
     Main,
     Ease,
     FullControl,
+    /// The "answer pings" switch of the Network page.
+    Ping,
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -196,6 +228,9 @@ struct Settings<'a> {
     key_len: usize,
     /// What happened to the last key (catalog key, is an error).
     key_note: Option<(&'static str, bool)>,
+    net: Option<Net>,
+    /// `None` without a network card.
+    net_state: Option<NetState>,
 }
 
 fn rect(o: &Output) -> Rect {
@@ -308,6 +343,9 @@ impl Settings<'_> {
                 }
                 None
             }
+            Page::Section(NAV_NETWORK) => {
+                (self.net_state.is_some() && PING_ROW.contains(x, y)).then_some(Target::Ping)
+            }
             Page::Section(NAV_CLAUDE) => {
                 if self.connected() && self.disconnect_button().contains(x, y) {
                     return Some(Target::Disconnect);
@@ -350,6 +388,7 @@ impl Settings<'_> {
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
+            Page::Section(NAV_NETWORK) => self.draw_network(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
         }
@@ -563,6 +602,145 @@ impl Settings<'_> {
         f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
         let text = tr(self.lang, "settings.soon.text");
         f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::MUTED);
+    }
+
+    /// A card's head: a tinted icon tile, a title and a description.
+    fn head(&self, c: &mut Canvas, r: Rect, glyph: Icon, title: &str, desc: &str) {
+        Self::card(c, r, State::Normal);
+        let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
+        c.fill_round_rect(t, 10, color::BRAND_SOFT);
+        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::FOREGROUND);
+        self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::MUTED);
+    }
+
+    fn draw_network(&self, c: &mut Canvas) {
+        let f = self.f;
+        let lang = self.lang;
+        self.title(c, tr(lang, "settings.nav.network"));
+        let Some(n) = self.net_state else {
+            let (title, desc) = (tr(lang, "settings.net.none"), tr(lang, "settings.net.none.desc"));
+            return self.head(c, NET_HEAD, icons::WIFI_OFF, title, desc);
+        };
+        // Connection.
+        let mut desc = Text::<96>::new();
+        match n.config {
+            Some(cfg) => {
+                let _ = write!(
+                    desc,
+                    "{} {} \u{2022} {} {} \u{2022} DNS {}",
+                    tr(lang, "settings.net.address"),
+                    cfg.address,
+                    tr(lang, "settings.net.gateway"),
+                    cfg.gateway,
+                    cfg.dns
+                );
+                self.head(
+                    c,
+                    NET_HEAD,
+                    icons::WIFI,
+                    tr(lang, "settings.net.connected"),
+                    desc.as_str(),
+                );
+            }
+            None => {
+                let (title, text) =
+                    (tr(lang, "settings.net.waiting"), tr(lang, "settings.net.waiting.desc"));
+                self.head(c, NET_HEAD, icons::WIFI_OFF, title, text);
+            }
+        }
+        // Firewall: always on; the number of packets it dropped.
+        let (title, text) = (tr(lang, "settings.fw.on"), tr(lang, "settings.fw.on.desc"));
+        self.head(c, FW_HEAD, icons::SHIELD_CHECK, title, text);
+        let mut count = Text::<24>::new();
+        let _ = write!(count, "{}", n.firewall.dropped);
+        let mut buf = [0u8; 64];
+        let blocked = tr_fmt(lang, "settings.fw.blocked", count.as_str(), &mut buf);
+        let w = f.medium14.width(blocked);
+        f.medium14.draw_centered_v(
+            c,
+            FW_HEAD.right() - 20 - w,
+            FW_HEAD.y,
+            FW_HEAD.h,
+            blocked,
+            color::FOREGROUND,
+        );
+        // Ping.
+        Self::card(c, PING_ROW, State::Normal);
+        self.toggle_row(
+            c,
+            PING_ROW,
+            "settings.fw.ping",
+            "settings.fw.ping.desc",
+            n.firewall.ping != Scope::Nobody,
+            Target::Ping,
+            true,
+        );
+        // Allowed ports.
+        let list_row = |card: Rect, i: usize| {
+            Rect::new(card.x + 20, card.y + 40 + i as i32 * LIST_ROW_H, card.w - 40, LIST_ROW_H)
+        };
+        let port = |proto: Proto, port: u16, out: &mut Text<48>| {
+            let _ = match proto {
+                Proto::Icmp => write!(out, "Ping"),
+                p => write!(out, "{} {}", p.name(), port),
+            };
+        };
+        Self::card(c, RULES_CARD, State::Normal);
+        let r = RULES_CARD;
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        if n.firewall.rules == 0 {
+            let none = tr(lang, "settings.fw.allowed.none");
+            f.regular14.draw_wrapped(c, r.x + 20, r.y + 56, r.w - 40, 20, none, color::MUTED);
+        }
+        for (i, rule) in n.rules.iter().flatten().enumerate() {
+            let mut value = Text::<48>::new();
+            port(rule.proto, rule.port, &mut value);
+            let scope = if rule.scope == Scope::Local {
+                "settings.fw.scope.local"
+            } else {
+                "settings.fw.scope.anyone"
+            };
+            let _ = write!(value, " \u{2022} {}", tr(lang, scope));
+            let row = list_row(r, i);
+            ui::property_row(c, &f.regular14, &f.medium14, row, rule.name(), value.as_str());
+        }
+        // Blocked senders.
+        Self::card(c, BLOCKED_CARD, State::Normal);
+        let r = BLOCKED_CARD;
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::FOREGROUND);
+        if n.blocked[0].is_none() {
+            let none = tr(lang, "settings.fw.recent.none");
+            f.regular14.draw(c, r.x + 20, r.y + 56, none, color::MUTED);
+        }
+        for (i, b) in n.blocked.iter().flatten().enumerate() {
+            let mut from = Text::<24>::new();
+            let _ = write!(from, "{}", Ipv4(b.src));
+            let mut value = Text::<48>::new();
+            port(b.proto, b.dst_port, &mut value);
+            let _ = write!(value, " \u{2022} {}\u{d7}", b.count);
+            let row = list_row(r, i);
+            ui::property_row(c, &f.regular14, &f.medium14, row, from.as_str(), value.as_str());
+        }
+    }
+
+    /// Reads the connection and the firewall from netd.
+    fn load_network(&mut self) {
+        if self.net.is_none() {
+            // Fails with "no device" when there is no network card.
+            self.net = Net::connect(NETD, NET_BUF).ok();
+        }
+        self.net_state = self.net.as_mut().and_then(|net| {
+            let mut state = NetState {
+                config: net.config().ok()?,
+                firewall: net.firewall().ok()?,
+                rules: [None; RULES_SHOWN],
+                blocked: [None; BLOCKED_SHOWN],
+            };
+            net.firewall_rules(&mut state.rules).ok()?;
+            net.firewall_log(&mut state.blocked).ok()?;
+            Some(state)
+        });
     }
 
     fn draw_claude(&self, c: &mut Canvas) {
@@ -861,6 +1039,17 @@ impl Settings<'_> {
                 self.claude_status = self.claude.as_mut().and_then(|c| c.status().ok());
                 "claude"
             }
+            Page::Section(NAV_NETWORK) => {
+                self.load_network();
+                match self.net_state {
+                    Some(n) => println!(
+                        "settings: firewall on, {} blocked, {} rule(s), ping {:?}",
+                        n.firewall.dropped, n.firewall.rules, n.firewall.ping
+                    ),
+                    None => println!("settings: no network card"),
+                }
+                "network"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -960,6 +1149,17 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change full control: error {e}"),
                     }
                     self.claude_status = cl.status().ok();
+                }
+            }
+            Target::Ping => {
+                if let (Some(net), Some(n)) = (self.net.as_mut(), self.net_state) {
+                    let scope =
+                        if n.firewall.ping == Scope::Nobody { Scope::Local } else { Scope::Nobody };
+                    match net.firewall_set_ping(scope) {
+                        Ok(()) => println!("settings: ping answered for {scope:?}"),
+                        Err(e) => println!("settings: cannot change the ping policy: error {e}"),
+                    }
+                    self.load_network();
                 }
             }
             Target::Ease => {
@@ -1117,6 +1317,8 @@ fn main() -> i32 {
         key: [0; KEY_MAX],
         key_len: 0,
         key_note: None,
+        net: None,
+        net_state: None,
     };
     // Home shows whether Claude is connected.
     s.claude = Claude::connect(1, CLAUDE_BUF).ok();

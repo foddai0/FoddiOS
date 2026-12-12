@@ -146,7 +146,8 @@ FILES_SCRIPT = move:-2000,-2000 move:618,776 press release until:files:_ready wa
 # web, then a second one (three turns go to the API). Then the agent: the
 # stand-in lists the disk, makes a folder, writes and moves a file in it
 # and asks to delete it; the test refuses. It turns on full control in
-# Settings (Claude page) and asks again: this time the delete runs
+# Settings (after a look at the Network page, where it turns the answer
+# to pings off and on again; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front.
 # Window positions: Claude at 314,84, Settings at 173,44.
@@ -159,6 +160,10 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   m e t t i spc i n spc o r d i n e spc l a spc c a r t e l l a ret until:claude:_asking_to_confirm wait:1 \
   dump:build/screen-claude-confirm-$$fw.ppm move:-2000,-2000 move:767,674 press release until:claude:_answer_done wait:0.5 \
   move:-2000,-2000 move:662,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
+  dump:build/screen-settings-network-$$fw.ppm \
+  move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
+  move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -225,6 +230,7 @@ test: iso test-isos $(DISK)
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
+	      "settings: firewall on, " "settings: page network" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" \
@@ -315,7 +321,11 @@ test: iso test-isos $(DISK)
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 525,764=ec7a32 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_NET_FWD="hostfwd=udp:127.0.0.1:15077-:7777,hostfwd=tcp:127.0.0.1:15022-:22,hostfwd=tcp:127.0.0.1:15023-:23" \
+	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
+	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
+	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \

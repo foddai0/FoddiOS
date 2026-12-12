@@ -102,6 +102,11 @@ fn main() -> i32 {
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // May change the firewall: for Settings (through the shell), and for
+    // net-check in the network test.
+    let net_admin =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
+            .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -132,6 +137,8 @@ fn main() -> i32 {
     const VCXX_EXE: &[u8] = b"/boot/vcxx.exe";
     let vcxx_exe = text_object(VCXX_EXE, 0x5000_6000);
 
+    // The network test also checks firewall changes.
+    let net_check_grants = [Grant::all(net_client), Grant::only(net_admin, rights::SEND)];
     let mut services = [
         Service::new(
             "display",
@@ -226,6 +233,8 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::RECV),
                 // Passed on to Files (runs Windows programs).
                 Grant::all(shell_apps),
+                // Passed on to Settings (network status, firewall).
+                Grant::all(net_admin),
             ],
             [0; 4],
             true,
@@ -282,7 +291,12 @@ fn main() -> i32 {
             [VCXX_EXE.len() as u64, 0, 0, 0],
             false,
         ),
-        Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
+        Service::new(
+            "net-check",
+            &net_check_grants[..if net_test { 2 } else { 1 }],
+            [u64::from(net_test), 0, 0, 0],
+            false,
+        ),
     ];
     // Without a framebuffer there is nothing to draw on.
     let graphical = |name: &str| name == "display" || name == "shell";

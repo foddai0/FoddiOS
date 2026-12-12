@@ -47,6 +47,45 @@ pub const TCP_RECV: u64 = 7;
 /// netd: close socket `data[0]`.
 pub const TCP_CLOSE: u64 = 8;
 
+/// netd: firewall state. Reply: `data[0]` packets dropped since start,
+/// `data[1]` new inbound packets accepted, `data[2]` whose pings are
+/// answered (`Scope`), `data[3]` number of allow rules.
+pub const FW_STATUS: u64 = 32;
+/// netd: copy the allow rules into the buffer (`Rule::SIZE` bytes each).
+/// Reply: `data[0]` their number.
+pub const FW_RULES: u64 = 33;
+/// netd: copy the log of blocked senders into the buffer, the most recent
+/// first (`Blocked::SIZE` bytes each). Reply: `data[0]` their number,
+/// `data[1]` netd's uptime clock in milliseconds.
+pub const FW_LOG: u64 = 34;
+/// netd: allow inbound packets to a port. `data[0]` protocol (6 TCP, 17
+/// UDP), `data[1]` port, `data[2]` scope (1 local network, 2 anyone),
+/// `data[3]` length of the rule's name held in the buffer. Replaces the
+/// rule for the same protocol and port. Administrators only
+/// ([`BADGE_ADMIN`]); others get `EPERM`.
+pub const FW_ALLOW: u64 = 35;
+/// netd: remove the rule for protocol `data[0]`, port `data[1]`.
+/// Administrators only.
+pub const FW_REMOVE: u64 = 36;
+/// netd: choose whose pings are answered: `data[0]` 0 nobody, 1 local
+/// network, 2 anyone. Administrators only.
+pub const FW_SET_PING: u64 = 37;
+
+/// Badge of the netd capabilities that may change the firewall (init
+/// gives one to Settings through the shell).
+pub const BADGE_ADMIN: u64 = 0x100;
+
+pub use foddi_netfilter::{Blocked, Proto, Reason, Rule, Scope};
+
+/// The firewall's counters and ping policy.
+#[derive(Clone, Copy, Debug)]
+pub struct FirewallStatus {
+    pub dropped: u64,
+    pub accepted: u64,
+    pub ping: Scope,
+    pub rules: usize,
+}
+
 /// Error codes specific to networking (negative, like the others).
 pub const ETIMEDOUT: i64 = -110;
 pub const ECONNREFUSED: i64 = -111;
@@ -191,5 +230,67 @@ impl Net {
         let mut msg = Message::new(TCP_CLOSE);
         msg.data[0] = socket;
         let _ = ipc::call(self.server, &mut msg);
+    }
+
+    /// The firewall's counters and ping policy.
+    pub fn firewall(&mut self) -> Result<FirewallStatus, i64> {
+        let mut msg = Message::new(FW_STATUS);
+        call(self.server, &mut msg)?;
+        Ok(FirewallStatus {
+            dropped: msg.data[0],
+            accepted: msg.data[1],
+            ping: Scope::from_u8(msg.data[2] as u8).ok_or(EINVAL)?,
+            rules: msg.data[3] as usize,
+        })
+    }
+
+    /// Copies the allow rules into `out`; returns how many.
+    pub fn firewall_rules(&mut self, out: &mut [Option<Rule>]) -> Result<usize, i64> {
+        let mut msg = Message::new(FW_RULES);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len());
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = if i < n { Rule::decode(&self.buf[i * Rule::SIZE..]) } else { None };
+        }
+        Ok(n)
+    }
+
+    /// Copies the log of blocked senders into `out`, the most recent
+    /// first; returns how many and netd's clock (uptime, milliseconds).
+    pub fn firewall_log(&mut self, out: &mut [Option<Blocked>]) -> Result<(usize, u64), i64> {
+        let mut msg = Message::new(FW_LOG);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len());
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = if i < n { Blocked::decode(&self.buf[i * Blocked::SIZE..]) } else { None };
+        }
+        Ok((n, msg.data[1]))
+    }
+
+    /// Allows inbound packets to a port (administrators only).
+    pub fn firewall_allow(&mut self, rule: &Rule) -> Result<(), i64> {
+        let name = rule.name().as_bytes();
+        self.buf[..name.len()].copy_from_slice(name);
+        let mut msg = Message::new(FW_ALLOW);
+        msg.data[0] = rule.proto as u64;
+        msg.data[1] = rule.port as u64;
+        msg.data[2] = rule.scope as u64;
+        msg.data[3] = name.len() as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Removes an allow rule (administrators only).
+    pub fn firewall_remove(&mut self, proto: Proto, port: u16) -> Result<(), i64> {
+        let mut msg = Message::new(FW_REMOVE);
+        msg.data[0] = proto as u64;
+        msg.data[1] = port as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Chooses whose pings are answered (administrators only).
+    pub fn firewall_set_ping(&mut self, scope: Scope) -> Result<(), i64> {
+        let mut msg = Message::new(FW_SET_PING);
+        msg.data[0] = scope as u64;
+        call(self.server, &mut msg)
     }
 }

@@ -3,7 +3,7 @@
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card (QEMU_NET_FWD: host ports forwarded into the guest, as hostfwd options); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 set -uo pipefail
 
@@ -34,7 +34,7 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
-    QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    QEMU_ARGS+=(-netdev "user,id=net0${QEMU_NET_FWD:+,$QEMU_NET_FWD}" -device virtio-net-pci,netdev=net0,disable-legacy=off)
 else
     QEMU_ARGS+=(-nic none)
 fi

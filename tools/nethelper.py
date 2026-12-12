@@ -11,6 +11,11 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
+  TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
+  test forwards those ports into the guest (QEMU_NET_FWD in
+  tools/qemu-test.sh) as UDP 7777 and TCP 22 and 23, where the firewall
+  must block the first two and let the third through.
 
 Usage: tools/nethelper.py   (runs until killed)
 """
@@ -269,7 +274,24 @@ def https_server(port, kind, handler=Handler):
     server.serve_forever()
 
 
+def firewall_probes():
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    while True:
+        try:
+            udp.sendto(b"anyone there?", ("127.0.0.1", 15077))
+        except OSError:
+            pass
+        for port in (15022, 15023):
+            try:
+                # Nobody forwards the port outside the network boot test.
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()

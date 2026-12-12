@@ -42,10 +42,33 @@ Errors: `ENETDOWN` (-100, no DHCP lease yet), `ETIMEDOUT` (-110),
 `ECONNREFUSED` (-111), `EHOSTUNREACH` (-113, ARP failed), `ENOENT` (-2, name
 not found), `EINVAL`, `ENOMEM` (no free socket).
 
+## Firewall (program ← netd)
+
+Design in ADR-0020. Reading is open to every client; changes need a netd
+capability with the administrator badge (`BADGE_ADMIN`, 0x100), otherwise
+the reply is `EPERM`. These calls work before DHCP has finished.
+
+| Label | Name | Request | Reply |
+|---|---|---|---|
+| 32 | `FW_STATUS` | – | `data[0]` packets dropped, `data[1]` new inbound packets accepted, `data[2]` ping policy (0 nobody, 1 local network, 2 anyone), `data[3]` number of rules |
+| 33 | `FW_RULES` | – | `data[0]` number of rules; the buffer holds them, 25 bytes each |
+| 34 | `FW_LOG` | – | `data[0]` number of entries, `data[1]` netd's uptime in ms; the buffer holds them, most recent first, 20 bytes each |
+| 35 | `FW_ALLOW` | `data[0]` protocol (6 TCP, 17 UDP), `data[1]` port, `data[2]` scope (1 local network, 2 anyone), `data[3]` length of the rule's name in the buffer | – (replaces the rule for the same protocol and port) |
+| 36 | `FW_REMOVE` | `data[0]` protocol, `data[1]` port | – (`ENOENT` when there is no such rule) |
+| 37 | `FW_SET_PING` | `data[0]` policy | – |
+
+A rule is: protocol (1 byte), scope (1), port (2, little endian), name
+length (1), name (20, UTF-8). A log entry is: protocol (1), reason (1: 1 no
+rule, 2 not from the local network, 3 ping not answered, 4 impossible sender
+address), port (2), sender address (4), count (4), uptime of the latest
+packet in ms (8), all little endian. `foddi-netfilter` encodes and decodes
+both; `libfoddi::net::Net` has a method for each call.
+
 ## What netd implements
 
 Ethernet II, ARP (cache and requests), IPv4 (no fragmentation), ICMP echo,
 UDP, a DHCP client, DNS A-record lookups, and a TCP client: active open,
 in-order receive, go-back-N retransmission with a 500 ms timeout doubling up
-to 8 s, FIN handling in both directions. Not yet: listening sockets, IPv6,
+to 8 s, FIN handling in both directions. Inbound packets pass the firewall
+(default deny, see above). Not yet: listening sockets, IPv6,
 out-of-order segment queueing, window scaling.

@@ -618,9 +618,11 @@ impl<'a> Desktop<'a> {
                 Grant::only(crate::SHELL_APPS, rights::SEND),
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
-            Service::ClaudeSettings => {
-                &[Grant::all(cap), Grant::only(crate::CLAUDE_SETTINGS, rights::SEND)]
-            }
+            Service::ClaudeSettings => &[
+                Grant::all(cap),
+                Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                Grant::only(crate::NET_ADMIN, rights::SEND),
+            ],
         };
         match process::spawn(app.program, grants, args) {
             Ok(p) => {

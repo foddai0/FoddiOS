@@ -41,6 +41,9 @@ pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 pub const SHELL_EP: ipc::Handle = 4;
 /// The shell's endpoint with the apps badge, passed on to Files.
 pub const SHELL_APPS: ipc::Handle = 5;
+/// The netd endpoint with the administrator badge, passed on to Settings
+/// (network status, firewall).
+pub const NET_ADMIN: ipc::Handle = 6;
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;

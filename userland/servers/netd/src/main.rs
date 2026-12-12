@@ -11,6 +11,10 @@
 //! Capabilities: 0 = netd endpoint (receive), 1 = NIC endpoint (send),
 //! 2 = event notification (all rights).
 //!
+//! Every packet that arrives passes the firewall (`foddi-netfilter`,
+//! ADR-0020): answers to what this computer sent are recognised here,
+//! anything else is dropped unless an allow rule names its port.
+//!
 //! Limits of this first version: one interface, IPv4 only, TCP client side
 //! only, in-order receive (out-of-order segments are dropped and
 //! retransmitted by the peer), fixed retransmission timeout with backoff.
@@ -21,11 +25,12 @@
 mod tcp;
 mod wire;
 
+use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
 use libfoddi::fs::{BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::net::{self as proto, ENETDOWN, ETIMEDOUT};
 use libfoddi::println;
-use libfoddi::syscall::{EINVAL, ENODEV, ENOMEM, uptime_ms};
+use libfoddi::syscall::{EINVAL, ENODEV, ENOENT, ENOMEM, EPERM, random, uptime_ms};
 use wire::*;
 
 libfoddi::entry!(main);
@@ -52,7 +57,11 @@ const PROTO_UDP: u8 = 17;
 
 const DHCP_CLIENT_PORT: u16 = 68;
 const DHCP_SERVER_PORT: u16 = 67;
-const DNS_LOCAL_PORT_BASE: u16 = 53000;
+/// Local ports of DNS questions: a random one in the dynamic range each.
+const DNS_PORT_BASE: u16 = 49152;
+const DNS_PORT_COUNT: u16 = 16384;
+/// Lines on the system log about blocked packets, per second at most.
+const FW_LINES_PER_SECOND: u32 = 5;
 
 /// A client call waiting for the network to answer.
 #[derive(Clone, Copy)]
@@ -94,6 +103,9 @@ struct DnsQuery {
     id: u16,
     server: u32,
     port: u16,
+    /// The local port the question leaves from; the answer must come
+    /// back to it.
+    local_port: u16,
     name: [u8; 254],
     name_len: usize,
     next_send: u64,
@@ -118,7 +130,10 @@ pub struct Stack {
     pings: [Option<Ping>; 8],
     ping_seq: u16,
     queries: [Option<DnsQuery>; 8],
-    dns_id: u16,
+    fw: Firewall,
+    /// Rate limit of the firewall's lines on the system log.
+    fw_line_second: u64,
+    fw_lines: u32,
     pub tcp: &'static mut tcp::Sockets,
 }
 
@@ -292,6 +307,7 @@ impl Stack {
                 self.gateway = router;
                 self.dns = dns;
                 self.dhcp = DhcpState::Bound;
+                self.fw.set_address(yiaddr, mask);
                 println!(
                     "netd: DHCP lease {}, netmask {}, gateway {}, DNS {}",
                     proto::Ipv4(self.ip),
@@ -326,7 +342,7 @@ impl Stack {
         self.send_ip(p.to, PROTO_ICMP, &m)
     }
 
-    fn icmp_input(&mut self, src: u32, m: &[u8]) {
+    fn icmp_input(&mut self, src: u32, dst: u32, m: &[u8]) {
         if m.len() < 8 || checksum(m) != 0 {
             return;
         }
@@ -344,7 +360,11 @@ impl Stack {
                 }
             }
             8 => {
-                // Answer echo requests addressed to us.
+                // Answer echo requests when the firewall's ping policy
+                // allows the sender.
+                if !self.admit(Proto::Icmp, src, 0, 0, dst) {
+                    return;
+                }
                 let mut r = [0u8; MTU];
                 let n = m.len().min(MTU - IP_HEADER);
                 r[..n].copy_from_slice(&m[..n]);
@@ -378,23 +398,28 @@ impl Stack {
         let len = o + 5;
         q.tries += 1;
         q.next_send = uptime_ms() + 1000;
-        let port = DNS_LOCAL_PORT_BASE + (q.id % 1000);
-        self.send_udp(q.server, port, q.port, &d[..len]);
+        self.send_udp(q.server, q.local_port, q.port, &d[..len]);
     }
 
-    fn dns_input(&mut self, d: &[u8]) {
-        if d.len() < 12 {
+    /// The question a datagram from `src:src_port` to `dst_port` answers:
+    /// only the server that was asked may answer, on the port the
+    /// question left from.
+    fn dns_query(&self, src: u32, src_port: u16, dst_port: u16) -> Option<usize> {
+        self.queries.iter().position(|q| {
+            q.is_some_and(|q| q.server == src && q.port == src_port && q.local_port == dst_port)
+        })
+    }
+
+    fn dns_input(&mut self, slot: usize, d: &[u8]) {
+        // An answer with another id is not ours: keep waiting.
+        if d.len() < 12 || self.queries[slot].is_none_or(|q| q.id != be16(d, 0)) {
             return;
         }
-        let id = be16(d, 0);
-        let Some(slot) = self.queries.iter_mut().find(|q| q.is_some_and(|q| q.id == id)) else {
-            return;
-        };
-        let q = slot.take().unwrap();
+        let Some(q) = self.queries[slot].take() else { return };
         let flags = be16(d, 2);
         let answers = be16(d, 6);
         if flags & 0x8000 == 0 || flags & 0xf != 0 {
-            reply_err(q.pending, libfoddi::syscall::ENOENT);
+            reply_err(q.pending, ENOENT);
             return;
         }
         // Skip the question, then look for an A record among the answers.
@@ -426,23 +451,89 @@ impl Stack {
             }
             o = n + 10 + rdlen;
         }
-        reply_err(q.pending, libfoddi::syscall::ENOENT);
+        reply_err(q.pending, ENOENT);
     }
 
     // -------------------------------------------------------------- input
 
-    fn udp_input(&mut self, src: u32, u: &[u8]) {
+    /// Asks the firewall about a packet that answers nothing this
+    /// computer sent. Returns true when it may come in.
+    fn admit(&mut self, proto: Proto, src: u32, src_port: u16, dst_port: u16, dst: u32) -> bool {
+        let broadcast = dst == BROADCAST_IP
+            || (self.mask != 0 && dst == self.ip | !self.mask)
+            || dst >> 28 == 0xe;
+        let now = uptime_ms();
+        let packet = Packet { proto, src, src_port, dst_port, broadcast };
+        let (verdict, new) = self.fw.inbound(now, &packet);
+        let Verdict::Drop(reason) = verdict else { return true };
+        // One line per new sender and port, and only a few per second: a
+        // port scan must not flood the log.
+        if new {
+            if now / 1000 != self.fw_line_second {
+                self.fw_line_second = now / 1000;
+                self.fw_lines = 0;
+            }
+            self.fw_lines += 1;
+            if self.fw_lines <= FW_LINES_PER_SECOND {
+                println!(
+                    "netd: firewall: blocked {} from {} to port {} ({:?})",
+                    proto.name(),
+                    proto::Ipv4(src),
+                    dst_port,
+                    reason
+                );
+            }
+        }
+        false
+    }
+
+    fn udp_input(&mut self, src: u32, dst: u32, u: &[u8]) {
         if u.len() < 8 {
             return;
         }
-        let (dst_port, len) = (be16(u, 2), (be16(u, 4) as usize).min(u.len()));
-        let data = &u[8..len.max(8)];
-        if dst_port == DHCP_CLIENT_PORT {
-            self.dhcp_input(data);
-        } else if (DNS_LOCAL_PORT_BASE..DNS_LOCAL_PORT_BASE + 1000).contains(&dst_port) {
-            let _ = src;
-            self.dns_input(data);
+        let (src_port, dst_port) = (be16(u, 0), be16(u, 2));
+        let len = (be16(u, 4) as usize).min(u.len());
+        if len < 8 {
+            return;
         }
+        // A checksum of 0 means the sender did not compute one.
+        if be16(u, 6) != 0 && finish(sum(pseudo(src, dst, PROTO_UDP, len), &u[..len])) != 0 {
+            return;
+        }
+        let data = &u[8..len];
+        // Answers to our own DHCP requests and DNS questions.
+        if src_port == DHCP_SERVER_PORT && dst_port == DHCP_CLIENT_PORT {
+            if self.dhcp != DhcpState::Bound {
+                self.dhcp_input(data);
+            }
+            return;
+        }
+        if let Some(slot) = self.dns_query(src, src_port, dst_port) {
+            return self.dns_input(slot, data);
+        }
+        // Anything else is unasked. No program receives datagrams yet,
+        // so an allowed one still has nowhere to go.
+        self.admit(Proto::Udp, src, src_port, dst_port, dst);
+    }
+
+    /// TCP: segments of our connections pass; a connection request (SYN)
+    /// to anything else is for the firewall to decide; other strays are
+    /// dropped without an answer.
+    fn tcp_filter(&mut self, src: u32, dst: u32, seg: &[u8]) {
+        if seg.len() < 20 {
+            return;
+        }
+        let (src_port, dst_port, flags) = (be16(seg, 0), be16(seg, 2), seg[13]);
+        if !tcp::owns(self, src, src_port, dst_port) {
+            let syn_only = flags & 0x17 == 0x02; // SYN without ACK, RST or FIN
+            if !syn_only || finish(sum(pseudo(src, dst, PROTO_TCP, seg.len()), seg)) != 0 {
+                return;
+            }
+            if dst != self.ip || !self.admit(Proto::Tcp, src, src_port, dst_port, dst) {
+                return;
+            }
+        }
+        tcp::input(self, src, dst, seg);
     }
 
     fn frame_input(&mut self, f: &[u8]) {
@@ -456,7 +547,12 @@ impl Stack {
                 let mut sender = [0u8; 6];
                 sender.copy_from_slice(&p[8..14]);
                 let (sender_ip, target_ip) = (be32(p, 14), be32(p, 24));
-                self.learn(sender_ip, sender);
+                // Learn only from packets meant for this computer (a
+                // request for its address or an answer to its request),
+                // not from what others announce to the whole network.
+                if self.ip != 0 && target_ip == self.ip {
+                    self.learn(sender_ip, sender);
+                }
                 if be16(p, 6) == 1 && target_ip == self.ip && self.ip != 0 {
                     self.eth_header(sender, 0x0806);
                     let (mac, ip) = (self.mac, self.ip);
@@ -485,9 +581,9 @@ impl Stack {
                 }
                 let payload = &p[ihl..total];
                 match p[9] {
-                    PROTO_ICMP => self.icmp_input(src, payload),
-                    PROTO_UDP => self.udp_input(src, payload),
-                    PROTO_TCP => tcp::input(self, src, dst, payload),
+                    PROTO_ICMP => self.icmp_input(src, dst, payload),
+                    PROTO_UDP => self.udp_input(src, dst, payload),
+                    PROTO_TCP => self.tcp_filter(src, dst, payload),
                     _ => {}
                 }
             }
@@ -543,6 +639,90 @@ impl Stack {
         tcp::tick(self, now);
     }
 
+    // ----------------------------------------------------------- firewall
+
+    /// The firewall calls of `libfoddi::net`. Anyone may look; only an
+    /// administrator's capability may change rules.
+    fn firewall_request(&mut self, msg: &Message, pending: Pending, buf: &mut [u8]) {
+        let admin = pending.badge == proto::BADGE_ADMIN;
+        match msg.label {
+            proto::FW_STATUS => reply_ok(
+                pending,
+                &[
+                    self.fw.dropped(),
+                    self.fw.accepted(),
+                    self.fw.ping() as u64,
+                    self.fw.rules().count() as u64,
+                ],
+            ),
+            proto::FW_RULES => {
+                let mut n = 0;
+                for r in self.fw.rules() {
+                    r.encode(&mut buf[n * Rule::SIZE..(n + 1) * Rule::SIZE]);
+                    n += 1;
+                }
+                reply_ok(pending, &[n as u64]);
+            }
+            proto::FW_LOG => {
+                let mut n = 0;
+                for b in self.fw.log() {
+                    b.encode(&mut buf[n * proto::Blocked::SIZE..(n + 1) * proto::Blocked::SIZE]);
+                    n += 1;
+                }
+                reply_ok(pending, &[n as u64, uptime_ms()]);
+            }
+            _ if !admin => reply_err(pending, EPERM),
+            proto::FW_ALLOW => {
+                let len = msg.data[3] as usize;
+                let rule = (|| {
+                    let proto = Proto::from_u8(u8::try_from(msg.data[0]).ok()?)?;
+                    let port = u16::try_from(msg.data[1]).ok()?;
+                    let scope = Scope::from_u8(u8::try_from(msg.data[2]).ok()?)?;
+                    let name = core::str::from_utf8(buf.get(..len)?).ok()?;
+                    Some(Rule::new(proto, port, scope, name))
+                })();
+                let Some(rule) = rule else { return reply_err(pending, EINVAL) };
+                match self.fw.allow(rule) {
+                    Ok(()) => {
+                        println!(
+                            "netd: firewall: allow {} port {} from {} ({})",
+                            rule.proto.name(),
+                            rule.port,
+                            if rule.scope == Scope::Local { "the local network" } else { "anyone" },
+                            rule.name()
+                        );
+                        reply_ok(pending, &[]);
+                    }
+                    Err(RuleError::Full) => reply_err(pending, ENOMEM),
+                    Err(_) => reply_err(pending, EINVAL),
+                }
+            }
+            proto::FW_REMOVE => {
+                let key = (|| {
+                    let proto = Proto::from_u8(u8::try_from(msg.data[0]).ok()?)?;
+                    Some((proto, u16::try_from(msg.data[1]).ok()?))
+                })();
+                let Some((proto, port)) = key else { return reply_err(pending, EINVAL) };
+                match self.fw.remove(proto, port) {
+                    Ok(()) => {
+                        println!("netd: firewall: closed {} port {}", proto.name(), port);
+                        reply_ok(pending, &[]);
+                    }
+                    Err(_) => reply_err(pending, ENOENT),
+                }
+            }
+            proto::FW_SET_PING => {
+                let Some(scope) = u8::try_from(msg.data[0]).ok().and_then(Scope::from_u8) else {
+                    return reply_err(pending, EINVAL);
+                };
+                self.fw.set_ping(scope);
+                println!("netd: firewall: ping answered for {scope:?}");
+                reply_ok(pending, &[]);
+            }
+            _ => reply_err(pending, EINVAL),
+        }
+    }
+
     // ------------------------------------------------------------ clients
 
     fn request(&mut self, clients: &mut Clients, msg: &Message, pending: Pending) {
@@ -568,6 +748,9 @@ impl Stack {
             };
             return reply_ok(pending, &v);
         }
+        if (proto::FW_STATUS..=proto::FW_SET_PING).contains(&msg.label) {
+            return self.firewall_request(msg, pending, buf);
+        }
         if self.dhcp != DhcpState::Bound {
             return reply_err(pending, ENETDOWN);
         }
@@ -580,12 +763,17 @@ impl Stack {
                 if len == 0 || len > 253 || len > buf.len() {
                     return reply_err(pending, EINVAL);
                 }
-                self.dns_id = self.dns_id.wrapping_add(1);
+                // A random id and a random local port (RFC 5452): an
+                // answer is only believed when both match, so they must
+                // not be guessable.
+                let mut r = [0u8; 4];
+                random(&mut r);
                 let mut q = DnsQuery {
                     pending,
-                    id: self.dns_id,
+                    id: u16::from_le_bytes([r[0], r[1]]),
                     server: if msg.data[1] != 0 { msg.data[1] as u32 } else { self.dns },
                     port: if msg.data[2] != 0 { msg.data[2] as u16 } else { 53 },
+                    local_port: DNS_PORT_BASE + u16::from_le_bytes([r[2], r[3]]) % DNS_PORT_COUNT,
                     name: [0; 254],
                     name_len: len,
                     next_send: 0,
@@ -687,7 +875,9 @@ fn main() -> i32 {
             pings: [None; 8],
             ping_seq: 0,
             queries: [None; 8],
-            dns_id: uptime_ms() as u16,
+            fw: Firewall::new(),
+            fw_line_second: 0,
+            fw_lines: 0,
             // SAFETY: the only reference to SOCKETS, held by the stack.
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
         })
@@ -696,7 +886,7 @@ fn main() -> i32 {
         println!("netd: cannot bind events");
         return 1;
     }
-    println!("netd: ready, asking for an address with DHCP");
+    println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
     stack.dhcp_send(1);
     let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);
     // Frames may have arrived before the bind.
