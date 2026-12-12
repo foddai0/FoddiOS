@@ -71,6 +71,8 @@ release moves it under its version when `develop` is merged into `main`.
   `vmnettest` boot image with two VMs (ADR-0015).
 
 ### Fixed
+- Kernel: a call to an endpoint nobody can receive on any more (its server
+  ended) fails with `EPIPE` instead of waiting forever (ADR-0028).
 - Desktop boot tests: the test tool sends a step's mouse motion and clicks
   again when the line the step waits for does not appear (QEMU's emulated
   PS/2 mouse sometimes loses motion or a button change), and moves the

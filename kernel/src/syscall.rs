@@ -470,14 +470,13 @@ fn proc_spawn(request: u64) -> Result<i64, i64> {
         }
         let mask = (entry >> 32) as u32;
         let rights = if mask == 0 { cap.rights } else { cap.rights.intersect(Rights(mask)) };
-        caps.push(Capability { object: cap.object, rights });
+        caps.push(Capability::new(cap.object, rights));
     }
     let image = crate::initrd::find(name).ok_or(EINVAL)?;
     let args = [req[4], req[5], req[6], req[7]];
     let (_, _, status) =
         crate::proc::spawn_with_status(name, image, caps, args).map_err(|_| ENOMEM)?;
-    install_cap(Capability { object: Object::Process(status), rights: Rights::ALL })
-        .map(|h| h as i64)
+    install_cap(Capability::new(Object::Process(status), Rights::ALL)).map(|h| h as i64)
 }
 
 fn vm_cap(handle: u64) -> Result<Arc<crate::hv::Vm>, i64> {
@@ -505,8 +504,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(ENODEV);
             }
             let vm = hv::Vm::new().ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Vm(Arc::new(vm)), rights: Rights::ALL })
-                .map(|h| h as i64)
+            install_cap(Capability::new(Object::Vm(Arc::new(vm)), Rights::ALL)).map(|h| h as i64)
         }
         VM_MAP => {
             let vm = vm_cap(a0)?;
@@ -529,7 +527,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         VCPU_CREATE => {
             let vm = vm_cap(a0)?;
             let vcpu = hv::Vcpu::new(vm).ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Vcpu(Arc::new(vcpu)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Vcpu(Arc::new(vcpu)), Rights::ALL))
                 .map(|h| h as i64)
         }
         VCPU_RUN => {
@@ -640,8 +638,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         MSI_ALLOC => {
             root_cap(a0, |o| matches!(o, Object::IrqControl))?;
             let vector = crate::irq::alloc_msi().ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Msi(vector), rights: Rights::ALL })
-                .map(|h| h as i64)
+            install_cap(Capability::new(Object::Msi(vector), Rights::ALL)).map(|h| h as i64)
         }
         MSI_INFO => {
             // What a device must write to raise this interrupt: the vector
@@ -659,7 +656,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             let obj = MemoryObject::device(phys, size);
-            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Memory(Arc::new(obj)), Rights::ALL))
                 .map(|h| h as i64)
         }
         NOTIFY_TIMER => {
@@ -712,7 +709,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             let rights = cap.rights.intersect(Rights(a1 as u32));
-            install_cap(Capability { object: cap.object, rights }).map(|h| h as i64)
+            install_cap(Capability::new(cap.object, rights)).map(|h| h as i64)
         }
         CAP_MINT => {
             // Copy an unbadged endpoint capability with a badge.
@@ -727,7 +724,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             let rights = cap.rights.intersect(Rights(a1 as u32));
-            install_cap(Capability { object: Object::Endpoint(ep, a2), rights }).map(|h| h as i64)
+            install_cap(Capability::new(Object::Endpoint(ep, a2), rights)).map(|h| h as i64)
         }
         PORTS_NARROW => {
             // Copy an I/O port capability restricted to a sub-range.
@@ -746,12 +743,12 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             let object = Object::IoPorts { base: new_base as u16, count: new_count as u16 };
-            install_cap(Capability { object, rights: cap.rights }).map(|h| h as i64)
+            install_cap(Capability::new(object, cap.rights)).map(|h| h as i64)
         }
-        ENDPOINT_CREATE => install_cap(Capability {
-            object: Object::Endpoint(Arc::new(Endpoint::new()), 0),
-            rights: Rights::ALL,
-        })
+        ENDPOINT_CREATE => install_cap(Capability::new(
+            Object::Endpoint(Arc::new(Endpoint::new()), 0),
+            Rights::ALL,
+        ))
         .map(|h| h as i64),
         IPC_CALL => {
             let (ep, badge) = endpoint(a0, Rights::SEND)?;
@@ -782,10 +779,10 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let msg = read_message(a1)?;
             crate::ipc::reply(a0, msg).map(|_| 0).map_err(|_| EINVAL)
         }
-        NOTIFY_CREATE => install_cap(Capability {
-            object: Object::Notification(Arc::new(Notification::new())),
-            rights: Rights::ALL,
-        })
+        NOTIFY_CREATE => install_cap(Capability::new(
+            Object::Notification(Arc::new(Notification::new())),
+            Rights::ALL,
+        ))
         .map(|h| h as i64),
         NOTIFY_SIGNAL => {
             notification(a0, Rights::SEND)?.signal(a1);
@@ -797,7 +794,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let obj =
                 if a1 & 1 != 0 { MemoryObject::new_contiguous(a0) } else { MemoryObject::new(a0) }
                     .ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Memory(Arc::new(obj)), Rights::ALL))
                 .map(|h| h as i64)
         }
         MEM_PHYS => {
