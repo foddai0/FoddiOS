@@ -128,6 +128,10 @@ name = "foddi-locale"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-netfilter"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-part"
 version = "0.1.0"
 
@@ -198,6 +202,9 @@ dependencies = [
 [[package]]
 name = "libfoddi"
 version = "0.1.0"
+dependencies = [
+ "foddi-netfilter",
+]
 
 [[package]]
 name = "mirror"
@@ -211,6 +218,7 @@ dependencies = [
 name = "netd"
 version = "0.1.0"
 dependencies = [
+ "foddi-netfilter",
  "libfoddi",
 ]
 

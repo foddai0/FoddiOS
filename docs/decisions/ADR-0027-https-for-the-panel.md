@@ -47,3 +47,9 @@ X25519 key exchange, AES-GCM and ChaCha20-Poly1305 in `foddi-crypto`.
   the same `FoddiOS/tls` file.
 - TLS 1.2 as well: more code and more ways to get it wrong, for clients
   that no longer exist in practice.
+
+## Firewall
+The firewall (ADR-0021) lets TCP 443 in from the local network by default,
+next to port 80. A `firewall.conf` saved before this change keeps the
+user's own list and does not gain the rule; the user can add it in
+Settings.

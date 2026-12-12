@@ -69,6 +69,13 @@ release moves it under its version when `develop` is merged into `main`.
   monitor (`vmm`: ELF direct boot, serial port, PCI, virtio-net) and an
   external virtual switch in netd (`PORT_OPEN/SEND/RECV`), tested by the
   `vmnettest` boot image with two VMs (ADR-0015).
+- Firewall in `netd` (ADR-0021): inbound traffic is blocked unless a rule
+  allows its port (local network or anyone), silent drops, a ping policy,
+  a log of blocked senders; rules saved in `FoddiOS/firewall.conf` and
+  edited in Settings > Network & internet > Firewall, which also shows the
+  connection. Network hardening: random DNS ids and ports with answers
+  checked against the asked server, stricter DHCP and ARP, UDP checksums,
+  random TCP ports and initial sequence numbers.
 
 ### Fixed
 - Kernel: a call to an endpoint nobody can receive on any more (its server
