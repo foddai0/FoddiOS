@@ -1,0 +1,4 @@
+LIBRARY plugin.dll
+EXPORTS
+    plugin_answer @1
+    plugin_check @7
