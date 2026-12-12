@@ -16,6 +16,7 @@
 
 #![no_std]
 
+pub mod aes;
 pub mod bignum;
 pub mod chacha;
 pub mod hash;

@@ -311,7 +311,7 @@ test: iso test-isos $(DISK)
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
 	      "webadmin: ready at http://10.0.2.15" "webadmin: administrator password set (saved: true)" \
 	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
-	      "smbd: ready, share" "smbd: 'admin' signed in" "smbd: created 'Da Windows'" \
+	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.1.1)" "smbd: created 'Da Windows'" \
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
 	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \

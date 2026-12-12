@@ -27,11 +27,11 @@ def check(ok, what):
         failures += 1
 
 
-def smb(port, commands, password=PASSWORD, cwd=None):
+def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11"):
     """Runs smbclient commands against //127.0.0.1/Disk; returns (rc, output)."""
     args = [
         "smbclient", "//127.0.0.1/Disk", "-p", str(port), "-U", "admin%" + password,
-        "-m", "SMB2", "--option=client min protocol=SMB2_02",
+        "-m", dialect, "--option=client min protocol=SMB2_02",
         "--option=client signing=required", "-c", commands,
     ]
     try:
@@ -64,13 +64,21 @@ def main():
     check(rc != 0 and "LOGON_FAILURE" in out, "wrong password refused")
 
     p = subprocess.run(
-        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB2",
+        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB3_11",
          "--option=client min protocol=SMB2_02", "--option=client signing=required"],
         capture_output=True, text=True, timeout=60)
     shares = p.stdout + p.stderr
     check(p.returncode == 0 and "Disk" in shares and "FoddiOS disk" in shares, "shares listed (srvsvc)")
     if p.returncode != 0:
         print(shares)
+
+    # Every dialect: HMAC-SHA256 signing for SMB 2, AES-CMAC for SMB 3,
+    # with the pre-authentication integrity hash for 3.1.1.
+    for dialect in ("SMB2_02", "SMB2_10", "SMB3_00", "SMB3_02", "SMB3_11"):
+        rc, out = smb(port, "ls", dialect=dialect)
+        check(rc == 0 and "hello.txt" in out, f"signed session with {dialect}")
+        if rc != 0:
+            print(out)
 
     rc, out = smb(port, "ls")
     check(rc == 0 and "hello.txt" in out and "Dal web" in out, "share listed")

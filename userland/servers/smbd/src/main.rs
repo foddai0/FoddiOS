@@ -139,6 +139,8 @@ pub struct Conn {
     out_pos: usize,
     out_len: usize,
     pub dialect: u16,
+    /// SMB 3.1.1: the integrity hash over the NEGOTIATE messages.
+    pub preauth: [u8; 64],
     pub session: session::Session,
     /// Trees: (id, is the IPC$ share).
     pub trees: [Option<(u32, bool)>; MAX_TREES],
@@ -161,6 +163,7 @@ impl Conn {
             out_pos: 0,
             out_len: 0,
             dialect: 0,
+            preauth: [0; 64],
             session: session::Session::new(),
             trees: [None; MAX_TREES],
             opens: [None; MAX_OPENS],
@@ -178,6 +181,7 @@ impl Conn {
         self.out_pos = 0;
         self.out_len = 0;
         self.dialect = 0;
+        self.preauth = [0; 64];
         self.session = session::Session::new();
         self.trees = [None; MAX_TREES];
         self.opens = [None; MAX_OPENS];
@@ -279,8 +283,8 @@ impl Server {
         }
         let body = &msg[HEADER..];
         match h.command {
-            NEGOTIATE => session::negotiate(self, c, body, r),
-            SESSION_SETUP => session::setup(self, c, h, body, r),
+            NEGOTIATE => session::negotiate(self, c, msg, body, r),
+            SESSION_SETUP => session::setup(self, c, h, msg, body, r),
             LOGOFF => {
                 for o in c.opens.iter_mut() {
                     if let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut())
@@ -316,7 +320,7 @@ impl Server {
             IOCTL if body.len() >= 8 && le::u32(body, 4) == files::FSCTL_PIPE_TRANSCEIVE => {
                 files::transceive(c, h, body, r, *last_file)
             }
-            IOCTL => session::ioctl(r, body),
+            IOCTL => session::ioctl(self, c, r, body),
             CREATE => files::create(self, c, h, msg, body, r, last_file),
             CLOSE | READ | WRITE | QUERY_DIRECTORY | QUERY_INFO | SET_INFO => {
                 files::with_file(self, c, h, body, r, *last_file)
@@ -452,6 +456,17 @@ impl Server {
                 le::put64(hd, 40, session_id);
                 prev_start = Some(start);
                 out = start + HEADER + len;
+                // SMB 3.1.1 hashes the negotiation and the unfinished
+                // session setup, so that tampering changes the keys.
+                if c.dialect == 0x0311 {
+                    if h.command == NEGOTIATE && st == status::SUCCESS {
+                        let after_request = session::chain(&[0; 64], msg);
+                        c.preauth = session::chain(&after_request, &c.out[start..out]);
+                    } else if h.command == SESSION_SETUP && st == status::MORE_PROCESSING_REQUIRED {
+                        let (session, response) = (&mut c.session, &c.out[start..out]);
+                        session.hash(response);
+                    }
+                }
             }
             last_status = st;
             last_session = session_id;

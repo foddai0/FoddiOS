@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod ntlm;
+pub mod smb3;
 pub mod spnego;
 pub mod util;
 

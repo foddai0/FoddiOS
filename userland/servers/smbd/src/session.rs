@@ -2,8 +2,9 @@
 //! TREE_CONNECT and IOCTL.
 
 use crate::{Conn, Header, MAX_IO, MAX_TREES, Reply, Server, status};
-use foddi_crypto::hash::{Hmac, Sha256};
-use foddi_smb::{le, ntlm, spnego, util};
+use foddi_crypto::aes::Cmac;
+use foddi_crypto::hash::{Hash, Hmac, Sha256, Sha512};
+use foddi_smb::{le, ntlm, smb3, spnego, util};
 use libfoddi::println;
 use libfoddi::syscall::{random, time_now_ms};
 
@@ -42,12 +43,24 @@ pub struct Session {
     /// The signing key, once authenticated. Kept after LOGOFF so that
     /// its response is still signed.
     key: Option<[u8; 16]>,
+    /// SMB 3 signs with AES-CMAC, SMB 2 with HMAC-SHA256.
+    cmac: bool,
+    /// SMB 3.1.1: the hash over the negotiate and session setup
+    /// messages so far, which the signing key is derived from.
+    preauth: [u8; 64],
     logged_off: bool,
 }
 
 impl Session {
     pub const fn new() -> Session {
-        Session { id: 0, phase: Phase::Start, key: None, logged_off: false }
+        Session {
+            id: 0,
+            phase: Phase::Start,
+            key: None,
+            cmac: false,
+            preauth: [0; 64],
+            logged_off: false,
+        }
     }
 
     /// A signed-in session that accepts requests.
@@ -65,7 +78,19 @@ impl Session {
         self.key.is_some()
     }
 
-    fn mac(key: &[u8; 16], msg: &[u8]) -> [u8; 16] {
+    /// Adds a session setup message to the SMB 3.1.1 integrity hash.
+    pub fn hash(&mut self, msg: &[u8]) {
+        self.preauth = chain(&self.preauth, msg);
+    }
+
+    fn mac(&self, key: &[u8; 16], msg: &[u8]) -> [u8; 16] {
+        if self.cmac {
+            let mut m = Cmac::new(key);
+            m.update(&msg[..48]);
+            m.update(&[0u8; 16]);
+            m.update(&msg[64..]);
+            return m.finish();
+        }
         let mut m = Hmac::<Sha256>::new(key);
         m.update(&msg[..48]);
         m.update(&[0u8; 16]);
@@ -80,20 +105,64 @@ impl Session {
     /// Checks a signed request.
     pub fn verify(&self, msg: &[u8]) -> bool {
         let Some(key) = self.key.as_ref() else { return false };
-        msg.len() >= 64 && foddi_crypto::ct_eq(&Self::mac(key, msg), &msg[48..64])
+        msg.len() >= 64 && foddi_crypto::ct_eq(&self.mac(key, msg), &msg[48..64])
     }
 
-    /// Signs a response in place (SMB 2.x: HMAC-SHA256, 16 bytes).
+    /// Signs a response in place.
     pub fn sign(&self, msg: &mut [u8]) {
         if let Some(key) = self.key.as_ref() {
-            let sig = Self::mac(key, msg);
+            let sig = self.mac(key, msg);
             msg[48..64].copy_from_slice(&sig);
         }
     }
 }
 
-/// NEGOTIATE: picks SMB 2.1, or 2.0.2.
-pub fn negotiate(server: &mut Server, c: &mut Conn, body: &[u8], r: &mut Reply) {
+/// One step of the SMB 3.1.1 integrity hash: SHA-512(previous || message).
+pub fn chain(previous: &[u8; 64], msg: &[u8]) -> [u8; 64] {
+    let mut h = Sha512::new();
+    h.update(previous);
+    h.update(msg);
+    let mut out = [0u8; 64];
+    h.finish(&mut out);
+    out
+}
+
+/// What the client's SMB 3.1.1 negotiate contexts offer.
+#[derive(Default)]
+struct Contexts {
+    /// Pre-authentication integrity with SHA-512.
+    sha512: bool,
+    /// Signing algorithms were listed, AES-CMAC among them.
+    cmac: bool,
+}
+
+fn contexts(msg: &[u8], body: &[u8]) -> Contexts {
+    let mut out = Contexts::default();
+    let mut at = le::u32(body, 28) as usize;
+    for _ in 0..le::u16(body, 32) {
+        at = at.div_ceil(8) * 8;
+        let Some(head) = msg.get(at..at + 8) else { break };
+        let len = le::u16(head, 2) as usize;
+        let Some(data) = msg.get(at + 8..at + 8 + len) else { break };
+        let list = |from: usize| {
+            let n = if data.len() >= 2 { le::u16(data, 0) as usize } else { 0 };
+            (0..n)
+                .filter_map(move |i| data.get(from + i * 2..from + i * 2 + 2))
+                .map(|b| le::u16(b, 0))
+        };
+        match le::u16(head, 0) {
+            1 => out.sha512 = list(4).any(|a| a == 1),
+            8 => out.cmac = list(2).any(|a| a == 1),
+            _ => {}
+        }
+        at += 8 + len;
+    }
+    out
+}
+
+/// NEGOTIATE: picks the newest dialect both sides know, from SMB 2.0.2 to
+/// 3.1.1.
+pub fn negotiate(server: &mut Server, c: &mut Conn, msg: &[u8], body: &[u8], r: &mut Reply) {
     if body.len() < 36 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -105,16 +174,51 @@ pub fn negotiate(server: &mut Server, c: &mut Conn, body: &[u8], r: &mut Reply) 
             break;
         }
         let d = le::u16(body, at);
-        if (d == 0x0202 || d == 0x0210) && d > best {
+        if matches!(d, 0x0202 | 0x0210 | 0x0300 | 0x0302 | 0x0311) && d > best {
             best = d;
         }
     }
     if best == 0 {
-        println!("smbd: client offers no SMB 2.0.2 or 2.1 dialect");
+        println!("smbd: client offers no dialect from SMB 2.0.2 to 3.1.1");
         return r.error(status::NOT_SUPPORTED);
     }
     c.dialect = best;
     negotiate_response(server, best, r);
+    if best == 0x0311 {
+        let offered = contexts(msg, body);
+        if !offered.sha512 {
+            return r.error(status::INVALID_PARAMETER);
+        }
+        // Negotiate contexts follow the security buffer, each aligned
+        // to 8 bytes from the start of the message.
+        let mut at = (64 + r.len).div_ceil(8) * 8 - 64;
+        let (first, end) = (at, r.len);
+        let b = r.body();
+        b[end..at].fill(0);
+        // Pre-authentication integrity: SHA-512 and a random salt.
+        b[at..at + 48].fill(0);
+        le::put16(b, at, 1);
+        le::put16(b, at + 2, 38);
+        le::put16(b, at + 8, 1);
+        le::put16(b, at + 10, 32);
+        le::put16(b, at + 12, 1);
+        random(&mut b[at + 14..at + 46]);
+        at += 48;
+        let mut count = 1;
+        if offered.cmac {
+            // Signing: AES-CMAC.
+            b[at..at + 16].fill(0);
+            le::put16(b, at, 8);
+            le::put16(b, at + 2, 4);
+            le::put16(b, at + 8, 1);
+            le::put16(b, at + 10, 1);
+            at += 12;
+            count += 1;
+        }
+        le::put16(b, 6, count);
+        le::put32(b, 60, (64 + first) as u32);
+        r.len = at;
+    }
 }
 
 /// Writes a NEGOTIATE response for `dialect`.
@@ -168,7 +272,14 @@ fn setup_reply(r: &mut Reply, st: u32, token: &[u8]) {
 }
 
 /// SESSION_SETUP: NTLM NEGOTIATE → CHALLENGE, then AUTHENTICATE.
-pub fn setup(server: &mut Server, c: &mut Conn, h: &Header, body: &[u8], r: &mut Reply) {
+pub fn setup(
+    server: &mut Server,
+    c: &mut Conn,
+    h: &Header,
+    msg: &[u8],
+    body: &[u8],
+    r: &mut Reply,
+) {
     if body.len() < 24 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -181,13 +292,14 @@ pub fn setup(server: &mut Server, c: &mut Conn, h: &Header, body: &[u8], r: &mut
         Phase::Challenged { challenge, flags, spnego, mech_list, mech_len, mic }
             if h.session_id == c.session.id =>
         {
+            c.session.hash(msg);
             authenticate(server, c, blob, r, challenge, flags, spnego, &mech_list[..mech_len], mic)
         }
-        _ => start(c, blob, r),
+        _ => start(c, msg, blob, r),
     }
 }
 
-fn start(c: &mut Conn, blob: &[u8], r: &mut Reply) {
+fn start(c: &mut Conn, request: &[u8], blob: &[u8], r: &mut Reply) {
     let Some(init) = spnego::parse_init(blob) else {
         return r.error(status::INVALID_PARAMETER);
     };
@@ -220,6 +332,8 @@ fn start(c: &mut Conn, blob: &[u8], r: &mut Reply) {
             mic: spnego && !init.ntlm_first,
         },
         key: None,
+        cmac: false,
+        preauth: chain(&c.preauth, request),
         logged_off: false,
     };
     r.session_id = Some(id);
@@ -281,8 +395,20 @@ fn authenticate(
     };
     let key = ntlm::exported_key(&base, flags, auth.encrypted_session_key);
     c.session.phase = Phase::Done;
-    c.session.key = Some(key);
-    println!("smbd: '{user}' signed in");
+    // The signing key: the session key itself for SMB 2, derived from it
+    // for SMB 3.
+    c.session.cmac = c.dialect >= 0x0300;
+    c.session.key = Some(match c.dialect {
+        0x0300 | 0x0302 => smb3::kdf(&key, smb3::SIGN_LABEL_30, smb3::SIGN_CONTEXT_30),
+        0x0311 => smb3::kdf(&key, smb3::SIGN_LABEL_311, &c.session.preauth),
+        _ => key,
+    });
+    println!(
+        "smbd: '{user}' signed in (SMB {}.{}.{})",
+        c.dialect >> 8,
+        (c.dialect >> 4) & 15,
+        c.dialect & 15
+    );
     if spnego {
         let sig = if mic { ntlm::server_signature(&key, flags, 0, mech_list) } else { [0; 16] };
         let mut wrapped = [0u8; 64];
@@ -331,13 +457,30 @@ pub fn tree_connect(c: &mut Conn, body: &[u8], r: &mut Reply) {
 }
 
 /// IOCTL: only the requests clients make while connecting are answered.
-pub fn ioctl(r: &mut Reply, body: &[u8]) {
+pub fn ioctl(server: &Server, c: &Conn, r: &mut Reply, body: &[u8]) {
     const FSCTL_DFS_GET_REFERRALS: u32 = 0x0006_0194;
     const FSCTL_DFS_GET_REFERRALS_EX: u32 = 0x0006_01b0;
+    const FSCTL_VALIDATE_NEGOTIATE_INFO: u32 = 0x0014_0204;
     if body.len() < 8 {
         return r.error(status::INVALID_PARAMETER);
     }
     match le::u32(body, 4) {
+        // SMB 3.0 clients check, signed, that nobody changed the
+        // negotiation: the answer repeats what NEGOTIATE said.
+        FSCTL_VALIDATE_NEGOTIATE_INFO if matches!(c.dialect, 0x0300 | 0x0302) => {
+            let b = r.body();
+            b[..72].fill(0);
+            le::put16(b, 0, 49);
+            le::put32(b, 4, FSCTL_VALIDATE_NEGOTIATE_INFO);
+            b[8..24].fill(0xff);
+            le::put32(b, 24, 64 + 48);
+            le::put32(b, 32, 64 + 48);
+            le::put32(b, 36, 24);
+            b[52..68].copy_from_slice(&server.guid);
+            le::put16(b, 68, SECURITY_MODE);
+            le::put16(b, 70, c.dialect);
+            r.len = 72;
+        }
         FSCTL_DFS_GET_REFERRALS | FSCTL_DFS_GET_REFERRALS_EX => r.error(status::FS_DRIVER_REQUIRED),
         _ => r.error(status::NOT_SUPPORTED),
     }
