@@ -35,6 +35,13 @@ Userspace has no threads yet (they come with M20), so servers are single-threade
 - **Free space** is reported as a fixed placeholder until vfs can ask a file system for its size (part of S1).
 - **Test**: the SATA boot forwards port 445 and `tools/smb-check.py` drives the share with Samba's `smbclient` (signing required): wrong password, listing, read, folder, 200 KB upload and read back, rename, delete, non-empty folder, system folder. CI installs `smbclient`.
 
+### NFS server (S3, second part)
+- **NFS version 3 over TCP** (`nfsd`): portmapper 2 on port 111 (so standard clients find the server), MOUNT 3 and NFS 3 on port 2049. No UDP, no NFSv4 (its state, locking and Kerberos-based security are much larger); no NLM locking, so Linux clients mount with `nolock`.
+- **Security**: NFS 3 with AUTH_SYS has no passwords; the server can only trust the client's address. NFS is therefore **off by default**. The panel's overview turns it on for the machine's own network (written as `allow=a.b.c.d/n` in `FoddiOS/nfs`) and off again; nfsd reads the file at every connection and closes connections from other addresses at once. User and group ids are ignored: files belong to uid 0 with modes 0777/0666, and every client may write. The `FoddiOS` folder is not exported (lookups answer "not found", mounts of it are refused).
+- **File handles**: the file protocol names files by path, so a handle is (server instance, slot of a path table, tag). Renames move the paths of existing slots, so open handles keep working; handles from before a restart are stale and clients look names up again. 1024 slots, the oldest reused.
+- Exports: `/Disk` and any folder inside it. READ/WRITE up to 64 KiB, writes are reported FILE_SYNC (the file server writes through). Free space is the same placeholder as in SMB.
+- **Test**: in the SATA boot `tools/nfs-check.py` checks that NFS is refused while off, turns it on in the panel, uses libnfs's `nfs-ls`, `nfs-cat` and `nfs-cp` (an independent client) and a small RPC client for the portmapper, folders, rename (handle still valid), READDIRPLUS and delete. CI installs `libnfs-utils`.
+
 ## Alternatives
 - A threaded server per connection: needs user threads (M20). The event loop with `NET_WAIT` works now and keeps memory fixed.
 - An SSH-like remote shell instead of a web panel: needs a terminal (M29) and SSH's key exchange and signatures; a browser is available on every computer and phone.

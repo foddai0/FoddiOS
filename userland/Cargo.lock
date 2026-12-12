@@ -147,6 +147,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfsd"
+version = "0.1.0"
+dependencies = [
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "ps2"
 version = "0.1.0"
 dependencies = [

@@ -104,6 +104,7 @@ fn main() -> i32 {
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
+    let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -298,6 +299,13 @@ fn main() -> i32 {
         Service::new(
             "smbd",
             &[Grant::all(smbd_net), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
+        // NFS server: off until the web panel allows a network.
+        Service::new(
+            "nfsd",
+            &[Grant::all(nfsd_net), Grant::only(vfs_ep, rights::SEND)],
             [0; 4],
             false,
         ),

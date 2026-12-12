@@ -134,6 +134,11 @@ pub struct Status {
     pub address: Option<[libfoddi::net::Ipv4; 3]>,
     pub uptime_ms: u64,
     pub disk: bool,
+    /// The machine's network and prefix length.
+    pub local_net: Option<(libfoddi::net::Ipv4, u32)>,
+    /// The network NFS is allowed for (empty: NFS is off).
+    pub nfs: [u8; 40],
+    pub nfs_len: usize,
 }
 
 pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
@@ -183,12 +188,36 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
         let _ = write!(
             o,
             "<div class=\"card\"><h2>{}</h2><dl><dt>Windows</dt><dd>\\\\{ip}\\Disk</dd>\
-             <dt>{}</dt><dd>smb://{ip}/Disk</dd><dt>{}</dt><dd>{}</dd></dl></div>",
+             <dt>{}</dt><dd>smb://{ip}/Disk</dd><dt>{}</dt><dd>{}</dd><dt>NFS</dt><dd>",
             tr(lang, "web.overview.sharing"),
             tr(lang, "web.overview.sharing.other"),
             tr(lang, "web.overview.sharing.user"),
             tr(lang, "web.overview.sharing.login")
         );
+        let nfs = core::str::from_utf8(&s.nfs[..s.nfs_len]).unwrap_or("");
+        if !nfs.is_empty() {
+            let _ = write!(o, "{ip}:/Disk · {} ", tr(lang, "web.overview.nfs.on"));
+            o.html(nfs);
+            let _ = write!(
+                o,
+                "<form class=\"inline\" method=\"post\" action=\"/sharing\">\
+                 <input type=\"hidden\" name=\"nfs\" value=\"off\">\
+                 <button class=\"ghost small\">{}</button></form>",
+                tr(lang, "web.overview.nfs.turn_off")
+            );
+        } else {
+            let _ = write!(o, "{} ", tr(lang, "web.overview.nfs.off"));
+            if let Some((net, bits)) = s.local_net {
+                let _ = write!(
+                    o,
+                    "<form class=\"inline\" method=\"post\" action=\"/sharing\">\
+                     <input type=\"hidden\" name=\"nfs\" value=\"on\">\
+                     <button class=\"small\">{} {net}/{bits}</button></form>",
+                    tr(lang, "web.overview.nfs.turn_on")
+                );
+            }
+        }
+        o.str("</dd></dl></div>");
     }
     o.str("</main>");
     end(o);

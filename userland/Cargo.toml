@@ -24,6 +24,7 @@ members = [
     "win/winrun",
     "servers/webadmin",
     "servers/smbd",
+    "servers/nfsd",
 ]
 
 [profile.dev]

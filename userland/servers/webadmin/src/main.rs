@@ -20,11 +20,12 @@ mod auth;
 mod pages;
 
 use auth::{Auth, Login};
+use core::fmt::Write;
 use foddi_locale::{Lang, tr};
 use foddi_web::{self as web, Out};
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
-use libfoddi::net::Net;
+use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EEXIST, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms};
 
@@ -129,6 +130,8 @@ struct Server {
 /// `url=...` and, while no password is set, `setup_code=...`. It is in
 /// the system folder, which the panel itself never serves.
 const STATUS_FILE: &str = "FoddiOS/server";
+/// Networks allowed to mount the disk over NFS (read by nfsd).
+const NFS_FILE: &str = "FoddiOS/nfs";
 
 /// The fields of a request the handlers need, copied out of the input
 /// buffer.
@@ -292,7 +295,62 @@ impl Server {
             _ => None,
         };
         let disk = self.disk.as_mut().is_some_and(|m| m.open("").map(|f| m.close(f)).is_ok());
-        pages::Status { address, uptime_ms: uptime_ms(), disk }
+        let mut nfs = [0u8; 40];
+        let mut nfs_len = 0;
+        if let Some(m) = self.disk.as_mut()
+            && let Ok(f) = m.open(NFS_FILE)
+        {
+            let mut buf = [0u8; 64];
+            let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+            m.close(f);
+            let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+            if let Some(net) = text.lines().find_map(|l| l.strip_prefix("allow=")) {
+                let net = net.trim().as_bytes();
+                nfs_len = net.len().min(nfs.len());
+                nfs[..nfs_len].copy_from_slice(&net[..nfs_len]);
+            }
+        }
+        pages::Status {
+            address,
+            uptime_ms: uptime_ms(),
+            disk,
+            local_net: self.local_net(),
+            nfs,
+            nfs_len,
+        }
+    }
+
+    /// The machine's own network, as `a.b.c.d/n`.
+    fn local_net(&mut self) -> Option<(Ipv4, u32)> {
+        let c = self.net.config().ok().flatten()?;
+        let bits = c.netmask.0.leading_ones();
+        Some((Ipv4(c.address.0 & c.netmask.0), bits))
+    }
+
+    /// Turns NFS on for the local network, or off.
+    fn sharing(&mut self, c: &mut Conn, body: &str) {
+        let mut v = [0u8; 8];
+        let on = web::field(body, "nfs", &mut v) == Some("on");
+        let net = self.local_net();
+        let Some(m) = self.disk.as_mut() else {
+            return page(c, 503, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.no_disk", "/", s)
+            });
+        };
+        let ok = match (on, net) {
+            (true, Some((ip, bits))) => {
+                let mut line = [0u8; 40];
+                let mut o = Out::new(&mut line);
+                let _ = writeln!(o, "allow={ip}/{bits}");
+                let n = o.len;
+                let _ = m.create("FoddiOS", true).map(|f| m.close(f));
+                m.save(NFS_FILE, &line[..n]).is_ok()
+            }
+            (true, None) => false,
+            (false, _) => matches!(m.remove(NFS_FILE), Ok(()) | Err(ENOENT)),
+        };
+        println!("webadmin: NFS turned {} (saved: {ok})", if on { "on" } else { "off" });
+        redirect(c, "/", "");
     }
 
     /// Handles one complete request head (and its form body, if any).
@@ -320,6 +378,7 @@ impl Server {
                 }
             }
             ("/setup", Method::Post) => self.setup(c, body),
+            ("/sharing", Method::Post) if signed_in => self.sharing(c, body),
             ("/login", Method::Post) => self.login(c, body),
             ("/logout", Method::Post) => {
                 self.auth.end_session(r.token());
