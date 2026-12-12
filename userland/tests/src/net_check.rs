@@ -137,6 +137,73 @@ fn https_get(
     }
 }
 
+/// A connection of the echo server: bytes received, not yet sent back.
+struct Echo {
+    socket: u64,
+    pending: [u8; 8192],
+    len: usize,
+}
+
+/// Serves TCP echo (RFC 862) on port 7 to the host's checker
+/// (`tools/tcp-echo-check.py`, through a QEMU port forward) until three
+/// connections have ended, all in one thread with `wait`. Returns the
+/// number of connections served.
+fn echo_server(net: &mut Net) -> Result<u32, i64> {
+    let listener = net.tcp_listen(7)?;
+    println!("net-check: echo server listening on port 7");
+    let mut conns: [Option<Echo>; 4] = [const { None }; 4];
+    let (mut served, mut ended) = (0u32, 0u32);
+    let deadline = syscall::uptime_ms() + 60_000;
+    while ended < 3 && syscall::uptime_ms() < deadline {
+        let want_write =
+            conns.iter().flatten().filter(|c| c.len > 0).fold(0, |m, c| m | 1 << c.socket);
+        let (readable, writable) = net.wait(want_write, 1000)?;
+        if readable & 1 << listener != 0
+            && let Some(slot) = conns.iter_mut().find(|c| c.is_none())
+        {
+            match net.tcp_accept(listener, false) {
+                Ok((socket, ip, port)) => {
+                    println!("net-check: echo connection from {ip}:{port}");
+                    *slot = Some(Echo { socket, pending: [0; 8192], len: 0 });
+                    served += 1;
+                }
+                Err(libfoddi::syscall::EAGAIN) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for slot in conns.iter_mut() {
+            let Some(c) = slot else { continue };
+            let bit = 1u64 << c.socket;
+            if writable & bit != 0 && c.len > 0 {
+                let n = net.tcp_send_some(c.socket, &c.pending[..c.len])?;
+                c.pending.copy_within(n..c.len, 0);
+                c.len -= n;
+            }
+            if readable & bit != 0 && c.len < c.pending.len() {
+                match net.tcp_recv_now(c.socket, &mut c.pending[c.len..]) {
+                    Ok(0) => {
+                        // The peer is done: send back the rest, then close.
+                        net.tcp_send(c.socket, &c.pending[..c.len])?;
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                    Ok(n) => c.len += n,
+                    Err(libfoddi::syscall::EAGAIN) => {}
+                    Err(e) => {
+                        println!("net-check: echo connection failed: error {e}");
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                }
+            }
+        }
+    }
+    net.tcp_close(listener);
+    Ok(served)
+}
+
 fn main() -> i32 {
     let local = libfoddi::start_args()[0] == 1;
     let mut net = match Net::connect(NETD, 0x1000_0000) {
@@ -179,6 +246,10 @@ fn main() -> i32 {
         https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
+        match echo_server(&mut net) {
+            Ok(n) => println!("net-check: echo server served {n} connections"),
+            Err(e) => println!("net-check: echo server failed: error {e}"),
+        }
     } else {
         match net.resolve("example.com", None) {
             Ok(ip) => {

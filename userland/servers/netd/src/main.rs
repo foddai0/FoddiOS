@@ -11,8 +11,7 @@
 //! Capabilities: 0 = netd endpoint (receive), 1 = NIC endpoint (send),
 //! 2 = event notification (all rights).
 //!
-//! Limits of this first version: one interface, IPv4 only, TCP client side
-//! only, in-order receive (out-of-order segments are dropped and
+//! Limits: one interface, IPv4 only, in-order receive (out-of-order segments are dropped and
 //! retransmitted by the peer), fixed retransmission timeout with backoff.
 
 #![no_std]
@@ -88,6 +87,15 @@ struct Ping {
     sent: bool,
 }
 
+/// A `NET_WAIT` call: answered when one of the client's sockets is ready,
+/// or at the deadline.
+#[derive(Clone, Copy)]
+struct Wait {
+    pending: Pending,
+    want_write: u64,
+    deadline: u64,
+}
+
 #[derive(Clone, Copy)]
 struct DnsQuery {
     pending: Pending,
@@ -119,6 +127,7 @@ pub struct Stack {
     ping_seq: u16,
     queries: [Option<DnsQuery>; 8],
     dns_id: u16,
+    waits: [Option<Wait>; 8],
     pub tcp: &'static mut tcp::Sockets,
 }
 
@@ -541,6 +550,20 @@ impl Stack {
             self.queries[i] = Some(q);
         }
         tcp::tick(self, now);
+        self.check_waits(now);
+    }
+
+    /// Answers the `NET_WAIT` calls whose sockets became ready or whose
+    /// time ran out.
+    fn check_waits(&mut self, now: u64) {
+        for i in 0..self.waits.len() {
+            let Some(w) = self.waits[i] else { continue };
+            let (r, wr) = tcp::ready(self, w.pending.badge, w.want_write);
+            if r != 0 || wr != 0 || now >= w.deadline {
+                reply_ok(w.pending, &[r, wr]);
+                self.waits[i] = None;
+            }
+        }
     }
 
     // ------------------------------------------------------------ clients
@@ -618,8 +641,33 @@ impl Stack {
                 let n = (msg.data[1] as usize).min(buf.len());
                 tcp::send(self, pending, msg.data[0], &buf[..n])
             }
-            proto::TCP_RECV => tcp::recv(self, pending, msg.data[0], msg.data[1] as usize, buf),
+            proto::TCP_RECV => {
+                let nowait = msg.data[2] & proto::NOWAIT != 0;
+                tcp::recv(self, pending, msg.data[0], msg.data[1] as usize, nowait, buf)
+            }
             proto::TCP_CLOSE => tcp::close(self, pending, msg.data[0]),
+            proto::TCP_LISTEN => tcp::listen(self, pending, msg.data[0] as u16),
+            proto::TCP_ACCEPT => {
+                tcp::accept(self, pending, msg.data[0], msg.data[1] & proto::NOWAIT != 0)
+            }
+            proto::NET_WAIT => {
+                let (r, w) = tcp::ready(self, badge, msg.data[0]);
+                if r != 0 || w != 0 || msg.data[1] == 0 {
+                    return reply_ok(pending, &[r, w]);
+                }
+                // One wait per client: a new one replaces an older one.
+                if let Some(old) =
+                    self.waits.iter().position(|w| w.is_some_and(|w| w.pending.badge == badge))
+                {
+                    let w = self.waits[old].take().unwrap();
+                    reply_ok(w.pending, &[0, 0]);
+                }
+                let Some(slot) = self.waits.iter().position(Option::is_none) else {
+                    return reply_err(pending, ENOMEM);
+                };
+                let deadline = uptime_ms().saturating_add(msg.data[1]);
+                self.waits[slot] = Some(Wait { pending, want_write: msg.data[0], deadline });
+            }
             _ => reply_err(pending, EINVAL),
         }
     }
@@ -688,6 +736,7 @@ fn main() -> i32 {
             ping_seq: 0,
             queries: [None; 8],
             dns_id: uptime_ms() as u16,
+            waits: [None; 8],
             // SAFETY: the only reference to SOCKETS, held by the stack.
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
         })
@@ -710,6 +759,7 @@ fn main() -> i32 {
             let bits = msg.data[0];
             if bits & EV_FRAMES != 0 {
                 stack.drain();
+                stack.check_waits(uptime_ms());
             }
             if bits & EV_TIMER != 0 {
                 stack.tick();
@@ -718,5 +768,7 @@ fn main() -> i32 {
             continue;
         }
         stack.request(&mut clients, &msg, Pending { token, badge });
+        // A request (a send, a close) can make other sockets ready.
+        stack.check_waits(uptime_ms());
     }
 }

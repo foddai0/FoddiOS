@@ -5,6 +5,9 @@
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
 # Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
+#   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
+#   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
+#   log path in $SERIAL_LOG) that must exit 0.
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -34,7 +37,10 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
-    QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    NETDEV="user,id=net0"
+    IFS=',' read -ra FWDS <<< "${QEMU_HOSTFWD:-}"
+    for fwd in "${FWDS[@]}"; do NETDEV+=",hostfwd=$fwd"; done
+    QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)
 else
     QEMU_ARGS+=(-nic none)
 fi
@@ -69,6 +75,13 @@ if [[ -n "${QEMU_KEYS:-}" ]]; then
     KEYS_PID=$!
 fi
 
+HOST_PID=""
+if [[ -n "${QEMU_HOST_CHECK:-}" ]]; then
+    rm -f "$LOG"
+    SERIAL_LOG="$LOG" bash -c "$QEMU_HOST_CHECK" > "$LOG.host" 2>&1 &
+    HOST_PID=$!
+fi
+
 timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}" &
 QEMU_PID=$!
 EARLY=""
@@ -78,6 +91,9 @@ if [[ "$EXPECT" == "timeout" ]]; then
     while kill -0 "$QEMU_PID" 2>/dev/null; do
         sleep 1
         if [[ -n "$KEYS_PID" ]] && kill -0 "$KEYS_PID" 2>/dev/null; then
+            continue
+        fi
+        if [[ -n "$HOST_PID" ]] && kill -0 "$HOST_PID" 2>/dev/null; then
             continue
         fi
         all=1
@@ -96,6 +112,12 @@ wait "$QEMU_PID"
 STATUS=$?
 [[ -n "$EARLY" ]] && STATUS=124
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
+HOST_STATUS=0
+if [[ -n "$HOST_PID" ]]; then
+    kill "$HOST_PID" 2>/dev/null
+    wait "$HOST_PID"
+    HOST_STATUS=$?
+fi
 for pid in "${SCREEN_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 
 case "$EXPECT" in
@@ -107,6 +129,13 @@ esac
 
 OK=1
 [[ $STATUS -eq $WANT ]] || OK=0
+if [[ $HOST_STATUS -ne 0 ]]; then
+    echo "host check failed (status $HOST_STATUS):"
+    cat "$LOG.host"
+    OK=0
+elif [[ -n "$HOST_PID" ]]; then
+    sed 's/^/    /' "$LOG.host"
+fi
 for text in "$@"; do
     grep -qF -- "$text" "$LOG" || { echo "missing: $text"; OK=0; }
 done
