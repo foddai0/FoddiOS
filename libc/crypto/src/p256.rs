@@ -1,0 +1,383 @@
+//! Elliptic-curve Diffie-Hellman over P-256 (secp256r1, SEC 1 and FIPS
+//! 186-5 domain parameters), for TLS key exchange (RFC 8446 section
+//! 4.2.8.2). The secret scalar is handled in constant time: field
+//! arithmetic has no branches or table lookups on secret data, and the
+//! scalar multiplication does the same work for every bit, with the
+//! complete addition formulas of Renes, Costello and Batina ("Complete
+//! addition formulas for prime order elliptic curves", 2016, algorithm 4
+//! for a = -3), which also hold for doubling and for the point at
+//! infinity.
+//!
+//! Field elements are little-endian 64-bit limbs in Montgomery form
+//! (times 2^256 mod p).
+
+type Fe = [u64; 4];
+
+/// p = 2^256 - 2^224 + 2^192 + 2^96 - 1.
+const P: Fe = [0xffff_ffff_ffff_ffff, 0x0000_0000_ffff_ffff, 0, 0xffff_ffff_0000_0001];
+/// 2^512 mod p, to enter Montgomery form.
+const R2: Fe = [3, 0xffff_fffb_ffff_ffff, 0xffff_ffff_ffff_fffe, 0x0000_0004_ffff_fffd];
+/// The curve's b, in Montgomery form.
+const B: Fe =
+    [0xd89c_df62_29c4_bddf, 0xacf0_05cd_7884_3090, 0xe5a2_20ab_f721_2ed6, 0xdc30_061d_0487_4834];
+/// The group order n.
+const N: Fe =
+    [0xf3b9_cac2_fc63_2551, 0xbce6_faad_a717_9e84, 0xffff_ffff_ffff_ffff, 0xffff_ffff_0000_0000];
+/// The base point G (affine, big-endian).
+const GX: [u8; 32] = [
+    0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+    0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+];
+const GY: [u8; 32] = [
+    0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+    0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+];
+
+fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let t = a as u128 + b as u128 + carry as u128;
+    (t as u64, (t >> 64) as u64)
+}
+
+fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+    let t = (a as u128).wrapping_sub(b as u128 + borrow as u128);
+    (t as u64, (t >> 127) as u64)
+}
+
+/// `a - p` if `a` (with an extra top word `hi`) is at least p, else `a`,
+/// chosen with a mask.
+fn reduce(a: Fe, hi: u64) -> Fe {
+    let mut d = [0u64; 4];
+    let mut borrow = 0;
+    for i in 0..4 {
+        (d[i], borrow) = sbb(a[i], P[i], borrow);
+    }
+    let (_, borrow) = sbb(hi, 0, borrow);
+    // borrow = 1: a < p, keep a.
+    let keep = borrow.wrapping_neg();
+    let mut out = [0u64; 4];
+    for i in 0..4 {
+        out[i] = (a[i] & keep) | (d[i] & !keep);
+    }
+    out
+}
+
+fn add(a: &Fe, b: &Fe) -> Fe {
+    let mut s = [0u64; 4];
+    let mut carry = 0;
+    for i in 0..4 {
+        (s[i], carry) = adc(a[i], b[i], carry);
+    }
+    reduce(s, carry)
+}
+
+fn sub(a: &Fe, b: &Fe) -> Fe {
+    let mut d = [0u64; 4];
+    let mut borrow = 0;
+    for i in 0..4 {
+        (d[i], borrow) = sbb(a[i], b[i], borrow);
+    }
+    // Add p back when the result went below zero.
+    let mask = borrow.wrapping_neg();
+    let mut carry = 0;
+    for i in 0..4 {
+        (d[i], carry) = adc(d[i], P[i] & mask, carry);
+    }
+    d
+}
+
+/// Montgomery multiplication: a * b / 2^256 mod p (word-by-word, with
+/// -p^-1 mod 2^64 = 1).
+fn mul(a: &Fe, b: &Fe) -> Fe {
+    let mut t = [0u64; 6];
+    for &bi in b {
+        let mut carry = 0;
+        for j in 0..4 {
+            let v = t[j] as u128 + a[j] as u128 * bi as u128 + carry as u128;
+            t[j] = v as u64;
+            carry = (v >> 64) as u64;
+        }
+        let (s, c) = adc(t[4], carry, 0);
+        t[4] = s;
+        t[5] = c;
+        let m = t[0];
+        let mut carry = 0;
+        for j in 0..4 {
+            let v = t[j] as u128 + m as u128 * P[j] as u128 + carry as u128;
+            t[j] = v as u64;
+            carry = (v >> 64) as u64;
+        }
+        let (s, c) = adc(t[4], carry, 0);
+        t[4] = s;
+        t[5] += c;
+        // Shift down one word (t[0] is now zero).
+        t = [t[1], t[2], t[3], t[4], t[5], 0];
+    }
+    reduce([t[0], t[1], t[2], t[3]], t[4])
+}
+
+fn square(a: &Fe) -> Fe {
+    mul(a, a)
+}
+
+/// a^(p-2): the inverse of a (zero for zero). The exponent is public.
+fn invert(a: &Fe) -> Fe {
+    // p - 2, most significant word first.
+    let e = [P[3], P[2], P[1], P[0] - 2];
+    let mut r = to_mont(&[1, 0, 0, 0]);
+    for w in e {
+        for bit in (0..64).rev() {
+            r = square(&r);
+            if (w >> bit) & 1 == 1 {
+                r = mul(&r, a);
+            }
+        }
+    }
+    r
+}
+
+fn to_mont(a: &Fe) -> Fe {
+    mul(a, &R2)
+}
+
+fn from_mont(a: &Fe) -> Fe {
+    mul(a, &[1, 0, 0, 0])
+}
+
+fn from_be(b: &[u8]) -> Fe {
+    let mut out = [0u64; 4];
+    for i in 0..4 {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&b[24 - 8 * i..32 - 8 * i]);
+        out[i] = u64::from_be_bytes(w);
+    }
+    out
+}
+
+fn to_be(a: &Fe) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        out[24 - 8 * i..32 - 8 * i].copy_from_slice(&a[i].to_be_bytes());
+    }
+    out
+}
+
+/// a < m, compared as numbers.
+fn less(a: &Fe, m: &Fe) -> bool {
+    let mut borrow = 0;
+    for i in 0..4 {
+        (_, borrow) = sbb(a[i], m[i], borrow);
+    }
+    borrow == 1
+}
+
+/// A point in projective coordinates (X : Y : Z), Montgomery form; the
+/// point at infinity is (0 : 1 : 0).
+#[derive(Clone, Copy)]
+struct Point {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+}
+
+/// P + Q with algorithm 4 of Renes-Costello-Batina (a = -3): correct for
+/// every pair of points, including P = Q and the point at infinity.
+fn point_add(p: &Point, q: &Point) -> Point {
+    let (x1, y1, z1) = (&p.x, &p.y, &p.z);
+    let (x2, y2, z2) = (&q.x, &q.y, &q.z);
+    let mut t0 = mul(x1, x2);
+    let mut t1 = mul(y1, y2);
+    let mut t2 = mul(z1, z2);
+    let mut t3 = add(x1, y1);
+    let mut t4 = add(x2, y2);
+    t3 = mul(&t3, &t4);
+    t4 = add(&t0, &t1);
+    t3 = sub(&t3, &t4);
+    t4 = add(y1, z1);
+    let mut x3 = add(y2, z2);
+    t4 = mul(&t4, &x3);
+    x3 = add(&t1, &t2);
+    t4 = sub(&t4, &x3);
+    x3 = add(x1, z1);
+    let mut y3 = add(x2, z2);
+    x3 = mul(&x3, &y3);
+    y3 = add(&t0, &t2);
+    y3 = sub(&x3, &y3);
+    let mut z3 = mul(&B, &t2);
+    x3 = sub(&y3, &z3);
+    z3 = add(&x3, &x3);
+    x3 = add(&x3, &z3);
+    z3 = sub(&t1, &x3);
+    x3 = add(&t1, &x3);
+    y3 = mul(&B, &y3);
+    t1 = add(&t2, &t2);
+    t2 = add(&t1, &t2);
+    y3 = sub(&y3, &t2);
+    y3 = sub(&y3, &t0);
+    t1 = add(&y3, &y3);
+    y3 = add(&t1, &y3);
+    t1 = add(&t0, &t0);
+    t0 = add(&t1, &t0);
+    t0 = sub(&t0, &t2);
+    t1 = mul(&t4, &y3);
+    t2 = mul(&t0, &y3);
+    y3 = mul(&x3, &z3);
+    y3 = add(&y3, &t2);
+    x3 = mul(&t3, &x3);
+    x3 = sub(&x3, &t1);
+    z3 = mul(&t4, &z3);
+    t1 = mul(&t3, &t0);
+    z3 = add(&z3, &t1);
+    Point { x: x3, y: y3, z: z3 }
+}
+
+/// `b` if `pick` is 1, else `a`, without branching.
+fn select(a: &Point, b: &Point, pick: u64) -> Point {
+    let m = pick.wrapping_neg();
+    let s = |u: &Fe, v: &Fe| -> Fe {
+        let mut o = [0u64; 4];
+        for i in 0..4 {
+            o[i] = (u[i] & !m) | (v[i] & m);
+        }
+        o
+    };
+    Point { x: s(&a.x, &b.x), y: s(&a.y, &b.y), z: s(&a.z, &b.z) }
+}
+
+/// k * P for a 32-byte big-endian scalar: double and add for every bit,
+/// keeping the sum only where the bit is set.
+fn scalar_mul(k: &[u8; 32], p: &Point) -> Point {
+    let one = to_mont(&[1, 0, 0, 0]);
+    let mut r = Point { x: [0; 4], y: one, z: [0; 4] };
+    for byte in k {
+        for bit in (0..8).rev() {
+            r = point_add(&r, &r);
+            let sum = point_add(&r, p);
+            r = select(&r, &sum, ((byte >> bit) & 1) as u64);
+        }
+    }
+    r
+}
+
+/// The affine x and y of a point (big-endian), or `None` at infinity.
+fn affine(p: &Point) -> Option<([u8; 32], [u8; 32])> {
+    let zi = invert(&p.z);
+    let x = from_mont(&mul(&p.x, &zi));
+    let y = from_mont(&mul(&p.y, &zi));
+    if from_mont(&p.z) == [0; 4] {
+        return None;
+    }
+    Some((to_be(&x), to_be(&y)))
+}
+
+/// Reads an uncompressed point (0x04, x, y) and checks that it lies on
+/// the curve.
+fn decode_point(b: &[u8]) -> Option<Point> {
+    if b.len() != 65 || b[0] != 4 {
+        return None;
+    }
+    let (x, y) = (from_be(&b[1..33]), from_be(&b[33..65]));
+    if !less(&x, &P) || !less(&y, &P) {
+        return None;
+    }
+    let (x, y) = (to_mont(&x), to_mont(&y));
+    // y^2 = x^3 - 3x + b
+    let lhs = square(&y);
+    let x3 = mul(&square(&x), &x);
+    let three_x = add(&add(&x, &x), &x);
+    let rhs = add(&sub(&x3, &three_x), &B);
+    if lhs != rhs {
+        return None;
+    }
+    Some(Point { x, y, z: to_mont(&[1, 0, 0, 0]) })
+}
+
+/// Whether 32 bytes are a valid secret scalar: 1 <= k < n.
+pub fn valid_secret(k: &[u8; 32]) -> bool {
+    let v = from_be(k);
+    v != [0; 4] && less(&v, &N)
+}
+
+/// The public key (uncompressed point, 65 bytes) for a secret scalar,
+/// which must pass [`valid_secret`].
+pub fn public_key(secret: &[u8; 32]) -> [u8; 65] {
+    let g =
+        Point { x: to_mont(&from_be(&GX)), y: to_mont(&from_be(&GY)), z: to_mont(&[1, 0, 0, 0]) };
+    let (x, y) = affine(&scalar_mul(secret, &g)).unwrap_or(([0; 32], [0; 32]));
+    let mut out = [0u8; 65];
+    out[0] = 4;
+    out[1..33].copy_from_slice(&x);
+    out[33..].copy_from_slice(&y);
+    out
+}
+
+/// The shared secret (the x coordinate of secret * peer), or `None` if
+/// the peer's key is not a point of the curve or the result is the point
+/// at infinity.
+pub fn shared_secret(secret: &[u8; 32], peer: &[u8]) -> Option<[u8; 32]> {
+    let q = decode_point(peer)?;
+    affine(&scalar_mul(secret, &q)).map(|(x, _)| x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::hex;
+
+    fn arr(s: &str) -> [u8; 32] {
+        hex(s).try_into().unwrap()
+    }
+
+    #[test]
+    fn field() {
+        let a = to_mont(&from_be(&GX));
+        assert_eq!(to_be(&from_mont(&a)), GX);
+        let inv = invert(&a);
+        assert_eq!(from_mont(&mul(&a, &inv)), [1, 0, 0, 0]);
+        assert_eq!(sub(&[0; 4], &to_mont(&[1, 0, 0, 0])), to_mont(&[P[0] - 1, P[1], P[2], P[3]]));
+    }
+
+    #[test]
+    fn base_point_multiples() {
+        // 1 * G = G and n * G = infinity.
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        let k = public_key(&one);
+        assert_eq!(&k[1..33], &GX);
+        assert_eq!(&k[33..], &GY);
+        let g = decode_point(&k).unwrap();
+        assert!(affine(&scalar_mul(&to_be(&N), &g)).is_none());
+        // (n - 1) * G = -G: same x.
+        let mut n1 = N;
+        n1[0] -= 1;
+        assert_eq!(&public_key(&to_be(&n1))[1..33], &GX);
+        assert!(!valid_secret(&[0; 32]));
+        assert!(!valid_secret(&to_be(&N)));
+        assert!(valid_secret(&to_be(&n1)));
+    }
+
+    /// Vectors from Python's `cryptography` package (OpenSSL).
+    #[test]
+    fn ecdh_vectors() {
+        let a = arr(VECTOR.0);
+        let b = arr(VECTOR.1);
+        let pa = public_key(&a);
+        let pb = public_key(&b);
+        assert_eq!(pa.to_vec(), hex(VECTOR.2));
+        assert_eq!(pb.to_vec(), hex(VECTOR.3));
+        assert_eq!(shared_secret(&a, &pb).unwrap().to_vec(), hex(VECTOR.4));
+        assert_eq!(shared_secret(&b, &pa).unwrap().to_vec(), hex(VECTOR.4));
+        // A point off the curve is refused.
+        let mut bad = pb;
+        bad[64] ^= 1;
+        assert!(shared_secret(&a, &bad).is_none());
+        assert!(shared_secret(&a, &pb[..64]).is_none());
+    }
+
+    const VECTOR: (&str, &str, &str, &str, &str) = (
+        "1c2b3a4958677685a4b3c2d1e0f0e1d2c3b4a5968778695a4b3c2d1e0f1a2b3c",
+        "7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7",
+        "0493b995b40fae98d5ae490b9b23a40d0c2ed8f8ef9c7f3c167a426b4f767bc11283db114ed4b4115641c2251efc401509f991d7d80088d5b18b01b3dd528d3dca",
+        "041d55a4d02e66d4e8b3aa7c86d7d085abf1862638a1797736e853460180c3c1796dc02c5fd98074f0289c62603e381af142d99d6ecfdad6e9d03de4b9582bb9eb",
+        "68581231bcf4ee0bce5ddcf44ba07d79383498fc696cad38099b9228bb3e3dc3",
+    );
+}

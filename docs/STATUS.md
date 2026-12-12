@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-12 (M18 in progress; first web browser and USB added; system audit and stabilisation in `docs/AUDIT-2026-12.md`)_
+_Last updated: 2026-12-12 (M18 in progress; USB added; web browser with PNG, JPEG and GIF pictures, gzip and the P-256 key exchange; system audit and stabilisation in `docs/AUDIT-2026-12.md`)_
 
 ## Done
 - **M0 — Foundations**: docs, build system, Limine 12.11.3 built from source, hybrid BIOS/UEFI ISO, CI.
@@ -101,10 +101,13 @@ _Last updated: 2026-12-12 (M18 in progress; first web browser and USB added; sys
 - **M19 — Installation and updates** (after M18, at Valerio's request): install FoddiOS on a disk and update it over the internet with signed packages, so a new ISO is no longer needed for each version. Valerio has to choose where updates are published (GitHub Releases of a public repository, or a server of his).
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
 - **Browser, step 2 done**: `foddi-crypto` has AES-128/256 and AES-GCM (constant-time, FIPS 197 and GCM specification vectors) and `foddi-tls` offers TLS_AES_128_GCM_SHA256 after ChaCha20; `tools/nethelper.py` runs `openssl s_server` on 8446 with that suite only, used by the host test and by `net-check`.
-- **Browser, next steps** (ADR-0015): PNG/JPEG/GIF images first; then secp256r1 and TLS 1.2 so more sites open; gzip; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
+- **Browser, step 3 done**: new host-tested crate `libc/image` (`foddi-image`): DEFLATE with zlib and gzip (RFC 1950–1952) and a PNG decoder (every colour type and depth, palettes, transparency, Adam7), tested on fixtures from `tools/gen-image-fixtures.py` and on damaged input. The browser asks for gzip and unpacks it, fetches up to 24 PNG pictures per page (4 Mpixel each, 12 Mpixel in all) and draws them scaled with alpha; `<img>` takes its size from `width`/`height`, CSS `width` or the picture, and shrinks to fit. The boot test's first page is sent gzip-compressed and shows a PNG drawn twice its size.
+- **Browser, JPEG and GIF**: `foddi-image` also decodes baseline and progressive JPEG (T.81; grey, YCbCr, RGB, any subsampling, restart intervals; within 3 levels of libjpeg on the fixtures) and the first frame of GIFs (LZW, transparency, interlacing); `foddi_image::decode` picks the format from the first bytes. The boot test page shows a PNG, a JPEG and a GIF.
+- **Browser, P-256 key exchange**: `foddi-crypto::p256` (constant-time ECDH, complete addition formulas of Renes-Costello-Batina; checked against OpenSSL) and `foddi-tls` sends an X25519 and a secp256r1 key share, so servers without X25519 now work. The `openssl s_server` on 8446 accepts only AES-128-GCM with P-256.
+- **Browser, next steps** (ADR-0015): AES-256-GCM/SHA-384 and TLS 1.2 so more sites open; forms and cookies; floats/flexbox basics; loading in a thread; later JavaScript.
 
 ## Open problems / notes
-- Browser: sites that still need TLS 1.2 fail the handshake, and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).
+- Browser: sites that still need TLS 1.2 fail the handshake (TLS 1.3 servers without X25519 work since the P-256 key share), and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).
 - From the audit (`docs/AUDIT-2026-12.md`, in its recommended order): no log on the machine after the hand-off to the desktop (serial port only) and no panic record for the next boot; xAPIC only (machines that boot in x2APIC mode stop at the timer); SMEP/SMAP not enabled; the desktop does not recover if the display server crashes; `ipc_call` has no timeout and callers of a dead server wait for ever; one processor core and one thread per process (M20); `virtio-blk` and `virtio-gpu` wait for the device without a timeout; `netd` cannot listen for connections; legacy PCI interrupts (INTx) cannot be routed, so drivers need MSI or polling.
 - Power off needs PM1 registers and a constant `_S5_` package: hardware-reduced ACPI machines cannot be turned off yet. Shutting down does not stop services first (safe while the filesystem writes through).
 - The Task Manager's memory column counts shared memory in full for every process that maps it.

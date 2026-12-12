@@ -14,6 +14,10 @@ release moves it under its version when `develop` is merged into `main`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
+  gzip-compressed pages, with the new `foddi-image` crate (ADR-0015).
+- TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
+  servers without X25519 work.
 
 ## [0.1.0] — 2026-12-12
 

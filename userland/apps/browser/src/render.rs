@@ -3,6 +3,7 @@
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::{Canvas, Color, Font, Rect};
+use foddi_image::Image;
 use foddi_web::layout::{FontKey, Item, Metrics, Page};
 
 static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
@@ -55,7 +56,14 @@ impl Metrics for PageFonts<'_> {
 
 /// Draws the part of `page` that starts `scroll` pixels down into `view`
 /// (a rectangle of the canvas).
-pub fn draw(c: &mut Canvas, fonts: &PageFonts, page: &Page, view: Rect, scroll: i32) {
+pub fn draw(
+    c: &mut Canvas,
+    fonts: &PageFonts,
+    page: &Page,
+    images: &[Image],
+    view: Rect,
+    scroll: i32,
+) {
     let old = c.set_clip(view.intersect(&c.clip()));
     c.fill_rect(view, Color::hex(page.background));
     let (dx, dy) = (view.x, view.y - scroll);
@@ -77,6 +85,14 @@ pub fn draw(c: &mut Canvas, fonts: &PageFonts, page: &Page, view: Rect, scroll: 
                 c.fill_round_rect(r, 4, Color::hex(*color));
                 c.fill_round_rect(r.inset(1), 3, Color::hex(0xffffff));
             }
+            Item::Image { x, y, w, h, image } => {
+                if y + h < top || *y > bottom {
+                    continue;
+                }
+                if let Some(img) = images.get(*image as usize) {
+                    picture(c, img, Rect::new(x + dx, y + dy, *w, *h));
+                }
+            }
             Item::Text { x, y, font, color, text, underline } => {
                 if *y < top || *y > bottom {
                     continue;
@@ -91,4 +107,40 @@ pub fn draw(c: &mut Canvas, fonts: &PageFonts, page: &Page, view: Rect, scroll: 
         }
     }
     c.set_clip(old);
+}
+
+/// Draws `img` scaled into `r` (nearest pixel), composed over what is
+/// there by its alpha. Only the rows and columns inside the clip are
+/// computed.
+fn picture(c: &mut Canvas, img: &Image, r: Rect) {
+    let clip = r.intersect(&c.clip());
+    if clip.w <= 0 || clip.h <= 0 || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let (iw, ih) = (img.width as i64, img.height as i64);
+    let mut row = alloc::vec::Vec::with_capacity(clip.w as usize);
+    for y in clip.y..clip.y + clip.h {
+        let sy = ((y - r.y) as i64 * ih / r.h as i64).min(ih - 1) as usize;
+        let src = &img.pixels[sy * iw as usize..(sy + 1) * iw as usize];
+        row.clear();
+        let mut opaque = true;
+        for x in clip.x..clip.x + clip.w {
+            let sx = ((x - r.x) as i64 * iw / r.w as i64).min(iw - 1) as usize;
+            let p = src[sx];
+            opaque &= p >> 24 == 0xff;
+            row.push(p);
+        }
+        if opaque {
+            // The window's pixels carry no alpha.
+            row.iter_mut().for_each(|p| *p &= 0xff_ffff);
+            c.put_row(clip.x, y, &row);
+        } else {
+            for (i, &p) in row.iter().enumerate() {
+                let a = p >> 24;
+                if a != 0 {
+                    c.blend(clip.x + i as i32, y, Color(p & 0xff_ffff), a);
+                }
+            }
+        }
+    }
 }
