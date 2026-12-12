@@ -1,0 +1,8 @@
+[package]
+name = "foddi-netfilter"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS firewall: inbound policy, allow rules, and the record of blocked packets"
+publish = false
+
+[dependencies]

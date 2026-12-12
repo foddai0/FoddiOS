@@ -157,6 +157,11 @@ fn main() -> i32 {
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // May change the firewall: for net-check in the network test. (The
+    // shell mints the one for Settings from netd's endpoint.)
+    let net_admin =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
+            .expect("init: mint");
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
@@ -219,6 +224,8 @@ fn main() -> i32 {
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
 
+    // The network test also checks firewall changes.
+    let net_check_grants = [Grant::all(net_client), Grant::only(net_admin, rights::SEND)];
     let mut services = [
         Service::new(
             "display",
@@ -322,6 +329,8 @@ fn main() -> i32 {
                 Grant::only(netd_ep, rights::RECV),
                 Grant::only(nic_ep, rights::SEND),
                 Grant::all(net_events),
+                // The firewall's rules are saved on the disk.
+                Grant::only(vfs_ep, rights::SEND),
             ],
             [0; 4],
             false,
@@ -518,7 +527,12 @@ fn main() -> i32 {
             [FILEDLG_EXE.len() as u64, 0, 0, 0],
             false,
         ),
-        Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),
+        Service::new(
+            "net-check",
+            &net_check_grants[..if net_test { 2 } else { 1 }],
+            [u64::from(net_test), 0, 0, 0],
+            false,
+        ),
         // The web administration panel (port 80); ends when there is no
         // network.
         Service::new(

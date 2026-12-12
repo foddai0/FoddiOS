@@ -1,11 +1,15 @@
 //! Network check: waits for DHCP, pings the gateway, resolves names with
 //! DNS, fetches a page over TCP and over HTTPS (TLS 1.3).
 //!
-//! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
+//! Capabilities: 0 = netd endpoint; in the local checks, 1 = netd endpoint
+//! with the administrator badge (may change the firewall). Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting the test root of
-//! `tools/tls-test`. Without it, the check tries the real internet
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting
+//! the test root of `tools/tls-test`; then the firewall checks: the helper keeps
+//! knocking on UDP 7777 and TCP 22 and 23 (forwarded by QEMU), and the
+//! firewall must block the first two and let the third through its rule.
+//! Without it, the check tries the real internet
 //! (example.com) and only reports what happens.
 
 #![no_std]
@@ -15,14 +19,106 @@ use foddi_tls::http;
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::x509;
 use libfoddi::ipc::Handle;
-use libfoddi::net::{Ipv4, Net};
+use libfoddi::net::{Blocked, Ipv4, Net, Proto, Rule, Scope};
 use libfoddi::println;
-use libfoddi::syscall::{self, sleep_ms};
+use libfoddi::syscall::{self, EPERM, sleep_ms};
 
 libfoddi::entry!(main);
 
 const NETD: Handle = 0;
+const NETD_ADMIN: Handle = 1;
 const HOST: Ipv4 = Ipv4::new(10, 0, 2, 2);
+
+/// The firewall checks of the network test. `net` is an ordinary client,
+/// `admin` one with the administrator badge.
+fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
+    // Without a disk: the default rules (the web panel, SMB and NFS, from
+    // the local network).
+    let status = net.firewall().map_err(|_| "no status")?;
+    let mut rules = [None; 8];
+    let n = net.firewall_rules(&mut rules).map_err(|_| "no rules")?;
+    let local_tcp = |port| {
+        rules.iter().flatten().any(|r| *r == Rule::new(Proto::Tcp, port, Scope::Local, r.name()))
+    };
+    if status.ping != Scope::Local || n != 4 || ![80, 445, 111, 2049].into_iter().all(local_tcp) {
+        return Err("unexpected defaults");
+    }
+    // An ordinary program may look but not change anything.
+    let telnet = Rule::new(Proto::Tcp, 23, Scope::Local, "Test");
+    if net.firewall_allow(&telnet) != Err(EPERM)
+        || net.firewall_remove(Proto::Tcp, 23) != Err(EPERM)
+        || net.firewall_set_ping(Scope::Anyone) != Err(EPERM)
+    {
+        return Err("an ordinary client changed the firewall");
+    }
+    println!("net-check: firewall: rule changes refused without the administrator capability");
+
+    admin.firewall_allow(&telnet).map_err(|_| "cannot add a rule")?;
+    let mut rules = [None; 8];
+    if admin.firewall_rules(&mut rules) != Ok(5) || !rules.contains(&Some(telnet)) {
+        return Err("the rule is not listed");
+    }
+    if admin.firewall_allow(&Rule::new(Proto::Tcp, 0, Scope::Local, "")).is_ok()
+        || admin.firewall_remove(Proto::Udp, 23).is_ok()
+    {
+        return Err("a bad rule change was accepted");
+    }
+    admin.firewall_set_ping(Scope::Nobody).map_err(|_| "cannot change the ping policy")?;
+    if net.firewall().map(|s| s.ping) != Ok(Scope::Nobody) {
+        return Err("the ping policy did not change");
+    }
+    admin.firewall_set_ping(Scope::Local).map_err(|_| "cannot change the ping policy")?;
+
+    // The host knocks on TCP 22 (closed), TCP 23 (allowed for the local
+    // network, which the host is on) and UDP 7777 (closed).
+    // The helper has been knocking since boot, so port 23 may already
+    // be in the log: from now on its count must stand still.
+    let mut log = [None::<Blocked>; 32];
+    let seen = |log: &[Option<Blocked>], proto, port| {
+        log.iter()
+            .flatten()
+            .find(|b| b.proto == proto && b.dst_port == port && b.src == HOST.0)
+            .map_or(0, |b| b.count)
+    };
+    net.firewall_log(&mut log).map_err(|_| "no log")?;
+    let before = seen(&log, Proto::Tcp, 23);
+    let start = net.firewall().map_err(|_| "no status")?;
+    for _ in 0..200 {
+        net.firewall_log(&mut log).map_err(|_| "no log")?;
+        let status = net.firewall().map_err(|_| "no status")?;
+        if seen(&log, Proto::Tcp, 22) > 0
+            && seen(&log, Proto::Udp, 7777) > 0
+            && status.accepted >= start.accepted + 2
+            && status.dropped >= start.dropped + 4
+        {
+            if seen(&log, Proto::Tcp, 23) != before {
+                return Err("the allowed port was blocked");
+            }
+            println!("net-check: firewall: TCP port 23 let through by its rule");
+            for b in log.iter().flatten() {
+                println!(
+                    "net-check: firewall: blocked {} port {} from {}, {} time(s)",
+                    b.proto.name(),
+                    b.dst_port,
+                    Ipv4(b.src),
+                    b.count
+                );
+            }
+            // Closing the port again blocks the next knock.
+            admin.firewall_remove(Proto::Tcp, 23).map_err(|_| "cannot remove the rule")?;
+            for _ in 0..100 {
+                net.firewall_log(&mut log).map_err(|_| "no log")?;
+                if seen(&log, Proto::Tcp, 23) > before {
+                    return Ok(());
+                }
+                sleep_ms(100);
+            }
+            return Err("the port stayed open after its rule was removed");
+        }
+        sleep_ms(100);
+    }
+    Err("the probes were not seen")
+}
 
 /// Fetches `path` from `ip:port` over HTTP/1.0 and prints the status line
 /// and up to three lines of the body.
@@ -253,6 +349,24 @@ fn main() -> i32 {
         https_get(&mut net, HOST, 8448, "www.foddios.test", "/", TEST_ROOT, "https-tls12-rsa");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
+        let Ok(mut admin) = Net::connect(NETD_ADMIN, 0x1100_0000) else {
+            println!("net-check: firewall: FAILED: no administrator capability");
+            return 1;
+        };
+        match firewall_check(&mut net, &mut admin) {
+            Ok(()) => println!("net-check: firewall checks passed"),
+            Err(e) => println!("net-check: firewall: FAILED: {e}"),
+        }
+        // The echo server's port, and the closed port the host expects a
+        // reset from: a port the firewall lets through but nobody listens
+        // on is answered with a reset; a port without a rule gets nothing.
+        for port in [7, 9] {
+            if let Err(e) =
+                admin.firewall_allow(&Rule::new(Proto::Tcp, port, Scope::Local, "Echo test"))
+            {
+                println!("net-check: firewall: cannot open port {port}: error {e}");
+            }
+        }
         match echo_server(&mut net) {
             Ok(n) => println!("net-check: echo server served {n} connections"),
             Err(e) => println!("net-check: echo server failed: error {e}"),

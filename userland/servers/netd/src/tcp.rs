@@ -183,12 +183,11 @@ impl Socket {
 
 pub struct Sockets {
     list: [Socket; MAX_SOCKETS],
-    next_port: u16,
 }
 
 impl Sockets {
     pub const fn new() -> Sockets {
-        Sockets { list: [const { Socket::new() }; MAX_SOCKETS], next_port: 49152 }
+        Sockets { list: [const { Socket::new() }; MAX_SOCKETS] }
     }
 }
 
@@ -359,6 +358,17 @@ fn window_update(st: &mut Stack, i: usize, n: usize) {
     if before < 2 * MSS && after >= 2 * MSS && s.state != State::Closed {
         send_ack(st, i);
     }
+}
+
+/// True when a segment between these ports belongs to a connection this
+/// computer has (not a listening socket): the firewall lets those through.
+pub fn owns(st: &Stack, src: u32, sport: u16, dport: u16) -> bool {
+    st.tcp.list.iter().any(|s| {
+        !matches!(s.state, State::Closed | State::Listen)
+            && s.local_port == dport
+            && s.remote_port == sport
+            && s.remote_ip == src
+    })
 }
 
 /// The MSS option of a SYN segment, if present.
@@ -623,8 +633,15 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
     if ip == 0 || port == 0 {
         return reply_err(pending, EINVAL);
     }
-    let local_port = st.tcp.next_port;
-    st.tcp.next_port = if local_port >= 65000 { 49152 } else { local_port + 1 };
+    // An unpredictable local port and initial sequence number (RFC 6056,
+    // RFC 6528): someone who cannot see the connection must not be able
+    // to guess them and slip segments into it.
+    let mut r = [0u8; 2];
+    libfoddi::syscall::random(&mut r);
+    let mut local_port = 49152 + u16::from_le_bytes([r[0], r[1]]) % 16384;
+    while st.tcp.list.iter().any(|s| s.state != State::Closed && s.local_port == local_port) {
+        local_port = if local_port == 65535 { 49152 } else { local_port + 1 };
+    }
     let now = libfoddi::syscall::uptime_ms();
     let iss = new_iss();
     let s = &mut st.tcp.list[i];

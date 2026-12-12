@@ -684,6 +684,7 @@ impl<'a> Desktop<'a> {
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         let mut net_cap = None;
         let net_grants;
+        let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
                 // Bit 16: running live, offer the installer.
@@ -698,13 +699,36 @@ impl<'a> Desktop<'a> {
             ],
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
             Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
-            Service::ClaudeSettings => &[
-                Grant::all(cap),
-                Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
-                Grant::only(crate::VFS, rights::SEND),
-                Grant::only(crate::UPDATES, rights::SEND),
-                Grant::only(crate::STORAGE, rights::SEND),
-            ],
+            Service::ClaudeSettings => {
+                // Settings may change the firewall: a netd badge with the
+                // administrator bit, a new one for each start.
+                self.net_badge += 1;
+                let badge = libfoddi::net::BADGE_ADMIN | self.net_badge;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        settings_grants = [
+                            Grant::all(cap),
+                            Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(crate::UPDATES, rights::SEND),
+                            Grant::only(crate::STORAGE, rights::SEND),
+                            Grant::only(h, rights::SEND),
+                        ];
+                        &settings_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        &[
+                            Grant::all(cap),
+                            Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(crate::UPDATES, rights::SEND),
+                            Grant::only(crate::STORAGE, rights::SEND),
+                        ][..]
+                    }
+                }
+            }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start

@@ -6,3 +6,4 @@ description = "FoddiOS system library: syscall wrappers and program runtime"
 publish = false
 
 [dependencies]
+foddi-netfilter = { path = "../netfilter" }
