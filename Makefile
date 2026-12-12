@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
-                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun updated
+                 virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun updated e1000
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 LIMINE    := build/limine
@@ -26,7 +26,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
-.PHONY: all iso test-isos test-install disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: all iso test-isos test-install test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -340,7 +340,19 @@ test: iso test-isos $(DISK)
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-nics
 	@echo "==> all boot tests passed"
+
+# Intel network cards (the e1000 driver): the network test over QEMU's
+# 82540EM (VirtualBox's default card is the same family), 82574L and
+# 82576 (igb, as on servers).
+test-nics:
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for nic in e1000:bios e1000e:uefi igb:bios; do \
+	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
+	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
+	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: done" || exit 1; \
+	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
 # the welcome window's "Install FoddiOS" button and the installer's two

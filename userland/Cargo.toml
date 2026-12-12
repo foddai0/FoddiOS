@@ -18,6 +18,7 @@ members = [
     "drivers/virtio-blk",
     "drivers/ahci",
     "drivers/virtio-net",
+    "drivers/e1000",
     "drivers/virtio-gpu",
     "servers/netd",
     "servers/claude-d",

@@ -174,6 +174,70 @@ fn start_virtio_net(bus: u8, dev: u8, func: u8) {
     }
 }
 
+/// The family of an Intel gigabit controller the e1000 driver knows
+/// (0 8254x, 1 8257x/82583, 2 igb), from Intel's published device ids.
+fn intel_nic_family(device: u32) -> Option<u64> {
+    const CLASSIC: &[u32] = &[
+        0x1000, 0x1001, 0x1004, 0x1008, 0x1009, 0x100c, 0x100d, 0x100e, 0x100f, 0x1010, 0x1011,
+        0x1012, 0x1013, 0x1014, 0x1015, 0x1016, 0x1017, 0x1018, 0x1019, 0x101a, 0x101d, 0x101e,
+        0x1026, 0x1027, 0x1028, 0x1075, 0x1076, 0x1077, 0x1078, 0x1079, 0x107a, 0x107b, 0x107c,
+        0x108a, 0x1099, 0x10b5,
+    ];
+    const PCIE: &[u32] = &[
+        0x105e, 0x105f, 0x1060, 0x107d, 0x107e, 0x107f, 0x108b, 0x108c, 0x109a, 0x10a4, 0x10a5,
+        0x10b9, 0x10ba, 0x10bb, 0x10bc, 0x10d3, 0x10d5, 0x10f6, 0x150c,
+    ];
+    const IGB: &[u32] = &[
+        0x10a7, 0x10a9, 0x10c9, 0x10d6, 0x10e6, 0x10e7, 0x10e8, 0x150a, 0x150d, 0x1518, 0x1526,
+        0x150e, 0x150f, 0x1510, 0x1511, 0x1516, 0x1521, 0x1522, 0x1523, 0x1524, 0x1533, 0x1536,
+        0x1537, 0x1538, 0x1539, 0x157b, 0x157c, 0x1f40, 0x1f41, 0x1f45, 0x0438, 0x043a, 0x043c,
+        0x0440,
+    ];
+    if CLASSIC.contains(&device) {
+        Some(0)
+    } else if PCIE.contains(&device) {
+        Some(1)
+    } else if IGB.contains(&device) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Starts the Intel gigabit driver; its registers are in memory BAR0.
+fn start_e1000(bus: u8, dev: u8, func: u8, device: u32, family: u64) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let size = memory_bar_size(bus, dev, func, 0).clamp(0x1000, 0x20000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: Intel network card without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    // Memory decoding and bus mastering on (the card does DMA); legacy
+    // interrupts off (the driver polls).
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the network card's registers: error {e}");
+            return;
+        }
+    };
+    let grants = [
+        Grant::all(mem),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("e1000", &grants, [size, family, device as u64, 0]) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started e1000 (pid {}) for 8086:{device:04x}", process::pid(p))
+        }
+        Err(e) => println!("devmgr: cannot start e1000: error {e}"),
+    }
+}
+
 /// Starts the virtio block driver for the device at bus/dev/func.
 fn start_virtio_blk(bus: u8, dev: u8, func: u8) {
     let Some((base, size)) = io_bar0(bus, dev, func) else {
@@ -336,6 +400,7 @@ fn main() -> i32 {
     }
     let mut count = 0;
     let mut ahci = None;
+    let mut intel_nic = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -364,6 +429,13 @@ fn main() -> i32 {
                 if (c, sc, (class >> 8) as u8) == (0x01, 0x06, 0x01) && ahci.is_none() {
                     ahci = Some((bus, dev, func));
                 }
+                if id & 0xffff == 0x8086
+                    && c == 0x02
+                    && intel_nic.is_none()
+                    && let Some(family) = intel_nic_family(id >> 16)
+                {
+                    intel_nic = Some((bus, dev, func, id >> 16, family));
+                }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
                 }
@@ -380,6 +452,13 @@ fn main() -> i32 {
         && let Some((bus, dev, func)) = ahci
     {
         start_ahci(bus, dev, func);
+    }
+    // One driver serves the NIC endpoint: virtio-net if there is one,
+    // otherwise the first Intel gigabit card.
+    if !NIC_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func, device, family)) = intel_nic
+    {
+        start_e1000(bus, dev, func, device, family);
     }
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");

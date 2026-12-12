@@ -37,12 +37,12 @@ The CI uploads `foddios.iso` as an artifact on every push. You can also boot it 
 - **QEMU for Windows**: `qemu-system-x86_64 -M q35 -m 256M -cdrom foddios.iso -serial stdio`
 - **VirtualBox** (tested with 7.2): new VM, type "Other", version "Other/Unknown (64-bit)",
   1 GB of memory, attach the ISO as optical drive. Then, in the VM settings:
-  - *Network > Adapter 1 > Advanced > Adapter Type*: **Paravirtualized Network (virtio-net)**.
-    FoddiOS has no driver for the default PCnet or Intel cards yet; without virtio-net it runs
-    offline (Claude says that no network card was found).
-  - *Storage*: add a disk to the **SATA** (AHCI) controller to keep files, the Claude key and
-    settings across restarts. FoddiOS uses the first SATA disk and needs it formatted as FAT32
-    (formatting from FoddiOS comes later); without a disk, everything works but nothing is saved.
+  - *Network > Adapter 1 > Advanced > Adapter Type*: the default **Intel PRO/1000 MT Desktop**
+    works, and so do the other Intel PRO/1000 models and **Paravirtualized Network (virtio-net)**.
+    The PCnet cards are not supported; with them FoddiOS runs offline.
+  - *Storage*: add a disk of at least 2 GB to the **SATA** (AHCI) controller, then choose
+    *Install FoddiOS* on the welcome screen to install it there. Remove the ISO afterwards and
+    the VM boots from the disk, keeping files, the Claude key and settings across restarts.
   - *Serial Ports > Port 1*: enable it in *Raw File* mode to keep the system log, useful when
     reporting a problem.
 
