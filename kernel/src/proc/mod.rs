@@ -60,8 +60,9 @@ impl ProcessStatus {
         }
     }
 
-    /// Returns false if the process had already ended.
-    fn ended(&self, code: i64) -> bool {
+    /// Records the exit code and notifies the watcher. Returns false if
+    /// the process had already ended (only the first code counts).
+    pub(crate) fn ended(&self, code: i64) -> bool {
         let watch = {
             let mut st = self.state.lock();
             if st.exit_code.is_some() {

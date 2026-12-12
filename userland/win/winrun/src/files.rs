@@ -178,6 +178,10 @@ pub struct Search {
 pub enum Object {
     File(OpenFile),
     Search(Search),
+    /// An event, mutex, semaphore, thread or process.
+    Waitable(alloc::sync::Arc<crate::sync::Waitable>),
+    /// One end of a pipe.
+    Pipe(crate::pipe::End),
 }
 
 /// Handles of files and searches: 0x100, 0x104, ...
@@ -226,7 +230,7 @@ pub fn close(handle: u64) -> bool {
             }
             true
         }
-        Some(Object::Search(_)) => true,
+        Some(Object::Search(_)) | Some(Object::Waitable(_)) | Some(Object::Pipe(_)) => true,
         None => false,
     }
 }
@@ -277,6 +281,21 @@ pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u6
     let f =
         OpenFile { mount: r.mount, info, pos: 0, can_read: read, can_write: write, append: false };
     Ok((insert(Object::File(f)), existed))
+}
+
+/// Reads a whole file (a DLL or program) of at most 256 MiB.
+pub fn read_all(path: &str) -> Result<Vec<u8>, u32> {
+    let (handle, _) = open(path, true, false, OPEN_EXISTING)?;
+    let f = file(handle).ok_or(werr::INVALID_HANDLE)?;
+    if f.info.size > 256 << 20 {
+        close(handle);
+        return Err(crate::api::error::NOT_ENOUGH_MEMORY);
+    }
+    let mut data = alloc::vec![0u8; f.info.size as usize];
+    let r = f.read(&mut data);
+    close(handle);
+    data.truncate(r?);
+    Ok(data)
 }
 
 impl OpenFile {

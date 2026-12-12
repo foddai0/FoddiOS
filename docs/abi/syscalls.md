@@ -61,6 +61,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 47 | `proc_kill` | `system`, `pid` | 0; the process ends with exit code -1 as soon as it would return to user mode, and is woken if it waits. `EPERM` for init (pid 1), `ESRCH` (-3) for an unknown pid |
 | 48 | `proc_priority` | `system`, `pid`, `priority` (1 low, 2 normal, 3 high) | 0; `ESRCH` for an unknown pid |
 | 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
+| 50 | `proc_terminate` | `process`, `code` | 0; ends the process behind the process capability (needs `WRITE` on it) with exit code `code` (the low 32 bits, sign-extended), as `proc_kill` does; `EINVAL` for the caller's own process |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -108,7 +109,7 @@ file in the initrd), capability list pointer and length (at most 8), and the
 four start arguments. Each capability entry is `handle | rights << 32`; the
 caller needs `GRANT` on each handle and the child receives a copy with
 `rights ∩ original`, at handles 0, 1, 2, ... in list order. The result is a
-process capability, used with calls 41–43.
+process capability, used with calls 41–44.
 
 ## Messages
 

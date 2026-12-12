@@ -20,6 +20,7 @@ members = [
     "drivers/ahci",
     "drivers/nvme",
     "drivers/r8169",
+    "drivers/xhci",
     "drivers/virtio-net",
     "drivers/e1000",
     "drivers/virtio-gpu",
