@@ -66,6 +66,12 @@ pub enum Object {
     Power,
     /// A process started by the holder (to watch it or read its exit code).
     Process(Arc<crate::proc::ProcessStatus>),
+    /// Root right to create virtual machines.
+    Hypervisor,
+    /// A virtual machine's guest-physical address space.
+    Vm(Arc<crate::hv::Vm>),
+    /// A virtual processor.
+    Vcpu(Arc<crate::hv::Vcpu>),
 }
 
 #[derive(Clone)]
