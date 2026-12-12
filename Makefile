@@ -51,7 +51,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -286,6 +286,7 @@ test: iso test-isos $(DISK)
 	      "ucrt.exe: sorted: banana mela pera uva" "ucrt.exe: wide: città and narrow, 100%" \
 	      "ucrt.exe: to stderr through __acrt_iob_func" "ucrt.exe: All UCRT checks passed" \
 	      "ucrt.exe: UCRT atexit handler ran" "winrun: ucrt.exe exited with code 11" \
+	      "threads.exe: WaitOnAddress and _beginthreadex work" \
 	      "threads.exe: All thread checks passed" "winrun: threads.exe exited with code 23" \
 	      "memory.exe: All memory checks passed" "winrun: memory.exe exited with code 29" \
 	      "cxxthreads.exe: sum 6000 guarded 4000" "cxxthreads.exe: future 42" \

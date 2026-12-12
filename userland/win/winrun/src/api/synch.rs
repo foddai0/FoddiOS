@@ -37,7 +37,8 @@ exports! {
     SleepConditionVariableCS, SleepConditionVariableSRW, SleepEx, SwitchToThread,
     TryAcquireSRWLockExclusive, TryAcquireSRWLockShared, TryEnterCriticalSection,
     WaitForMultipleObjects, WaitForMultipleObjectsEx, WaitForSingleObject,
-    WaitForSingleObjectEx, WakeAllConditionVariable, WakeConditionVariable,
+    WaitForSingleObjectEx, WaitOnAddress, WakeAllConditionVariable, WakeByAddressAll,
+    WakeByAddressSingle, WakeConditionVariable,
 }
 
 const WAIT_OBJECT_0: u32 = 0;
@@ -495,6 +496,48 @@ extern "win64" fn WaitForMultipleObjectsEx(
     _alertable: BOOL,
 ) -> u32 {
     WaitForMultipleObjects(count, handles, all, ms)
+}
+
+// ---- WaitOnAddress (raw) ---------------------------------------------------
+//
+// Waits on any address the program names, with 1, 2, 4 or 8 bytes. All
+// waiters sleep on one process-wide sequence word that every wake bumps:
+// no wake-up can be lost between the comparison and the sleep, whatever
+// the size, and a wake for another address is a spurious return, which
+// the documented interface allows (callers check the value again).
+
+static ADDRESS_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the `size` bytes at `addr` equal those at `compare`.
+fn same(addr: u64, compare: u64, size: usize) -> bool {
+    // SAFETY: the program passes readable addresses of `size` bytes; the
+    // value at `addr` is read once per check, as by a volatile load.
+    unsafe {
+        let a = core::slice::from_raw_parts(addr as *const u8, size);
+        let b = core::slice::from_raw_parts(compare as *const u8, size);
+        core::sync::atomic::fence(Ordering::Acquire);
+        a == b
+    }
+}
+
+extern "win64" fn WaitOnAddress(addr: u64, compare: u64, size: usize, ms: u32) -> BOOL {
+    if !matches!(size, 1 | 2 | 4 | 8) || addr == 0 || compare == 0 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let seen = ADDRESS_SEQ.load(Ordering::Acquire);
+    if !same(addr, compare, size) {
+        return TRUE;
+    }
+    cv_result(syscall::futex_wait(ADDRESS_SEQ.as_ptr(), seen, timeout(ms)))
+}
+
+extern "win64" fn WakeByAddressSingle(_addr: u64) {
+    WakeByAddressAll(_addr)
+}
+
+extern "win64" fn WakeByAddressAll(_addr: u64) {
+    ADDRESS_SEQ.fetch_add(1, Ordering::Release);
+    syscall::futex_wake(ADDRESS_SEQ.as_ptr(), u64::MAX);
 }
 
 // ---- Threads ---------------------------------------------------------------

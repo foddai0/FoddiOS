@@ -1,10 +1,11 @@
 /*
  * Test program for threads in the FoddiOS Windows subsystem: CreateThread,
  * critical sections, events, mutexes, semaphores, condition variables,
- * slim reader/writer locks, one-time initialization, waits with timeouts
- * and thread-local storage. Built by MinGW-w64 GCC; runs unmodified on
+ * slim reader/writer locks, one-time initialization, waits with timeouts,
+ * WaitOnAddress, _beginthreadex and thread-local storage. Built by MinGW-w64 GCC; runs unmodified on
  * Windows. The boot test checks its output and its exit code (23).
  */
+#include <process.h>
 #include <stdio.h>
 #include <windows.h>
 
@@ -25,6 +26,20 @@ static volatile LONG atomic;    /* interlocked */
 static __thread int tls_value = 7;
 static DWORD tls_slot;
 static HANDLE go;               /* manual-reset event: start counting */
+
+static volatile LONG64 flag64;  /* WaitOnAddress, 8 bytes */
+static volatile short flag16;   /* WaitOnAddress, 2 bytes */
+
+static unsigned __stdcall address_thread(void *param) {
+    (void)param;
+    LONG64 zero = 0;
+    /* Waits until the main thread sets flag64, then answers in flag16. */
+    while (flag64 == 0) WaitOnAddress(&flag64, &zero, sizeof flag64, INFINITE);
+    Sleep(10);
+    flag16 = 2;
+    WakeByAddressSingle((void *)&flag16);
+    return (unsigned)flag64;
+}
 
 static DWORD WINAPI count_thread(void *param) {
     int index = (int)(INT_PTR)param;
@@ -195,6 +210,28 @@ int main(void) {
     }
     printf("%d short threads ran\n", started);
     check(started == 60, "short threads");
+
+    /* 7. WaitOnAddress between two threads, started by _beginthreadex. */
+    unsigned tid = 0;
+    HANDLE waiter = (HANDLE)_beginthreadex(NULL, 0, address_thread, NULL, 0, &tid);
+    check(waiter != NULL && tid != 0, "_beginthreadex");
+    short one = 1;
+    flag16 = 1;
+    Sleep(10);
+    flag64 = 0x100000000LL + 5;
+    WakeByAddressAll((void *)&flag64);
+    while (flag16 == 1) WaitOnAddress(&flag16, &one, sizeof flag16, INFINITE);
+    check(flag16 == 2, "WaitOnAddress woke up");
+    short two = 2;
+    before = GetTickCount();
+    check(!WaitOnAddress(&flag16, &two, sizeof flag16, 40) && GetLastError() == ERROR_TIMEOUT,
+          "WaitOnAddress timeout");
+    check(GetTickCount() - before >= 30, "WaitOnAddress timeout length");
+    check(WaitForSingleObject(waiter, 30000) == WAIT_OBJECT_0 && GetExitCodeThread(waiter, &code) &&
+              code == 5,
+          "_beginthreadex exit code");
+    CloseHandle(waiter);
+    printf("WaitOnAddress and _beginthreadex work\n");
 
     puts(ok ? "All thread checks passed" : "FAILED");
     return ok ? 23 : 1;

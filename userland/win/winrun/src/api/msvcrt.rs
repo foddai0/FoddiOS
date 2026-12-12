@@ -18,7 +18,7 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
     data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
 }
 
@@ -1178,3 +1178,39 @@ variadic!(fprintf, 2, vfprintf);
 variadic!(sprintf, 2, vsprintf);
 variadic!(snprintf, 3, vsnprintf);
 variadic!(_snprintf, 3, _vsnprintf);
+
+// ---- Threads ---------------------------------------------------------------
+
+/// `_beginthreadex`: `CreateThread` with the C runtime's types. Returns the
+/// thread handle, or 0 with `errno` set.
+extern "win64" fn _beginthreadex(
+    security: u64,
+    stack_size: u32,
+    start: u64,
+    arg: u64,
+    flags: u32,
+    id_out: *mut u32,
+) -> u64 {
+    let h = super::synch::CreateThread(security, stack_size as u64, start, arg, flags, id_out);
+    if h == 0 {
+        set_errno(if start == 0 { 22 } else { 11 }); // EINVAL, EAGAIN
+    }
+    h
+}
+
+/// `_beginthread`: the start function returns nothing, so the thread's exit
+/// code is undefined (as documented). Returns the handle or -1.
+extern "win64" fn _beginthread(start: u64, stack_size: u32, arg: u64) -> u64 {
+    match _beginthreadex(0, stack_size, start, arg, 0, core::ptr::null_mut()) {
+        0 => u64::MAX,
+        h => h,
+    }
+}
+
+extern "win64" fn _endthreadex(code: u32) -> ! {
+    super::synch::ExitThread(code)
+}
+
+extern "win64" fn _endthread() -> ! {
+    super::synch::ExitThread(0)
+}
