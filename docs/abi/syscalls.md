@@ -38,11 +38,11 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 24 | `notify_create` | – | handle (all rights) |
 | 25 | `notify_signal` | `handle`, `bits` | 0 (needs `SEND`) |
 | 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
-| 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights); flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
-| 28 | `mem_map` | `handle`, `addr` (page aligned), `flags` | the object size; writable only with `WRITE` (needs `READ`). Flags: bit 0 `MAP_EXECUTE` (executable and never writable), bit 1 `MAP_READ_ONLY`; other bits give `EINVAL`. Without `MAP_EXECUTE` the mapping is not executable |
+| 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights), or `ENOMEM` when only the kernel's reserve of memory is left; flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
+| 28 | `mem_map` | `handle`, `addr` (page aligned, the mapping must end at or below `0x7fff_ffff_f000`), `flags` | the object size; writable only with `WRITE` (needs `READ`). Flags: bit 0 `MAP_EXECUTE` (executable and never writable), bit 1 `MAP_READ_ONLY`; other bits give `EINVAL`. Without `MAP_EXECUTE` the mapping is not executable |
 | 29 | `mem_phys` | `handle`, `offset` | physical address of that byte, for device DMA (needs `READ` and `WRITE`) |
 | 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
-| 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
+| 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced. Only level-triggered lines are masked while the driver works; edge-triggered ones (the ISA devices) stay open, and an interrupt that arrives meanwhile sets the notification again |
 | 32 | `port_in` | `ports`, `port` | the value read (needs `READ`, port inside the capability's range) |
 | 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
 | 34 | `ports_narrow` | `ports`, `base`, `count` | new I/O port capability for a sub-range (needs `GRANT`) |
@@ -55,6 +55,12 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
 | 43 | `proc_pid` | `process` | the process id |
+| 44 | — | | unused (`mem_unmap` is call 14) |
+| 45 | `sys_info` | buffer, length | 144 (the size of the record); writes up to `length` bytes of the system record (see "System information") |
+| 46 | `proc_list` | `system`, buffer, `max` | number of entries written (at most `max`, at most 256); one 64-byte entry per process (see "System information") |
+| 47 | `proc_kill` | `system`, `pid` | 0; the process ends with exit code -1 as soon as it would return to user mode, and is woken if it waits. `EPERM` for init (pid 1), `ESRCH` (-3) for an unknown pid |
+| 48 | `proc_priority` | `system`, `pid`, `priority` (1 low, 2 normal, 3 high) | 0; `ESRCH` for an unknown pid |
+| 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -67,6 +73,27 @@ All other registers are preserved. Errors are returned as negative numbers.
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |
+
+## System information
+
+`system` is the system control capability (ADR-0017): init holds it and passes it to the shell
+and the Task Manager. `sys_info` needs no capability.
+
+The `sys_info` record is 18 little-endian 64-bit words: total RAM in bytes, free RAM, kernel
+heap size, processors detected (ACPI MADT), processors in use, time since boot in
+microseconds, idle time in microseconds, time-stamp counter frequency in Hz, number of
+processes, number of threads; then the CPUID vendor string (12 bytes, zero padded to 16) and
+the processor name (48 bytes, zero padded).
+
+A `proc_list` entry is 64 bytes: process id; a flags word (byte 0: state, 0 running, 1 ready,
+2 waiting, 3 sleeping, 4 ending; byte 1: priority); CPU time used in microseconds; memory in
+bytes (its own pages plus the memory objects it maps, shared ones counted in full); the
+program name (32 bytes, zero padded). A program's share of the processor is the growth of its
+CPU time divided by the growth of the time since boot between two readings.
+
+A process that is ended while it waits in `ipc_call` or `ipc_recv` leaves that call with
+`EPIPE` inside the kernel; it never sees the result, because it ends before returning to user
+mode.
 
 ## Port width
 

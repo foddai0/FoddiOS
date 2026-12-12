@@ -181,6 +181,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskmgr"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "usertests"
 version = "0.1.0"
 dependencies = [

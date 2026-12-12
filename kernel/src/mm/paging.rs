@@ -177,7 +177,8 @@ pub fn unmap(virt: u64) -> Option<u64> {
     unmap_in(read_cr3(), virt)
 }
 
-/// Like [`unmap`], in the hierarchy rooted at `root`.
+/// Removes the mapping of the 4 KiB page at `virt` in the hierarchy rooted
+/// at `root` and returns its frame. Intermediate tables are kept.
 pub fn unmap_in(root: u64, virt: u64) -> Option<u64> {
     let _guard = LOCK.lock();
     let idx = indices(virt);
