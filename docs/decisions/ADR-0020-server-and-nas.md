@@ -1,4 +1,6 @@
-# ADR-0015: Server and NAS track
+# ADR-0020: Server and NAS track
+
+_Numbered 0020 because 0015 was also taken by the virtual machines track; 0016–0019 are used by other threads._
 
 - Status: accepted (2026-12-12)
 

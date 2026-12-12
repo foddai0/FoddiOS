@@ -38,7 +38,7 @@
 
 ## Server and NAS track (S1–S6)
 
-Requested by Valerio on 2026-12-12 so that FoddiOS runs on servers and NAS boxes as well as desktops (ADR-0015). It runs alongside the main roadmap and builds on M19's installer (GPT, disk drivers) and the USB work.
+Requested by Valerio on 2026-12-12 so that FoddiOS runs on servers and NAS boxes as well as desktops (ADR-0020). It runs alongside the main roadmap and builds on M19's installer (GPT, disk drivers) and the USB work.
 
 | # | Milestone | What we build | Done when | Estimate |
 |---|-----------|---------------|-----------|----------|
@@ -48,6 +48,19 @@ Requested by Valerio on 2026-12-12 so that FoddiOS runs on servers and NAS boxes
 | S4 | **NAS disks** | Disk hot-plug, RAID1 mirroring, SMART health | A mirrored volume keeps working when one virtual disk is removed and rebuilds when it is added back | 8–12 days |
 | S5 | **Own filesystem** | Journaled filesystem with permissions, large files and snapshots | A 5 GB file is written and survives a power cut in the middle of a write | 20–30 days |
 | S6 | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | 8–12 days |
+
+## Virtual machines (track V, in parallel with the milestones above)
+
+Valerio asked for virtual machines inside FoddiOS, like Hyper-V, each with its own IP address (ADR-0015). This work runs as its own track so it does not renumber the milestones above.
+
+| # | Milestone | What we build | Done when | Estimate |
+|---|-----------|---------------|-----------|----------|
+| V1 | **Hypervisor core (AMD-V)** | VM and vCPU kernel objects, nested paging, world switch, exits to a user-space monitor | A 32-bit and a 64-bit guest run in QEMU under `make test` | 3–5 days |
+| V2 | **Intel VT-x** | VMX with EPT behind the same interface | `vm-check` passes on an Intel machine | 5–7 days |
+| V3 | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | 10–15 days |
+| V4 | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | 7–10 days |
+| V5 | **Virtual machines app** | `vmmd` and a Hyper-V-Manager-style app: create, start, stop, show a VM; settings saved | A VM created in the app survives a reboot | 7–10 days |
+| V6 | **Bigger guests** | Multiprocessor guests (needs SMP), per-VM ASIDs/VPIDs, snapshots | A 2-vCPU guest runs | 7–10 days |
 
 ## After M30 (ideas)
 
