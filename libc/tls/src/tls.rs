@@ -18,8 +18,8 @@ pub trait Transport {
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize, i64>;
 }
 
-const MAX_PLAIN: usize = 16384;
-const MAX_CIPHER: usize = MAX_PLAIN + 256;
+pub(crate) const MAX_PLAIN: usize = 16384;
+pub(crate) const MAX_CIPHER: usize = MAX_PLAIN + 256;
 const RX_SIZE: usize = 5 + MAX_CIPHER;
 /// Room for handshake messages; certificate chains are the largest.
 const HS_SIZE: usize = 48 * 1024;
@@ -28,28 +28,28 @@ const HS_SIZE: usize = 48 * 1024;
 const TX_SIZE: usize = 5 + 8 + MAX_PLAIN + 16;
 
 // Record content types.
-const CHANGE_CIPHER_SPEC: u8 = 20;
+pub(crate) const CHANGE_CIPHER_SPEC: u8 = 20;
 const SERVER_KEY_EXCHANGE: u8 = 12;
 const SERVER_HELLO_DONE: u8 = 14;
 const CLIENT_KEY_EXCHANGE: u8 = 16;
-const ALERT: u8 = 21;
-const HANDSHAKE: u8 = 22;
-const APPLICATION_DATA: u8 = 23;
+pub(crate) const ALERT: u8 = 21;
+pub(crate) const HANDSHAKE: u8 = 22;
+pub(crate) const APPLICATION_DATA: u8 = 23;
 
 // Handshake message types.
 const HELLO_REQUEST: u8 = 0;
-const CLIENT_HELLO: u8 = 1;
-const SERVER_HELLO: u8 = 2;
+pub(crate) const CLIENT_HELLO: u8 = 1;
+pub(crate) const SERVER_HELLO: u8 = 2;
 const NEW_SESSION_TICKET: u8 = 4;
-const ENCRYPTED_EXTENSIONS: u8 = 8;
-const CERTIFICATE: u8 = 11;
+pub(crate) const ENCRYPTED_EXTENSIONS: u8 = 8;
+pub(crate) const CERTIFICATE: u8 = 11;
 const CERTIFICATE_REQUEST: u8 = 13;
-const CERTIFICATE_VERIFY: u8 = 15;
-const FINISHED: u8 = 20;
-const KEY_UPDATE: u8 = 24;
+pub(crate) const CERTIFICATE_VERIFY: u8 = 15;
+pub(crate) const FINISHED: u8 = 20;
+pub(crate) const KEY_UPDATE: u8 = 24;
 
-const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
-const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+pub(crate) const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
+pub(crate) const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 const TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: u16 = 0xcca9;
 const TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: u16 = 0xcca8;
 const TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: u16 = 0xc02b;
@@ -57,8 +57,8 @@ const TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: u16 = 0xc02f;
 /// The last 8 bytes of a TLS 1.3 server's random when it answers with an
 /// older version (RFC 8446 section 4.1.3): a sign of a downgrade attack.
 const DOWNGRADE_12: [u8; 8] = *b"DOWNGRD\x01";
-const X25519: u16 = 0x001d;
-const SECP256R1: u16 = 0x0017;
+pub(crate) const X25519: u16 = 0x001d;
+pub(crate) const SECP256R1: u16 = 0x0017;
 
 /// Signature schemes offered, in order of preference.
 const SCHEMES: [u16; 8] = [
@@ -113,7 +113,7 @@ pub struct Config<'a> {
 }
 
 /// HKDF-Expand-Label (RFC 8446 section 7.1).
-fn expand_label(secret: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
+pub(crate) fn expand_label(secret: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
     let len = (out.len() as u16).to_be_bytes();
     let label_len = [(6 + label.len()) as u8];
     let context_len = [context.len() as u8];
@@ -124,13 +124,13 @@ fn expand_label(secret: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
     );
 }
 
-fn derive_secret(secret: &[u8], label: &[u8], transcript: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn derive_secret(secret: &[u8], label: &[u8], transcript: &[u8; 32]) -> [u8; 32] {
     let mut out = [0u8; 32];
     expand_label(secret, label, transcript, &mut out);
     out
 }
 
-fn transcript_hash(t: &Sha256) -> [u8; 32] {
+pub(crate) fn transcript_hash(t: &Sha256) -> [u8; 32] {
     let mut out = [0u8; 32];
     t.clone().finish(&mut out);
     out
@@ -191,7 +191,7 @@ struct Hello12 {
 }
 
 /// Keys and sequence number for one direction.
-struct Direction {
+pub(crate) struct Direction {
     secret: [u8; 32],
     /// 32 bytes for ChaCha20-Poly1305, the first 16 for AES-128-GCM.
     key: [u8; 32],
@@ -206,7 +206,7 @@ struct Direction {
 }
 
 impl Direction {
-    fn new(secret: [u8; 32], aes: bool) -> Self {
+    pub(crate) fn new(secret: [u8; 32], aes: bool) -> Self {
         let mut key = [0u8; 32];
         let mut iv = [0u8; 12];
         let key_len = if aes { 16 } else { 32 };
@@ -267,7 +267,7 @@ impl Direction {
     }
 
     /// Encrypts a record body in place and returns its tag.
-    fn seal(&mut self, header: &[u8], data: &mut [u8]) -> [u8; 16] {
+    pub(crate) fn seal(&mut self, header: &[u8], data: &mut [u8]) -> [u8; 16] {
         let nonce = self.nonce();
         if self.aes {
             aes::seal(&self.key[..16], &nonce, header, data)
@@ -277,7 +277,7 @@ impl Direction {
     }
 
     /// Checks and decrypts a record body in place.
-    fn open(&mut self, header: &[u8], data: &mut [u8], tag: &[u8]) -> bool {
+    pub(crate) fn open(&mut self, header: &[u8], data: &mut [u8], tag: &[u8]) -> bool {
         let nonce = self.nonce();
         if self.aes {
             aes::open(&self.key[..16], &nonce, header, data, tag)
@@ -296,7 +296,7 @@ impl Direction {
     }
 
     /// The next generation of keys (KeyUpdate).
-    fn update(&mut self) {
+    pub(crate) fn update(&mut self) {
         let mut next = [0u8; 32];
         expand_label(&self.secret, b"traffic upd", b"", &mut next);
         *self = Direction::new(next, self.aes);
@@ -311,33 +311,33 @@ impl Drop for Direction {
 }
 
 /// Builds a message with length prefixes.
-struct Writer<'a> {
-    buf: &'a mut [u8],
-    len: usize,
+pub(crate) struct Writer<'a> {
+    pub(crate) buf: &'a mut [u8],
+    pub(crate) len: usize,
 }
 
 impl Writer<'_> {
-    fn put(&mut self, data: &[u8]) {
+    pub(crate) fn put(&mut self, data: &[u8]) {
         self.buf[self.len..self.len + data.len()].copy_from_slice(data);
         self.len += data.len();
     }
 
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.put(&[v]);
     }
 
-    fn u16(&mut self, v: u16) {
+    pub(crate) fn u16(&mut self, v: u16) {
         self.put(&v.to_be_bytes());
     }
 
     /// Starts a length-prefixed block of `size` bytes (1, 2 or 3).
-    fn open(&mut self, size: usize) -> (usize, usize) {
+    pub(crate) fn open(&mut self, size: usize) -> (usize, usize) {
         let at = self.len;
         self.put(&[0, 0, 0][..size]);
         (at, size)
     }
 
-    fn close(&mut self, (at, size): (usize, usize)) {
+    pub(crate) fn close(&mut self, (at, size): (usize, usize)) {
         let len = (self.len - at - size) as u32;
         let bytes = len.to_be_bytes();
         self.buf[at..at + size].copy_from_slice(&bytes[4 - size..]);
@@ -345,12 +345,12 @@ impl Writer<'_> {
 }
 
 /// Reads a handshake message body.
-struct Reader<'a> {
-    data: &'a [u8],
+pub(crate) struct Reader<'a> {
+    pub(crate) data: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
         if self.data.len() < n {
             return Err(Error::Protocol);
         }
@@ -359,11 +359,11 @@ impl<'a> Reader<'a> {
         Ok(a)
     }
 
-    fn u8(&mut self) -> Result<u8, Error> {
+    pub(crate) fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.take(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, Error> {
+    pub(crate) fn u16(&mut self) -> Result<u16, Error> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
@@ -373,17 +373,17 @@ impl<'a> Reader<'a> {
         Ok((b[0] as usize) << 16 | (b[1] as usize) << 8 | b[2] as usize)
     }
 
-    fn vec8(&mut self) -> Result<&'a [u8], Error> {
+    pub(crate) fn vec8(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u8()? as usize;
         self.take(n)
     }
 
-    fn vec16(&mut self) -> Result<&'a [u8], Error> {
+    pub(crate) fn vec16(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u16()? as usize;
         self.take(n)
     }
 
-    fn vec24(&mut self) -> Result<&'a [u8], Error> {
+    pub(crate) fn vec24(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u24()?;
         self.take(n)
     }
