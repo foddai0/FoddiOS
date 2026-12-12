@@ -36,6 +36,19 @@
 | M29 | **Terminal, shell and AHCI** | Graphical terminal app with a shell, basic commands (`ls`, `cat`, `echo`, `ps`, `kill`, `ping`), natural-language commands through Claude, AHCI driver (VirtualBox disks) | The filesystem can be browsed from the terminal; FoddiOS installs in VirtualBox | 5–7 days |
 | M30 | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | 7–10 days |
 
+## Virtual machines (track V, in parallel with the milestones above)
+
+Valerio asked for virtual machines inside FoddiOS, like Hyper-V, each with its own IP address (ADR-0015). This work runs as its own track so it does not renumber the milestones above.
+
+| # | Milestone | What we build | Done when | Estimate |
+|---|-----------|---------------|-----------|----------|
+| V1 | **Hypervisor core (AMD-V)** | VM and vCPU kernel objects, nested paging, world switch, exits to a user-space monitor | A 32-bit and a 64-bit guest run in QEMU under `make test` | 3–5 days |
+| V2 | **Intel VT-x** | VMX with EPT behind the same interface | `vm-check` passes on an Intel machine | 5–7 days |
+| V3 | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | 10–15 days |
+| V4 | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | 7–10 days |
+| V5 | **Virtual machines app** | `vmmd` and a Hyper-V-Manager-style app: create, start, stop, show a VM; settings saved | A VM created in the app survives a reboot | 7–10 days |
+| V6 | **Bigger guests** | Multiprocessor guests (needs SMP), per-VM ASIDs/VPIDs, snapshots | A 2-vCPU guest runs | 7–10 days |
+
 ## After M30 (ideas)
 
 - SMP (multiple cores), our own filesystem, audio, USB, real hardware support.

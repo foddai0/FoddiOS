@@ -56,6 +56,12 @@ pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
 pub const PROC_PID: u64 = 43;
+pub const HV_INFO: u64 = 64;
+pub const VM_CREATE: u64 = 65;
+pub const VM_MAP: u64 = 66;
+pub const VCPU_CREATE: u64 = 67;
+pub const VCPU_RUN: u64 = 68;
+pub const VCPU_STATE: u64 = 69;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
@@ -67,6 +73,8 @@ pub const EEXIST: i64 = -17;
 pub const EPIPE: i64 = -32;
 pub const EINVAL: i64 = -22;
 pub const ENOSYS: i64 = -38;
+pub const ENODEV: i64 = -19;
+pub const EBUSY: i64 = -16;
 
 /// Largest buffer accepted by `debug_write`.
 const MAX_DEBUG_WRITE: u64 = 4096;
@@ -299,8 +307,98 @@ fn proc_spawn(request: u64) -> Result<i64, i64> {
         .map(|h| h as i64)
 }
 
+fn vm_cap(handle: u64) -> Result<Arc<crate::hv::Vm>, i64> {
+    match get_cap(handle)?.object {
+        Object::Vm(vm) => Ok(vm),
+        _ => Err(EBADF),
+    }
+}
+
+fn vcpu_cap(handle: u64) -> Result<Arc<crate::hv::Vcpu>, i64> {
+    match get_cap(handle)?.object {
+        Object::Vcpu(v) => Ok(v),
+        _ => Err(EBADF),
+    }
+}
+
+/// Virtualization system calls (64-69, ADR-0015).
+fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
+    use crate::hv;
+    match number {
+        HV_INFO => Ok(hv::info() as i64),
+        VM_CREATE => {
+            root_cap(a0, |o| matches!(o, Object::Hypervisor))?;
+            if hv::backend() != hv::Backend::Svm {
+                return Err(ENODEV);
+            }
+            let vm = hv::Vm::new().ok_or(ENOMEM)?;
+            install_cap(Capability { object: Object::Vm(Arc::new(vm)), rights: Rights::ALL })
+                .map(|h| h as i64)
+        }
+        VM_MAP => {
+            let vm = vm_cap(a0)?;
+            let cap = get_cap(a1)?;
+            let Object::Memory(obj) = cap.object else { return Err(EBADF) };
+            let flags = a2 & (crate::mm::PAGE_SIZE - 1);
+            if flags & !hv::MAP_READ_ONLY != 0 {
+                return Err(EINVAL);
+            }
+            let need = if flags & hv::MAP_READ_ONLY != 0 {
+                Rights::READ
+            } else {
+                Rights::READ.union(Rights::WRITE)
+            };
+            if !cap.rights.contains(need) {
+                return Err(EPERM);
+            }
+            if vm.map(obj, a2 & !(crate::mm::PAGE_SIZE - 1), flags) { Ok(0) } else { Err(EINVAL) }
+        }
+        VCPU_CREATE => {
+            let vm = vm_cap(a0)?;
+            let vcpu = hv::Vcpu::new(vm).ok_or(ENOMEM)?;
+            install_cap(Capability { object: Object::Vcpu(Arc::new(vcpu)), rights: Rights::ALL })
+                .map(|h| h as i64)
+        }
+        VCPU_RUN => {
+            let vcpu = vcpu_cap(a0)?;
+            let stop = if a2 == u64::MAX { None } else { Some(notification(a2, Rights::RECV)?) };
+            let bytes = copy_from_user(a1, (hv::RUN_WORDS * 8) as u64)?;
+            let mut regs = [0u64; hv::RUN_WORDS];
+            for (r, w) in regs.iter_mut().zip(words(&bytes)) {
+                *r = w;
+            }
+            vcpu.run(&mut regs, stop.as_deref()).map_err(|_| EBUSY)?;
+            let out: Vec<u8> = regs.iter().flat_map(|w| w.to_le_bytes()).collect();
+            copy_to_user(a1, &out)?;
+            Ok(0)
+        }
+        VCPU_STATE => {
+            let vcpu = vcpu_cap(a0)?;
+            let len = (hv::state::WORDS * 8) as u64;
+            match a2 {
+                0 => {
+                    let s = vcpu.get_state().ok_or(EBUSY)?;
+                    let out: Vec<u8> = s.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    copy_to_user(a1, &out)?;
+                    Ok(0)
+                }
+                1 => {
+                    let mut s = [0u64; hv::state::WORDS];
+                    for (r, w) in s.iter_mut().zip(words(&copy_from_user(a1, len)?)) {
+                        *r = w;
+                    }
+                    if vcpu.set_state(&s) { Ok(0) } else { Err(EINVAL) }
+                }
+                _ => Err(EINVAL),
+            }
+        }
+        _ => Err(ENOSYS),
+    }
+}
+
 fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
     match number {
+        HV_INFO..=VCPU_STATE => hv_call(number, a0, a1, a2),
         PROC_SPAWN => proc_spawn(a0),
         PROC_WATCH => {
             let status = process_status(a0)?;
