@@ -31,6 +31,11 @@ const TESTS: &[Test] = &[
     Test { name: "initrd::parse", run: tests::initrd_parse },
     Test { name: "proc::address_space_isolation", run: tests::address_space_isolation },
     Test { name: "proc::spawn_and_free", run: tests::process_spawn_and_free },
+    Test { name: "proc::kill_computing_and_waiting", run: tests::process_kill },
+    Test { name: "mm::user_memory_reserve", run: tests::user_memory_reserve },
+    Test { name: "mm::memory_object_unmap", run: tests::memory_object_unmap },
+    Test { name: "acpi::s5_package", run: tests::acpi_s5_package },
+    Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
 ];
 
 pub fn run_all() -> ! {
@@ -241,6 +246,111 @@ mod tests {
         sched::spawn("reaper-trigger", Priority::Normal, || {});
         let leaked = before.saturating_sub(frame::free_count());
         assert!(leaked < 64, "processes leaked {leaked} frames");
+    }
+
+    /// `proc::kill` must end a process that computes without pause and one
+    /// that waits in the kernel, and both must give their memory back.
+    pub fn process_kill() {
+        use crate::proc;
+        sched::spawn("reaper-trigger", Priority::Normal, || {});
+        let before = frame::free_count();
+        for waiting in [0u64, 1] {
+            let image = crate::initrd::find("spin").expect("spin is not in the initrd");
+            let (pid, tid, status) =
+                proc::spawn_with_status("spin", image, Vec::new(), [waiting, 0, 0, 0])
+                    .expect("spawn failed");
+            sched::sleep_ms(60);
+            assert!(status.exit_code().is_none(), "spin ended by itself");
+            let process = proc::find(pid).expect("spin is not in the process table");
+            if waiting == 0 {
+                assert!(process.cpu_tsc.load(Ordering::Relaxed) > 0, "no CPU time accounted");
+            }
+            assert!(process.memory_bytes() > 0);
+            drop(process);
+            assert!(proc::kill(pid));
+            sched::join(tid);
+            assert_eq!(status.exit_code(), Some(proc::KILLED));
+            // The idle thread frees it once the processor is free.
+            sched::sleep_ms(30);
+            assert!(proc::find(pid).is_none(), "ended process still in the table");
+        }
+        assert!(!proc::kill(u64::MAX), "ending an unknown process must fail");
+        sched::spawn("reaper-trigger", Priority::Normal, || {});
+        let leaked = before.saturating_sub(frame::free_count());
+        assert!(leaked < 64, "ended processes leaked {leaked} frames");
+    }
+
+    /// User requests stop before memory runs out: the last frames stay
+    /// with the kernel.
+    pub fn user_memory_reserve() {
+        use crate::mm::memobj::MemoryObject;
+        assert!(frame::user_may_take(1));
+        assert!(!frame::user_may_take(frame::free_count()), "no reserve kept");
+        assert!(!frame::user_may_take(usize::MAX));
+        // Take 16 MiB objects until the allocator refuses: the kernel must
+        // still have room afterwards, and everything must come back.
+        let before = frame::free_count();
+        let mut objects = Vec::new();
+        while let Some(o) = MemoryObject::new(16 << 20) {
+            objects.push(o);
+            assert!(objects.len() < 4096, "memory objects never run out");
+        }
+        assert!(frame::free_count() >= 256, "the reserve was handed out");
+        let stack = mm::stack::KernelStack::new().expect("no memory left for the kernel");
+        drop(stack);
+        drop(objects);
+        assert_eq!(frame::free_count(), before);
+    }
+
+    /// A memory object mapped into an address space and unmapped again
+    /// leaves no page behind.
+    pub fn memory_object_unmap() {
+        use crate::mm::memobj::MemoryObject;
+        const VIRT: u64 = 0x5000_0000;
+        let root = paging::new_root().expect("out of frames");
+        let obj = MemoryObject::new(3 * mm::PAGE_SIZE).expect("out of frames");
+        let flags = paging::Flags::PRESENT.union(paging::Flags::USER);
+        obj.map_into(root, VIRT, flags).expect("map failed");
+        assert!(paging::translate_in(root, VIRT + 2 * mm::PAGE_SIZE).is_some());
+        obj.unmap_from(root, VIRT, obj.pages());
+        for i in 0..3 {
+            assert!(paging::translate_in(root, VIRT + i * mm::PAGE_SIZE).is_none());
+        }
+        // SAFETY: `root` was never loaded and is not used again.
+        unsafe { paging::free_root(root) };
+    }
+
+    /// The `_S5_` package is found in the forms firmware uses.
+    pub fn acpi_s5_package() {
+        use crate::acpi::find_s5;
+        // Name(_S5_, Package(4){0x05, 0x05, Zero, Zero}) as VirtualBox has it.
+        let vbox = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x08, 0x04, 0x0a, 5, 0x0a, 5, 0, 0];
+        assert_eq!(find_s5(&vbox), Some((5, 5)));
+        // Name(\_S5_, Package(4){Zero, Zero, Zero, Zero}) as QEMU has it,
+        // after an unrelated mention of the name.
+        let qemu = [
+            b'_', b'S', b'5', b'_', 0x00, 0x08, b'\\', b'_', b'S', b'5', b'_', 0x12, 0x06, 0x04,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(find_s5(&qemu), Some((0, 0)));
+        // Package(2){One, 0x07}.
+        let short = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x05, 0x02, 0x01, 0x0a, 7];
+        assert_eq!(find_s5(&short), Some((1, 7)));
+        assert_eq!(find_s5(b"no sleep states here"), None);
+        assert_eq!(find_s5(&[0x08, b'_', b'S', b'5', b'_', 0x12]), None);
+    }
+
+    pub fn cpu_identification() {
+        use crate::arch::cpu;
+        assert!(cpu::vendor().iter().all(|b| b.is_ascii_graphic()), "bad CPUID vendor");
+        assert!(cpu::tsc_hz() > 1_000_000, "the time-stamp counter was not calibrated");
+        let a = cpu::rdtsc();
+        sched::sleep_ms(20);
+        let elapsed = cpu::tsc_to_us(cpu::rdtsc().wrapping_sub(a));
+        assert!((10_000..2_000_000).contains(&elapsed), "20 ms measured as {elapsed} us");
+        assert_eq!(cpu::tsc_to_us(cpu::tsc_hz()), 1_000_000);
+        let (idle, _, _) = sched::cpu_times();
+        assert!(idle > 0, "no idle time accounted");
     }
 
     pub fn timer_ticks() {

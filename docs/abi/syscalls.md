@@ -22,6 +22,12 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
 | 8 | `set_gs_base` | `addr` (a user address) | 0; sets the running thread's GS base, kept across thread switches (the Windows subsystem points it at the TEB). `EINVAL` for kernel addresses |
 | 9 | `set_fault_handler` | `handler` (a user address, or 0) | 0; makes the process's processor exceptions run `handler` in the faulting thread instead of ending the process (see "Processor exceptions"); 0 restores the default. `EINVAL` for kernel addresses |
+| 10 | `thread_create` | `entry`, `stack`, `arg` (user addresses) | thread id; starts another thread of the process (see "Threads"). `EAGAIN` beyond 256 threads, `EINVAL` for kernel addresses |
+| 11 | `thread_exit` | `unmap` (0, or the start of a `mem_map` mapping) | does not return; removes that mapping (the thread's stack), then ends the thread. The last thread ending this way ends the process with code 0 |
+| 12 | `futex_wait` | `addr` (4-byte aligned), `expected`, `timeout_ms` (`u64::MAX`: none) | 0 when woken; `EAGAIN` if the 32-bit word at `addr` did not hold `expected`; `ETIMEDOUT` (-110); `EFAULT` |
+| 13 | `futex_wake` | `addr`, `count` | number of threads of this process woken from `futex_wait` on `addr` (longest waiter first) |
+| 14 | `mem_unmap` | `addr` | 0; removes the `mem_map` mapping that starts at `addr` (the object is freed with its last reference). `EINVAL` otherwise |
+| 15 | `mem_protect` | `addr`, `size` (whole pages), `flags` | 0; changes the access of pages inside one `mem_map` mapping: 0 read/write, bit 0 execute (never writable), bit 1 read-only, bit 2 no access. `EPERM` for write access to an object mapped without the `WRITE` right, `EINVAL` outside a mapping |
 | 16 | `cap_close` | `handle` | 0 |
 | 17 | `cap_dup` | `handle`, `rights` | new handle with `rights ∩ original` (needs `GRANT`) |
 | 18 | `cap_mint` | `endpoint`, `rights`, `badge` | new handle for the same endpoint carrying `badge` (≠ 0); the original must be unbadged (needs `GRANT`) |
@@ -32,11 +38,11 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 24 | `notify_create` | – | handle (all rights) |
 | 25 | `notify_signal` | `handle`, `bits` | 0 (needs `SEND`) |
 | 26 | `notify_wait` | `handle` | bits that were set, now cleared (needs `RECV`) |
-| 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights); flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
-| 28 | `mem_map` | `handle`, `addr` (page aligned), `flags` | the object size; writable only with `WRITE` (needs `READ`). Flags: bit 0 `MAP_EXECUTE` (executable and never writable), bit 1 `MAP_READ_ONLY`; other bits give `EINVAL`. Without `MAP_EXECUTE` the mapping is not executable |
+| 27 | `mem_create` | `size` (≤ 16 MiB), `flags` | handle (all rights), or `ENOMEM` when only the kernel's reserve of memory is left; flag bit 0 asks for physically contiguous memory (≤ 1 MiB) |
+| 28 | `mem_map` | `handle`, `addr` (page aligned, the mapping must end at or below `0x7fff_ffff_f000`), `flags` | the object size; writable only with `WRITE` (needs `READ`). Flags: bit 0 `MAP_EXECUTE` (executable and never writable), bit 1 `MAP_READ_ONLY`; other bits give `EINVAL`. Without `MAP_EXECUTE` the mapping is not executable |
 | 29 | `mem_phys` | `handle`, `offset` | physical address of that byte, for device DMA (needs `READ` and `WRITE`) |
 | 30 | `irq_bind` | `irq`, `notification`, `bits` | 0; the line is unmasked and each interrupt sets `bits` |
-| 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced |
+| 31 | `irq_ack` | `irq` | 0; unmasks the line after the device was serviced. Only level-triggered lines are masked while the driver works; edge-triggered ones (the ISA devices) stay open, and an interrupt that arrives meanwhile sets the notification again |
 | 32 | `port_in` | `ports`, `port` | the value read (needs `READ`, port inside the capability's range) |
 | 33 | `port_out` | `ports`, `port`, `value` | 0 (needs `WRITE`) |
 | 34 | `ports_narrow` | `ports`, `base`, `count` | new I/O port capability for a sub-range (needs `GRANT`) |
@@ -49,6 +55,12 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
 | 43 | `proc_pid` | `process` | the process id |
+| 44 | — | | unused (`mem_unmap` is call 14) |
+| 45 | `sys_info` | buffer, length | 144 (the size of the record); writes up to `length` bytes of the system record (see "System information") |
+| 46 | `proc_list` | `system`, buffer, `max` | number of entries written (at most `max`, at most 256); one 64-byte entry per process (see "System information") |
+| 47 | `proc_kill` | `system`, `pid` | 0; the process ends with exit code -1 as soon as it would return to user mode, and is woken if it waits. `EPERM` for init (pid 1), `ESRCH` (-3) for an unknown pid |
+| 48 | `proc_priority` | `system`, `pid`, `priority` (1 low, 2 normal, 3 high) | 0; `ESRCH` for an unknown pid |
+| 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -61,6 +73,27 @@ All other registers are preserved. Errors are returned as negative numbers.
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |
+
+## System information
+
+`system` is the system control capability (ADR-0017): init holds it and passes it to the shell
+and the Task Manager. `sys_info` needs no capability.
+
+The `sys_info` record is 18 little-endian 64-bit words: total RAM in bytes, free RAM, kernel
+heap size, processors detected (ACPI MADT), processors in use, time since boot in
+microseconds, idle time in microseconds, time-stamp counter frequency in Hz, number of
+processes, number of threads; then the CPUID vendor string (12 bytes, zero padded to 16) and
+the processor name (48 bytes, zero padded).
+
+A `proc_list` entry is 64 bytes: process id; a flags word (byte 0: state, 0 running, 1 ready,
+2 waiting, 3 sleeping, 4 ending; byte 1: priority); CPU time used in microseconds; memory in
+bytes (its own pages plus the memory objects it maps, shared ones counted in full); the
+program name (32 bytes, zero padded). A program's share of the processor is the growth of its
+CPU time divided by the growth of the time since boot between two readings.
+
+A process that is ended while it waits in `ipc_call` or `ipc_recv` leaves that call with
+`EPIPE` inside the kernel; it never sees the result, because it ends before returning to user
+mode.
 
 ## Port width
 
@@ -107,6 +140,30 @@ Every thread has its own x87/SSE registers (saved with FXSAVE on each
 switch; new threads start with all registers zero, x87 control word 0x037f
 and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
 without SSE; Windows programs run by `winrun` use it.
+
+## Threads
+
+A process starts with one thread. `thread_create` adds one that shares the
+address space and the capabilities: it starts at `entry` in user mode with
+`arg` in `rdi`, the stack pointer `stack` (the caller maps the stack; give
+a value 8 below a multiple of 16, as after a call), every other register
+zero, a GS base of zero and the creator's fault handler. `entry` must not
+return. Thread ids are unique in the system.
+
+`exit` ends the whole process: its other threads stop the next time they
+would run in user mode, and those waiting in the kernel are woken to do
+so. The same happens when a thread is killed by a processor exception.
+
+Threads wait for each other with futexes: a lock or event is a 32-bit word
+in user memory changed with atomic instructions, and only a thread that
+must wait calls `futex_wait(addr, expected)`, which sleeps if the word
+still holds `expected` (checked without a gap, so a wake-up between the
+check and the sleep is not lost). The thread that changes the word calls
+`futex_wake`. Waiters are matched by process and address.
+
+System calls check user buffers and copy them without being interrupted,
+so one thread cannot unmap or protect a buffer while another thread's
+system call uses it.
 
 ## Processor exceptions
 

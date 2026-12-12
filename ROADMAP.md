@@ -56,6 +56,10 @@ Valerio asked for virtual machines inside FoddiOS, like Hyper-V, each with its o
 - More UI languages.
 - Claude: code execution with Agent Skills, memory, MCP connectors, computer use on the FoddiOS screen.
 
+## Work queue
+
+The ordered list of concrete items, with their "done" criteria and how a session picks the next one, is in [`docs/BACKLOG.md`](docs/BACKLOG.md). On 2026-12-12 Valerio put Windows-style window buttons, finished networking and a first security layer (firewall, hardening) at the top of it.
+
 ## How we work on each milestone
 
 1. Claude opens a branch `mN-name` and a pull request.

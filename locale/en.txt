@@ -227,6 +227,24 @@ claude.action.open_app = Opened {}
 claude.action.list_windows = Looked at the open windows
 claude.action.focus = Brought "{}" to the front
 
+app.taskmgr = Task Manager
+taskmgr.cpu = Processor
+taskmgr.memory = Memory
+taskmgr.free = {} free
+taskmgr.col.name = Name
+taskmgr.col.pid = PID
+taskmgr.col.state = Status
+taskmgr.col.cpu = CPU
+taskmgr.col.memory = Memory
+taskmgr.state.running = Running
+taskmgr.state.waiting = Waiting
+taskmgr.state.sleeping = Sleeping
+taskmgr.state.ending = Ending
+taskmgr.summary = {} processes
+taskmgr.end = End task
+menu.restart = Restart
+menu.shutdown = Shut down
+
 # Browser (ADR-0015)
 app.browser = Browser
 browser.address = Search or type an address
@@ -241,7 +259,7 @@ browser.error.offline = There is no network connection.
 browser.error.notfound = The address {} could not be found.
 browser.error.connect = The server did not answer (error {}).
 browser.error.tls = The secure connection failed: {}.
-browser.error.tls_hint = FoddiOS speaks TLS 1.3 with ChaCha20 for now; sites that need other encryption will work once it is added.
+browser.error.tls_hint = FoddiOS speaks TLS 1.3 only for now; sites that still need older versions will work once they are added.
 browser.error.protocol = The server sent an answer the browser does not understand.
 browser.error.redirects = The page redirects too many times.
 browser.error.type = Files of this type ({}) can't be shown yet.

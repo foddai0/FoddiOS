@@ -1,7 +1,7 @@
 //! User processes.
 //!
 //! A process is an isolated address space plus the threads running in it
-//! (one thread per process for now). Its user half is private; the kernel
+//! (see `thread_create`). Its user half is private; the kernel
 //! half is shared by every address space but only accessible in ring 0.
 
 pub mod elf;
@@ -14,8 +14,9 @@ use crate::sched::{self, Priority, ThreadId};
 use crate::sync::SpinLock;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::sync::Weak;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub type Pid = u64;
 
@@ -59,11 +60,12 @@ impl ProcessStatus {
         }
     }
 
-    fn ended(&self, code: i64) {
+    /// Returns false if the process had already ended.
+    fn ended(&self, code: i64) -> bool {
         let watch = {
             let mut st = self.state.lock();
             if st.exit_code.is_some() {
-                return;
+                return false;
             }
             st.exit_code = Some(code);
             st.watch.clone()
@@ -71,15 +73,15 @@ impl ProcessStatus {
         if let Some((n, bits)) = watch {
             n.signal(bits);
         }
+        true
     }
 }
 
 /// Records that the current process ends with `code` and notifies its
-/// watcher. The caller then exits the thread.
-pub fn record_exit(code: i64) {
-    if let Some(p) = sched::current_process() {
-        p.status.ended(code);
-    }
+/// watcher. The caller then exits the thread. Returns false if the
+/// process had already ended (only the first code counts).
+pub fn record_exit(code: i64) -> bool {
+    sched::current_process().is_some_and(|p| p.status.ended(code))
 }
 
 pub struct Process {
@@ -90,11 +92,59 @@ pub struct Process {
     pub root: u64,
     pub caps: SpinLock<CapTable>,
     /// Memory objects mapped into this address space (kept alive while mapped).
-    pub mappings: SpinLock<Vec<Arc<MemoryObject>>>,
+    pub mappings: SpinLock<Vec<Mapping>>,
+    /// Pages of its own the process holds (program image and stack).
+    pub private_pages: AtomicU64,
+    /// CPU time used so far, in time-stamp counter ticks.
+    pub cpu_tsc: AtomicU64,
+    /// Set by `proc_kill`, for threads created afterwards; the existing
+    /// ones are marked in the scheduler (`sched::interrupt_process`).
+    pub killed: AtomicBool,
+}
+
+impl Process {
+    /// RAM the process holds: its own pages plus the memory objects it has
+    /// mapped (shared objects count in full for every process mapping them).
+    pub fn memory_bytes(&self) -> u64 {
+        let mapped: u64 = self.mappings.lock().iter().map(|m| m.object.ram_bytes()).sum();
+        self.private_pages.load(Ordering::Relaxed) * PAGE_SIZE + mapped
+    }
+}
+
+/// Every live process, for the process list and `proc_kill`.
+static TABLE: SpinLock<Vec<Weak<Process>>> = SpinLock::new(Vec::new());
+
+/// The live processes.
+pub fn all() -> Vec<Arc<Process>> {
+    TABLE.lock().iter().filter_map(Weak::upgrade).collect()
+}
+
+/// The live process with this id.
+pub fn find(pid: Pid) -> Option<Arc<Process>> {
+    TABLE.lock().iter().filter_map(Weak::upgrade).find(|p| p.pid == pid)
+}
+
+/// Asks process `pid` to end: it exits with [`KILLED`] at its next return
+/// to user mode, and is woken if it is waiting. Returns false if there is
+/// no such process.
+pub fn kill(pid: Pid) -> bool {
+    let Some(process) = find(pid) else { return false };
+    process.killed.store(true, Ordering::SeqCst);
+    sched::interrupt_process(pid);
+    true
+}
+
+/// A memory object mapped by `mem_map`.
+pub struct Mapping {
+    pub virt: u64,
+    pub object: Arc<MemoryObject>,
+    /// The capability it was mapped through allowed writing.
+    pub may_write: bool,
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
+        TABLE.lock().retain(|w| w.strong_count() > 0);
         // Shared frames are skipped by `free_root` (SHARED bit); the objects
         // in `mappings` are released after the page tables are gone.
         // SAFETY: the last reference is gone, so no thread runs in this
@@ -139,12 +189,13 @@ pub fn spawn_with_status(
     caps: Vec<Capability>,
     args: [u64; 4],
 ) -> Result<(Pid, ThreadId, Arc<ProcessStatus>), SpawnError> {
-    let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let mut table = CapTable::default();
     for cap in caps {
         table.insert(cap).ok_or(SpawnError::OutOfMemory)?;
     }
+    let root = paging::new_root().ok_or(SpawnError::OutOfMemory)?;
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    // From here on, dropping `process` on an error frees the address space.
     let process = Arc::new(Process {
         pid,
         status: Arc::new(ProcessStatus { pid, state: SpinLock::new(StatusState::default()) }),
@@ -152,20 +203,33 @@ pub fn spawn_with_status(
         root,
         caps: SpinLock::new(table),
         mappings: SpinLock::new(Vec::new()),
+        private_pages: AtomicU64::new(0),
+        cpu_tsc: AtomicU64::new(0),
+        killed: AtomicBool::new(false),
     });
 
-    let entry = elf::load(root, image).map_err(SpawnError::BadExecutable)?;
+    let (entry, image_pages) = elf::load(root, image).map_err(|e| match e {
+        elf::ElfError::OutOfMemory => SpawnError::OutOfMemory,
+        e => SpawnError::BadExecutable(e),
+    })?;
     let stack_flags =
         Flags::PRESENT.union(Flags::USER).union(Flags::WRITABLE).union(Flags::NO_EXECUTE);
     let mut page = USER_STACK_TOP - USER_STACK_SIZE;
     while page < USER_STACK_TOP {
-        let phys = frame::alloc_zeroed().ok_or(SpawnError::OutOfMemory)?;
-        paging::map_in(root, page, phys, stack_flags).map_err(|_| SpawnError::OutOfMemory)?;
+        let phys = frame::alloc_user_zeroed().ok_or(SpawnError::OutOfMemory)?;
+        if paging::map_in(root, page, phys, stack_flags).is_err() {
+            // SAFETY: the frame was never mapped.
+            unsafe { frame::free(phys) };
+            return Err(SpawnError::OutOfMemory);
+        }
         page += PAGE_SIZE;
     }
+    process.private_pages.store(image_pages + USER_STACK_SIZE / PAGE_SIZE, Ordering::Relaxed);
 
     let status = process.status.clone();
-    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal);
+    TABLE.lock().push(Arc::downgrade(&process));
+    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal, 0)
+        .ok_or(SpawnError::OutOfMemory)?;
     Ok((pid, tid, status))
 }
 

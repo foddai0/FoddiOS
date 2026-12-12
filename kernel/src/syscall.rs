@@ -25,6 +25,12 @@ pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
 pub const SET_FAULT_HANDLER: u64 = 9;
+pub const THREAD_CREATE: u64 = 10;
+pub const THREAD_EXIT: u64 = 11;
+pub const FUTEX_WAIT: u64 = 12;
+pub const FUTEX_WAKE: u64 = 13;
+pub const MEM_UNMAP: u64 = 14;
+pub const MEM_PROTECT: u64 = 15;
 
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
@@ -56,6 +62,17 @@ pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
 pub const PROC_PID: u64 = 43;
+pub const SYS_INFO: u64 = 45;
+pub const PROC_LIST: u64 = 46;
+pub const PROC_KILL: u64 = 47;
+pub const PROC_PRIORITY: u64 = 48;
+pub const POWER: u64 = 49;
+
+/// Size of the `sys_info` record and of one `proc_list` entry (bytes).
+const SYS_INFO_SIZE: usize = 18 * 8;
+const PROC_ENTRY_SIZE: usize = 64;
+/// Most entries one `proc_list` call returns.
+const MAX_PROC_LIST: u64 = 256;
 pub const HV_INFO: u64 = 64;
 pub const VM_CREATE: u64 = 65;
 pub const VM_MAP: u64 = 66;
@@ -71,29 +88,40 @@ pub const ENOMEM: i64 = -12;
 pub const EFAULT: i64 = -14;
 pub const EEXIST: i64 = -17;
 pub const EPIPE: i64 = -32;
+pub const ESRCH: i64 = -3;
 pub const EINVAL: i64 = -22;
 pub const ENOSYS: i64 = -38;
 pub const ENODEV: i64 = -19;
 pub const EBUSY: i64 = -16;
+pub const ETIMEDOUT: i64 = -110;
+
+/// Most threads one process may have.
+const MAX_THREADS: usize = 256;
 
 /// Largest buffer accepted by `debug_write`.
 const MAX_DEBUG_WRITE: u64 = 4096;
 /// `mem_map` flags.
 const MAP_EXECUTE: u64 = 1 << 0;
 const MAP_READ_ONLY: u64 = 1 << 1;
+/// `mem_protect` only: no access at all.
+const MAP_NO_ACCESS: u64 = 1 << 2;
 
 /// Copies `len` bytes from user memory at `ptr`, checking that every page is
 /// mapped and user-accessible in the current address space.
 fn copy_from_user(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
-    check_user(ptr, len, false)?;
     let mut buffer = Vec::with_capacity(len as usize);
-    // SAFETY: every page of the range is mapped and user-accessible in the
-    // active address space; processes are single-threaded, so nothing can
-    // unmap them while we copy.
-    unsafe {
-        core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
-        buffer.set_len(len as usize);
-    }
+    // The check and the copy happen with interrupts disabled: another
+    // thread of the process cannot run in between and unmap the pages.
+    crate::arch::context::without_interrupts(|| {
+        check_user(ptr, len, false)?;
+        // SAFETY: every page of the range is mapped and user-accessible in
+        // the active address space, and stays so until the copy is done.
+        unsafe {
+            core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
+            buffer.set_len(len as usize);
+        }
+        Ok::<(), i64>(())
+    })?;
     Ok(buffer)
 }
 
@@ -118,11 +146,14 @@ fn check_user(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
 
 /// Copies `bytes` to user memory at `ptr`.
 pub(crate) fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
-    check_user(ptr, bytes.len() as u64, true)?;
-    // SAFETY: the range is mapped, user-accessible and writable in the
-    // active address space (single-threaded processes).
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
-    Ok(())
+    // Interrupts disabled: see `copy_from_user`.
+    crate::arch::context::without_interrupts(|| {
+        check_user(ptr, bytes.len() as u64, true)?;
+        // SAFETY: the range is mapped, user-accessible and writable in the
+        // active address space, and stays so until the copy is done.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
+        Ok(())
+    })
 }
 
 /// Layout of a message in user memory (64 bytes).
@@ -202,6 +233,24 @@ fn notification(handle: u64, need: Rights) -> Result<Arc<Notification>, i64> {
     }
 }
 
+/// Removes the `mem_map` mapping that starts at `virt` from `process`.
+fn unmap(process: &crate::proc::Process, virt: u64) -> Result<(), i64> {
+    let mapping = {
+        let mut mappings = process.mappings.lock();
+        let i = mappings.iter().position(|m| m.virt == virt).ok_or(EINVAL)?;
+        let m = mappings.swap_remove(i);
+        let mut at = m.virt;
+        while at < m.virt + m.object.size() {
+            paging::unmap_in(process.root, at);
+            at += crate::mm::PAGE_SIZE;
+        }
+        m
+    };
+    // Outside the lock: may free the object's frames.
+    drop(mapping);
+    Ok(())
+}
+
 /// Entry point from `syscall_entry` (interrupts disabled on entry).
 pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
     interrupts::enable();
@@ -210,6 +259,103 @@ pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
         Err(e) => e,
     };
     frame.rax = result as u64;
+    // A thread whose process ended while it was in the kernel (another
+    // thread exited or faulted, or `proc_kill`) stops here, with nothing
+    // of the system call left on its kernel stack.
+    if sched::current_killed() {
+        end_killed_process();
+    }
+}
+
+/// Ends the running thread of a process that is ending. After `proc_kill`
+/// the first thread to get here records the exit.
+pub fn end_killed_process() -> ! {
+    if crate::proc::record_exit(crate::proc::KILLED) {
+        // In a block: `sched::exit` never returns, so anything still
+        // alive after it would never be freed.
+        let pid = sched::current_pid().unwrap_or(0);
+        let name = sched::current_name();
+        crate::serial_println!("[kernel] process {pid} ({name}) ended on request");
+    }
+    sched::exit();
+}
+
+/// The `sys_info` record: 18 little-endian words (see `docs/abi/syscalls.md`).
+fn sys_info() -> [u8; SYS_INFO_SIZE] {
+    use crate::arch::cpu;
+    use crate::mm::{PAGE_SIZE, frame, heap};
+    let (idle, _, _) = sched::cpu_times();
+    // Processes that still have a thread (one entry per thread here).
+    let mut pids: Vec<u64> = sched::process_states().iter().map(|(pid, _, _)| *pid).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let words: [u64; 10] = [
+        frame::usable_count() as u64 * PAGE_SIZE,
+        frame::free_count() as u64 * PAGE_SIZE,
+        heap::mapped_bytes(),
+        crate::cpu_count() as u64,
+        1,
+        cpu::tsc_to_us(cpu::tsc_since_boot()),
+        cpu::tsc_to_us(idle),
+        cpu::tsc_hz(),
+        pids.len() as u64,
+        sched::thread_count() as u64,
+    ];
+    let mut out = [0u8; SYS_INFO_SIZE];
+    for (i, w) in words.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
+    out[80..92].copy_from_slice(&cpu::vendor());
+    out[96..144].copy_from_slice(&cpu::brand());
+    out
+}
+
+/// `proc_list`: writes one 64-byte entry per process to user memory at
+/// `ptr` (at most `max`): pid, state (byte 0) and priority (byte 1), CPU
+/// time in microseconds, memory in bytes, name (32 bytes, zero padded).
+/// Returns the number of processes written.
+fn proc_list(ptr: u64, max: u64) -> Result<i64, i64> {
+    use crate::arch::cpu;
+    let max = max.min(MAX_PROC_LIST) as usize;
+    let me = sched::current_pid();
+    let (_, _, running) = sched::cpu_times();
+    let states = sched::process_states();
+    let mut bytes = Vec::new();
+    let mut count = 0i64;
+    for p in crate::proc::all().iter() {
+        if count as usize >= max {
+            break;
+        }
+        // A process without a thread has ended and only waits to be freed.
+        let Some((_, state, priority)) = states.iter().find(|(pid, _, _)| *pid == p.pid) else {
+            continue;
+        };
+        let state: u64 = match state {
+            sched::State::Running => 0,
+            sched::State::Ready => 1,
+            sched::State::Blocked => 2,
+            sched::State::Sleeping { .. } => 3,
+            sched::State::Dead => 4,
+        };
+        let priority = *priority as u64;
+        let mut cpu_tsc = p.cpu_tsc.load(core::sync::atomic::Ordering::Relaxed);
+        if me == Some(p.pid) {
+            // The caller's current time slice is not accounted yet.
+            cpu_tsc += running;
+        }
+        let mut entry = [0u8; PROC_ENTRY_SIZE];
+        entry[0..8].copy_from_slice(&p.pid.to_le_bytes());
+        entry[8..16].copy_from_slice(&(state | priority << 8).to_le_bytes());
+        entry[16..24].copy_from_slice(&cpu::tsc_to_us(cpu_tsc).to_le_bytes());
+        entry[24..32].copy_from_slice(&p.memory_bytes().to_le_bytes());
+        let name = p.name.as_bytes();
+        let n = name.len().min(32);
+        entry[32..32 + n].copy_from_slice(&name[..n]);
+        bytes.extend_from_slice(&entry);
+        count += 1;
+    }
+    copy_to_user(ptr, &bytes)?;
+    Ok(count)
 }
 
 /// Checks an I/O port capability. `arg` holds the port in bits 0-15 and the
@@ -398,6 +544,47 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
 
 fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
     match number {
+        SYS_INFO => {
+            let info = sys_info();
+            let n = (a1 as usize).min(info.len());
+            copy_to_user(a0, &info[..n])?;
+            Ok(info.len() as i64)
+        }
+        PROC_LIST => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            proc_list(a1, a2)
+        }
+        PROC_KILL => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            // Never init: nothing could restart the system services after it.
+            if a1 <= 1 {
+                return Err(EPERM);
+            }
+            if crate::proc::kill(a1) { Ok(0) } else { Err(ESRCH) }
+        }
+        PROC_PRIORITY => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            let priority = match a2 {
+                1 => sched::Priority::Low,
+                2 => sched::Priority::Normal,
+                3 => sched::Priority::High,
+                _ => return Err(EINVAL),
+            };
+            if sched::set_process_priority(a1, priority) { Ok(0) } else { Err(ESRCH) }
+        }
+        POWER => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            match a1 {
+                0 => {
+                    crate::power::power_off();
+                    // Still here: the machine cannot turn itself off.
+                    interrupts::enable();
+                    Err(ENOSYS)
+                }
+                1 => crate::power::reboot(),
+                _ => Err(EINVAL),
+            }
+        }
         HV_INFO..=VCPU_STATE => hv_call(number, a0, a1, a2),
         PROC_SPAWN => proc_spawn(a0),
         PROC_WATCH => {
@@ -545,7 +732,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             check_user(a1, USER_MESSAGE_SIZE, true)?;
             match ep.call(msg) {
                 Ok(reply) => write_message(a1, reply).map(|_| 0),
-                Err(IpcError::PeerGone) => Err(EPIPE),
+                Err(IpcError::PeerGone | IpcError::Interrupted) => Err(EPIPE),
                 Err(IpcError::BadToken) => Err(EINVAL),
             }
         }
@@ -555,7 +742,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             if a2 != 0 {
                 check_user(a2, 8, true)?;
             }
-            let (msg, token) = ep.recv();
+            let (msg, token) = ep.recv().map_err(|_| EPIPE)?;
             let badge = msg.badge;
             write_message(a1, msg)?;
             if a2 != 0 {
@@ -632,8 +819,113 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             }
             obj.map_into(process.root, virt, flags).map_err(|_| ENOMEM)?;
             let size = obj.size();
-            process.mappings.lock().push(obj);
+            process.mappings.lock().push(crate::proc::Mapping {
+                virt,
+                object: obj,
+                may_write: cap.rights.contains(Rights::WRITE),
+            });
             Ok(size as i64)
+        }
+        MEM_UNMAP => {
+            let process = sched::current_process().ok_or(EPERM)?;
+            unmap(&process, a0)?;
+            Ok(0)
+        }
+        MEM_PROTECT => {
+            let (start, size) = (a0, a1);
+            let page = crate::mm::PAGE_SIZE;
+            if !start.is_multiple_of(page) || !size.is_multiple_of(page) || size == 0 {
+                return Err(EINVAL);
+            }
+            let end = start.checked_add(size).ok_or(EINVAL)?;
+            if a2 & !(MAP_EXECUTE | MAP_READ_ONLY | MAP_NO_ACCESS) != 0 {
+                return Err(EINVAL);
+            }
+            let process = sched::current_process().ok_or(EPERM)?;
+            let mappings = process.mappings.lock();
+            // Only inside one `mem_map` mapping, and never more than the
+            // capability it was mapped through allowed.
+            let m = mappings
+                .iter()
+                .find(|m| start >= m.virt && end <= m.virt + m.object.size())
+                .ok_or(EINVAL)?;
+            let mut flags = Flags::PRESENT;
+            if a2 & MAP_NO_ACCESS == 0 {
+                flags = flags.union(Flags::USER);
+            }
+            if a2 & MAP_EXECUTE == 0 {
+                flags = flags.union(Flags::NO_EXECUTE);
+            }
+            if a2 & (MAP_EXECUTE | MAP_READ_ONLY | MAP_NO_ACCESS) == 0 {
+                if !m.may_write {
+                    return Err(EPERM);
+                }
+                flags = flags.union(Flags::WRITABLE);
+            }
+            let mut at = start;
+            while at < end {
+                paging::protect_in(process.root, at, flags);
+                at += page;
+            }
+            Ok(0)
+        }
+        THREAD_CREATE => {
+            if a0 >= USER_END || a1 >= USER_END {
+                return Err(EINVAL);
+            }
+            let process = sched::current_process().ok_or(EPERM)?;
+            if sched::process_thread_count() >= MAX_THREADS {
+                return Err(EAGAIN);
+            }
+            let tid = sched::spawn_user(
+                process,
+                a0,
+                a1,
+                [a2, 0, 0, 0],
+                sched::Priority::Normal,
+                sched::current_fault_handler(),
+            )
+            .ok_or(ENOMEM)?;
+            Ok(tid as i64)
+        }
+        THREAD_EXIT => {
+            if a0 != 0
+                && let Some(process) = sched::current_process()
+            {
+                // Usually the thread's own stack: nothing in user mode
+                // runs on it any more.
+                let _ = unmap(&process, a0);
+            }
+            if sched::process_thread_count() <= 1 {
+                let pid = sched::current_pid().unwrap_or(0);
+                let name = sched::current_name();
+                crate::serial_println!("[kernel] process {pid} ({name}) exited with code 0");
+                crate::proc::record_exit(0);
+            }
+            sched::exit();
+        }
+        FUTEX_WAIT => {
+            if !a0.is_multiple_of(4) {
+                return Err(EINVAL);
+            }
+            let pid = sched::current_pid().ok_or(EPERM)?;
+            let timeout = (a2 != u64::MAX).then_some(a2.min(24 * 3600 * 1000));
+            let read = || {
+                check_user(a0, 4, false).ok()?;
+                // SAFETY: the word is mapped and user-readable, and
+                // interrupts are disabled (see `futex::wait`).
+                Some(unsafe { (a0 as *const u32).read_volatile() })
+            };
+            match crate::futex::wait(pid, a0, a1 as u32, timeout, read) {
+                None => Err(EFAULT),
+                Some(crate::futex::WaitResult::Woken) => Ok(0),
+                Some(crate::futex::WaitResult::Changed) => Err(EAGAIN),
+                Some(crate::futex::WaitResult::TimedOut) => Err(ETIMEDOUT),
+            }
+        }
+        FUTEX_WAKE => {
+            let pid = sched::current_pid().ok_or(EPERM)?;
+            Ok(crate::futex::wake(pid, a0, a1) as i64)
         }
         DEBUG_WRITE => {
             if a1 > MAX_DEBUG_WRITE {
@@ -645,12 +937,17 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         EXIT => {
             let pid = sched::current_pid().unwrap_or(0);
-            let name = sched::current_name();
-            crate::serial_println!(
-                "[kernel] process {pid} ({name}) exited with code {}",
-                a0 as i32
-            );
+            {
+                // In a block: `sched::exit` never returns, so anything
+                // still alive here would never be freed.
+                let name = sched::current_name();
+                crate::serial_println!(
+                    "[kernel] process {pid} ({name}) exited with code {}",
+                    a0 as i32
+                );
+            }
             crate::proc::record_exit(a0 as i32 as i64);
+            sched::kill_process_threads();
             sched::exit();
         }
         YIELD => {

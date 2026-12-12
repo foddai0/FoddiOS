@@ -28,7 +28,8 @@ use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, tr};
 use fsutil::{Entry, MAX_ENTRIES, Path};
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
+    key,
 };
 use libfoddi::fs::{Mount, NAME_MAX};
 use libfoddi::ipc::Handle;
@@ -47,8 +48,12 @@ const SHELL: Handle = 2;
 const RUN_PAGES: u64 = 0x3000_0000;
 const MAX_RUNS: u64 = 4096;
 
+/// Window size at start; the maximize button changes it.
 const W: i32 = 980;
 const H: i32 = 600;
+/// Smallest size the window is drawn at.
+const MIN_W: i32 = 760;
+const MIN_H: i32 = 360;
 const TOOLBAR_H: i32 = 52;
 const CMD_Y: i32 = TOOLBAR_H;
 const CMD_H: i32 = 44;
@@ -59,17 +64,10 @@ const HEADER_H: i32 = 32;
 const LIST_Y: i32 = BODY_Y + HEADER_H;
 const ROW_H: i32 = 28;
 const STATUS_H: i32 = 30;
-const LIST_BOTTOM: i32 = H - STATUS_H;
-const ROWS: usize = ((LIST_BOTTOM - LIST_Y) / ROW_H) as usize;
 const SIDE_ROW_H: i32 = 32;
 /// Top folders of the disk shown in the navigation pane.
 const MAX_TOP: usize = 8;
-/// Columns: date modified, type and the right edge of size.
-const COL_DATE: i32 = 540;
-const COL_TYPE: i32 = 700;
-const COL_SIZE_END: i32 = W - 24;
 const DOUBLE_CLICK_MS: u32 = 500;
-const DIALOG: Rect = Rect::new((W - 440) / 2, (H - 184) / 2, 440, 184);
 
 static mut ENTRIES: [Entry; MAX_ENTRIES] = [Entry::EMPTY; MAX_ENTRIES];
 
@@ -290,6 +288,9 @@ struct Explorer<'a> {
     viewer: Viewer,
     /// Windows programs started so far (each used one page of RUN_PAGES).
     runs: u64,
+    /// Window size.
+    w: i32,
+    h: i32,
 }
 
 /// "12 KB" in the style of desktop explorers (rounded up).
@@ -319,6 +320,42 @@ fn format_date(lang: Lang, v: u32, out: &mut Text<24>) {
 }
 
 impl Explorer<'_> {
+    fn list_bottom(&self) -> i32 {
+        self.h - STATUS_H
+    }
+
+    /// Rows of the list that fit in the window.
+    fn rows(&self) -> usize {
+        ((self.list_bottom() - LIST_Y) / ROW_H).max(1) as usize
+    }
+
+    /// Columns: date modified, type and the right edge of size. They keep
+    /// their widths; the name column takes the rest.
+    fn col_date(&self) -> i32 {
+        self.w - 440
+    }
+
+    fn col_type(&self) -> i32 {
+        self.w - 280
+    }
+
+    fn col_size_end(&self) -> i32 {
+        self.w - 24
+    }
+
+    /// The confirmation dialog, centred in the window.
+    fn dialog(&self) -> Rect {
+        Rect::new((self.w - 440) / 2, (self.h - 184) / 2, 440, 184)
+    }
+
+    /// The window is now `w` x `h`.
+    fn resize(&mut self, w: i32, h: i32) {
+        (self.w, self.h) = (w, h);
+        self.scroll = self.scroll.min(self.count.saturating_sub(self.rows()));
+        self.hover = None;
+        self.pressed = None;
+    }
+
     fn mount(&mut self, place: Place) -> Option<&mut Mount> {
         match place {
             Place::Disk => self.disk.as_mut(),
@@ -373,7 +410,7 @@ impl Explorer<'_> {
         if self.selected.is_some_and(|s| s >= self.count) {
             self.selected = None;
         }
-        self.scroll = self.scroll.min(self.count.saturating_sub(ROWS));
+        self.scroll = self.scroll.min(self.count.saturating_sub(self.rows()));
         if here.place == Place::Disk && here.path.is_root() {
             self.refresh_sidebar();
         }
@@ -501,8 +538,8 @@ impl Explorer<'_> {
         if let Some(s) = self.selected {
             if s < self.scroll {
                 self.scroll = s;
-            } else if s >= self.scroll + ROWS {
-                self.scroll = s + 1 - ROWS;
+            } else if s >= self.scroll + self.rows() {
+                self.scroll = s + 1 - self.rows();
             }
         }
     }
@@ -629,13 +666,13 @@ impl Explorer<'_> {
         Rect::new(12 + i * 38, 10, 32, 32)
     }
 
-    fn address_rect() -> Rect {
-        Rect::new(132, 10, W - 144, 32)
+    fn address_rect(&self) -> Rect {
+        Rect::new(132, 10, self.w - 144, 32)
     }
 
     /// Breadcrumb segments: (rect, label) for the place and each folder.
     fn crumbs(&self, mut visit: impl FnMut(usize, Rect, &str)) {
-        let bar = Self::address_rect();
+        let bar = self.address_rect();
         let font = &self.f.regular14;
         let mut x = bar.x + 12;
         let mut put = |i: usize, label: &str| {
@@ -669,19 +706,19 @@ impl Explorer<'_> {
     }
 
     fn row_rect(&self, i: usize) -> Option<Rect> {
-        if i < self.scroll || i >= self.scroll + ROWS {
+        if i < self.scroll || i >= self.scroll + self.rows() {
             return None;
         }
         let y = LIST_Y + (i - self.scroll) as i32 * ROW_H;
-        Some(Rect::new(LIST_X + 8, y, W - LIST_X - 16, ROW_H))
+        Some(Rect::new(LIST_X + 8, y, self.w - LIST_X - 16, ROW_H))
     }
 
     fn dialog_buttons(&self) -> (Rect, Rect) {
         let f = &self.f.medium14;
         let ok_w = ui::button_width(f, tr(self.lang, "files.cmd.delete"));
         let cancel_w = ui::button_width(f, tr(self.lang, "files.cancel"));
-        let y = DIALOG.bottom() - 52;
-        let ok = Rect::new(DIALOG.right() - 20 - ok_w, y, ok_w, 32);
+        let y = self.dialog().bottom() - 52;
+        let ok = Rect::new(self.dialog().right() - 20 - ok_w, y, ok_w, 32);
         (ok, Rect::new(ok.x - 10 - cancel_w, y, cancel_w, 32))
     }
 
@@ -716,7 +753,7 @@ impl Explorer<'_> {
         if let Some(i) = (0..self.side_rows()).find(|&i| Self::side_rect(i).contains(x, y)) {
             return Some(Target::Side(i));
         }
-        if x >= LIST_X && (LIST_Y..LIST_BOTTOM).contains(&y) {
+        if x >= LIST_X && (LIST_Y..self.list_bottom()).contains(&y) {
             let i = self.scroll + ((y - LIST_Y) / ROW_H) as usize;
             return Some(if i < self.count { Target::Row(i) } else { Target::List });
         }
@@ -737,12 +774,12 @@ impl Explorer<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+        c.fill_rect(Rect::new(0, 0, self.w, self.h), color::CANVAS);
         self.draw_toolbar(c);
         self.draw_commands(c);
-        c.fill_rect(Rect::new(0, BODY_Y - 1, W, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(0, BODY_Y - 1, self.w, 1), color::SEPARATOR);
         self.draw_sidebar(c);
-        c.fill_rect(Rect::new(SIDEBAR_W, BODY_Y, 1, H - BODY_Y), color::SEPARATOR);
+        c.fill_rect(Rect::new(SIDEBAR_W, BODY_Y, 1, self.h - BODY_Y), color::SEPARATOR);
         self.draw_list(c);
         self.draw_status(c);
         if self.confirm.is_some() {
@@ -769,7 +806,7 @@ impl Explorer<'_> {
             let glyph = [icons::ARROW_LEFT, icons::ARROW_RIGHT, icons::ARROW_UP][i];
             icon::draw(c, glyph, r.x + 7, r.y + 7, 18, col);
         }
-        let bar = Self::address_rect();
+        let bar = self.address_rect();
         c.fill_round_rect(bar, 6, color::CONTROL_BORDER);
         c.fill_round_rect(bar.inset(1), 5, color::SURFACE);
         let old = c.set_clip(bar.inset(2));
@@ -919,28 +956,29 @@ impl Explorer<'_> {
         let hy = BODY_Y;
         let heads = [
             (LIST_X + 48, "files.col.name"),
-            (COL_DATE, "files.col.modified"),
-            (COL_TYPE, "files.col.type"),
+            (self.col_date(), "files.col.modified"),
+            (self.col_type(), "files.col.type"),
         ];
         for (x, key) in heads {
             f.regular14.draw_centered_v(c, x, hy, HEADER_H, tr(self.lang, key), color::MUTED);
         }
         let size = tr(self.lang, "files.col.size");
         let sw = f.regular14.width(size);
-        f.regular14.draw_centered_v(c, COL_SIZE_END - sw, hy, HEADER_H, size, color::MUTED);
-        for x in [COL_DATE - 12, COL_TYPE - 12, COL_SIZE_END - 96] {
+        f.regular14.draw_centered_v(c, self.col_size_end() - sw, hy, HEADER_H, size, color::MUTED);
+        for x in [self.col_date() - 12, self.col_type() - 12, self.col_size_end() - 96] {
             c.fill_rect(Rect::new(x, hy + 8, 1, HEADER_H - 16), color::SEPARATOR);
         }
-        c.fill_rect(Rect::new(LIST_X + 8, LIST_Y - 1, W - LIST_X - 16, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(LIST_X + 8, LIST_Y - 1, self.w - LIST_X - 16, 1), color::SEPARATOR);
 
         if self.count == 0 {
             let empty = tr(self.lang, "files.empty");
             let w = f.regular14.width(empty);
-            let x = LIST_X + (W - LIST_X - w) / 2;
+            let x = LIST_X + (self.w - LIST_X - w) / 2;
             f.regular14.draw(c, x, LIST_Y + 60, empty, color::MUTED);
         }
-        let old = c.set_clip(Rect::new(LIST_X, LIST_Y, W - LIST_X, LIST_BOTTOM - LIST_Y));
-        for i in self.scroll..self.count.min(self.scroll + ROWS) {
+        let old =
+            c.set_clip(Rect::new(LIST_X, LIST_Y, self.w - LIST_X, self.list_bottom() - LIST_Y));
+        for i in self.scroll..self.count.min(self.scroll + self.rows()) {
             let Some(r) = self.row_rect(i) else { continue };
             let e = &entries()[i];
             if self.selected == Some(i) {
@@ -949,7 +987,7 @@ impl Explorer<'_> {
                 c.fill_round_rect(r, 5, color::NAV_HOVER);
             }
             Self::icon(c, r.x + 12, r.y + 5, e);
-            let name_box = Rect::new(r.x + 40, r.y, COL_DATE - 24 - (r.x + 40), r.h);
+            let name_box = Rect::new(r.x + 40, r.y, self.col_date() - 24 - (r.x + 40), r.h);
             match &self.edit {
                 Some(edit) if self.selected == Some(i) => self.draw_edit(c, name_box, edit),
                 _ => {
@@ -967,17 +1005,17 @@ impl Explorer<'_> {
             }
             let mut date = Text::<24>::new();
             format_date(self.lang, e.modified, &mut date);
-            f.regular14.draw_centered_v(c, COL_DATE, r.y, r.h, date.as_str(), color::MUTED);
+            f.regular14.draw_centered_v(c, self.col_date(), r.y, r.h, date.as_str(), color::MUTED);
             let mut kind = Text::<24>::new();
             self.type_name(e, &mut kind);
-            f.regular14.draw_centered_v(c, COL_TYPE, r.y, r.h, kind.as_str(), color::MUTED);
+            f.regular14.draw_centered_v(c, self.col_type(), r.y, r.h, kind.as_str(), color::MUTED);
             if !e.is_dir {
                 let mut size = Text::<24>::new();
                 format_size(e.size, &mut size);
                 let w = f.regular14.width(size.as_str());
                 f.regular14.draw_centered_v(
                     c,
-                    COL_SIZE_END - w,
+                    self.col_size_end() - w,
                     r.y,
                     r.h,
                     size.as_str(),
@@ -987,11 +1025,11 @@ impl Explorer<'_> {
         }
         c.set_clip(old);
         // Scroll bar.
-        if self.count > ROWS {
-            let track = Rect::new(W - 8, LIST_Y + 2, 4, LIST_BOTTOM - LIST_Y - 4);
+        if self.count > self.rows() {
+            let track = Rect::new(self.w - 8, LIST_Y + 2, 4, self.list_bottom() - LIST_Y - 4);
             c.fill_round_rect(track, 2, color::SEPARATOR);
-            let h = (track.h * ROWS as i32 / self.count as i32).max(20);
-            let max = (self.count - ROWS) as i32;
+            let h = (track.h * self.rows() as i32 / self.count as i32).max(20);
+            let max = (self.count - self.rows()) as i32;
             let y = track.y + (track.h - h) * self.scroll as i32 / max;
             c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::MUTED);
         }
@@ -1017,8 +1055,8 @@ impl Explorer<'_> {
     }
 
     fn draw_status(&self, c: &mut Canvas) {
-        let y = LIST_BOTTOM;
-        c.fill_rect(Rect::new(LIST_X, y, W - LIST_X, 1), color::SEPARATOR);
+        let y = self.list_bottom();
+        c.fill_rect(Rect::new(LIST_X, y, self.w - LIST_X, 1), color::SEPARATOR);
         let f = self.f;
         let mut text = Text::<160>::new();
         if !self.status.as_str().is_empty() {
@@ -1044,23 +1082,29 @@ impl Explorer<'_> {
     }
 
     fn draw_dialog(&self, c: &mut Canvas) {
-        c.fill_rect_alpha(Rect::new(0, 0, W, H), Color::hex(0x000000), 120);
-        c.drop_shadow(DIALOG, 12, 18, 6, Color::hex(0x000000), 160);
-        ui::menu_background(c, DIALOG);
+        c.fill_rect_alpha(Rect::new(0, 0, self.w, self.h), Color::hex(0x000000), 120);
+        c.drop_shadow(self.dialog(), 12, 18, 6, Color::hex(0x000000), 160);
+        ui::menu_background(c, self.dialog());
         let f = self.f;
         let Some(i) = self.confirm else { return };
         let e = &entries()[i];
         let mut title = Text::<128>::new();
         let _ = write!(title, "{} \u{ab}{}\u{bb}?", tr(self.lang, "files.confirm.title"), e.name());
-        let old = c.set_clip(DIALOG.inset(16));
-        f.semibold16.draw(c, DIALOG.x + 24, DIALOG.y + 40, title.as_str(), color::FOREGROUND);
+        let old = c.set_clip(self.dialog().inset(16));
+        f.semibold16.draw(
+            c,
+            self.dialog().x + 24,
+            self.dialog().y + 40,
+            title.as_str(),
+            color::FOREGROUND,
+        );
         c.set_clip(old);
         let key = if e.is_dir { "files.confirm.folder" } else { "files.confirm.file" };
         f.regular14.draw_wrapped(
             c,
-            DIALOG.x + 24,
-            DIALOG.y + 70,
-            DIALOG.w - 48,
+            self.dialog().x + 24,
+            self.dialog().y + 70,
+            self.dialog().w - 48,
             20,
             tr(self.lang, key),
             color::MUTED,
@@ -1145,8 +1189,8 @@ impl Explorer<'_> {
         match code {
             key::DOWN => self.selected = move_to(self.selected, 1),
             key::UP => self.selected = move_to(self.selected, -1),
-            key::PAGE_DOWN => self.selected = move_to(self.selected, ROWS as isize),
-            key::PAGE_UP => self.selected = move_to(self.selected, -(ROWS as isize)),
+            key::PAGE_DOWN => self.selected = move_to(self.selected, self.rows() as isize),
+            key::PAGE_UP => self.selected = move_to(self.selected, -(self.rows() as isize)),
             key::HOME => self.selected = last.map(|_| 0),
             key::END => self.selected = last,
             key::ENTER => {
@@ -1173,7 +1217,7 @@ impl Explorer<'_> {
             return true;
         }
         if e.is(EventKind::Scroll) {
-            let max = self.count.saturating_sub(ROWS) as isize;
+            let max = self.count.saturating_sub(self.rows()) as isize;
             let to = (self.scroll as isize + 3 * e.code as i32 as isize).clamp(0, max) as usize;
             return core::mem::replace(&mut self.scroll, to) != to;
         }
@@ -1242,7 +1286,7 @@ fn main() -> i32 {
         H,
         PLACE_AUTO,
         PLACE_AUTO,
-        LAYER_NORMAL | FLAG_DECORATED,
+        LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
         tr(lang, "app.files"),
     ) else {
         return 1;
@@ -1269,6 +1313,8 @@ fn main() -> i32 {
         last_click: None,
         viewer: Viewer::new(lang),
         runs: 0,
+        w: W,
+        h: H,
     };
     if let Err(e) = x.reload() {
         x.set_status("files.err.open", e);
@@ -1281,7 +1327,8 @@ fn main() -> i32 {
         }
     }
     let redraw = |x: &Explorer, win: &mut Surface, d: &Display| {
-        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+        let (w, h) = (win.width, win.height);
+        let mut c = Canvas::new(win.pixels(), w, h, w as usize);
         x.draw(&mut c);
         let _ = d.present_all(win);
     };
@@ -1297,12 +1344,31 @@ fn main() -> i32 {
         let mut viewer_dirty = false;
         while let Some(e) = d.next_event() {
             if x.viewer.id() == Some(e.surface) {
+                if e.is(EventKind::Resize) {
+                    x.viewer.resize(&mut d, &f, e.x.max(320), e.y.max(200));
+                    continue;
+                }
                 viewer_dirty |= x.viewer.event(&d, e);
                 continue;
             }
             if e.is(EventKind::Close) {
                 println!("files: closed");
                 return 0;
+            }
+            if e.is(EventKind::Resize) {
+                // Maximized or restored: draw at the new size, then show it.
+                let (w, h) = (e.x.max(MIN_W), e.y.max(MIN_H));
+                match d.resize(&mut win, w, h) {
+                    Ok(()) => {
+                        x.resize(w, h);
+                        let mut c = Canvas::new(win.pixels(), w, h, w as usize);
+                        x.draw(&mut c);
+                        let _ = d.resized(&mut win);
+                        println!("files: resized to {w}x{h}");
+                    }
+                    Err(e) => println!("files: cannot resize to {w}x{h}: error {e}"),
+                }
+                continue;
             }
             dirty |= x.event(&mut d, e);
         }

@@ -18,6 +18,10 @@ name = "bad-syscall"
 path = "src/bad_syscall.rs"
 
 [[bin]]
+name = "threads"
+path = "src/threads.rs"
+
+[[bin]]
 name = "ipc-server"
 path = "src/ipc_server.rs"
 
@@ -32,6 +36,18 @@ path = "src/fs_check.rs"
 [[bin]]
 name = "net-check"
 path = "src/net_check.rs"
+
+[[bin]]
+name = "hog"
+path = "src/hog.rs"
+
+[[bin]]
+name = "spin"
+path = "src/spin.rs"
+
+[[bin]]
+name = "sys-check"
+path = "src/sys_check.rs"
 
 [[bin]]
 name = "vm-check"

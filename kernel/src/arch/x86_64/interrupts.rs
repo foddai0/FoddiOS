@@ -113,6 +113,16 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    handle(frame);
+    if frame.cs & 3 == 3 && crate::sched::current_killed() {
+        // The process ended, or was asked to end (`proc_kill`), while this
+        // thread was preempted in user mode. Interrupts are re-enabled by
+        // the next thread's saved RFLAGS.
+        crate::syscall::end_killed_process();
+    }
+}
+
+fn handle(frame: &mut InterruptFrame) {
     // An exception raised by user code goes to the thread's fault handler
     // if it has one; otherwise it kills the process, not the kernel.
     if frame.vector < 32 && frame.cs & 3 == 3 {
@@ -256,18 +266,26 @@ fn deliver_user_fault(frame: &mut InterruptFrame) -> bool {
 
 fn kill_user_process(frame: &InterruptFrame) -> ! {
     let pid = crate::sched::current_pid().unwrap_or(0);
-    let name = crate::sched::current_name();
-    let what = EXCEPTION_NAMES[frame.vector as usize];
-    if frame.vector == PAGE_FAULT {
-        crate::kprintln!(
-            "[kernel] process {pid} ({name}) killed: {what} at address {:#x}, rip {:#x}",
-            read_cr2(),
-            frame.rip
-        );
-    } else {
-        crate::kprintln!("[kernel] process {pid} ({name}) killed: {what}, rip {:#x}", frame.rip);
+    {
+        // In a block: `sched::exit` never returns, so the name must be
+        // dropped before it.
+        let name = crate::sched::current_name();
+        let what = EXCEPTION_NAMES[frame.vector as usize];
+        if frame.vector == PAGE_FAULT {
+            crate::kprintln!(
+                "[kernel] process {pid} ({name}) killed: {what} at address {:#x}, rip {:#x}",
+                read_cr2(),
+                frame.rip
+            );
+        } else {
+            crate::kprintln!(
+                "[kernel] process {pid} ({name}) killed: {what}, rip {:#x}",
+                frame.rip
+            );
+        }
     }
     crate::proc::record_exit(crate::proc::KILLED);
+    crate::sched::kill_process_threads();
     // Interrupts are re-enabled by the next thread's saved RFLAGS.
     crate::sched::exit();
 }
@@ -297,6 +315,6 @@ pub fn init() {
 
 /// Starts the Local APIC timer at [`TICK_HZ`]. Needs the memory manager.
 /// Returns the measured APIC timer base frequency in Hz.
-pub fn start_timer() -> u64 {
-    super::apic::init(TICK_HZ)
+pub fn start_timer(no_pit: bool) -> u64 {
+    super::apic::init(TICK_HZ, no_pit)
 }

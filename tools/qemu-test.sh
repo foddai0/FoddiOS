@@ -2,7 +2,9 @@
 # Boots an ISO headless in QEMU and checks its serial output.
 # Usage: tools/qemu-test.sh <iso> <bios|uefi> <expected-status> <expected-text>...
 #   expected-status: "pass" (kernel reported success), "fail" (kernel reported
-#   failure, e.g. an expected panic) or "timeout" (kernel kept running).
+#   failure, e.g. an expected panic), "timeout" (kernel kept running) or
+#   "off" (the system turned the machine off or restarted it: QEMU ended
+#   by itself, as it does for a restart with -no-reboot).
 # Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
@@ -119,6 +121,7 @@ case "$EXPECT" in
     pass) WANT=33 ;;     # (0x10 << 1) | 1
     fail) WANT=35 ;;     # (0x11 << 1) | 1
     timeout) WANT=124 ;; # killed by `timeout`
+    off) WANT=0 ;;       # QEMU ended by itself
     *) echo "unknown expectation $EXPECT"; exit 2 ;;
 esac
 

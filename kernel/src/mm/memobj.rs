@@ -27,7 +27,11 @@ impl MemoryObject {
             return None;
         }
         let pages = align_up(size, PAGE_SIZE) / PAGE_SIZE;
-        let mut frames = Vec::with_capacity(pages as usize);
+        if !frame::user_may_take(pages as usize) {
+            return None;
+        }
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(pages as usize).ok()?;
         for _ in 0..pages {
             match frame::alloc_zeroed() {
                 Some(f) => frames.push(f),
@@ -53,6 +57,9 @@ impl MemoryObject {
             return None;
         }
         let pages = align_up(size, PAGE_SIZE) / PAGE_SIZE;
+        if !frame::user_may_take(pages as usize) {
+            return None;
+        }
         let base = frame::alloc_contiguous_zeroed(pages as usize)?;
         Some(MemoryObject {
             frames: (0..pages).map(|i| base + i * PAGE_SIZE).collect(),
@@ -99,6 +106,11 @@ impl MemoryObject {
         self.frames.len() as u64 * PAGE_SIZE
     }
 
+    /// Bytes of RAM this object holds (0 for device memory).
+    pub fn ram_bytes(&self) -> u64 {
+        if self.owned { self.size() } else { 0 }
+    }
+
     /// Maps the whole object at `virt` in the address space `root`. The
     /// pages are marked shared, so freeing the address space leaves the
     /// frames to the object.
@@ -111,9 +123,28 @@ impl MemoryObject {
             flags
         };
         for (i, &f) in self.frames.iter().enumerate() {
-            paging::map_in(root, virt + i as u64 * PAGE_SIZE, f, flags.union(Flags::SHARED))?;
+            let page = virt + i as u64 * PAGE_SIZE;
+            if let Err(e) = paging::map_in(root, page, f, flags.union(Flags::SHARED)) {
+                // Leave nothing behind: a half-mapped object would outlive
+                // the reference that keeps its frames alive.
+                self.unmap_from(root, virt, i);
+                return Err(e);
+            }
         }
         Ok(())
+    }
+
+    /// Removes the first `pages` pages of a mapping made by [`map_into`] at
+    /// `virt` in the address space `root`.
+    pub fn unmap_from(&self, root: u64, virt: u64, pages: usize) {
+        for i in 0..pages.min(self.frames.len()) {
+            paging::unmap_in(root, virt + i as u64 * PAGE_SIZE);
+        }
+    }
+
+    /// Number of pages of the object.
+    pub fn pages(&self) -> usize {
+        self.frames.len()
     }
 }
 

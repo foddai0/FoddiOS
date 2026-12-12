@@ -1,10 +1,12 @@
 //! Forwarding of device interrupts to userspace drivers.
 //!
 //! A driver holding an IRQ capability binds the line to one of its
-//! notifications. When the interrupt fires, the kernel masks the line,
-//! signals the notification and acknowledges the CPU. The driver services
-//! the device and calls `irq_ack`, which unmasks the line again. Masking
-//! until the ack makes this work for edge- and level-triggered lines.
+//! notifications. When the interrupt fires, the kernel signals the
+//! notification and acknowledges the CPU; a level-triggered line is also
+//! masked. The driver services the device and calls `irq_ack`, which
+//! unmasks the line again. Edge-triggered lines are never masked: each
+//! event raises one interrupt, and one that arrives while the driver works
+//! just sets the notification again.
 
 use crate::arch::ioapic::{self, MAX_GSI};
 use crate::ipc::Notification;
@@ -39,7 +41,7 @@ pub fn ack(gsi: u32) {
 
 /// Called from the interrupt dispatcher for device vectors.
 pub fn handle(gsi: u32) {
-    ioapic::set_masked(gsi, true);
+    ioapic::mask_for_service(gsi);
     let target = BINDINGS.lock()[gsi as usize].as_ref().map(|b| (b.notification.clone(), b.bits));
     if let Some((n, bits)) = target {
         n.signal(bits);

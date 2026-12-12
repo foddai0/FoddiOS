@@ -16,11 +16,18 @@ pub const TIME_NOW: u64 = 6;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
 pub const SET_FAULT_HANDLER: u64 = 9;
+pub const THREAD_CREATE: u64 = 10;
+pub const THREAD_EXIT: u64 = 11;
+pub const FUTEX_WAIT: u64 = 12;
+pub const FUTEX_WAKE: u64 = 13;
+pub const MEM_UNMAP: u64 = 14;
+pub const MEM_PROTECT: u64 = 15;
 
 /// Generic error returned in `rax` (as a negative number).
 pub const EINVAL: i64 = -22;
 pub const EFAULT: i64 = -14;
 pub const ENOSYS: i64 = -38;
+pub const ETIMEDOUT: i64 = -110;
 
 #[inline]
 pub fn syscall0(n: u64) -> i64 {
@@ -120,6 +127,53 @@ pub fn set_fault_handler(handler: u64) -> i64 {
     syscall1(SET_FAULT_HANDLER, handler)
 }
 
+/// Starts another thread of this process at `entry` (a function that
+/// takes `arg` and never returns), with the stack pointer `stack`. Returns
+/// the thread id. The thread shares the address space and capabilities and
+/// inherits the caller's fault handler; its GS base starts at zero.
+pub fn thread_create(entry: u64, stack: u64, arg: u64) -> i64 {
+    syscall3(THREAD_CREATE, entry, stack, arg)
+}
+
+/// Ends the calling thread. `unmap` is zero or the address of a `mem_map`
+/// mapping to remove first, usually the thread's own stack. When the last
+/// thread ends this way the process exits with code 0.
+pub fn thread_exit(unmap: u64) -> ! {
+    syscall1(THREAD_EXIT, unmap);
+    unreachable!("thread_exit returned")
+}
+
+/// No time limit for [`futex_wait`].
+pub const FOREVER: u64 = u64::MAX;
+
+/// Sleeps while the 32-bit word at `word` holds `expected`, until
+/// [`futex_wake`] or for `timeout_ms` milliseconds. Returns 0 when woken,
+/// `EAGAIN` when the word held another value, `ETIMEDOUT` after the time.
+pub fn futex_wait(word: *const u32, expected: u32, timeout_ms: u64) -> i64 {
+    syscall3(FUTEX_WAIT, word as u64, expected as u64, timeout_ms)
+}
+
+/// Wakes up to `count` threads of this process sleeping on `word`.
+/// Returns how many it woke.
+pub fn futex_wake(word: *const u32, count: u64) -> i64 {
+    syscall2(FUTEX_WAKE, word as u64, count)
+}
+
+/// Removes the `mem_map` mapping that starts at `addr`.
+pub fn mem_unmap(addr: u64) -> i64 {
+    syscall1(MEM_UNMAP, addr)
+}
+
+/// `mem_protect` flags; 0 means readable and writable data.
+pub const PROTECT_EXECUTE: u64 = 1 << 0;
+pub const PROTECT_READ_ONLY: u64 = 1 << 1;
+pub const PROTECT_NO_ACCESS: u64 = 1 << 2;
+
+/// Changes the access rights of whole pages inside one `mem_map` mapping.
+pub fn mem_protect(addr: u64, size: u64, flags: u64) -> i64 {
+    syscall3(MEM_PROTECT, addr, size, flags)
+}
+
 pub const CAP_CLOSE: u64 = 16;
 pub const CAP_DUP: u64 = 17;
 pub const ENDPOINT_CREATE: u64 = 20;
@@ -168,3 +222,12 @@ pub const MSI_INFO: u64 = 36;
 pub const MEM_DEVICE: u64 = 37;
 pub const NOTIFY_TIMER: u64 = 38;
 pub const NOTIFY_BIND: u64 = 39;
+
+// 44 is unused (`mem_unmap` is call 14).
+pub const SYS_INFO: u64 = 45;
+pub const PROC_LIST: u64 = 46;
+pub const PROC_KILL: u64 = 47;
+pub const PROC_PRIORITY: u64 = 48;
+pub const POWER: u64 = 49;
+/// No such process.
+pub const ESRCH: i64 = -3;
