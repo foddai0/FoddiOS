@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall ipc-server ipc-client devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about settings files installer fault peek-kernel bad-syscall threads ipc-server ipc-client devmgr \
                  virtio-blk ahci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check updated e1000 browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -350,6 +350,7 @@ test: iso test-isos $(DISK)
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
+	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
@@ -362,7 +363,7 @@ test: iso test-isos $(DISK)
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
-	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "user tests done, kernel still alive" || exit 1; \
+	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \

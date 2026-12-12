@@ -3,7 +3,8 @@
 //!
 //! - hashes: SHA-256, SHA-384, SHA-512 (FIPS 180-4), HMAC (RFC 2104) and
 //!   HKDF (RFC 5869);
-//! - authenticated encryption: ChaCha20-Poly1305 (RFC 8439);
+//! - authenticated encryption: ChaCha20-Poly1305 (RFC 8439) and AES-GCM
+//!   (FIPS 197, NIST SP 800-38D);
 //! - key agreement: X25519 (RFC 7748);
 //! - Ed25519 signature verification (RFC 8032), for update packages;
 //! - signatures (verification only): ECDSA over P-256 and P-384
@@ -17,6 +18,7 @@
 
 #![no_std]
 
+pub mod aes;
 pub mod bignum;
 pub mod chacha;
 pub mod ed25519;

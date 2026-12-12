@@ -99,7 +99,7 @@ impl Server {
     }
 
     fn test() -> Server {
-        let mut s = Server::parse("https://foddios.test:8446/stable").unwrap();
+        let mut s = Server::parse("https://foddios.test:8447/stable").unwrap();
         s.dns = Some((Ipv4::new(10, 0, 2, 2), 5353));
         s.roots = TEST_ROOT;
         s
