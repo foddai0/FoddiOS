@@ -19,6 +19,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-tls",
+ "foddi-web",
+ "libfoddi",
+]
+
+[[package]]
 name = "claude"
 version = "0.1.0"
 dependencies = [
@@ -85,6 +96,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-gfx"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-http"
 version = "0.1.0"
 
 [[package]]
@@ -229,9 +244,9 @@ name = "webadmin"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-http",
  "foddi-locale",
  "foddi-smb",
- "foddi-web",
  "libfoddi",
 ]
 

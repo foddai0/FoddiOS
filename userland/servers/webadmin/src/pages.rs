@@ -2,8 +2,8 @@
 //! (`web.*` keys); everything taken from requests or the disk is escaped.
 
 use core::fmt::Write;
+use foddi_http::Out;
 use foddi_locale::{Lang, tr};
-use foddi_web::Out;
 
 const STYLE: &str = ":root{color-scheme:dark}\
 body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:#1c1b1f;color:#f2f1f4}\

@@ -1,0 +1,81 @@
+# FoddiOS — Work queue
+
+_Created 2026-12-12 at Valerio's request: a plan precise enough that any session can pick the next item and keep working without waiting for him. `ROADMAP.md` keeps the milestone overview; this file is the ordered queue of concrete items with their "done" criteria._
+
+## How a session uses this file
+
+1. **Pick** the first item marked `todo` in the highest tier whose dependencies are met. Before starting, check the open pull requests: an item may already be in progress in another branch.
+2. **Claim** it: set it to `doing (branch-name)` in this file in the first commit of the branch, and add it to "In progress" in `docs/STATUS.md`.
+3. **Finish** it: the "done when" check runs in `make test` (BIOS and UEFI), `make lint` passes, and the item becomes `done (PR #n)`.
+4. **Never stop because one item is blocked.** If an item needs Valerio (an account, a domain, a hardware report), note the question in `docs/STATUS.md`, ask once, and move on to the next `todo` item. There is always another one: the Windows track, drivers and security work need nothing from him.
+5. **Checkpoint** at the end of every step: commit, push (after lint and the full tests), update `docs/STATUS.md`.
+6. **ADR numbers**: several branches picked the same numbers (four `ADR-0015` files are open). Before adding an ADR, list `docs/decisions/` on `main` and in every open pull request and take the next free number; whoever merges second renumbers.
+
+Item sizes: S = one session, M = 2–4 sessions, L = more.
+
+## Tier 0 — asked by Valerio on 2026-12-12 (do first)
+
+| ID | Item | Done when | Size | State |
+|----|------|-----------|------|-------|
+| UI1 | **Windows-style window buttons**: minimize, maximize/restore and close as square glyph buttons at the top right of every title bar (close turns red on hover), replacing the round coloured dots; double click on the title bar maximizes; maximized windows fill the work area above the taskbar; restore from the taskbar. Same buttons in winrun's console window | The desktop test minimizes a window and restores it from the taskbar, maximizes and restores it, and closes it with the X; screenshots checked | S | todo |
+| UI2 | **Resizing windows** from edges and corners, minimum size per window, a `Resized` event for apps; Files, Settings, Claude and the browser relayout | The test drags a corner of Files and the list shows more rows | M | todo |
+| NET1 | **Network cards on real hardware**: interrupt-driven e1000/e1000e/igb (the polled driver comes with M19), Realtek RTL8111/8168, then RTL8139 and PCnet for old VMs | `make test-nics` gets DHCP, ping and HTTPS on each QEMU model | M | todo |
+| NET2 | **TCP that holds up on the real internet**: retransmission with RTO, window scaling, out-of-order queue, MSS clamping, keep-alive, clean close in every state; several connections per client without leaks | A 20 MB download through a lossy link (`tc netem` or the nethelper loss option) arrives byte for byte | M | todo |
+| NET3 | **Listening sockets** in netd (`listen`, `accept`), needed by the firewall, the server panel and file sharing | A host client connects to a FoddiOS echo server in `net-check` | S | done (PR #30) |
+| NET4 | **TLS for most sites**: AES-128/256-GCM, secp256r1 key exchange, TLS 1.2 (ECDHE + AES-GCM) | The browser opens a page from a server that offers only AES-GCM over P-256, and one that offers only TLS 1.2 (local test servers) | M | todo |
+| NET5 | **Network settings**: Settings > Network (address, gateway, DNS, static IP, card status, data counters) | The test sets a static address and pings the gateway | S | todo |
+| SEC1 | **Firewall** in netd: every inbound packet passes a rule table before it reaches a socket. Defaults: deny all inbound, allow replies to connections FoddiOS opened, DHCP and DNS replies; ICMP echo off. Rules by protocol, port, source address or network and program; a log of refused packets (counters, last 100). New capability so only Settings may change rules. Rules saved on the disk. ADR | From the host: a TCP connect to a port with a listener but no rule gets no answer; after the rule is added in Settings it connects; ping fails until "Answer pings" is on; the rules survive a reboot | M | todo |
+| SEC2 | **Settings > Security**: firewall on/off per network type (private, public), rule list (add, remove, program picker), refused-traffic log, "a program wants to accept connections" prompt (allow / deny, remembered) | The test answers the prompt for the echo server and finds the rule in the list | S | todo |
+| SEC3 | **Kernel hardening**: SMEP, SMAP (with explicit user-copy helpers), UMIP, NX everywhere, guard pages on every user stack, KASLR for the kernel image, stack canaries in kernel and userland builds | A user test that jumps into a user page from the kernel through a forged pointer is stopped; self tests pass with SMEP/SMAP on | M | todo |
+| SEC4 | **Least privilege for apps**: each app gets only the capabilities in its manifest (network, disk folders, Claude, display); the shell enforces it; Settings shows them per app | An app without the network capability gets "access denied" from netd in the tests | M | todo |
+| SEC5 | **User password and secrets**: password on the sign-in screen (Argon2id hash), automatic lock after idle; the Claude API key and other secrets encrypted on the disk with a key derived from the password | The key file on the test disk is not readable as text; a wrong password does not sign in | M | todo |
+| SEC6 | **Security log and update hygiene**: security events (refused connections, failed sign-ins, capability denials, update signature failures) in `FoddiOS/security.log`, shown in Settings | The test triggers each event and finds it in the log | S | todo |
+
+## Tier 1 — the Windows programs track (always available, needs nothing from Valerio)
+
+Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` that runs at boot or in the desktop test.
+
+| ID | Item | Done when | Size | State |
+|----|------|-----------|------|-------|
+| W1 | M18 rest: `__CxxFrameHandler4`, `/GS` (`__security_check_cookie`, `__GSHandlerCheck_EH`), console colours, cursor positioning and VT sequences, `VirtualFree` with `mem_unmap`, executable `VirtualAlloc` and `VirtualProtect` | A Visual C++ 2022-style fixture with FH4 tables and a coloured console program run | M | todo |
+| W2 | M20 kernel: SMP (application processors, per-CPU data, TLB shootdown), several threads per process, `mem_protect` | Self test runs threads on 4 vCPUs; a user program's threads count in parallel | L | todo |
+| W3 | M20 Win32: threads, events, mutexes, semaphores, critical sections, SRW locks, condition variables, waits with timeouts, `CreateProcess`, pipes, DLLs from disk (`LoadLibrary`), registry (hive file on the disk) | Fixtures: a 4-thread worker pool, a parent that starts a child through a pipe, a program with its own DLL, registry round trip | L | todo |
+| W4 | M21: user32 windows and messages over the display server, gdi32 drawing and text, clipboard, common dialogs (open/save), common controls (buttons, edit, list view) | A notepad-like fixture opens, edits and saves a file on the FoddiOS desktop | L | todo |
+| W5 | M22: Winsock 2 over netd, `getaddrinfo`, iphlpapi basics, WinHTTP/WinINet basics over `libc/tls`, certificate store APIs | A fixture downloads a page over HTTPS | M | todo |
+| W6 | M23: audio (virtio-sound, Intel HD Audio, audio server), then WASAPI, winmm, MMDevice | A fixture plays a tone and records the microphone (QEMU audio capture compared in the test) | L | todo |
+| W7 | M24: COM runtime, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software | D3D11 triangle and DirectWrite text samples match reference screenshots | L | todo |
+| W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; Electron samples; the official Claude Desktop installer | Claude Desktop for Windows installs and opens | L | todo |
+| W9 | **Windows app compatibility list**: `docs/WINDOWS-APPS.md` with real freeware programs tried at each step, what fails and the missing function (from winrun's stub log) | Updated at the end of every W step | S | ongoing |
+
+## Tier 2 — desktop, installer and everyday use
+
+| ID | Item | Done when | Size | State |
+|----|------|-----------|------|-------|
+| D1 | M19 installer and updates: merge PR #32, publish releases to Valerio's update server (he is setting up the domain) | An installed system updates from the real server | M | doing (PR #32; release URL waits on Valerio) |
+| D2 | Clipboard (copy/paste between text fields and apps), then drag and drop in Files | The test pastes the API key into the Claude field | S | todo |
+| D3 | Italian keyboard layout and layout switch in the taskbar | Typing `è` and `@` with the Italian layout in the test | S | todo |
+| D4 | M29 Terminal and shell (`ls`, `cat`, `ps`, `kill`, `ping`, natural-language commands through Claude); replaces the boot demos | The test lists a folder and pings the gateway from the terminal | M | todo |
+| D5 | Display server crash recovery; `ipc_call` timeouts; desktop log saved for the next boot (from `docs/AUDIT-2026-12.md` in PR #33) | Killing the display server in a test brings the desktop back | M | todo |
+| D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |
+| D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |
+| D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | todo |
+
+## Tier 3 — drivers and real hardware
+
+| ID | Item | Done when | Size | State |
+|----|------|-----------|------|-------|
+| H1 | NVMe driver, multi-port AHCI with interrupts, virtio-blk with MSI-X | QEMU boots from NVMe; two SATA disks both mount | M | todo |
+| H2 | x2APIC, hardware-reduced ACPI power off, ACPI battery and power button | Boot with `-cpu ...,+x2apic` forced; power button shuts down cleanly | M | todo |
+| H3 | USB (PR #34) then EHCI for pre-2012 PCs, USB tablet (absolute pointer), several USB disks through the storage manager (S1) | QEMU `usb-tablet` moves the pointer | M | todo |
+| H4 | Real hardware report tool: a boot option that writes PCI devices, ACPI tables summary and driver results to a USB stick, so Valerio's server and PCs tell us what to write next | The report file appears on the test USB disk | S | todo |
+| H5 | GPU: VMSVGA (VirtualBox), Bochs/QEMU std VGA mode setting, Intel integrated graphics mode setting later | Resolution change in Settings under VirtualBox | M | todo |
+
+## Tier 4 — server, NAS and virtual machines
+
+Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V6, ADR-0015 virtual machines) keep the order and criteria given in `ROADMAP.md`. Notes for the security tier: the web panel (S2) must sit behind SEC1 (its port is opened by a rule, local network only by default) and move to HTTPS in S6; file sharing (S3) opens its ports only while a share is enabled; the virtual switch (V4) applies the firewall to FoddiOS's own address, not to guests on an external switch.
+
+## Waiting on Valerio (do not block on these)
+
+- Update server domain and the release signing key's place (D1).
+- Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
+- His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).

@@ -21,8 +21,8 @@ mod pages;
 
 use auth::{Auth, Login};
 use core::fmt::Write;
+use foddi_http::{self as web, Out};
 use foddi_locale::{Lang, tr};
-use foddi_web::{self as web, Out};
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
