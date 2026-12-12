@@ -416,7 +416,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: list box: 7 items" \
 	      "lists.exe: combo box: 3 items, chose 'Roma'" "lists.exe: All list checks passed" \
 	      "winrun: lists.exe exited with code 47" \
-	      "filedlg.exe: save as: C:\\WinTest\\dialogo.txt (name at 11, extension at 19)" \
+	      "filedlg.exe: save as: C:\\DlgTest\\dialogo.txt (name at 11, extension at 19)" \
 	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
 	      "winrun: filedlg.exe exited with code 48" || exit 1; \
 	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED" build/foddios-$$fw.log || exit 1; \
