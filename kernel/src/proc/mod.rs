@@ -1,7 +1,7 @@
 //! User processes.
 //!
 //! A process is an isolated address space plus the threads running in it
-//! (one thread per process for now). Its user half is private; the kernel
+//! (see `thread_create`). Its user half is private; the kernel
 //! half is shared by every address space but only accessible in ring 0.
 
 pub mod elf;
@@ -90,7 +90,15 @@ pub struct Process {
     pub root: u64,
     pub caps: SpinLock<CapTable>,
     /// Memory objects mapped into this address space (kept alive while mapped).
-    pub mappings: SpinLock<Vec<Arc<MemoryObject>>>,
+    pub mappings: SpinLock<Vec<Mapping>>,
+}
+
+/// A memory object mapped by `mem_map`.
+pub struct Mapping {
+    pub virt: u64,
+    pub object: Arc<MemoryObject>,
+    /// The capability it was mapped through allowed writing.
+    pub may_write: bool,
 }
 
 impl Drop for Process {
@@ -165,7 +173,7 @@ pub fn spawn_with_status(
     }
 
     let status = process.status.clone();
-    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal);
+    let tid = sched::spawn_user(process, entry, USER_STACK_TOP - 16, args, Priority::Normal, 0);
     Ok((pid, tid, status))
 }
 

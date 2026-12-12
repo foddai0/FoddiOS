@@ -2,7 +2,7 @@
 //! TREE_CONNECT and IOCTL.
 
 use crate::{Conn, Header, MAX_IO, MAX_TREES, Reply, Server, status};
-use foddi_crypto::aes::{self, Aes128, Cmac};
+use foddi_crypto::aes::{self, Aes, Cmac};
 use foddi_crypto::hash::{Hash, Hmac, Sha256, Sha512};
 use foddi_smb::{le, ntlm, smb3, spnego, util};
 use libfoddi::println;
@@ -92,7 +92,7 @@ impl Session {
     /// Decrypts a request in place: `head` is its transform header.
     pub fn open(&self, head: &[u8], data: &mut [u8]) -> bool {
         let Some((key, _)) = self.cipher.as_ref() else { return false };
-        aes::ccm_open(&Aes128::new(key), &head[20..31], &head[20..52], data, &head[4..20])
+        aes::ccm_open(&Aes::new(key), &head[20..31], &head[20..52], data, &head[4..20])
     }
 
     /// Encrypts a response in place and fills in its transform header
@@ -108,7 +108,7 @@ impl Session {
         le::put16(head, 42, 1); // encrypted (AES-128-CCM)
         le::put64(head, 44, self.id);
         let (tag, aad) = head[4..].split_at_mut(16);
-        aes::ccm_seal(&Aes128::new(key), &aad[..11], &aad[..32], data, tag);
+        aes::ccm_seal(&Aes::new(key), &aad[..11], &aad[..32], data, tag);
     }
 
     /// Adds a session setup message to the SMB 3.1.1 integrity hash.
