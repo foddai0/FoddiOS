@@ -13,6 +13,8 @@
 
 #![no_std]
 
+pub mod mirror;
+
 pub const SECTOR: usize = 512;
 /// Entries in a table written by this crate (the usual minimum).
 pub const MAX_ENTRIES: usize = 128;
@@ -283,23 +285,48 @@ pub struct Gpt {
 impl Gpt {
     /// An empty table for a disk of `disk_sectors` sectors.
     pub fn new(disk_sectors: u64, disk_guid: Guid) -> Result<Gpt, Error> {
-        // MBR, two headers, two entry arrays and at least one sector.
+        let mut gpt = Gpt::EMPTY;
+        gpt.reset(disk_sectors, disk_guid)?;
+        Ok(gpt)
+    }
+
+    /// A table with no partitions on a zero-sized disk, to fill in place
+    /// with [`Gpt::reset`] or [`Gpt::parse_in`] (a `Gpt` is 16 KiB: small
+    /// stacks keep one in a static).
+    pub const EMPTY: Gpt = Gpt {
+        disk_sectors: 0,
+        disk_guid: Guid::ZERO,
+        first_usable: 0,
+        last_usable: 0,
+        entries: [Entry::EMPTY; MAX_ENTRIES],
+    };
+
+    /// Makes this an empty table for a disk of `disk_sectors` sectors.
+    pub fn reset(&mut self, disk_sectors: u64, disk_guid: Guid) -> Result<(), Error> {
         if disk_sectors < 3 + 2 * ENTRY_SECTORS + 1 {
             return Err(Error::TooSmall);
         }
-        Ok(Gpt {
-            disk_sectors,
-            disk_guid,
-            first_usable: 2 + ENTRY_SECTORS,
-            last_usable: disk_sectors - 2 - ENTRY_SECTORS,
-            entries: [Entry::EMPTY; MAX_ENTRIES],
-        })
+        self.disk_sectors = disk_sectors;
+        self.disk_guid = disk_guid;
+        self.first_usable = 2 + ENTRY_SECTORS;
+        self.last_usable = disk_sectors - 2 - ENTRY_SECTORS;
+        self.entries = [Entry::EMPTY; MAX_ENTRIES];
+        Ok(())
     }
 
-    /// Reads a table from its header sector and its entry array (the
-    /// bytes at `parse_header(header).entries_lba`, at least
-    /// `entries_bytes()` long). Entries beyond `MAX_ENTRIES` must be unused.
     pub fn parse(disk_sectors: u64, header: &[u8], entries: &[u8]) -> Result<Gpt, Error> {
+        let mut gpt = Gpt::EMPTY;
+        gpt.parse_in(disk_sectors, header, entries)?;
+        Ok(gpt)
+    }
+
+    /// [`Gpt::parse`] into an existing table (left unchanged on error).
+    pub fn parse_in(
+        &mut self,
+        disk_sectors: u64,
+        header: &[u8],
+        entries: &[u8],
+    ) -> Result<(), Error> {
         let info = parse_header(header)?;
         let bytes = info.entries_bytes();
         if entries.len() < bytes {
@@ -311,26 +338,26 @@ impl Gpt {
         if info.last_usable >= disk_sectors || info.first_usable > info.last_usable {
             return Err(Error::NotGpt);
         }
-        let mut gpt = Gpt {
-            disk_sectors,
-            disk_guid: info.disk_guid,
-            first_usable: info.first_usable,
-            last_usable: info.last_usable,
-            entries: [Entry::EMPTY; MAX_ENTRIES],
-        };
         let size = info.entry_size as usize;
-        for i in 0..info.entry_count as usize {
-            let e = Entry::parse(&entries[i * size..i * size + ENTRY_SIZE]);
-            if !e.is_used() {
-                continue;
-            }
-            let slot = gpt.entries.get_mut(i).ok_or(Error::Full)?;
-            *slot = e;
+        if (0..info.entry_count as usize).any(|i| {
+            i >= MAX_ENTRIES && Entry::parse(&entries[i * size..i * size + ENTRY_SIZE]).is_used()
+        }) {
+            return Err(Error::Full);
         }
-        Ok(gpt)
+        self.disk_sectors = disk_sectors;
+        self.disk_guid = info.disk_guid;
+        self.first_usable = info.first_usable;
+        self.last_usable = info.last_usable;
+        self.entries = [Entry::EMPTY; MAX_ENTRIES];
+        for i in 0..(info.entry_count as usize).min(MAX_ENTRIES) {
+            let e = Entry::parse(&entries[i * size..i * size + ENTRY_SIZE]);
+            if e.is_used() {
+                self.entries[i] = e;
+            }
+        }
+        Ok(())
     }
 
-    /// The used entries with their index.
     pub fn used(&self) -> impl Iterator<Item = (usize, &Entry)> {
         self.entries.iter().enumerate().filter(|(_, e)| e.is_used())
     }

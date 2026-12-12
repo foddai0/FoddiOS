@@ -17,6 +17,7 @@
 mod files;
 mod pipe;
 mod session;
+mod shares;
 
 use foddi_smb::le;
 use libfoddi::fs::Mount;
@@ -42,6 +43,8 @@ const HEADER: usize = 64;
 /// Size of the transform header in front of encrypted messages.
 const TRANSFORM: usize = 52;
 const IDLE_MS: u64 = 15 * 60 * 1000;
+/// How often the volume shares are brought in line with vfs.
+const REFRESH_MS: u64 = 2000;
 
 // Commands.
 pub const NEGOTIATE: u16 = 0;
@@ -109,6 +112,8 @@ pub mod status {
 pub struct Open {
     pub id: u64,
     pub tree: u32,
+    /// The share (`shares::IPC` for a pipe).
+    pub share: u8,
     pub file: libfoddi::fs::FileInfo,
     pub path: [u8; 512],
     pub path_len: usize,
@@ -148,8 +153,8 @@ pub struct Conn {
     pub cipher: bool,
     pub gcm: bool,
     pub session: session::Session,
-    /// Trees: (id, is the IPC$ share).
-    pub trees: [Option<(u32, bool)>; MAX_TREES],
+    /// Trees: (id, share index or `shares::IPC`).
+    pub trees: [Option<(u32, u8)>; MAX_TREES],
     pub opens: [Option<Open>; MAX_OPENS],
     pub next_id: u64,
     /// The answer waiting to be read from a named pipe.
@@ -182,6 +187,22 @@ impl Conn {
         }
     }
 
+    /// Drops the trees and files on the shares in `gone` (a bit per
+    /// share index): their volume is no longer mounted.
+    fn forget(&mut self, gone: u32) {
+        let on = |share: u8| share != shares::IPC && gone & 1 << share != 0;
+        for t in self.trees.iter_mut() {
+            if t.is_some_and(|t| on(t.1)) {
+                *t = None;
+            }
+        }
+        for o in self.opens.iter_mut() {
+            if o.is_some_and(|o| on(o.share)) {
+                *o = None;
+            }
+        }
+    }
+
     fn reset(&mut self, socket: u64) {
         self.used = true;
         self.socket = socket;
@@ -205,7 +226,7 @@ static mut CONNS: [Conn; MAX_CONNS] = [const { Conn::new() }; MAX_CONNS];
 
 pub struct Server {
     pub net: Net,
-    pub disk: Option<Mount>,
+    pub shares: shares::Shares,
     pub guid: [u8; 16],
 }
 
@@ -297,8 +318,8 @@ impl Server {
             SESSION_SETUP => session::setup(self, c, h, msg, body, r),
             LOGOFF => {
                 for o in c.opens.iter_mut() {
-                    if let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut())
-                        && !open.pipe
+                    if let Some(open) = o.take()
+                        && let Some(disk) = self.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }
@@ -307,12 +328,12 @@ impl Server {
                 c.session.logoff();
                 r.empty(4);
             }
-            TREE_CONNECT => session::tree_connect(c, body, r),
+            TREE_CONNECT => session::tree_connect(self, c, body, r),
             TREE_DISCONNECT => {
                 for o in c.opens.iter_mut() {
                     if o.is_some_and(|o| o.tree == h.tree_id)
-                        && let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut())
-                        && !open.pipe
+                        && let Some(open) = o.take()
+                        && let Some(disk) = self.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }
@@ -328,7 +349,7 @@ impl Server {
             CANCEL => r.none = true,
             CHANGE_NOTIFY => r.error(status::NOT_SUPPORTED),
             IOCTL if body.len() >= 8 && le::u32(body, 4) == files::FSCTL_PIPE_TRANSCEIVE => {
-                files::transceive(c, h, body, r, *last_file)
+                files::transceive(&self.shares, c, h, body, r, *last_file)
             }
             IOCTL => session::ioctl(self, c, r, body),
             CREATE => files::create(self, c, h, msg, body, r, last_file),
@@ -614,7 +635,9 @@ fn main() -> i32 {
     let mut guid = [0u8; 16];
     libfoddi::syscall::random(&mut guid);
     println!("smbd: ready, share \\\\{address}\\Disk");
-    let mut server = Server { net, disk, guid };
+    let mut server =
+        Server { net, shares: shares::Shares::new(disk, FS_BUF + libfoddi::volumes::WINDOW), guid };
+    let mut refreshed = 0;
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
     loop {
@@ -638,6 +661,16 @@ fn main() -> i32 {
             }
         }
         let now = uptime_ms();
+        if now.saturating_sub(refreshed) >= REFRESH_MS {
+            refreshed = now;
+            let mut gone = 0u32;
+            server.shares.refresh(VFS, |i| gone |= 1 << i);
+            if gone != 0 {
+                for c in conns.iter_mut().filter(|c| c.used) {
+                    c.forget(gone);
+                }
+            }
+        }
         for c in conns.iter_mut().filter(|c| c.used) {
             let bit = 1u64 << c.socket;
             if writable & bit != 0 && c.out_pos < c.out_len {
@@ -672,8 +705,8 @@ fn main() -> i32 {
             }
             if !c.used {
                 for o in c.opens.iter_mut() {
-                    if let (Some(open), Some(disk)) = (o.take(), server.disk.as_mut())
-                        && !open.pipe
+                    if let Some(open) = o.take()
+                        && let Some(disk) = server.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }

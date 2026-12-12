@@ -1,0 +1,11 @@
+[package]
+name = "storaged"
+version = "0.1.0"
+edition = "2024"
+description = "Disk management: lists disks and partitions, creates, deletes and formats partitions, mounts the volumes of other disks"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-part = { path = "../../../libc/part" }
+foddi-fatfmt = { path = "../../../libc/fatfmt" }

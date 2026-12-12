@@ -10,7 +10,7 @@
 //! are built whole in the connection's output buffer; downloads and
 //! uploads stream through it.
 //!
-//! Capabilities: 0 = netd (client), 1 = vfs. Start argument 0: the TCP
+//! Capabilities: 0 = netd (client), 1 = vfs, 2 = storaged. Start argument 0: the TCP
 //! port (0 = 80).
 
 #![no_std]
@@ -28,11 +28,13 @@ use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EEXIST, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms};
+use libfoddi::volumes::Volumes;
 
 libfoddi::entry!(main);
 
 const NETD: Handle = 0;
 const VFS: Handle = 1;
+const STORAGE: Handle = 2;
 const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 
@@ -120,6 +122,8 @@ static mut CONNS: [Conn; MAX_CONNS] = [const { Conn::new() }; MAX_CONNS];
 struct Server {
     net: Net,
     disk: Option<Mount>,
+    /// Volumes of other disks (`/volN`), shown on the overview.
+    vols: Volumes<{ pages::MAX_VOLS }>,
     auth: Auth,
     /// The panel's address, as people type it in a browser.
     url: [u8; 32],
@@ -311,6 +315,21 @@ impl Server {
             }
         }
         let space = self.disk.as_mut().and_then(|m| m.statfs().ok());
+        self.vols.refresh(VFS, |_| {});
+        let mut vols = [pages::Vol::EMPTY; pages::MAX_VOLS];
+        for (i, v) in self.vols.iter_mut() {
+            let space = v.mount.statfs().ok();
+            vols[i] = pages::Vol::new(v.title(), v.share_name(), space);
+        }
+        let mut disks = [None; pages::MAX_DISKS];
+        let storage = libfoddi::storage::Storage(STORAGE);
+        let count = storage.disks().unwrap_or(0).min(pages::MAX_DISKS);
+        for (i, row) in disks.iter_mut().enumerate().take(count) {
+            *row = storage
+                .disk(i)
+                .ok()
+                .map(|disk| pages::DiskRow { disk, health: storage.health(i).unwrap_or_default() });
+        }
         pages::Status {
             address,
             uptime_ms: uptime_ms(),
@@ -319,6 +338,8 @@ impl Server {
             local_net: self.local_net(),
             nfs,
             nfs_len,
+            vols,
+            disks,
         }
     }
 
@@ -959,7 +980,8 @@ fn main() -> i32 {
     if !auth.has_password() {
         println!("webadmin: setup code {}", auth.setup_code());
     }
-    let mut server = Server { net, disk, auth, url: [0; 32], url_len: 0 };
+    let vols = Volumes::new(FS_BUF + libfoddi::volumes::WINDOW);
+    let mut server = Server { net, disk, vols, auth, url: [0; 32], url_len: 0 };
     {
         use core::fmt::Write;
         let mut text = foddi_locale::Text::<32>::new();

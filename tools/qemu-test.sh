@@ -5,7 +5,7 @@
 #   failure, e.g. an expected panic), "timeout" (kernel kept running) or
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
 #   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
@@ -57,12 +57,18 @@ if [[ -n "${QEMU_DISK2:-}" ]]; then
         # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
         DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
     else
-        DEV2=(-device ide-hd,drive=disk1,bus=ide.3)
+        # QEMU_DISK2_MODEL sets the model name the disk reports.
+        DEV2=(-device "ide-hd,drive=disk1,bus=ide.3${QEMU_DISK2_MODEL:+,model=$QEMU_DISK2_MODEL}")
     fi
     if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
         DEV2[1]+=",bootindex=0"
     fi
     QEMU_ARGS+=("${DEV2[@]}")
+fi
+if [[ -n "${QEMU_DISK3:-}" ]]; then
+    # A third SATA disk; QEMU_DISK3_MODEL sets its model name.
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on}")
+    QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.

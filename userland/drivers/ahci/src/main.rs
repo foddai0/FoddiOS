@@ -18,7 +18,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, MAX_CLIENTS, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, Health, MAX_CLIENTS, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, EIO, ENODEV};
@@ -67,6 +67,15 @@ const SIG_ATA: u32 = 0x0000_0101;
 const ATA_IDENTIFY: u8 = 0xec;
 const ATA_READ_DMA_EXT: u8 = 0x25;
 const ATA_WRITE_DMA_EXT: u8 = 0x35;
+/// S.M.A.R.T. (ATA8-ACS 7.52): the feature selects the function; the
+/// LBA's middle bytes must hold the 0xC24F signature.
+const ATA_SMART: u8 = 0xb0;
+const SMART_READ_DATA: u8 = 0xd0;
+const SMART_ENABLE: u8 = 0xd8;
+const SMART_RETURN_STATUS: u8 = 0xda;
+const SMART_LBA: u64 = 0xc2_4f00;
+/// The D2H register FIS in the received FIS area.
+const RFIS_OFF: usize = FIS_OFF + 0x40;
 const FIS_H2D: u8 = 0x27;
 
 // DMA region layout (physically contiguous): command list (1 KiB
@@ -92,6 +101,8 @@ struct Disk {
     sectors: u64,
     /// The model name from IDENTIFY DEVICE, space padded.
     model: [u8; 32],
+    /// IDENTIFY word 82 bit 0: the disk has S.M.A.R.T.
+    smart: bool,
 }
 
 fn reg(regs: *mut u8, off: usize) -> u32 {
@@ -171,6 +182,20 @@ impl Disk {
         bytes: usize,
         write: bool,
     ) -> Result<(), i64> {
+        self.command_with(command, 0, lba, count, bytes, write)
+    }
+
+    /// [`Disk::command`] with a feature byte; `bytes` may be 0 for a
+    /// command without data.
+    fn command_with(
+        &mut self,
+        command: u8,
+        feature: u8,
+        lba: u64,
+        count: u16,
+        bytes: usize,
+        write: bool,
+    ) -> Result<(), i64> {
         wait(|| self.port_reg(PX_TFD) & (TFD_BSY | TFD_DRQ) == 0)?;
         let table = self.dma_phys + TABLE_OFF as u64;
         let data = self.dma_phys + DATA_OFF as u64;
@@ -179,7 +204,8 @@ impl Disk {
         unsafe {
             // Command header 0: FIS length 5 dwords, write flag, one PRD.
             let header = self.at(CMD_LIST_OFF) as *mut u32;
-            write_volatile(header, 5 | (write as u32) << 6 | 1 << 16);
+            let prds = if bytes > 0 { 1 } else { 0 };
+            write_volatile(header, 5 | (write as u32) << 6 | prds << 16);
             write_volatile(header.add(1), 0);
             write_volatile(header.add(2), table as u32);
             write_volatile(header.add(3), (table >> 32) as u32);
@@ -190,7 +216,7 @@ impl Disk {
                 FIS_H2D,
                 0x80, // command, not control
                 command,
-                0, // features
+                feature,
                 lba as u8,
                 (lba >> 8) as u8,
                 (lba >> 16) as u8,
@@ -253,7 +279,33 @@ impl Disk {
             let b = d[54 + (i ^ 1)];
             *c = if (0x20..0x7f).contains(&b) { b } else { b' ' };
         }
+        self.smart = word(82) & 1 != 0;
         Ok(())
+    }
+
+    /// The disk's health from S.M.A.R.T.: RETURN STATUS (the disk puts
+    /// 0x2CF4 in the LBA's middle bytes when a threshold is exceeded) and
+    /// the attributes from READ DATA.
+    fn health(&mut self) -> Health {
+        let mut h = Health::default();
+        if !self.smart {
+            return h;
+        }
+        // Turned on by default on most disks; asking again does no harm.
+        let _ = self.command_with(ATA_SMART, SMART_ENABLE, SMART_LBA, 0, 0, false);
+        if self.command_with(ATA_SMART, SMART_RETURN_STATUS, SMART_LBA, 0, 0, false).is_err() {
+            return h;
+        }
+        h.monitored = true;
+        // SAFETY: the received FIS area lies in the DMA region; the HBA
+        // wrote the D2H register FIS before clearing the command bit.
+        let (mid, high) =
+            unsafe { (read_volatile(self.at(RFIS_OFF + 5)), read_volatile(self.at(RFIS_OFF + 6))) };
+        h.failing = (mid, high) == (0xf4, 0x2c);
+        if self.command_with(ATA_SMART, SMART_READ_DATA, SMART_LBA, 1, SECTOR, false).is_ok() {
+            h.read_attributes(&self.data()[..SECTOR]);
+        }
+        h
     }
 
     fn info(&self, disks: usize) -> DiskInfo {
@@ -294,8 +346,15 @@ fn setup() -> Result<Disks, i64> {
         let mem = ipc::mem_create_dma(DMA_SIZE as u64)?;
         ipc::mem_map(mem, dma)?;
         let dma_phys = ipc::mem_phys(mem, 0)?;
-        let mut disk =
-            Disk { regs, port, dma: dma as *mut u8, dma_phys, sectors: 0, model: [b' '; 32] };
+        let mut disk = Disk {
+            regs,
+            port,
+            dma: dma as *mut u8,
+            dma_phys,
+            sectors: 0,
+            model: [b' '; 32],
+            smart: false,
+        };
         if let Err(e) = disk.start().and_then(|_| disk.identify()) {
             println!("ahci: the disk on port {port} does not answer: error {e}");
             continue;
@@ -343,6 +402,10 @@ fn main() -> i32 {
                 fs::BLK_INFO => {
                     d.info(disks.count).encode(&mut reply);
                     Ok(d.sectors)
+                }
+                fs::BLK_HEALTH => {
+                    d.health().encode(&mut reply);
+                    Ok(reply.data[0])
                 }
                 fs::BLK_SELECT => {
                     let index = msg.data[0] as usize;
