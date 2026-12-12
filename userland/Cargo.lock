@@ -23,6 +23,7 @@ name = "browser"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-image",
  "foddi-locale",
  "foddi-tls",
  "foddi-web",
@@ -100,6 +101,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-http"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-image"
 version = "0.1.0"
 
 [[package]]

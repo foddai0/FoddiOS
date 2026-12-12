@@ -195,9 +195,12 @@ struct Server {
     drag: Option<(usize, i32, i32)>,
     /// Caption button that got the button press.
     pressed: Option<(usize, Caption)>,
-    /// Window and time (milliseconds since boot) of the last press on a
-    /// title bar, for double clicks.
-    title_click: Option<(usize, u64)>,
+    /// The last press on a title bar, for double clicks: window, when the
+    /// driver read it and when it was handled (milliseconds since boot).
+    title_click: Option<(usize, u64, u64)>,
+    /// When the input driver read the mouse event being handled
+    /// (milliseconds since boot).
+    input_time: u64,
     hover: Hit,
     placed: i32,
 }
@@ -814,17 +817,23 @@ impl Server {
                     self.compose(self.surfaces[i].unwrap().button(b));
                 }
                 Hit::Title(i) if button == 0 => {
-                    let now = syscall::uptime_ms();
-                    let double = self
-                        .title_click
-                        .is_some_and(|(w, t)| w == i && now.saturating_sub(t) <= DOUBLE_CLICK_MS);
+                    // Timed from when the driver read each press, or from
+                    // when the first one was handled here: a driver that
+                    // waited for this server while it was busy reads the
+                    // second press late.
+                    let now = self.input_time;
+                    let double = self.title_click.is_some_and(|(w, read, handled)| {
+                        w == i
+                            && (now.saturating_sub(read) <= DOUBLE_CLICK_MS
+                                || now.saturating_sub(handled) <= DOUBLE_CLICK_MS)
+                    });
                     let s = self.surfaces[i].unwrap();
                     if double {
                         // Like the maximize button.
                         self.title_click = None;
                         self.toggle_maximize(i);
                     } else {
-                        self.title_click = Some((i, now));
+                        self.title_click = Some((i, now, syscall::uptime_ms()));
                         // A maximized window stays where it is.
                         if s.restore.is_none() {
                             self.drag = Some((i, self.x - s.rect.x, self.y - s.rect.y));
@@ -1185,6 +1194,12 @@ impl Server {
             }
             INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
             INPUT_MOUSE if badge == BADGE_INPUT => {
+                // When the driver read the event; drivers that do not say
+                // get the time it arrives here.
+                self.input_time = match msg.data[4] {
+                    0 => syscall::uptime_ms(),
+                    t => t,
+                };
                 self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2]);
                 self.wheel(msg.data[3] as i64);
             }
@@ -1374,6 +1389,7 @@ fn main() -> i32 {
         drag: None,
         pressed: None,
         title_click: None,
+        input_time: 0,
         hover: Hit::None,
         placed: 0,
     };

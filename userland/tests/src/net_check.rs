@@ -4,7 +4,7 @@
 //! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM only), trusting the test root of
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), trusting the test root of
 //! `tools/tls-test`. Without it, the check tries the real internet
 //! (example.com) and only reports what happens.
 

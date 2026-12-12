@@ -19,6 +19,17 @@ release moves it under its version when `develop` is merged into `main`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- SMEP, SMAP and UMIP are turned on when the processor has them; the Local
+  APIC driver works in x2APIC mode (system audit K3, K5).
+- Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
+  gzip-compressed pages, with the new `foddi-image` crate (ADR-0015).
+- TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
+  servers without X25519 work.
+
+### Fixed
+- Title bar double clicks are timed from when the mouse driver read them,
+  so a busy display server no longer turns them into two single clicks
+  (the intermittent UEFI desktop test failure).
 
 ## [0.1.0] — 2026-12-12
 

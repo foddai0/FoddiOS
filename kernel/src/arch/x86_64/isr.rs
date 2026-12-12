@@ -11,6 +11,12 @@ use core::arch::global_asm;
 global_asm!(
     ".section .text.isr, \"ax\"",
     "isr_common:",
+    // Clear AC (user code may set it, and with SMAP on it would let the
+    // kernel touch user memory) and DF (the Rust ABI expects it clear).
+    // Not CLAC: it does not exist on processors without SMAP.
+    "pushfq",
+    "and qword ptr [rsp], ~0x40400",
+    "popfq",
     "push rax",
     "push rbx",
     "push rcx",

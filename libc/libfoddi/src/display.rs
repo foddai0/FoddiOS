@@ -70,7 +70,10 @@ pub const GPU_REGISTER: u64 = 24;
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
 /// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
-/// middle).
+/// middle), `data[3]` wheel steps, `data[4]` when the driver read the
+/// event (milliseconds since boot; 0 if unknown). Double clicks are timed
+/// with `data[4]`, so a display server busy drawing between the two
+/// clicks does not turn them into two single clicks.
 pub const INPUT_MOUSE: u64 = 33;
 
 /// Badge of the input driver's capability.
