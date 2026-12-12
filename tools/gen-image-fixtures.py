@@ -239,6 +239,38 @@ def gif(name, w, h, colors, seed, **save):
     write(name + ".rgba", bytes(rgba))
 
 
+def jpeg(name, w, h, mode="RGB", **save):
+    """A smooth picture (gradients, a disc and a band) saved as JPEG by
+    Pillow; Pillow's own decoding is the expected picture. Decoders may
+    round and upsample differently, so the test allows small errors."""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (w, h))
+    im.putdata([(x * 255 // max(w - 1, 1), y * 255 // max(h - 1, 1), (x + y) * 127 // max(w + h - 2, 1))
+                for y in range(h) for x in range(w)])
+    d = ImageDraw.Draw(im)
+    d.ellipse((w // 4, h // 4, 3 * w // 4, 3 * h // 4), fill=(240, 200, 40))
+    d.rectangle((0, h // 2 - 3, w, h // 2 + 3), fill=(20, 60, 160))
+    if mode != "RGB":
+        im = im.convert(mode)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", **save)
+    data = buf.getvalue()
+    write(name + ".jpg", data)
+    write(name + ".rgba", Image.open(io.BytesIO(data)).convert("RGBA").tobytes())
+
+
+def jpeg_fixtures():
+    jpeg("jpeg-444", 64, 48, quality=90, subsampling=0)
+    jpeg("jpeg-420-odd", 61, 37, quality=85, subsampling=2)
+    jpeg("jpeg-422", 40, 24, quality=80, subsampling=1)
+    jpeg("jpeg-grey", 45, 30, mode="L", quality=90)
+    jpeg("jpeg-progressive", 70, 50, quality=85, progressive=True)
+    jpeg("jpeg-progressive-grey", 33, 21, mode="L", quality=85, progressive=True)
+    jpeg("jpeg-optimized", 50, 40, quality=95, optimize=True, subsampling=2)
+    jpeg("jpeg-restart", 64, 64, quality=85, restart_marker_blocks=3)
+    jpeg("jpeg-progressive-restart", 64, 40, quality=85, progressive=True, restart_marker_blocks=2)
+
+
 def gif_fixtures():
     gif("gif-2colors", 17, 11, 2, 201)
     gif("gif-16colors-interlaced", 33, 29, 16, 202, interlace=True)
@@ -252,3 +284,4 @@ if __name__ == "__main__":
     deflate_fixtures()
     png_fixtures()
     gif_fixtures()
+    jpeg_fixtures()

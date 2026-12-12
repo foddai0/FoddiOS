@@ -9,7 +9,7 @@
 //! or words to search for), the page below it, and a status line that
 //! shows where the link under the pointer leads. Pages load over HTTP and
 //! HTTPS (TLS 1.3), gzip-compressed or not; their HTML, style sheets and
-//! PNG and GIF pictures are laid out by the engine. No scripts or forms yet.
+//! PNG, JPEG and GIF pictures are laid out by the engine. No scripts or forms yet.
 
 #![no_std]
 #![no_main]
@@ -352,7 +352,7 @@ impl App<'_> {
         self.present(d);
     }
 
-    /// Fetches and decodes the page's pictures (PNG and GIF so far), within
+    /// Fetches and decodes the page's pictures (PNG, JPEG and GIF), within
     /// the limits on their number and size. Returns them by `src`.
     fn load_images(
         &mut self,
@@ -371,8 +371,7 @@ impl App<'_> {
             }
             // Formats that cannot be shown yet are not fetched at all.
             let path = u.path.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-            if [".jpg", ".jpeg", ".webp", ".svg", ".avif", ".ico"].iter().any(|e| path.ends_with(e))
-            {
+            if [".webp", ".svg", ".avif", ".ico"].iter().any(|e| path.ends_with(e)) {
                 continue;
             }
             let mut buf = [0u8; 256];

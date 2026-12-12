@@ -243,7 +243,9 @@ test: iso test-isos $(DISK)
 	      "claude-d: answer finished (0, 3 tool rounds)" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
-	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" "1 images, height" \
+	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
+	      "browser: image https://foddios.test:8443/web/foto.jpg (61x37)" \
+	      "browser: image https://foddios.test:8443/web/anim.gif (33x29)" "3 images, height" \
 	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
 	      "browser: loaded https://foddios.test:8443/web/due.html (status 200" "title 'Pagina due')" \
 	      "browser: scrolled to" "browser: history back" \

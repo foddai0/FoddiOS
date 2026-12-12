@@ -75,9 +75,17 @@ def test_png():
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def image_fixture(name):
+    """A picture from the host tests of libc/image."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "libc", "image", "tests", "data", name)
+    with open(path, "rb") as f:
+        return f.read()
+
+
 # Pages for the browser test (ADR-0015): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
-# left, a PNG picture drawn twice as large as it is, Latin-1 bytes
+# left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
+# Latin-1 bytes
 # declared by the header, and a long second page. The first page is
 # always sent gzip-compressed (see GZIP), as some servers do.
 GZIP = {"/web/"}
@@ -87,7 +95,7 @@ WEB = {
 <link rel="stylesheet" href="style.css"></head>
 <body><p class="nav"><a href="due.html">Vai alla pagina due</a></p>
 <div class="main"><h1>Benvenuto nel browser di FoddiOS</h1>
-<p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"></p>
+<p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"> <img src="anim.gif" alt="GIF"></p>
 <p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
 <ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
 <script>document.write("not shown")</script></div></body></html>""".encode()),
@@ -96,6 +104,8 @@ WEB = {
 .nav a { color: #ffffff; text-decoration: none }
 .main { padding: 0 16px } h1 { color: #b45309 } @media print { body { display: none } }"""),
     "/web/logo.png": ("image/png", test_png()),
+    "/web/foto.jpg": ("image/jpeg", image_fixture("jpeg-420-odd.jpg")),
+    "/web/anim.gif": ("image/gif", image_fixture("gif-16colors-interlaced.gif")),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))

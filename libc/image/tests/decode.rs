@@ -195,3 +195,73 @@ fn gif_damage() {
         }
     }
 }
+
+const JPEGS: [&str; 9] = [
+    "jpeg-444",
+    "jpeg-420-odd",
+    "jpeg-422",
+    "jpeg-grey",
+    "jpeg-progressive",
+    "jpeg-progressive-grey",
+    "jpeg-optimized",
+    "jpeg-restart",
+    "jpeg-progressive-restart",
+];
+
+/// JPEG decoders may round and upsample differently: the pictures must
+/// match the reference closely, not exactly.
+#[test]
+fn every_jpeg() {
+    use foddi_image::jpeg;
+    for name in JPEGS {
+        let file = data(&format!("{name}.jpg"));
+        let image = jpeg::decode(&file, 1 << 20).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(jpeg::size(&file), Some((image.width, image.height)), "{name}");
+        let want = data(&format!("{name}.rgba"));
+        assert_eq!(image.pixels.len() * 4, want.len(), "{name}");
+        let (mut total, mut worst) = (0u64, 0u32);
+        for (got, rgba) in image.pixels.iter().zip(want.chunks(4)) {
+            assert_eq!(got >> 24, 0xff, "{name}");
+            for (i, &w) in rgba[..3].iter().enumerate() {
+                let g = (got >> (16 - 8 * i)) & 0xff;
+                let d = g.abs_diff(w as u32);
+                total += d as u64;
+                worst = worst.max(d);
+            }
+        }
+        let mean = total as f64 / (image.pixels.len() * 3) as f64;
+        println!("{name}: mean error {mean:.2}, worst {worst}");
+        assert!(mean < 0.5 && worst <= 4, "{name}: mean error {mean:.2}, worst {worst}");
+    }
+    let file = data("jpeg-444.jpg");
+    assert_eq!(jpeg::decode(&file, 64 * 48 - 1), Err(jpeg::Error::TooBig));
+    assert_eq!(jpeg::decode(b"GIF89a", 1 << 20), Err(jpeg::Error::NotJpeg));
+}
+
+/// Cut short or damaged, a JPEG gives an error or some picture, never a
+/// panic.
+#[test]
+fn jpeg_damage() {
+    use foddi_image::jpeg;
+    for name in JPEGS {
+        let good = data(&format!("{name}.jpg"));
+        for cut in (0..good.len()).step_by(3) {
+            let _ = jpeg::decode(&good[..cut], 1 << 20);
+        }
+        for at in 0..good.len() {
+            for bit in [0x01, 0x20, 0x80] {
+                let mut bad = good.clone();
+                bad[at] ^= bit;
+                let _ = jpeg::decode(&bad, 1 << 20);
+            }
+        }
+    }
+}
+
+#[test]
+fn any_format() {
+    for name in ["c6-d8.png", "gif-2colors.gif", "jpeg-444.jpg"] {
+        assert!(foddi_image::decode(&data(name), 1 << 20).is_ok(), "{name}");
+    }
+    assert_eq!(foddi_image::decode(b"RIFF....WEBP", 1 << 20), Err(foddi_image::Error::Unknown));
+}

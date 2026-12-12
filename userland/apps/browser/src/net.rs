@@ -171,8 +171,8 @@ fn get_once(
 /// What a page asks for.
 pub const ACCEPT_PAGE: &str =
     "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5";
-/// What a picture asks for (PNG and GIF can be shown so far).
-pub const ACCEPT_IMAGE: &str = "image/png,image/gif,image/*;q=0.5";
+/// What a picture asks for: the formats the browser can show.
+pub const ACCEPT_IMAGE: &str = "image/png,image/jpeg,image/gif;q=0.9";
 
 /// Fetches `url`, following redirects, with `accept` as the Accept
 /// header. Bodies the server compressed with gzip are unpacked.

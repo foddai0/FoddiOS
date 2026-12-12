@@ -5,6 +5,8 @@
 //!   (RFC 1952) containers and their checksums;
 //! - [`gif`]: the first frame of a GIF (GIF89a specification), with
 //!   transparency and interlacing;
+//! - [`jpeg`]: baseline and progressive JPEG (ITU-T T.81) in grey,
+//!   YCbCr or RGB, with any chroma subsampling;
 //! - [`png`]: PNG (W3C PNG specification, second edition): every colour
 //!   type and bit depth, palettes with transparency, Adam7 interlacing.
 //!
@@ -18,6 +20,7 @@ extern crate alloc;
 
 pub mod gif;
 pub mod inflate;
+pub mod jpeg;
 pub mod png;
 
 /// A decoded picture: `width * height` pixels, rows from the top, each
@@ -50,6 +53,17 @@ impl From<png::Error> for Error {
     }
 }
 
+impl From<jpeg::Error> for Error {
+    fn from(e: jpeg::Error) -> Error {
+        match e {
+            jpeg::Error::NotJpeg | jpeg::Error::Unsupported => Error::Unknown,
+            jpeg::Error::Truncated => Error::Truncated,
+            jpeg::Error::Corrupt => Error::Corrupt,
+            jpeg::Error::TooBig => Error::TooBig,
+        }
+    }
+}
+
 impl From<gif::Error> for Error {
     fn from(e: gif::Error) -> Error {
         match e {
@@ -66,6 +80,8 @@ impl From<gif::Error> for Error {
 pub fn decode(data: &[u8], max_pixels: usize) -> Result<Image, Error> {
     if data.starts_with(b"\x89PNG") {
         Ok(png::decode(data, max_pixels)?)
+    } else if jpeg::is_jpeg(data) {
+        Ok(jpeg::decode(data, max_pixels)?)
     } else if gif::is_gif(data) {
         Ok(gif::decode(data, max_pixels)?)
     } else {
