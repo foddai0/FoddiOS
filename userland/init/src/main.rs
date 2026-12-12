@@ -3,9 +3,10 @@
 //! The kernel gives init the root capabilities (see `start_init` in the
 //! kernel): 0 framebuffer, 1 PS/2 controller I/O ports, 2 keyboard IRQ, 3 PCI
 //! configuration ports, 4 all I/O ports, 5 the initrd, 6 MSI allocation,
-//! 7 device memory, 8 mouse IRQ, 9 power (restart). Start argument 3
-//! carries flags in its top bits (63 crash test, 62 network test, 60-61
-//! the system slot: 0 live from the ISO, 1 A, 2 B; 59 the update test). Init creates the IPC endpoints that connect the
+//! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
+//! Start argument 3 carries flags in its top bits (63 crash test, 62
+//! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
+//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -16,6 +17,7 @@ use libfoddi::display;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
+use libfoddi::system;
 
 libfoddi::entry!(main);
 
@@ -28,10 +30,13 @@ const INITRD: Handle = 5;
 const IRQ_CONTROL: Handle = 6;
 const DEVICE_MEMORY: Handle = 7;
 const MOUSE_IRQ: Handle = 8;
-const POWER: Handle = 9;
+const SYSTEM: Handle = 9;
 
-/// Give up on a service after this many restarts.
+/// Give up on a service after this many restarts in a row: a service that
+/// then ran for [`STABLE_MS`] starts counting from zero again, so a rare
+/// crash never adds up to the limit on a machine that stays on for months.
 const MAX_RESTARTS: u32 = 5;
+const STABLE_MS: u64 = 60_000;
 
 struct Service {
     name: &'static str,
@@ -39,8 +44,13 @@ struct Service {
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
+    /// Runs before ordinary programs whenever it has work (input and the
+    /// screen), so the pointer and the keys answer at once under load.
+    interactive: bool,
     process: Option<Handle>,
     restarts: u32,
+    /// When it was last started (milliseconds since boot).
+    started: u64,
 }
 
 impl Service {
@@ -49,7 +59,21 @@ impl Service {
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
-        Service { name, grants, args, keep_alive, process: None, restarts: 0 }
+        Service {
+            name,
+            grants,
+            args,
+            keep_alive,
+            interactive: false,
+            process: None,
+            restarts: 0,
+            started: 0,
+        }
+    }
+
+    fn interactive(mut self) -> Service {
+        self.interactive = true;
+        self
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
@@ -62,7 +86,11 @@ impl Service {
         match process::spawn(self.name, &grants[..n], self.args) {
             Ok(p) => {
                 let _ = process::watch(p, events, bit);
+                if self.interactive {
+                    let _ = system::set_priority(SYSTEM, process::pid(p), system::PRIORITY_HIGH);
+                }
                 self.process = Some(p);
+                self.started = libfoddi::syscall::uptime_ms();
                 true
             }
             Err(e) => {
@@ -162,7 +190,8 @@ fn main() -> i32 {
             ],
             [width, height, pitch, shifts],
             true,
-        ),
+        )
+        .interactive(),
         Service::new(
             "ps2",
             &[
@@ -174,7 +203,8 @@ fn main() -> i32 {
             // In the crash test the first keyboard driver crashes on purpose.
             [u64::from(crash_test), 0, 0, 0],
             true,
-        ),
+        )
+        .interactive(),
         Service::new(
             "devmgr",
             &[
@@ -186,6 +216,8 @@ fn main() -> i32 {
                 Grant::all(nic_ep),
                 Grant::only(net_events, rights::SEND | rights::GRANT),
                 Grant::only(display_gpu, rights::SEND | rights::GRANT),
+                // To raise the priority of the screen's driver.
+                Grant::all(SYSTEM),
             ],
             [0, u64::from(text_mode), 0, 0],
             false,
@@ -252,7 +284,7 @@ fn main() -> i32 {
             &[
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::all(updated_net),
-                Grant::all(POWER),
+                Grant::all(SYSTEM),
                 Grant::only(updated_ep, rights::RECV),
             ],
             [slot, update_test, 0, 0],
@@ -274,7 +306,9 @@ fn main() -> i32 {
                 Grant::all(shell_apps),
                 // Passed on to the installer.
                 Grant::only(block_ep, rights::SEND | rights::GRANT),
-                Grant::all(POWER),
+                // Power off and restart; passed on to the Task Manager and
+                // the installer.
+                Grant::all(SYSTEM),
                 // Passed on to Settings.
                 Grant::only(updated_ep, rights::SEND | rights::GRANT),
                 // The browser's network access: the shell mints a badge
@@ -285,6 +319,8 @@ fn main() -> i32 {
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks system information, the process list and ending processes.
+        Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.
@@ -380,6 +416,9 @@ fn main() -> i32 {
                 continue;
             }
             println!("init: {} (pid {pid}) exited with code {code}", s.name);
+            if libfoddi::syscall::uptime_ms().saturating_sub(s.started) >= STABLE_MS {
+                s.restarts = 0;
+            }
             if s.restarts >= MAX_RESTARTS {
                 println!("init: {} failed too often, giving up", s.name);
                 continue;

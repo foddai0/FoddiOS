@@ -1,4 +1,4 @@
-//! Update packages (ADR-0016).
+//! Update packages (ADR-0018).
 //!
 //! A release is a package file (the new `initrd.tar`, which carries the
 //! kernel and the version) and a manifest describing it, signed with

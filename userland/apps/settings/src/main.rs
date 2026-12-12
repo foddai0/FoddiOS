@@ -26,8 +26,8 @@ use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, LAYER_NORMAL, MAX_OUTPUTS, Output, PLACE_AUTO,
-    Surface, key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MAX_OUTPUTS, Output,
+    PLACE_AUTO, Surface, key,
 };
 use libfoddi::println;
 use libfoddi::syscall::{EACCES, EINVAL, ENODEV};
@@ -35,6 +35,8 @@ use libfoddi::update::{self, Updates};
 
 libfoddi::entry!(main);
 
+/// Window size at start. A maximized window keeps this layout at its top
+/// left; the rest is background.
 const W: i32 = 920;
 const H: i32 = 630;
 const SIDEBAR_W: i32 = 260;
@@ -388,7 +390,7 @@ impl Settings<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+        c.fill_rect(c.bounds(), color::CANVAS);
         self.draw_sidebar(c);
         match self.page {
             Page::Section(NAV_HOME) => self.draw_home(c),
@@ -1238,7 +1240,7 @@ fn main() -> i32 {
         H,
         PLACE_AUTO,
         PLACE_AUTO,
-        LAYER_NORMAL | FLAG_DECORATED,
+        LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
         tr(lang, "app.settings"),
     ) else {
         return 1;
@@ -1269,7 +1271,8 @@ fn main() -> i32 {
     s.refresh_updates(false);
     s.reload(&mut d);
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
-        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+        let (w, h) = (win.width, win.height);
+        let mut c = Canvas::new(win.pixels(), w, h, w as usize);
         s.draw(&mut c);
         let _ = d.present_all(win);
     };
@@ -1286,6 +1289,17 @@ fn main() -> i32 {
             if e.is(EventKind::Close) {
                 println!("settings: closed");
                 return 0;
+            }
+            if e.is(EventKind::Resize) {
+                // Maximized or restored: draw at the new size, then show it.
+                let (w, h) = (e.x.max(W), e.y.max(H));
+                if d.resize(&mut win, w, h).is_ok() {
+                    let mut c = Canvas::new(win.pixels(), w, h, w as usize);
+                    s.draw(&mut c);
+                    let _ = d.resized(&mut win);
+                    println!("settings: resized to {w}x{h}");
+                }
+                continue;
             }
             dirty |= s.event(&mut d, e);
         }

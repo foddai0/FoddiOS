@@ -9,7 +9,7 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8447: the update server of the update test
-  (ADR-0016): files from build/updates/ under /stable/. The first request
+  (ADR-0018): files from build/updates/ under /stable/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only

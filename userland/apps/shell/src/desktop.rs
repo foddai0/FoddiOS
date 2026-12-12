@@ -17,7 +17,7 @@ use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
-    Surface, TASKBAR_SPACE, key,
+    Surface, TASKBAR_HEIGHT, TASKBAR_SPACE, key,
 };
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
@@ -32,7 +32,7 @@ use crate::{APP_EXIT_SHIFT, TIMER_CLOCK};
 /// Fully transparent pixels let clicks through to the windows below.
 const STRIP_H: i32 = TASKBAR_SPACE + 34;
 /// Taskbar height.
-const BAR_H: i32 = 48;
+const BAR_H: i32 = TASKBAR_HEIGHT;
 /// The taskbar's top inside the strip.
 const BAR_Y: i32 = STRIP_H - BAR_H;
 /// Centre buttons (Start and the apps): size and gap.
@@ -50,6 +50,8 @@ const MENU_GAP: i32 = 10;
 const MENU_MARGIN: i32 = 16;
 const MENU_W: i32 = 300;
 const ROW_H: i32 = 40;
+/// The strip with the power buttons at the bottom of the Start menu.
+const POWER_H: i32 = 56;
 const MAX_TASKS: usize = 8;
 const MAX_RUNNING: usize = 8;
 
@@ -79,6 +81,8 @@ enum Service {
     Installer,
     /// The update service (About shows the running version).
     Updates,
+    /// System control (the process list, ending processes).
+    System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
 }
@@ -94,7 +98,11 @@ const NET_BADGE_BASE: u64 = 0x1000;
 /// The Claude app, opened by the Ctrl+Space shortcut too.
 const CLAUDE_APP: usize = 3;
 
-const APPS: [App; 6] = [
+/// The first apps have a button on the taskbar; the rest are only in the
+/// Start menu.
+const PINNED: usize = 6;
+
+const APPS: [App; 7] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -143,6 +151,14 @@ const APPS: [App; 6] = [
         system: false,
         service: Service::Net,
     },
+    App {
+        program: "taskmgr",
+        title: "app.taskmgr",
+        glyph: icons::CPU,
+        color: Color::hex(0x8b5cf6),
+        system: false,
+        service: Service::System,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -154,6 +170,9 @@ enum Target {
     /// The Claude icon among the system icons.
     TrayClaude,
     MenuItem(usize),
+    /// The power buttons at the bottom of the Start menu.
+    Restart,
+    ShutDown,
 }
 
 #[derive(Clone, Copy)]
@@ -214,7 +233,7 @@ impl<'a> Desktop<'a> {
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
         let bar = d.create(w, STRIP_H, p.x, p.y + h - STRIP_H, LAYER_TOP | FLAG_ALPHA, "")?;
-        let menu_h = 76 + APPS.len() as i32 * ROW_H + 16;
+        let menu_h = 76 + APPS.len() as i32 * ROW_H + 8 + POWER_H;
         let m = MENU_MARGIN;
         let (mx, my) = menu_origin(p.x, p.y, w, h, menu_h + 2 * m);
         let menu = d.create(
@@ -337,7 +356,7 @@ impl<'a> Desktop<'a> {
     /// The Start button, then one button per app, centred on the taskbar
     /// (taskbar-surface coordinates).
     fn button_rect(&self, k: usize) -> Rect {
-        let n = APPS.len() as i32 + 1;
+        let n = PINNED as i32 + 1;
         let w = n * BUTTON + (n - 1) * BUTTON_GAP;
         let x = (self.width - w) / 2 + k as i32 * (BUTTON + BUTTON_GAP);
         Rect::new(x, BAR_Y + (BAR_H - BUTTON) / 2, BUTTON, BUTTON)
@@ -396,11 +415,10 @@ impl<'a> Desktop<'a> {
         let start = self.start_rect();
         let start_state = self.state(Target::Start);
         let menu_open = self.menu_open;
-        let buttons: [Rect; APPS.len()] = core::array::from_fn(|i| self.icon_rect(i));
-        let states: [State; APPS.len()] = core::array::from_fn(|i| self.state(Target::App(i)));
-        let open: [bool; APPS.len()] =
-            core::array::from_fn(|i| self.windows_of(i).next().is_some());
-        let front: [bool; APPS.len()] =
+        let buttons: [Rect; PINNED] = core::array::from_fn(|i| self.icon_rect(i));
+        let states: [State; PINNED] = core::array::from_fn(|i| self.state(Target::App(i)));
+        let open: [bool; PINNED] = core::array::from_fn(|i| self.windows_of(i).next().is_some());
+        let front: [bool; PINNED] =
             core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
         let claude = self.claude_rect();
         let claude_state = self.state(Target::TrayClaude);
@@ -409,7 +427,7 @@ impl<'a> Desktop<'a> {
         let now = time::local(syscall::time_now_ms());
         let tip = match self.hover {
             Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
-            Some(Target::App(i)) => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             _ => None,
         };
@@ -437,7 +455,7 @@ impl<'a> Desktop<'a> {
 
         // The apps: a coloured tile with a white line icon, and a bar under
         // it while the app runs (long and orange for the app in front).
-        for (i, app) in APPS.iter().enumerate() {
+        for (i, app) in APPS.iter().enumerate().take(PINNED) {
             let r = buttons[i];
             let ready = !app.program.is_empty();
             hover_pill(
@@ -519,6 +537,15 @@ impl<'a> Desktop<'a> {
         core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
     }
 
+    /// The Restart and Shut down buttons, side by side under the apps
+    /// (menu-surface coordinates).
+    fn power_rects(&self) -> [Rect; 2] {
+        let m = MENU_MARGIN;
+        let y = m + 76 + APPS.len() as i32 * ROW_H + 8 + 10;
+        let w = (MENU_W - 16 - 8) / 2;
+        [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
+    }
+
     fn draw_menu(&mut self, d: &Display) {
         let f = self.fonts;
         let m = MENU_MARGIN;
@@ -531,6 +558,8 @@ impl<'a> Desktop<'a> {
             }
         });
         let rows = self.menu_rows();
+        let power = self.power_rects();
+        let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
         let name = self.name;
         let lang = self.lang;
         let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
@@ -574,13 +603,29 @@ impl<'a> Desktop<'a> {
                 );
             }
         }
+        // Power: restart and shut down.
+        c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::SEPARATOR);
+        let buttons = [
+            (power_states[0], icons::ROTATE_CW, "menu.restart"),
+            (power_states[1], icons::POWER, "menu.shutdown"),
+        ];
+        for (r, (state, glyph, label)) in power.into_iter().zip(buttons) {
+            if matches!(state, State::Hover | State::Pressed) {
+                c.fill_round_rect(r, 6, color::NAV_HOVER);
+            }
+            let label = tr(lang, label);
+            let w = 16 + 8 + f.medium14.width(label);
+            let x = r.x + (r.w - w) / 2;
+            icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::FOREGROUND);
+            f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::FOREGROUND);
+        }
         let _ = d.present_all(&self.menu);
     }
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
             Some(Target::Start | Target::App(_) | Target::TrayClaude) => self.draw_bar(d),
-            Some(Target::MenuItem(_)) => self.draw_menu(d),
+            Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
             None => {}
         }
     }
@@ -658,6 +703,7 @@ impl<'a> Desktop<'a> {
                 Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
                 Grant::only(crate::UPDATES, rights::SEND),
             ],
+            Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
@@ -731,7 +777,7 @@ impl<'a> Desktop<'a> {
             Grant::all(cap),
             Grant::only(crate::VFS, rights::SEND),
             Grant::only(crate::BLOCK, rights::SEND | rights::GRANT),
-            Grant::all(crate::POWER),
+            Grant::all(crate::SYSTEM),
         ];
         let result = process::spawn("installer", &grants, [self.lang.index(), 0, 0, 0]);
         let _ = ipc::cap_close(cap);
@@ -783,10 +829,17 @@ impl<'a> Desktop<'a> {
             } else if self.claude_rect().contains(e.x, e.y) {
                 Some(Target::TrayClaude)
             } else {
-                (0..APPS.len()).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
+                (0..PINNED).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
             }
         } else if e.surface == self.menu.id {
-            self.menu_rows().iter().position(|r| r.contains(e.x, e.y)).map(Target::MenuItem)
+            let power = self.power_rects();
+            if power[0].contains(e.x, e.y) {
+                Some(Target::Restart)
+            } else if power[1].contains(e.x, e.y) {
+                Some(Target::ShutDown)
+            } else {
+                self.menu_rows().iter().position(|r| r.contains(e.x, e.y)).map(Target::MenuItem)
+            }
         } else {
             None
         }
@@ -822,6 +875,18 @@ impl<'a> Desktop<'a> {
                     self.set_menu(d, false);
                     self.open_app(d, i);
                 }
+            }
+            Target::Restart => {
+                self.set_menu(d, false);
+                println!("shell: restarting the computer");
+                let e = libfoddi::system::restart(crate::SYSTEM);
+                println!("shell: cannot restart: error {e}");
+            }
+            Target::ShutDown => {
+                self.set_menu(d, false);
+                println!("shell: shutting down the computer");
+                let e = libfoddi::system::power_off(crate::SYSTEM);
+                println!("shell: cannot shut down: error {e}");
             }
         }
     }

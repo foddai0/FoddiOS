@@ -1,4 +1,4 @@
-//! `updated`: keeps an installed FoddiOS up to date (ADR-0016).
+//! `updated`: keeps an installed FoddiOS up to date (ADR-0018).
 //!
 //! At start it settles a trial boot: when the system runs a slot that was
 //! just updated, the boot loader is first pointed back at the old slot,
@@ -42,7 +42,7 @@ use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
 use libfoddi::update::{State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS};
-use libfoddi::{println, process};
+use libfoddi::{println, system};
 
 libfoddi::entry!(main);
 
@@ -459,7 +459,7 @@ impl Updater {
                 self.next_check = None;
                 if self.test {
                     println!("updated: restarting into the update");
-                    process::restart(POWER);
+                    system::restart(POWER);
                 }
             }
             Err(e) => {
@@ -486,7 +486,7 @@ impl Updater {
             let hour = foddi_locale::time::local(syscall::time_now_ms()).hour;
             if (3..5).contains(&hour) {
                 println!("updated: restarting into the update ({hour}:00)");
-                process::restart(POWER);
+                system::restart(POWER);
             }
         } else if self.confirm_at.is_none() && self.next_check.is_some_and(|t| now >= t) {
             // Checks wait for the trial boot's confirmation and the network.
@@ -516,7 +516,7 @@ impl Updater {
             }
             UPDATE_RESTART if self.status.state == UpdateState::Pending => {
                 println!("updated: restarting into the update (asked by the user)");
-                process::restart(POWER)
+                system::restart(POWER)
             }
             _ => EINVAL,
         }

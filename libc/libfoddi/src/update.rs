@@ -1,5 +1,5 @@
 //! The protocol between Settings and `updated`, the update service
-//! (ADR-0016). init gives `updated` an endpoint to receive on and the
+//! (ADR-0018). init gives `updated` an endpoint to receive on and the
 //! shell a capability to call it, which the shell passes on to Settings.
 //! Each reply's label is 0 or a negative error code.
 

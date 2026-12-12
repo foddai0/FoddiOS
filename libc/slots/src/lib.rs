@@ -1,4 +1,4 @@
-//! The two system slots of an installed FoddiOS (ADR-0016).
+//! The two system slots of an installed FoddiOS (ADR-0018).
 //!
 //! The boot partition holds two copies of the system, `/foddios/a` and
 //! `/foddios/b` (kernel, initrd and version each). The state file
@@ -209,7 +209,7 @@ impl State {
     /// version. `boot_first` is normally `current`; while a trial boot has
     /// not been confirmed the updater points it back at the old slot.
     pub fn write_limine_conf<W: Write>(&self, boot_first: Slot, out: &mut W) -> fmt::Result {
-        writeln!(out, "# Written by FoddiOS (see ADR-0016); rewritten by every update.")?;
+        writeln!(out, "# Written by FoddiOS (see ADR-0018); rewritten by every update.")?;
         writeln!(out, "timeout: 3")?;
         writeln!(out, "serial: yes")?;
         writeln!(out, "default_entry: 1")?;

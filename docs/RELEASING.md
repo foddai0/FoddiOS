@@ -1,6 +1,6 @@
 # Publishing FoddiOS updates
 
-Installed FoddiOS systems update themselves (ADR-0016): every six hours
+Installed FoddiOS systems update themselves (ADR-0018): every six hours
 `updated` fetches `<server>/manifest`, and when it names a newer build it
 downloads the package, checks its size, SHA-256 and the Ed25519 signature of
 the manifest, installs it into the spare system slot and restarts into it at

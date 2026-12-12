@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a signed FoddiOS update (ADR-0016) from an initrd.
+"""Builds a signed FoddiOS update (ADR-0018) from an initrd.
 
     tools/release.py <initrd.tar> <key-file> <out-dir> [--build N] [--name X.Y.Z]
                      [--check-key <public-key-file>]

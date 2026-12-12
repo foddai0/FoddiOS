@@ -268,6 +268,24 @@ settings.updates.restart = Riavvia ora
 settings.updates.how = Come funzionano gli aggiornamenti
 settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e il computer si riavvia per usarli di notte, tra le 3 e le 5. Se la nuova versione non parte, FoddiOS torna a quella precedente.
 installer.disk.choose = Disco {}: clic o tasti freccia per sceglierne un altro
+app.taskmgr = Gestione attività
+taskmgr.cpu = Processore
+taskmgr.memory = Memoria
+taskmgr.free = {} liberi
+taskmgr.col.name = Nome
+taskmgr.col.pid = PID
+taskmgr.col.state = Stato
+taskmgr.col.cpu = CPU
+taskmgr.col.memory = Memoria
+taskmgr.state.running = In esecuzione
+taskmgr.state.waiting = In attesa
+taskmgr.state.sleeping = In pausa
+taskmgr.state.ending = In chiusura
+taskmgr.summary = {} processi
+taskmgr.end = Termina attività
+menu.restart = Riavvia
+menu.shutdown = Arresta
+
 # Browser (ADR-0015)
 app.browser = Browser
 browser.address = Cerca o scrivi un indirizzo

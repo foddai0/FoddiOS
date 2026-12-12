@@ -1,4 +1,4 @@
-//! The installation itself (ADR-0016): partition the disk (GPT), install
+//! The installation itself (ADR-0018): partition the disk (GPT), install
 //! the Limine BIOS boot code, format the boot and data partitions (FAT32)
 //! and copy the system into slot A of the boot partition.
 //!

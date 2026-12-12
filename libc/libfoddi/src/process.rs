@@ -61,9 +61,3 @@ pub fn pid(process: Handle) -> u64 {
     syscall1(PROC_PID, process as u64) as u64
 }
 
-/// Restarts the machine. Needs the power capability (init holds it and
-/// passes it to the installer and the update service). Returns only on
-/// error.
-pub fn restart(power: Handle) -> i64 {
-    syscall2(POWER, power as u64, 0)
-}

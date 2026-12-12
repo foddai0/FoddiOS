@@ -5,7 +5,7 @@ bootloader's framebuffer at start, then the outputs of a GPU driver when
 one registers (see [Screens](#screens)).
 Programs draw into shared **surfaces** (windows, panels, popups) and ask the
 server to show parts of them. The server composes the surfaces in stacking
-order, draws window frames (title bar, border, shadow, close button) and
+order, draws window frames (title bar with its buttons, border, shadow) and
 the mouse pointer, and routes input. Constants and the client
 (`libfoddi::display`) are in `libc/libfoddi/src/display.rs`; drawing
 helpers are in `libc/gfx`.
@@ -48,6 +48,7 @@ notification after queueing.
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
+| 12 Resize | The user maximized or restored a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -62,17 +63,49 @@ of `w` pixels) plus a layer and flags:
 - layers: 0 background (wallpaper), 1 normal (windows), 2 top (taskbar,
   menus, full-screen setup);
 - `FLAG_DECORATED` (`1 << 8`): the server draws a 38 px title bar above the
-  content (centred title, a round close button at the left), a border,
-  rounded corners and a shadow; the user moves the window by its title bar
-  and closes it with its button. Title bars stay below the menu bar
+  content (centred title; minimize, maximize and close buttons at the
+  right), a border, rounded corners and a shadow; the user moves the
+  window by its title bar. Title bars stay below the menu bar
   (`MENU_BAR_SPACE`) and windows above the dock (`TASKBAR_SPACE`);
 - `FLAG_POPUP` (`1 << 9`): a click outside hides it and sends `Dismissed`;
 - `FLAG_ALPHA` (`1 << 10`): pixels are `0xAARRGGBB` with straight alpha and
   are blended over what is below; fully transparent pixels let the pointer
   through to the surface below.
 
+- `FLAG_RESIZABLE` (`1 << 11`, decorated windows): the program redraws
+  the window at another size when asked, so it can be maximized.
+
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
 showing a surface does the same (except background surfaces and popups).
+
+## Title bar buttons
+
+Decorated windows have three buttons at the right end of the title bar,
+46 px wide each, in the usual desktop order:
+
+- **minimize** hides the window (like `SURFACE_SHOW` 0); the program is
+  not told, and the shell shows it again from the taskbar with
+  `WINDOW_ACTIVATE`;
+- **maximize / restore** (also a double click on the title bar) works on
+  `FLAG_RESIZABLE` windows and is greyed out on the others. The server
+  sends `Resize` with the size of the screen the window is mostly on, less
+  the title bar and, on the main screen, the taskbar (`TASKBAR_HEIGHT`);
+  nothing changes on screen until the program answers with
+  `SURFACE_RESIZE` of that size. The server then moves the window to fill
+  the screen and remembers the old rectangle; the next click sends
+  `Resize` with the old size and puts the window back. A maximized window
+  cannot be dragged;
+- **close** sends `Close`.
+
+A program resizes in two steps so that the new size never shows old
+pixels: it draws the window at the new size, then sends `SURFACE_RESIZE`.
+If the pixels fit in the memory the surface already has, it draws there
+(rows are then `w` pixels of the new width) and sends no capability;
+otherwise it sends new memory. Memory only grows: there is no `mem_unmap`
+yet, so the old mapping stays in both address spaces, once per larger
+size (ADR-0016). `libfoddi` wraps the two steps as `Display::resize` and
+`Display::resized`. A program may answer with another size (a minimum,
+say): the window then keeps its position.
 
 ## Messages
 
@@ -88,6 +121,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 6 | `SURFACE_SHOW` | `data[0]` id, `data[1]` 1 show / 0 hide | – |
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
+| 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |

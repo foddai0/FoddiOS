@@ -1,5 +1,5 @@
 //! Installer: puts FoddiOS from the ISO (or USB stick) onto the computer's
-//! disk, so it starts without the stick and can update itself (ADR-0016).
+//! disk, so it starts without the stick and can update itself (ADR-0018).
 //!
 //! Pages: the disk and what will happen to it, a confirmation (every file
 //! on the disk is erased), progress, then "restart". Enter takes the main
@@ -27,7 +27,7 @@ use libfoddi::display::{
 };
 use libfoddi::ipc::Handle;
 use libfoddi::syscall::{ENODEV, ENOSPC};
-use libfoddi::{println, process};
+use libfoddi::{println, system};
 
 libfoddi::entry!(main);
 
@@ -419,7 +419,7 @@ fn main() -> i32 {
                 (Page::Confirm, _) => ui.page = Page::Start,
                 (Page::Done, 0) => {
                     println!("installer: restarting");
-                    let e = process::restart(POWER);
+                    let e = system::restart(POWER);
                     println!("installer: cannot restart: error {e}");
                 }
                 _ => {

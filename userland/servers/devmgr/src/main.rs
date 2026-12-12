@@ -7,7 +7,8 @@
 //! device ranges), 2 = the block endpoint for the disk driver, 3 = MSI
 //! allocation, 4 = device memory, 5 = the NIC endpoint for the network
 //! driver, 6 = netd's event notification (passed to the network driver),
-//! 7 = the display server endpoint with the GPU badge (for the GPU driver).
+//! 7 = the display server endpoint with the GPU badge (for the GPU driver),
+//! 8 = system control (to give the GPU driver the display's priority).
 //!
 //! Disks: one driver per disk controller (virtio-blk, AHCI, NVMe). With a
 //! single controller its driver serves the block endpoint itself; with
@@ -37,6 +38,8 @@ const DEVICE_MEMORY: Handle = 4;
 const NIC_ENDPOINT: Handle = 5;
 const NETD_EVENTS: Handle = 6;
 const DISPLAY_GPU: Handle = 7;
+/// System control: the GPU driver gets the display server's priority.
+const SYSTEM: Handle = 8;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -430,7 +433,16 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
         size,
     ];
     match process::spawn("virtio-gpu", &grants, args) {
-        Ok(p) => println!("devmgr: started virtio-gpu (pid {})", process::pid(p)),
+        Ok(p) => {
+            // The display server waits for this driver on every redraw,
+            // so it must not queue behind ordinary programs.
+            let _ = libfoddi::system::set_priority(
+                SYSTEM,
+                process::pid(p),
+                libfoddi::system::PRIORITY_HIGH,
+            );
+            println!("devmgr: started virtio-gpu (pid {})", process::pid(p))
+        }
         Err(e) => println!("devmgr: cannot start virtio-gpu: error {e}"),
     }
 }
