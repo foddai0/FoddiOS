@@ -984,7 +984,11 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
             1
         }
         wm::ACTIVATE => {
-            if wparam & 0xffff != 0 && user::window(h).is_some_and(|w| w.parent == 0) {
+            // The window takes the focus, unless one of its own windows
+            // (a dialog's control) already has it.
+            let f = user::focus();
+            let inside = f != 0 && user::top_of(f) == Some(h);
+            if wparam & 0xffff != 0 && !inside && user::window(h).is_some_and(|w| w.parent == 0) {
                 user::set_focus(h);
             }
             0
@@ -1769,7 +1773,7 @@ extern "win64" fn IsProcessDPIAware() -> BOOL {
 /// `MessageBox`: a dialog on the display. Without a display (programs
 /// started by init, tests) it is written to the log and answered with its
 /// first button (OK, Yes, Retry or Abort), so programs go on.
-fn message_box(owner: u64, text: &str, caption: &str, kind: u32) -> i32 {
+pub(crate) fn message_box(owner: u64, text: &str, caption: &str, kind: u32) -> i32 {
     println!("winrun: {} message box '{caption}': {text}", process::get().name);
     if user::has_display() {
         let lang = foddi_locale::Lang::from_index(libfoddi::start_args()[1] & 0xff);

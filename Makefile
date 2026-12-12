@@ -23,7 +23,7 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 # C and C++ ones built with MinGW-w64.
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe
 # Graphical (GUI subsystem) programs.
-MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe
+MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
 RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
@@ -61,7 +61,7 @@ $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lgdi32 -luser32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lgdi32 -luser32
 
 build/win/dialogs.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/win/fixtures/mingw/dialogs/dialogs.rc userland/win/fixtures/mingw/dialogs/dialogs.h
 	mkdir -p build/win
@@ -76,7 +76,7 @@ build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixt
 build/win/xnote.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote-res.o
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lgdi32 -luser32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lgdi32 -luser32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -238,7 +238,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # the window with a key after it ends. Then a Windows GUI program: the last
 # file of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: type a line, save it with Ctrl+S, open the File menu (on the
-# menu bar at 300,238) and choose Exit (at 320,322).
+# menu bar at 300,238), choose Save As (at 320,337), save a copy named
+# "copia" from the dialog, and quit with File and Exit (at 320,370).
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
@@ -250,7 +251,10 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
-  move:-2000,-2000 move:320,322 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0
+  move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
+  ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
+  move:-2000,-2000 move:300,238 press release wait:1 \
+  move:-2000,-2000 move:320,370 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -386,8 +390,11 @@ test: iso test-isos $(DISK)
 	      "winrun: menus.exe exited with code 46" \
 	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: list box: 7 items" \
 	      "lists.exe: combo box: 3 items, chose 'Roma'" "lists.exe: All list checks passed" \
-	      "winrun: lists.exe exited with code 47" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: lists.exe exited with code 47" \
+	      "filedlg.exe: save as: C:\\WinTest\\dialogo.txt (name at 11, extension at 19)" \
+	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
+	      "winrun: filedlg.exe exited with code 48" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -414,11 +421,14 @@ test: iso test-isos $(DISK)
 	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" \
-	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" "xnote.exe: exit chosen from the menu" \
+	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
+	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
+	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | grep -q "Ciao da FoddiOS" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \

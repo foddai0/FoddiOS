@@ -4,6 +4,8 @@
 #define IDM_NEW 1001
 #define IDM_SAVE 1002
 #define IDM_EXIT 1003
+#define IDM_OPEN 1004
+#define IDM_SAVEAS 1005
 #define IDM_CUT 1101
 #define IDM_COPY 1102
 #define IDM_PASTE 1103

@@ -2,26 +2,53 @@
  * xnote: a small text editor written for FoddiOS's tests, an ordinary
  * Windows GUI program: a main window with a menu bar and keyboard
  * shortcuts, a multi-line EDIT control filling it, and a text file it
- * loads and saves (C:\xnote.txt). The desktop test opens it from Files,
- * types, saves with Ctrl+S, opens the File menu and quits through it.
+ * loads and saves (C:\xnote.txt at first; Open and Save As choose another
+ * through the common dialogs). The desktop test opens it from Files,
+ * types, saves with Ctrl+S, saves a copy with Save As, and quits through
+ * the File menu.
  */
 #include <windows.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "xnote.h"
 
-static const char *PATH = "C:\\xnote.txt";
+static char path[MAX_PATH] = "C:\\xnote.txt";
 static HWND edit;
 static BOOL dirty;
 
 static void set_title(HWND h)
 {
-    SetWindowTextW(h, dirty ? L"*xnote.txt - xnote" : L"xnote.txt - xnote");
+    char title[MAX_PATH + 16];
+    const char *name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
+    snprintf(title, sizeof title, "%s%s - xnote", dirty ? "*" : "", name);
+    SetWindowTextA(h, title);
+}
+
+/* Asks for a file name with the Open or Save As dialog. */
+static BOOL choose(HWND h, BOOL save)
+{
+    char name[MAX_PATH];
+    strcpy(name, path);
+    OPENFILENAMEA ofn = {0};
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = h;
+    ofn.lpstrFilter = "Text files (*.txt)\0*.txt\0All files\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = name;
+    ofn.nMaxFile = sizeof name;
+    ofn.lpstrDefExt = "txt";
+    ofn.Flags = save ? OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST : OFN_FILEMUSTEXIST;
+    BOOL ok = save ? GetSaveFileNameA(&ofn) : GetOpenFileNameA(&ofn);
+    if (ok)
+        strcpy(path, name);
+    return ok;
 }
 
 static void load(void)
 {
-    HANDLE f = CreateFileA(PATH, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE)
         return;
     DWORD size = GetFileSize(f, NULL), got = 0;
@@ -42,12 +69,12 @@ static void save(HWND h)
     if (!text)
         return;
     GetWindowTextA(edit, text, n + 1);
-    HANDLE f = CreateFileA(PATH, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     DWORD put = 0;
     if (f != INVALID_HANDLE_VALUE && WriteFile(f, text, (DWORD)n, &put, NULL)) {
         dirty = FALSE;
         set_title(h);
-        printf("xnote.exe: saved %lu bytes\n", (unsigned long)put);
+        printf("xnote.exe: saved %lu bytes to %s\n", (unsigned long)put, path);
     } else {
         MessageBoxW(h, L"The file could not be saved.", L"xnote", MB_OK | MB_ICONERROR);
     }
@@ -99,6 +126,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case IDM_SAVE:
             save(h);
+            return 0;
+        case IDM_SAVEAS:
+            if (choose(h, TRUE))
+                save(h);
+            return 0;
+        case IDM_OPEN:
+            if (choose(h, FALSE)) {
+                SetWindowTextW(edit, L"");
+                load();
+                dirty = FALSE;
+                set_title(h);
+            }
             return 0;
         case IDM_EXIT:
             printf("xnote.exe: exit chosen from the menu\n");

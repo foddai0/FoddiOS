@@ -160,6 +160,17 @@ winrun.no = No
 winrun.try_again = Try Again
 winrun.continue = Continue
 winrun.error = Error
+winrun.open = Open
+winrun.save = Save
+winrun.save_as = Save As
+winrun.look_in = Look in:
+winrun.up = Up
+winrun.file_name = File name:
+winrun.files_of_type = Files of type:
+winrun.all_files = All files
+winrun.file_not_found = {}: the file was not found. Check the name and try again.
+winrun.path_not_found = The folder {} does not exist.
+winrun.replace_file = {} already exists. Do you want to replace it?
 
 # Claude app
 app.claude = Claude

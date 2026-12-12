@@ -104,6 +104,12 @@ presented to the display when the thread runs out of messages (and on
   top-level window while it is open, painted again after anything that
   paints under it, and holding the mouse until it closes. `lists.exe`
   checks them (exit code 47).
+- Step 6 adds COMDLG32.dll's Open and Save As dialogs, made in code from
+  the standard controls rather than from a dialog template (there is no
+  COMDLG32 resource to load). Without a display they answer at once like
+  message boxes do, so test programs never wait. `filedlg.exe` checks
+  them (exit code 48), and the persistence test uses the Save As dialog
+  of `xnote.exe` on the desktop.
 - Not yet: word
   wrap in multi-line edits, icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred

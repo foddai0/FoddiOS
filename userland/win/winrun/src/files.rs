@@ -443,7 +443,17 @@ pub fn find_first(pattern: &str) -> Result<u64, u32> {
     let dir = if dir.len() == 2 { alloc::format!("{dir}\\") } else { dir.into() };
     // "*.*" matches every name, with or without a dot.
     let mask = if mask == "*.*" { "*" } else { mask };
-    let r = resolve(&dir)?;
+    let entries = list(&dir, mask)?;
+    if entries.is_empty() {
+        return Err(werr::FILE_NOT_FOUND);
+    }
+    Ok(insert(Object::Search(Search { entries, next: 0 })))
+}
+
+/// The entries of folder `dir` (a full Windows path) whose names match
+/// `mask` (`*` and `?` wildcards).
+pub fn list(dir: &str, mask: &str) -> Result<Vec<FoundEntry>, u32> {
+    let r = resolve(dir)?;
     let m = mount(r.mount)?;
     let d = m
         .open(&r.path)
@@ -467,10 +477,7 @@ pub fn find_first(pattern: &str) -> Result<u64, u32> {
         }
     }
     m.close(d);
-    if entries.is_empty() {
-        return Err(werr::FILE_NOT_FOUND);
-    }
-    Ok(insert(Object::Search(Search { entries, next: 0 })))
+    Ok(entries)
 }
 
 /// A FAT date and time (date in the high 16 bits) as a Windows FILETIME

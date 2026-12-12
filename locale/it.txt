@@ -160,6 +160,17 @@ winrun.no = No
 winrun.try_again = Riprova
 winrun.continue = Continua
 winrun.error = Errore
+winrun.open = Apri
+winrun.save = Salva
+winrun.save_as = Salva con nome
+winrun.look_in = Cerca in:
+winrun.up = Su
+winrun.file_name = Nome file:
+winrun.files_of_type = Tipo file:
+winrun.all_files = Tutti i file
+winrun.file_not_found = {}: file non trovato. Controlla il nome e riprova.
+winrun.path_not_found = La cartella {} non esiste.
+winrun.replace_file = {} esiste già. Vuoi sostituirlo?
 
 # App Claude
 app.claude = Claude

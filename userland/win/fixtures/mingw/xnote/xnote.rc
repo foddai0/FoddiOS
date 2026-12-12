@@ -7,7 +7,9 @@ BEGIN
     POPUP "&File"
     BEGIN
         MENUITEM "&New\tCtrl+N", IDM_NEW
+        MENUITEM "&Open...\tCtrl+O", IDM_OPEN
         MENUITEM "&Save\tCtrl+S", IDM_SAVE
+        MENUITEM "Save &As...", IDM_SAVEAS
         MENUITEM SEPARATOR
         MENUITEM "E&xit", IDM_EXIT
     END
@@ -29,4 +31,5 @@ IDA_MAIN ACCELERATORS
 BEGIN
     "N", IDM_NEW, VIRTKEY, CONTROL
     "S", IDM_SAVE, VIRTKEY, CONTROL
+    "O", IDM_OPEN, VIRTKEY, CONTROL
 END

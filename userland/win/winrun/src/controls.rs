@@ -1625,37 +1625,12 @@ fn box_buttons(kind: u32) -> &'static [(u64, &'static str)] {
     }
 }
 
-extern "win64" fn message_box_proc(h: u64, msg: u32, wparam: u64, _lparam: u64) -> i64 {
-    if msg == wm::COMMAND {
-        end_dialog(h, (wparam & 0xffff) as i64);
-        return 1;
-    }
-    0
-}
-
-/// A message box on the display: a dialog with the text and the buttons
-/// of `kind`, in the user's language. Returns the button pressed.
-pub fn message_box(
-    owner: u64,
-    text: &str,
-    caption: &str,
-    kind: u32,
-    lang: foddi_locale::Lang,
-) -> i64 {
+/// A dialog made in code: a captioned pop-up owned by `owner` with a
+/// client area of `cw` x `ch` and dialog procedure `proc_` (a winrun
+/// function). Fill it with `add_control` and run it with `run_modal`.
+pub fn code_dialog(owner: u64, caption: &str, cw: i32, ch: i32, proc_: u64) -> u64 {
     ensure_registered();
     let Some(class) = user::find_class("#32770") else { return 0 };
-    let font = gdi::stock(gdi::DEFAULT_GUI_FONT);
-    let face = gdi::DEFAULT_FACE;
-    let lh = gdi::face(face).line_height;
-    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-    let text_w = lines.iter().map(|l| gdi::text_width(face, l)).max().unwrap_or(0);
-    let buttons = box_buttons(kind);
-    let (bw, bh, gap, pad) = (88, 28, 10, 20);
-    let row_w = buttons.len() as i32 * (bw + gap) - gap;
-    let cw = (text_w + 2 * pad).max(row_w + 2 * pad).clamp(260, 900);
-    let text_h = lh * lines.len() as i32;
-    let ch = pad + text_h + pad + bh + pad;
-    let caption = if caption.is_empty() { foddi_locale::tr(lang, "winrun.error") } else { caption };
     let h = user::create(Create {
         ex_style: 0,
         class,
@@ -1679,31 +1654,71 @@ pub fn message_box(
     if let Some(w) = user::window(h) {
         w.extra.resize(DIALOG_EXTRA, 0);
     }
-    if let Some(p) = crate::threads::thunk(message_box_proc as *const () as u64) {
+    if let Some(p) = crate::threads::thunk(proc_) {
         set_extra(h, DWLP_DLGPROC, p);
     }
     state().dialogs.insert(h, Dialog { ended: None, font: 0 });
+    h
+}
+
+/// A control of a dialog made in code, with the default GUI font.
+pub fn add_control(h: u64, class: &str, text: &str, style: u32, id: u64, r: Rect) -> u64 {
+    let Some(ci) = user::find_class(class) else { return 0 };
+    let c = user::create(Create {
+        ex_style: 0,
+        class: ci,
+        name: text.into(),
+        style: style | ws::CHILD | ws::VISIBLE,
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        parent: h,
+        menu: id,
+        instance: 0,
+        param: 0,
+        name_ptr: 0,
+        class_ptr: 0,
+        unicode: true,
+    });
+    user::send(c, wm::SETFONT, gdi::stock(gdi::DEFAULT_GUI_FONT), 0, true);
+    c
+}
+
+extern "win64" fn message_box_proc(h: u64, msg: u32, wparam: u64, _lparam: u64) -> i64 {
+    if msg == wm::COMMAND {
+        end_dialog(h, (wparam & 0xffff) as i64);
+        return 1;
+    }
+    0
+}
+
+/// A message box on the display: a dialog with the text and the buttons
+/// of `kind`, in the user's language. Returns the button pressed.
+pub fn message_box(
+    owner: u64,
+    text: &str,
+    caption: &str,
+    kind: u32,
+    lang: foddi_locale::Lang,
+) -> i64 {
+    let face = gdi::DEFAULT_FACE;
+    let lh = gdi::face(face).line_height;
+    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let text_w = lines.iter().map(|l| gdi::text_width(face, l)).max().unwrap_or(0);
+    let buttons = box_buttons(kind);
+    let (bw, bh, gap, pad) = (88, 28, 10, 20);
+    let row_w = buttons.len() as i32 * (bw + gap) - gap;
+    let cw = (text_w + 2 * pad).max(row_w + 2 * pad).clamp(260, 900);
+    let text_h = lh * lines.len() as i32;
+    let ch = pad + text_h + pad + bh + pad;
+    let caption = if caption.is_empty() { foddi_locale::tr(lang, "winrun.error") } else { caption };
+    let h = code_dialog(owner, caption, cw, ch, message_box_proc as *const () as u64);
+    if h == 0 {
+        return 0;
+    }
     let make = |class: &str, text: &str, style: u32, id: u64, r: Rect| {
-        let Some(ci) = user::find_class(class) else { return 0 };
-        let c = user::create(Create {
-            ex_style: 0,
-            class: ci,
-            name: text.into(),
-            style: style | ws::CHILD | ws::VISIBLE,
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-            parent: h,
-            menu: id,
-            instance: 0,
-            param: 0,
-            name_ptr: 0,
-            class_ptr: 0,
-            unicode: true,
-        });
-        user::send(c, wm::SETFONT, font, 0, true);
-        c
+        add_control(h, class, text, style, id, r)
     };
     make("Static", text, 0, 0xffff, Rect::new(pad, pad, cw - 2 * pad, text_h));
     let default = ((kind >> 8) & 0xf) as usize; // MB_DEFBUTTON2 = 0x100...

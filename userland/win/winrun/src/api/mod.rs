@@ -5,6 +5,7 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod comdlg32;
 pub mod cxx;
 pub mod fileapi;
 pub mod gdi32;
@@ -46,6 +47,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
     Dll { name: "user32.dll", lookup: user32::lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
+    Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
 ];
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
