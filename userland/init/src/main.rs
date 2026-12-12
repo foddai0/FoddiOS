@@ -175,6 +175,18 @@ fn main() -> i32 {
     let procs_exe = text_object(PROCS_EXE, 0x5000_a000);
     const DLLS_EXE: &[u8] = b"/boot/dlls.exe";
     let dlls_exe = text_object(DLLS_EXE, 0x5000_b000);
+    const REGISTRY_EXE: &[u8] = b"/boot/registry.exe";
+    let registry_exe = text_object(REGISTRY_EXE, 0x5000_c000);
+    const GUI_EXE: &[u8] = b"/boot/gui.exe";
+    let gui_exe = text_object(GUI_EXE, 0x5000_d000);
+    const DIALOGS_EXE: &[u8] = b"/boot/dialogs.exe";
+    let dialogs_exe = text_object(DIALOGS_EXE, 0x5000_e000);
+    const MENUS_EXE: &[u8] = b"/boot/menus.exe";
+    let menus_exe = text_object(MENUS_EXE, 0x5000_f000);
+    const LISTS_EXE: &[u8] = b"/boot/lists.exe";
+    let lists_exe = text_object(LISTS_EXE, 0x5001_0000);
+    const FILEDLG_EXE: &[u8] = b"/boot/filedlg.exe";
+    let filedlg_exe = text_object(FILEDLG_EXE, 0x5001_1000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -388,6 +400,48 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dlls_exe, rights::READ)],
             [DLLS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The registry (files under C:\FoddiOS\Registry).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(registry_exe, rights::READ)],
+            [REGISTRY_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows and drawing (no display: the windows are drawn in memory).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gui_exe, rights::READ)],
+            [GUI_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Resources, dialogs and controls.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dialogs_exe, rights::READ)],
+            [DIALOGS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Menus and accelerators.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(menus_exe, rights::READ)],
+            [MENUS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Scroll bars, list boxes and combo boxes.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(lists_exe, rights::READ)],
+            [LISTS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The Open and Save As dialogs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filedlg_exe, rights::READ)],
+            [FILEDLG_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new("net-check", &[Grant::all(net_client)], [u64::from(net_test), 0, 0, 0], false),

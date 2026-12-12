@@ -23,6 +23,16 @@ release moves it under its version when `develop` is merged into `main`.
 - The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
   full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
   (CONTRIBUTING.md).
+- Windows programs (winrun): the registry (M20); windows, messages and GDI
+  drawing, resources, dialogs and the standard controls (BUTTON, STATIC,
+  EDIT, LISTBOX, COMBOBOX, SCROLLBAR), menus and accelerators, scroll bars,
+  word wrap in multi-line edits, and the Open and Save As dialogs of COMDLG32 (M21, ADR-0020).
+- A system clipboard kept by the display server; Windows programs copy and
+  paste text through it (M21).
+- Shift and Ctrl now reach programs together with the arrows, Home, End,
+  Page Up/Down, Delete and F2 (selection and word moves in Windows edits).
+- Ctrl+V pastes into Claude's key and message fields, the rename field of
+  Files and the browser's address bar.
 - SMEP, SMAP and UMIP are turned on when the processor has them; the Local
   APIC driver works in x2APIC mode (system audit K3, K5).
 - Browser: PNG, JPEG (baseline and progressive) and GIF pictures and

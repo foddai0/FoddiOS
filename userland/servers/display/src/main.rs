@@ -203,6 +203,11 @@ struct Server {
     input_time: u64,
     hover: Hit,
     placed: i32,
+    /// The system clipboard: the server's own copy of the text (memory,
+    /// address, mapped size), its length and sequence number.
+    clip: Option<(Handle, u64, u64)>,
+    clip_len: u64,
+    clip_seq: u64,
 }
 
 fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
@@ -1012,6 +1017,50 @@ impl Server {
         Ok(self.next_id as u64)
     }
 
+    /// Replaces the clipboard with the `len` bytes at the start of memory
+    /// object `src` (none: empties it), keeping a copy of its own.
+    fn set_clipboard(&mut self, src: Option<Handle>, len: u64) -> Result<(), i64> {
+        if len > CLIPBOARD_MAX || (len > 0 && src.is_none()) {
+            return Err(EINVAL);
+        }
+        if let Some((mem, addr, size)) = self.clip.take() {
+            self.slots.unmap(addr, size);
+            let _ = ipc::cap_close(mem);
+        }
+        self.clip_len = 0;
+        self.clip_seq += 1;
+        let Some(src) = src.filter(|_| len > 0) else { return Ok(()) };
+        let (from, from_size) = self.slots.map(src, len)?;
+        let copy = (|| {
+            if from_size < len {
+                return Err(EINVAL);
+            }
+            let mem = ipc::mem_create(len.div_ceil(4096) * 4096)?;
+            match self.slots.map(mem, len) {
+                Ok((to, size)) => {
+                    // SAFETY: `from` maps at least `len` bytes of the
+                    // client's object, `to` at least `len` bytes of ours.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            from as *const u8,
+                            to as *mut u8,
+                            len as usize,
+                        )
+                    };
+                    Ok((mem, to, size))
+                }
+                Err(e) => {
+                    let _ = ipc::cap_close(mem);
+                    Err(e)
+                }
+            }
+        })();
+        self.slots.unmap(from, from_size);
+        self.clip = Some(copy?);
+        self.clip_len = len;
+        Ok(())
+    }
+
     fn handle(&mut self, badge: u64, msg: &Message, reply: &mut Message) -> Result<(), i64> {
         let shell = badge == BADGE_SHELL;
         let system = shell || badge & BADGE_SYSTEM != 0;
@@ -1203,6 +1252,35 @@ impl Server {
                 self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2]);
                 self.wheel(msg.data[3] as i64);
             }
+            CLIPBOARD_SET if badge != BADGE_INPUT && badge != BADGE_GPU => {
+                let cap = (msg.cap != ipc::NO_CAP).then_some(msg.cap as Handle);
+                let result = self.set_clipboard(cap, msg.data[0]);
+                if let Some(c) = cap {
+                    let _ = ipc::cap_close(c);
+                }
+                result?;
+                reply.data[0] = self.clip_seq;
+            }
+            CLIPBOARD_GET if badge != BADGE_INPUT && badge != BADGE_GPU => {
+                if msg.cap != ipc::NO_CAP {
+                    let cap = msg.cap as Handle;
+                    let mapped = self.slots.map(cap, self.clip_len);
+                    let _ = ipc::cap_close(cap);
+                    let (to, size) = mapped?;
+                    if let Some((_, from, _)) = self.clip {
+                        let n = self.clip_len.min(size) as usize;
+                        // SAFETY: the clipboard copy holds `clip_len` bytes at
+                        // `from`, and the client's memory `size` bytes at `to`;
+                        // they are different objects.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, n)
+                        };
+                    }
+                    self.slots.unmap(to, size);
+                }
+                reply.data[0] = self.clip_len;
+                reply.data[1] = self.clip_seq;
+            }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
             | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE => {
                 return Err(EPERM);
@@ -1392,6 +1470,9 @@ fn main() -> i32 {
         input_time: 0,
         hover: Hit::None,
         placed: 0,
+        clip: None,
+        clip_len: 0,
+        clip_seq: 0,
     };
     s.compose(s.bounds());
     println!("display: ready ({width}x{height})");
