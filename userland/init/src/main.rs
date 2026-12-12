@@ -32,7 +32,7 @@ const MAX_RESTARTS: u32 = 5;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 8],
+    grants: [Option<Grant>; 12],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -42,7 +42,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 8];
+        let mut grants = [None; 12];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -50,7 +50,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 8];
+        let mut grants = [Grant::all(0); 12];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -94,6 +94,9 @@ fn main() -> i32 {
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
     let fat_ep = ipc::endpoint_create().expect("init: endpoint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
+    // USB disk: devmgr -> xhci <- a second fat <- vfs (mounted as /usb).
+    let usb_block_ep = ipc::endpoint_create().expect("init: endpoint");
+    let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -166,6 +169,9 @@ fn main() -> i32 {
                 Grant::all(nic_ep),
                 Grant::only(net_events, rights::SEND | rights::GRANT),
                 Grant::only(display_gpu, rights::SEND | rights::GRANT),
+                // For USB keyboards and mice, and the USB disk.
+                Grant::only(display_input, rights::SEND | rights::GRANT),
+                Grant::all(usb_block_ep),
             ],
             [0; 4],
             false,
@@ -183,9 +189,21 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // The USB disk (removable: start argument 1).
+        Service::new(
+            "fat",
+            &[Grant::only(usb_fat_ep, rights::RECV), Grant::only(usb_block_ep, rights::SEND)],
+            [1, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "vfs",
-            &[Grant::only(vfs_ep, rights::RECV), Grant::all(initfs_ep), Grant::all(fat_ep)],
+            &[
+                Grant::only(vfs_ep, rights::RECV),
+                Grant::all(initfs_ep),
+                Grant::all(fat_ep),
+                Grant::all(usb_fat_ep),
+            ],
             [0; 4],
             true,
         ),

@@ -16,6 +16,7 @@ members = [
     "apps/files",
     "drivers/virtio-blk",
     "drivers/ahci",
+    "drivers/xhci",
     "drivers/virtio-net",
     "drivers/virtio-gpu",
     "servers/netd",

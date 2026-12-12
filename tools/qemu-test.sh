@@ -5,6 +5,8 @@
 #   failure, e.g. an expected panic) or "timeout" (kernel kept running).
 # Environment: QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
+#   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
+#   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -37,6 +39,19 @@ if [[ -n "${QEMU_NET:-}" ]]; then
     QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off)
 else
     QEMU_ARGS+=(-nic none)
+fi
+if [[ -n "${QEMU_USB:-}" ]]; then
+    QEMU_ARGS+=(-device qemu-xhci,id=xhci)
+    if [[ -n "${QEMU_USB_HUB:-}" ]]; then
+        QEMU_ARGS+=(-device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1
+            -device usb-mouse,bus=xhci.0,port=1.2)
+    else
+        QEMU_ARGS+=(-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)
+    fi
+    if [[ -n "${QEMU_USB_DISK:-}" ]]; then
+        QEMU_ARGS+=(-drive "file=$QEMU_USB_DISK,if=none,format=raw,id=stick"
+            -device usb-storage,bus=xhci.0,drive=stick)
+    fi
 fi
 SCREEN_PIDS=()
 if [[ -n "${QEMU_GPU:-}" ]]; then

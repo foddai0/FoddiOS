@@ -214,3 +214,10 @@ dependencies = [
  "foddi-pe",
  "libfoddi",
 ]
+
+[[package]]
+name = "xhci"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]

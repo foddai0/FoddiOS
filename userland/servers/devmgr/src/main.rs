@@ -7,7 +7,9 @@
 //! device ranges), 2 = the block endpoint for the disk driver, 3 = MSI
 //! allocation, 4 = device memory, 5 = the NIC endpoint for the network
 //! driver, 6 = netd's event notification (passed to the network driver),
-//! 7 = the display server endpoint with the GPU badge (for the GPU driver).
+//! 7 = the display server endpoint with the GPU badge (for the GPU driver),
+//! 8 = the display server endpoint with the input badge (for USB keyboards
+//! and mice), 9 = the USB disk's block endpoint (for the USB driver).
 
 #![no_std]
 #![no_main]
@@ -30,6 +32,8 @@ const DEVICE_MEMORY: Handle = 4;
 const NIC_ENDPOINT: Handle = 5;
 const NETD_EVENTS: Handle = 6;
 const DISPLAY_GPU: Handle = 7;
+const DISPLAY_INPUT: Handle = 8;
+const USB_BLOCK_ENDPOINT: Handle = 9;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +41,8 @@ static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
 static DISK_STARTED: AtomicBool = AtomicBool::new(false);
 /// Set once a network driver serves the NIC endpoint.
 static NIC_STARTED: AtomicBool = AtomicBool::new(false);
+/// USB controllers started so far (the first one serves the USB disk).
+static USB_CONTROLLERS: AtomicU64 = AtomicU64::new(0);
 
 const VIRTIO_VENDOR: u32 = 0x1af4;
 /// Transitional virtio block device (legacy interface available).
@@ -309,6 +315,108 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
     }
 }
 
+/// Sets up plain MSI (for devices without MSI-X): one message, the
+/// vector's address and data, INTx off. Returns the interrupt capability.
+fn enable_msi(bus: u8, dev: u8, func: u8) -> Option<Handle> {
+    let cap = find_capability(bus, dev, func, 0x05)?;
+    let control = read(bus, dev, func, cap) >> 16;
+    let msi = libfoddi::device::msi_alloc(IRQ_CONTROL).ok()?;
+    let (address, data) = libfoddi::device::msi_message(msi).ok()?;
+    write(bus, dev, func, cap + 4, address as u32);
+    // 64-bit capable functions have the upper address next, then data.
+    let data_at = if control & 1 << 7 != 0 {
+        write(bus, dev, func, cap + 8, (address >> 32) as u32);
+        cap + 12
+    } else {
+        cap + 8
+    };
+    let old = read(bus, dev, func, data_at);
+    write(bus, dev, func, data_at, (old & 0xffff_0000) | (data & 0xffff));
+    // Enable, one message (multiple message enable = 0).
+    let header = read(bus, dev, func, cap);
+    write(bus, dev, func, cap, (header & !(0x7 << 20)) | 1 << 16);
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command | 1 << 10);
+    Some(msi)
+}
+
+/// Intel chipsets of the 7 and 8 series (and some later ones) share their
+/// USB ports between an EHCI and the xHCI controller and give them to EHCI
+/// at power-on. Hand every port that can switch to the xHCI controller
+/// (Intel 7 Series / C216 Chipset datasheet: USB3_PSSEN, XUSB2PR and their
+/// masks in the xHCI configuration space).
+fn route_intel_ports(bus: u8, dev: u8, func: u8) {
+    const XUSB2PR: u8 = 0xd0;
+    const XUSB2PRM: u8 = 0xd4;
+    const USB3_PSSEN: u8 = 0xd8;
+    const USB3PRM: u8 = 0xdc;
+    let usb3 = read(bus, dev, func, USB3PRM);
+    let usb2 = read(bus, dev, func, XUSB2PRM);
+    if usb3 == u32::MAX || usb2 == u32::MAX || usb3 | usb2 == 0 {
+        return;
+    }
+    write(bus, dev, func, USB3_PSSEN, usb3);
+    write(bus, dev, func, XUSB2PR, usb2);
+    println!("devmgr: switched shared Intel USB ports to xHCI (USB 3 {usb3:#x}, USB 2 {usb2:#x})");
+}
+
+/// Starts the USB driver for the xHCI controller at bus/dev/func. The
+/// first controller serves the USB disk; others drive keyboards, mice and
+/// hubs only, until the storage manager can take more disks.
+fn start_xhci(bus: u8, dev: u8, func: u8, vendor: u32) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command & !0x2);
+    let size = memory_bar_size(bus, dev, func, 0).clamp(0x1000, 0x10_0000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: USB controller without a register BAR, skipped");
+        write(bus, dev, func, 0x04, command);
+        return;
+    };
+    // Memory decoding and bus mastering on (the controller does DMA).
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4);
+    if vendor == 0x8086 {
+        route_intel_ports(bus, dev, func);
+    }
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map xHCI registers: error {e}");
+            return;
+        }
+    };
+    let irq = enable_msix(bus, dev, func).or_else(|| enable_msi(bus, dev, func));
+    let index = USB_CONTROLLERS.fetch_add(1, Ordering::Relaxed);
+    let endpoint = if index == 0 {
+        USB_BLOCK_ENDPOINT
+    } else {
+        // A private endpoint: nobody sends to it, it only wakes the driver.
+        match ipc::endpoint_create() {
+            Ok(e) => e,
+            Err(_) => return,
+        }
+    };
+    let mut grants = [
+        Grant::all(mem),
+        Grant::only(DISPLAY_INPUT, rights::SEND),
+        Grant::only(endpoint, rights::RECV),
+        Grant::all(0),
+    ];
+    let mut count = 3;
+    if let Some(irq) = irq {
+        grants[3] = Grant::all(irq);
+        count = 4;
+    }
+    let flags = u64::from(irq.is_some()) | u64::from(index == 0) << 1;
+    match process::spawn("xhci", &grants[..count], [size, flags, index, 0]) {
+        Ok(p) => println!(
+            "devmgr: started xhci (pid {}) for {bus:02x}:{dev:02x}.{func}{}",
+            process::pid(p),
+            if irq.is_some() { "" } else { " without an interrupt" }
+        ),
+        Err(e) => println!("devmgr: cannot start xhci: error {e}"),
+    }
+}
+
 fn class_name(class: u8, subclass: u8) -> &'static str {
     match (class, subclass) {
         (0x01, 0x01) => "IDE controller",
@@ -370,6 +478,10 @@ fn main() -> i32 {
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_GPU {
                     start_virtio_gpu(bus, dev, func);
                 }
+                // xHCI: serial bus, USB, programming interface 0x30.
+                if (c, sc, (class >> 8) as u8) == (0x0c, 0x03, 0x30) {
+                    start_xhci(bus, dev, func, id & 0xffff);
+                }
             }
         }
     }
@@ -386,6 +498,9 @@ fn main() -> i32 {
     }
     if !NIC_STARTED.load(Ordering::Relaxed) {
         answer_no_device(NIC_ENDPOINT, "network card");
+    }
+    if USB_CONTROLLERS.load(Ordering::Relaxed) == 0 {
+        answer_no_device(USB_BLOCK_ENDPOINT, "USB controller");
     }
     0
 }
