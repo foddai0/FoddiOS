@@ -95,3 +95,83 @@ pub fn tsc_to_us(ticks: u64) -> u64 {
 pub fn tsc_since_boot() -> u64 {
     rdtsc().wrapping_sub(BOOT_TSC.load(Ordering::Relaxed))
 }
+
+/// Supervisor protections turned on by [`enable_protections`].
+#[derive(Clone, Copy, Default)]
+pub struct Protections {
+    /// The kernel cannot execute user pages (CR4.SMEP).
+    pub smep: bool,
+    /// The kernel cannot touch user pages outside [`user_access`] (CR4.SMAP).
+    pub smap: bool,
+    /// User code cannot read the descriptor table registers (CR4.UMIP).
+    pub umip: bool,
+}
+
+static SMAP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static ENABLED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The protections [`enable_protections`] turned on.
+pub fn protections() -> Protections {
+    let bits = ENABLED.load(Ordering::Relaxed);
+    Protections { smep: bits & 1 != 0, smap: bits & 2 != 0, umip: bits & 4 != 0 }
+}
+
+const CR4_UMIP: u64 = 1 << 11;
+const CR4_SMEP: u64 = 1 << 20;
+const CR4_SMAP: u64 = 1 << 21;
+
+/// Turns on SMEP, SMAP and UMIP where the processor has them (CPUID leaf 7:
+/// EBX bits 7 and 20, ECX bit 2). With them a kernel bug that jumps to or
+/// reads user memory faults at once instead of running code or using data
+/// a program placed there.
+pub fn enable_protections() -> Protections {
+    let mut p = Protections::default();
+    if cpuid(0, 0).0 < 7 {
+        return p;
+    }
+    let (_, b, c, _) = cpuid(7, 0);
+    p.smep = b & (1 << 7) != 0;
+    p.smap = b & (1 << 20) != 0;
+    p.umip = c & (1 << 2) != 0;
+    let mut bits = 0;
+    if p.smep {
+        bits |= CR4_SMEP;
+    }
+    if p.smap {
+        bits |= CR4_SMAP;
+    }
+    if p.umip {
+        bits |= CR4_UMIP;
+    }
+    // SAFETY: the bits are only set when CPUID reports the feature. The
+    // kernel never executes user pages, and its only accesses to user
+    // memory go through `user_access`, which opens them while SMAP is on.
+    unsafe {
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        asm!("mov cr4, {}", in(reg) cr4 | bits, options(nomem, nostack, preserves_flags));
+    }
+    SMAP.store(p.smap, Ordering::Relaxed);
+    ENABLED.store(p.smep as u8 | (p.smap as u8) << 1 | (p.umip as u8) << 2, Ordering::Relaxed);
+    p
+}
+
+/// Runs `f`, which reads or writes user memory that was checked to be
+/// mapped and user-accessible, with SMAP lifted for its duration.
+/// Interrupts must be disabled, so that no other code runs while user
+/// memory is open (the checked pages cannot fault either).
+pub fn user_access<R>(f: impl FnOnce() -> R) -> R {
+    let smap = SMAP.load(Ordering::Relaxed);
+    if smap {
+        // SAFETY: STAC only sets RFLAGS.AC; it exists when SMAP does. No
+        // `nomem`: the user accesses in `f` must not move above it.
+        unsafe { asm!("stac", options(nostack)) };
+    }
+    let r = f();
+    if smap {
+        // SAFETY: CLAC only clears RFLAGS.AC. No `nomem`: the user
+        // accesses in `f` must not move below it.
+        unsafe { asm!("clac", options(nostack)) };
+    }
+    r
+}

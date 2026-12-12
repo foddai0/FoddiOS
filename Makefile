@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web libc/image
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -129,6 +129,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/smaptest.iso smaptest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
@@ -136,6 +137,10 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+
+# A processor model with the supervisor protections (SMEP, SMAP, UMIP),
+# which the default qemu64 model lacks.
+PROTECTED_CPU := qemu64,+smep,+smap,+umip
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
                   -device virtio-blk-pci,drive=disk0,disable-legacy=off \
@@ -293,7 +298,8 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
-# Task Manager and power (no disk, so the first-boot setup runs): open the
+# Task Manager and power (no disk, so the first-boot setup runs; on a
+# processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
@@ -331,7 +337,7 @@ disk: $(DISK)
 test: iso test-isos $(DISK) $(USB_DISK)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
-	for fw in bios uefi; do \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
@@ -357,6 +363,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
+	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
+	      "browser: image https://foddios.test:8443/web/foto.jpg (61x37)" \
+	      "browser: image https://foddios.test:8443/web/anim.gif (33x29)" "3 images, height" \
 	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
 	      "browser: loaded https://foddios.test:8443/web/due.html (status 200" "title 'Pagina due')" \
 	      "browser: scrolled to" "browser: history back" \
@@ -445,7 +454,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=d97757 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
-	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
@@ -480,8 +489,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
-	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
@@ -530,6 +539,10 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
+	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
+	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \

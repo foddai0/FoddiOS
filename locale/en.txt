@@ -270,6 +270,7 @@ menu.shutdown = Shut down
 app.browser = Browser
 browser.address = Search or type an address
 browser.loading = Loading {}…
+browser.images = Loading pictures ({})…
 browser.cut = This page was too long and has been cut.
 browser.home.title = FoddiOS Browser
 browser.home.intro = Type an address or what you are looking for in the bar above.

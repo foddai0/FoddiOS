@@ -262,7 +262,8 @@ fn main() -> i32 {
     let mut pending: Option<Motion> = None;
     let flush = |pending: &mut Option<Motion>| {
         if let Some((dx, dy, dz, buttons)) = pending.take() {
-            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64]);
+            let now = libfoddi::syscall::uptime_ms();
+            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64, now]);
         }
     };
     loop {

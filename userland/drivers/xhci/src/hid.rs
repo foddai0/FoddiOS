@@ -172,7 +172,8 @@ impl Usb {
         // The wheel counts up when turned away from the user; the display
         // protocol counts towards the user.
         let dz = if r.len() >= 4 { -(r[3] as i8 as i64) } else { 0 };
-        send(self.display, INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64]);
+        let now = libfoddi::syscall::uptime_ms();
+        send(self.display, INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64, now]);
     }
 
     /// Repeats a held key when it is time. Returns how long until the next

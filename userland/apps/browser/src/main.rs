@@ -8,8 +8,8 @@
 //! A toolbar with Back, Forward, Reload and the address field (an address
 //! or words to search for), the page below it, and a status line that
 //! shows where the link under the pointer leads. Pages load over HTTP and
-//! HTTPS (TLS 1.3); their HTML and style sheets are laid out by the
-//! engine. No scripts, images or forms yet.
+//! HTTPS (TLS 1.3), gzip-compressed or not; their HTML, style sheets and
+//! PNG, JPEG and GIF pictures are laid out by the engine. No scripts or forms yet.
 
 #![no_std]
 #![no_main]
@@ -28,6 +28,7 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, color};
 use foddi_gfx::{Canvas, Rect};
+use foddi_image::Image;
 use foddi_locale::{Lang, tr, tr_fmt};
 use foddi_web::css;
 use foddi_web::html;
@@ -71,6 +72,11 @@ const SEARCH: &str = "https://lite.duckduckgo.com/lite/?q=";
 const HOME: &str = "about:home";
 /// Most external style sheets loaded for a page.
 const MAX_SHEETS: usize = 8;
+/// Most pictures loaded for a page, the largest one in pixels, and the
+/// most pixels of all of them together (4 bytes each).
+const MAX_IMAGES: usize = 24;
+const MAX_IMAGE_PIXELS: usize = 4 << 20;
+const MAX_PAGE_PIXELS: usize = 12 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
@@ -110,6 +116,8 @@ struct App<'a> {
     /// Index of the current page in `history`.
     at: usize,
     page: Page,
+    /// The page's pictures, in the order of `page.images`.
+    images: Vec<Image>,
     /// The URL the page's links are relative to.
     base: Url,
     scroll: i32,
@@ -237,7 +245,7 @@ impl App<'_> {
         let (source, base, cut, status) = if url.scheme == "about" {
             (self.home_page(), url.clone(), false, 200)
         } else {
-            match net::fetch(&url) {
+            match net::fetch(&url, net::ACCEPT_PAGE) {
                 Ok(r) => {
                     let decoded = text::decode(&r.body, r.charset.as_deref());
                     let src = if r.mime.contains("html") || r.mime.is_empty() {
@@ -290,7 +298,7 @@ impl App<'_> {
                     }
                     let Some(u) = base.join(&href) else { continue };
                     external += 1;
-                    if let Ok(r) = net::fetch(&u)
+                    if let Ok(r) = net::fetch(&u, net::ACCEPT_PAGE)
                         && r.status == 200
                     {
                         let t = text::decode(&r.body, r.charset.as_deref());
@@ -300,7 +308,23 @@ impl App<'_> {
             }
         }
         let styler = Styler::new(sheets, width);
-        self.page = layout::layout(&doc, &styler, width, &self.pf);
+        let loaded =
+            if base.scheme == "about" { Vec::new() } else { self.load_images(d, &doc, &base) };
+        let sizes = |src: &str| {
+            loaded.iter().find(|(s, _)| s == src).map(|(_, i)| (i.width as i32, i.height as i32))
+        };
+        self.page = layout::layout_with_images(&doc, &styler, width, &self.pf, &sizes);
+        // Keep the pictures the page shows, in its order.
+        let mut loaded = loaded;
+        self.images = self
+            .page
+            .images
+            .iter()
+            .map(|src| {
+                let i = loaded.iter().position(|(s, _)| s == src).unwrap();
+                loaded.swap_remove(i).1
+            })
+            .collect();
         self.base = base.clone();
         let title = doc.title();
         let title = if title.is_empty() { base.host.clone() } else { title };
@@ -317,14 +341,58 @@ impl App<'_> {
         }
         self.status = if cut { String::from(tr(self.lang, "browser.cut")) } else { String::new() };
         println!(
-            "browser: loaded {} (status {status}, {} items, {} links, height {}, {} ms, title '{title}')",
+            "browser: loaded {} (status {status}, {} items, {} links, {} images, height {}, {} ms, title '{title}')",
             base.to_text(),
             self.page.items.len(),
             self.page.links.len(),
+            self.images.len(),
             self.page.height,
             libfoddi::syscall::uptime_ms() - t0,
         );
         self.present(d);
+    }
+
+    /// Fetches and decodes the page's pictures (PNG, JPEG and GIF), within
+    /// the limits on their number and size. Returns them by `src`.
+    fn load_images(
+        &mut self,
+        d: &Display,
+        doc: &html::Document,
+        base: &Url,
+    ) -> Vec<(String, Image)> {
+        let mut out: Vec<(String, Image)> = Vec::new();
+        let mut pixels = 0;
+        let sources = layout::image_sources(doc);
+        let total = sources.len().min(MAX_IMAGES);
+        for (i, src) in sources.into_iter().take(MAX_IMAGES).enumerate() {
+            let Some(u) = base.join(&src) else { continue };
+            if !matches!(u.scheme.as_str(), "http" | "https") {
+                continue;
+            }
+            // Formats that cannot be shown yet are not fetched at all.
+            let path = u.path.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+            if [".webp", ".svg", ".avif", ".ico"].iter().any(|e| path.ends_with(e)) {
+                continue;
+            }
+            let mut buf = [0u8; 256];
+            let what = format!("{}/{total}", i + 1);
+            self.status = tr_fmt(self.lang, "browser.images", &what, &mut buf).to_string();
+            self.present_parts(d, STATUS);
+            let Ok(r) = net::fetch(&u, net::ACCEPT_IMAGE) else { continue };
+            if r.status != 200 || r.truncated {
+                continue;
+            }
+            let room = MAX_IMAGE_PIXELS.min(MAX_PAGE_PIXELS - pixels);
+            match foddi_image::decode(&r.body, room) {
+                Ok(img) => {
+                    pixels += img.pixels.len();
+                    println!("browser: image {} ({}x{})", u.to_text(), img.width, img.height);
+                    out.push((src, img));
+                }
+                Err(e) => println!("browser: image {} not shown: {e:?}", u.to_text()),
+            }
+        }
+        out
     }
 
     fn push_history(&mut self, url: Url) {
@@ -434,7 +502,7 @@ impl App<'_> {
             }
         }
         if parts & PAGE != 0 {
-            render::draw(&mut c, &self.pf, &self.page, VIEW, scroll);
+            render::draw(&mut c, &self.pf, &self.page, &self.images, VIEW, scroll);
             // Scroll bar.
             let track = Rect::new(W - SCROLLBAR_W, TOOLBAR_H, SCROLLBAR_W, VIEW.h);
             c.fill_rect(track, color::CANVAS);
@@ -679,6 +747,7 @@ fn main() -> i32 {
         history: Vec::new(),
         at: 0,
         page: Page::default(),
+        images: Vec::new(),
         base: home.clone(),
         scroll: 0,
         status: String::new(),
