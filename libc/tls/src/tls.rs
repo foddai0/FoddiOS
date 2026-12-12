@@ -3,8 +3,8 @@
 use crate::{Error, x509};
 use foddi_crypto::hash::{Hash, Hmac, Sha256, hkdf_expand, hkdf_extract};
 use foddi_crypto::sig::{self, Curve, HashAlg};
-use foddi_crypto::x25519;
 use foddi_crypto::{aes, chacha};
+use foddi_crypto::{p256, x25519};
 
 /// A reliable byte stream (a TCP connection).
 pub trait Transport {
@@ -40,6 +40,7 @@ const KEY_UPDATE: u8 = 24;
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 const X25519: u16 = 0x001d;
+const SECP256R1: u16 = 0x0017;
 
 /// Signature schemes offered, in order of preference.
 const SCHEMES: [u16; 8] = [
@@ -541,12 +542,21 @@ impl<'b, T: Transport> Client<'b, T> {
         let mut secret = [0u8; 32];
         (cfg.random)(&mut secret);
         let public = x25519::public_key(&secret);
+        // A P-256 share too, for servers that do not offer X25519.
+        let mut p_secret = [0u8; 32];
+        loop {
+            (cfg.random)(&mut p_secret);
+            if p256::valid_secret(&p_secret) {
+                break;
+            }
+        }
+        let p_public = p256::public_key(&p_secret);
         let mut random = [0u8; 64];
         (cfg.random)(&mut random);
         let (client_random, session_id) = random.split_at(32);
 
         // ClientHello.
-        let mut hello = [0u8; 512];
+        let mut hello = [0u8; 640];
         let mut w = Writer { buf: &mut hello, len: 0 };
         w.u8(CLIENT_HELLO);
         let msg = w.open(3);
@@ -575,8 +585,9 @@ impl<'b, T: Transport> Client<'b, T> {
         w.close(e);
         // supported_groups
         w.u16(10);
-        w.put(&[0, 4, 0, 2]);
+        w.put(&[0, 6, 0, 4]);
         w.u16(X25519);
+        w.u16(SECP256R1);
         // signature_algorithms
         w.u16(13);
         let e = w.open(2);
@@ -596,6 +607,9 @@ impl<'b, T: Transport> Client<'b, T> {
         w.u16(X25519);
         w.u16(32);
         w.put(&public);
+        w.u16(SECP256R1);
+        w.u16(65);
+        w.put(&p_public);
         w.close(list);
         w.close(e);
         // application_layer_protocol_negotiation
@@ -620,7 +634,8 @@ impl<'b, T: Transport> Client<'b, T> {
         if typ != SERVER_HELLO {
             return Err(Error::Protocol);
         }
-        let mut server_key = [0u8; 32];
+        let mut server_key = [0u8; 65];
+        let mut group = 0;
         let aes;
         {
             let mut r = Reader { data: &self.b.hs[4..len] };
@@ -628,7 +643,7 @@ impl<'b, T: Transport> Client<'b, T> {
                 return Err(Error::Protocol);
             }
             if r.take(32)? == HRR_RANDOM {
-                // A retry means the server wants a group other than X25519.
+                // A retry means the server wants a group we did not offer.
                 return Err(Error::Unsupported);
             }
             if r.vec8()? != session_id {
@@ -650,14 +665,17 @@ impl<'b, T: Transport> Client<'b, T> {
                 match kind {
                     43 => version_ok = body.u16()? == 0x0304,
                     51 => {
-                        if body.u16()? != X25519 {
-                            return Err(Error::Unsupported);
-                        }
+                        group = body.u16()?;
                         let key = body.vec16()?;
-                        if key.len() != 32 {
+                        let want = match group {
+                            X25519 => 32,
+                            SECP256R1 => 65,
+                            _ => return Err(Error::Unsupported),
+                        };
+                        if key.len() != want {
                             return Err(Error::Protocol);
                         }
-                        server_key.copy_from_slice(key);
+                        server_key[..want].copy_from_slice(key);
                         key_ok = true;
                     }
                     _ => {}
@@ -670,11 +688,19 @@ impl<'b, T: Transport> Client<'b, T> {
         transcript.update(&self.b.hs[..len]);
         self.consume_handshake(len);
 
-        let mut shared = x25519::x25519(&secret, &server_key);
+        let mut shared = if group == X25519 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&server_key[..32]);
+            let s = x25519::x25519(&secret, &key);
+            if s.iter().all(|&b| b == 0) {
+                return Err(Error::Protocol);
+            }
+            s
+        } else {
+            p256::shared_secret(&p_secret, &server_key).ok_or(Error::Protocol)?
+        };
         foddi_crypto::wipe(&mut secret);
-        if shared.iter().all(|&b| b == 0) {
-            return Err(Error::Protocol);
-        }
+        foddi_crypto::wipe(&mut p_secret);
 
         // Key schedule up to the handshake secrets.
         let zeros = [0u8; 32];

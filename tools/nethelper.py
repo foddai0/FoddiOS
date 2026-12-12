@@ -9,7 +9,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
-  TLS_AES_128_GCM_SHA256 (the other servers pick ChaCha20-Poly1305).
+  TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
+  pick ChaCha20-Poly1305 and X25519).
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
@@ -27,6 +28,8 @@ import socket
 import struct
 import subprocess
 import threading
+import zlib
+import gzip
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
@@ -56,15 +59,44 @@ CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tls-test")
 
 TEST_KEY = "sk-ant-api03-foddios-test"
 
+def test_png():
+    """A 160x40 PNG for the browser test: violet with a teal band on the
+    right half, written chunk by chunk (Adam7 interlaced, RGB, 8 bits)."""
+    w, h = 160, 40
+    def px(x, y):
+        return b"\x0f\x76\x6e" if x >= w // 2 else b"\x7c\x3a\xed"
+    raw = b""
+    for x0, y0, dx, dy in [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+                           (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]:
+        for y in range(y0, h, dy):
+            raw += b"\x00" + b"".join(px(x, y) for x in range(x0, w, dx))
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 1))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def image_fixture(name):
+    """A picture from the host tests of libc/image."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "libc", "image", "tests", "data", name)
+    with open(path, "rb") as f:
+        return f.read()
+
+
 # Pages for the browser test (ADR-0015): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
-# left, Latin-1 bytes declared by the header, and a long second page.
+# left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
+# Latin-1 bytes
+# declared by the header, and a long second page. The first page is
+# always sent gzip-compressed (see GZIP), as some servers do.
+GZIP = {"/web/"}
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
 <link rel="stylesheet" href="style.css"></head>
 <body><p class="nav"><a href="due.html">Vai alla pagina due</a></p>
 <div class="main"><h1>Benvenuto nel browser di FoddiOS</h1>
+<p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"> <img src="anim.gif" alt="GIF"></p>
 <p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
 <ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
 <script>document.write("not shown")</script></div></body></html>""".encode()),
@@ -72,6 +104,9 @@ WEB = {
 .nav { margin: 0; padding: 12px 16px; background: #1e3a8a }
 .nav a { color: #ffffff; text-decoration: none }
 .main { padding: 0 16px } h1 { color: #b45309 } @media print { body { display: none } }"""),
+    "/web/logo.png": ("image/png", test_png()),
+    "/web/foto.jpg": ("image/jpeg", image_fixture("jpeg-420-odd.jpg")),
+    "/web/anim.gif": ("image/gif", image_fixture("gif-16colors-interlaced.gif")),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
@@ -91,6 +126,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ctype, body = WEB[self.path]
             self.send_response(200)
             self.send_header("Content-Type", ctype)
+            if self.path in GZIP:
+                body = gzip.compress(body, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
@@ -315,7 +353,8 @@ def https_server(port, kind, handler=Handler):
 
 
 def aes_server():
-    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 (Python's ssl
+    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 and the
+    secp256r1 group (Python's ssl
     module cannot restrict TLS 1.3 suites, so this one is OpenSSL's own
     test server; "-www" answers every GET with a status page that names
     the cipher). The child dies with this helper."""
@@ -324,7 +363,7 @@ def aes_server():
 
     subprocess.Popen(
         ["openssl", "s_server", "-accept", "127.0.0.1:8446", "-tls1_3",
-         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-www", "-quiet",
+         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256", "-www", "-quiet",
          "-cert", os.path.join(CERTS, "server-ec.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
          "-key", os.path.join(CERTS, "server-ec.key")],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
