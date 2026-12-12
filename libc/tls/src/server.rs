@@ -15,11 +15,29 @@ use crate::cert::{self, Writer as DerWriter};
 use crate::tls::{
     ALERT, APPLICATION_DATA, CERTIFICATE, CERTIFICATE_VERIFY, CHANGE_CIPHER_SPEC, CLIENT_HELLO,
     Direction, ENCRYPTED_EXTENSIONS, FINISHED, HANDSHAKE, KEY_UPDATE, MAX_CIPHER, MAX_PLAIN,
-    Reader, SECP256R1, SERVER_HELLO, TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, Writer,
-    X25519, derive_secret, expand_label, transcript_hash,
+    Reader, SECP256R1, SERVER_HELLO, Suite, TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256,
+    Writer, X25519,
 };
 use foddi_crypto::hash::{Hash, Hmac, Sha256, hkdf_extract};
 use foddi_crypto::{p256, x25519};
+
+/// Both suites the server offers use SHA-256.
+fn expand(secret: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
+    crate::tls::expand_label(false, secret, label, context, out)
+}
+
+fn derive(secret: &[u8], label: &[u8], transcript: &[u8; 32]) -> [u8; 32] {
+    let full = crate::tls::derive_secret(false, secret, label, transcript);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&full[..32]);
+    out
+}
+
+fn transcript_hash(t: &Sha256) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    t.clone().finish(&mut out);
+    out
+}
 
 const RX_SIZE: usize = 5 + MAX_CIPHER;
 /// Client hellos with post-quantum key shares are about 2 KiB.
@@ -74,6 +92,10 @@ pub struct Server {
 }
 
 impl Server {
+    fn suite(&self) -> Suite {
+        if self.aes { Suite::AES128 } else { Suite::CHACHA }
+    }
+
     pub const fn new() -> Self {
         Server {
             state: State::Hello,
@@ -313,7 +335,7 @@ impl Server {
                     {
                         return Err(Error::BadSignature);
                     }
-                    self.read = Some(Direction::new(self.client_ap, self.aes));
+                    self.read = Some(Direction::new(&self.client_ap, self.suite()));
                     foddi_crypto::wipe(&mut self.client_ap);
                     self.state = State::Open;
                 }
@@ -487,14 +509,14 @@ impl Server {
         Sha256::digest(b"", &mut empty);
         let mut early = [0u8; 32];
         hkdf_extract::<Sha256>(&zeros, &zeros, &mut early);
-        let derived = derive_secret(&early, b"derived", &empty);
+        let derived = derive(&early, b"derived", &empty);
         let mut hs_secret = [0u8; 32];
         hkdf_extract::<Sha256>(&derived, &shared, &mut hs_secret);
         foddi_crypto::wipe(&mut shared);
         let th = transcript_hash(&transcript);
-        let client_hs = derive_secret(&hs_secret, b"c hs traffic", &th);
-        let server_hs = derive_secret(&hs_secret, b"s hs traffic", &th);
-        self.write = Some(Direction::new(server_hs, self.aes));
+        let client_hs = derive(&hs_secret, b"c hs traffic", &th);
+        let server_hs = derive(&hs_secret, b"s hs traffic", &th);
+        self.write = Some(Direction::new(&server_hs, self.suite()));
 
         // EncryptedExtensions: ALPN when the client asked for HTTP/1.1.
         let mut w = Writer { buf: &mut msg, len: 0 };
@@ -563,7 +585,7 @@ impl Server {
 
         // Finished.
         let mut finished_key = [0u8; 32];
-        expand_label(&server_hs, b"finished", b"", &mut finished_key);
+        expand(&server_hs, b"finished", b"", &mut finished_key);
         let mut fin = [0u8; 4 + 32];
         fin[..4].copy_from_slice(&[FINISHED, 0, 0, 32]);
         Hmac::<Sha256>::mac(&finished_key, &transcript_hash(&transcript), &mut fin[4..]);
@@ -572,18 +594,18 @@ impl Server {
 
         // Application secrets, and what the client's Finished must be.
         let th = transcript_hash(&transcript);
-        let derived = derive_secret(&hs_secret, b"derived", &empty);
+        let derived = derive(&hs_secret, b"derived", &empty);
         let mut master = [0u8; 32];
         hkdf_extract::<Sha256>(&derived, &zeros, &mut master);
-        self.client_ap = derive_secret(&master, b"c ap traffic", &th);
-        let server_ap = derive_secret(&master, b"s ap traffic", &th);
-        expand_label(&client_hs, b"finished", b"", &mut finished_key);
+        self.client_ap = derive(&master, b"c ap traffic", &th);
+        let server_ap = derive(&master, b"s ap traffic", &th);
+        expand(&client_hs, b"finished", b"", &mut finished_key);
         Hmac::<Sha256>::mac(&finished_key, &th, &mut self.expect_finished);
         foddi_crypto::wipe(&mut finished_key);
         foddi_crypto::wipe(&mut hs_secret);
         foddi_crypto::wipe(&mut master);
-        self.write = Some(Direction::new(server_ap, self.aes));
-        self.read = Some(Direction::new(client_hs, self.aes));
+        self.write = Some(Direction::new(&server_ap, self.suite()));
+        self.read = Some(Direction::new(&client_hs, self.suite()));
         self.state = State::Finished;
         Ok(())
     }
