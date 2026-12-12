@@ -26,7 +26,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
 
-.PHONY: all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -39,7 +39,12 @@ userland:
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server
+
+# The update server built into the image (ADR-0016), such as
+# https://updates.example.org/stable; empty: none (installed systems then
+# check only if /system/foddios/server names one).
+UPDATE_URL ?=
 
 initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
@@ -49,6 +54,7 @@ initrd: userland kernel limine $(WIN_FIXTURES)
 	cp $(LIMINE)/share/limine/limine-bios.sys $(LIMINE)/share/limine/BOOTX64.EFI build/initrd/
 	tools/mkbootcode.sh build/initrd >/dev/null
 	tools/version.sh > build/initrd/version
+	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
 WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
@@ -423,13 +429,14 @@ test-install:
 	ESP=build/install.img@@2097152; \
 	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
-	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state
-	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --name 0.19.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
+	  echo https://foddios.test:8447/stable | mcopy -o -i $$ESP - ::/foddios/server
+	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.19.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.19.0" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.19.0" "updated: update server foddios.test:8447/stable" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.19.1" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.19.1" \
@@ -472,6 +479,17 @@ test-install-disks:
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
 	    "fat: it is on disk 2 of 2" "updated: running 0.19.0" "shell: ready"
 	sha256sum -c build/other.sha256
+
+# A signed release for the update server (docs/RELEASING.md): the files to
+# upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is
+# the file with the release key's private half, kept outside the repository.
+RELEASE_KEY ?=
+release: iso
+	@test -n "$(RELEASE_KEY)" || { echo "make release needs RELEASE_KEY=<private key file>"; exit 1; }
+	@test -n "$(UPDATE_URL)" || echo "note: UPDATE_URL is empty; installed systems will only update if /system/foddios/server names a server"
+	rm -rf build/release && mkdir -p build/release/stable
+	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
+	cp $(ISO) build/release/foddios.iso
 
 lint:
 	@for ws in $(WORKSPACES); do \

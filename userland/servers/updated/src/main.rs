@@ -11,9 +11,11 @@
 //! slot to boot next, on trial. The machine restarts into it at night
 //! (03:00-04:59 local time), or at once in the boot tests.
 //!
-//! The server is `https://host[:port]/path` in `/system/foddios/server`
-//! (one line); `<path>/manifest` and the package file named in it are
-//! fetched from there.
+//! The server is `https://host[:port]/path` (one line) in
+//! `/system/foddios/server`, which overrides the built-in address in
+//! `/boot/update-server` (set when the image is built, `make
+//! UPDATE_URL=...`, and carried by every update); `<path>/manifest` and
+//! the package file named in it are fetched from there.
 //!
 //! Settings asks it for the status, to check now and to restart into a
 //! waiting update (`libfoddi::update`).
@@ -99,7 +101,10 @@ impl Server {
     }
 
     fn test() -> Server {
-        let mut s = Server::parse("https://foddios.test:8447/stable").unwrap();
+        Server::for_test(Server::parse("https://foddios.test:8447/stable").unwrap())
+    }
+
+    fn for_test(mut s: Server) -> Server {
         s.dns = Some((Ipv4::new(10, 0, 2, 2), 5353));
         s.roots = TEST_ROOT;
         s
@@ -524,6 +529,7 @@ fn installed(
     slot: u64,
     test: bool,
     current: Option<Version>,
+    built_in: Option<Server>,
     status: &mut Status,
 ) -> Option<Updater> {
     let running = match slot {
@@ -571,17 +577,22 @@ fn installed(
             None
         }
     };
-    let server = if test {
-        Some(Server::test())
-    } else {
-        read_text::<256>(&mut sys, SERVER_PATH).ok().and_then(|b| Server::parse(b.as_str()))
-    };
+    let server = read_text::<256>(&mut sys, SERVER_PATH)
+        .ok()
+        .and_then(|b| Server::parse(b.as_str()))
+        .or(built_in);
+    // The boot tests reach their server through the test DNS server and
+    // trust the test root, whatever address is configured.
+    let server =
+        if test { Some(server.map_or_else(Server::test, Server::for_test)) } else { server };
     match &server {
         Some(s) => {
             println!("updated: update server {}:{}{}", s.host.as_str(), s.port, s.path.as_str());
             status.state = UpdateState::NotChecked;
         }
-        None => println!("updated: no update server set (/system{SERVER_PATH}); not checking"),
+        None => println!(
+            "updated: no update server set (/system{SERVER_PATH} or /boot/update-server); not checking"
+        ),
     }
     let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
     let next_check = server.as_ref().map(|_| 0);
@@ -602,16 +613,21 @@ fn installed(
 
 fn main() -> i32 {
     let [slot, test, ..] = libfoddi::start_args();
-    // The running version (live as well).
-    let current = Mount::connect(VFS, "boot", BOOT_BUF)
-        .and_then(|mut boot| read_text::<128>(&mut boot, "version"))
-        .ok()
+    // The running version (live as well) and the built-in update server.
+    let mut boot = Mount::connect(VFS, "boot", BOOT_BUF).ok();
+    let current = boot
+        .as_mut()
+        .and_then(|b| read_text::<128>(b, "version").ok())
         .and_then(|b| Version::parse(b.as_str().trim()));
+    let built_in = boot
+        .as_mut()
+        .and_then(|b| read_text::<256>(b, "update-server").ok())
+        .and_then(|b| Server::parse(b.as_str()));
     let mut status = match &current {
         Some(v) => Status::new(UpdateState::Live, v.build, v.name()),
         None => Status::new(UpdateState::Live, 0, "?"),
     };
-    let mut updater = installed(slot, test != 0, current, &mut status);
+    let mut updater = installed(slot, test != 0, current, built_in, &mut status);
 
     let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
     let Ok(timer) = timer else {

@@ -2,6 +2,7 @@
 """Builds a signed FoddiOS update (ADR-0016) from an initrd.
 
     tools/release.py <initrd.tar> <key-file> <out-dir> [--build N] [--name X.Y.Z]
+                     [--check-key <public-key-file>]
 
 Writes <out-dir>/initrd-<build>.tar and <out-dir>/manifest. The version
 comes from the initrd's `version` member; --build and --name replace it
@@ -26,6 +27,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--build", type=int)
     ap.add_argument("--name")
+    ap.add_argument("--check-key", help="public key file the private key must match")
     a = ap.parse_args()
 
     with tarfile.open(a.initrd, format=tarfile.USTAR_FORMAT) as src:
@@ -59,6 +61,12 @@ def main():
         f"sha256 {hashlib.sha256(package).hexdigest()}\n"
     )
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(open(a.key).read().strip()))
+    if a.check_key:
+        from cryptography.hazmat.primitives import serialization
+        public = key.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+        if public != open(a.check_key).read().strip():
+            raise SystemExit(f"error: {a.key} is not the private half of {a.check_key}")
     signature = key.sign(body.encode()).hex()
     with open(os.path.join(a.out, "manifest"), "w") as f:
         f.write(body + f"signature {signature}\n")
