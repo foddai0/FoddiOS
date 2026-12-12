@@ -39,6 +39,8 @@ pub const MAX_IO: usize = 65536;
 const IN_SIZE: usize = MAX_IO + 4096;
 const OUT_SIZE: usize = MAX_IO + 8192;
 const HEADER: usize = 64;
+/// Size of the transform header in front of encrypted messages.
+const TRANSFORM: usize = 52;
 const IDLE_MS: u64 = 15 * 60 * 1000;
 
 // Commands.
@@ -141,6 +143,8 @@ pub struct Conn {
     pub dialect: u16,
     /// SMB 3.1.1: the integrity hash over the NEGOTIATE messages.
     pub preauth: [u8; 64],
+    /// The client can encrypt with AES-128-CCM (SMB 3).
+    pub cipher: bool,
     pub session: session::Session,
     /// Trees: (id, is the IPC$ share).
     pub trees: [Option<(u32, bool)>; MAX_TREES],
@@ -164,6 +168,7 @@ impl Conn {
             out_len: 0,
             dialect: 0,
             preauth: [0; 64],
+            cipher: false,
             session: session::Session::new(),
             trees: [None; MAX_TREES],
             opens: [None; MAX_OPENS],
@@ -182,6 +187,7 @@ impl Conn {
         self.out_len = 0;
         self.dialect = 0;
         self.preauth = [0; 64];
+        self.cipher = false;
         self.session = session::Session::new();
         self.trees = [None; MAX_TREES];
         self.opens = [None; MAX_OPENS];
@@ -361,7 +367,7 @@ impl Server {
     }
 
     /// Handles one NetBIOS frame (`frame` excludes the 4-byte length).
-    fn frame(&mut self, c: &mut Conn, frame: &[u8]) {
+    fn frame(&mut self, c: &mut Conn, frame: &[u8], encrypted: bool) {
         if frame.starts_with(b"\xffSMB") {
             if !self.smb1_negotiate(c, frame) {
                 c.used = false;
@@ -403,13 +409,19 @@ impl Server {
                 le::put32(&mut c.out, p + 20, (start - p) as u32);
                 self.sign(c, p, start);
             }
-            if start + HEADER + 512 > OUT_SIZE {
+            if start + HEADER + 512 > OUT_SIZE - TRANSFORM {
                 break;
             }
             // Signing is required: once signed in, every request but
             // NEGOTIATE, SESSION_SETUP and CANCEL must carry a valid
-            // signature.
-            let signed_ok = if h.flags & FLAG_SIGNED != 0 {
+            // signature. Encrypted requests are authenticated by their
+            // encryption instead, and a session that encrypts takes no
+            // others.
+            let signed_ok = if encrypted {
+                true
+            } else if c.session.ready() && c.session.encrypts() {
+                matches!(h.command, NEGOTIATE | SESSION_SETUP)
+            } else if h.flags & FLAG_SIGNED != 0 {
                 !c.session.ready() || c.session.verify(msg)
             } else {
                 !c.session.ready() || matches!(h.command, NEGOTIATE | SESSION_SETUP | CANCEL)
@@ -423,7 +435,7 @@ impl Server {
                 none: false,
             };
             if !signed_ok {
-                println!("smbd: unsigned or badly signed request refused");
+                println!("smbd: unsigned, badly signed or unencrypted request refused");
                 r.error(status::ACCESS_DENIED);
             } else if related && last_status != status::SUCCESS {
                 // A failed open fails the related requests after it.
@@ -431,7 +443,7 @@ impl Server {
             } else {
                 self.command(c, &h, msg, &mut r, &mut last_file);
             }
-            if start + HEADER + r.len > OUT_SIZE {
+            if start + HEADER + r.len > OUT_SIZE - TRANSFORM {
                 r.error(status::INSUFFICIENT_RESOURCES);
             }
             let (len, st, none) = (r.len, r.status, r.none);
@@ -447,7 +459,7 @@ impl Server {
                 le::put16(hd, 12, h.command);
                 le::put16(hd, 14, h.credits.clamp(1, 64));
                 let mut flags = FLAG_RESPONSE | (h.flags & FLAG_RELATED);
-                if c.session.signs(h.flags & FLAG_SIGNED != 0) {
+                if !encrypted && c.session.signs(h.flags & FLAG_SIGNED != 0) {
                     flags |= FLAG_SIGNED;
                 }
                 le::put32(hd, 16, flags);
@@ -479,6 +491,13 @@ impl Server {
         if let Some(p) = prev_start {
             self.sign(c, p, out);
         }
+        if out > 4 && encrypted {
+            // The whole answer goes inside one transform header.
+            c.out.copy_within(4..out, 4 + TRANSFORM);
+            let (head, data) = c.out[4..out + TRANSFORM].split_at_mut(TRANSFORM);
+            c.session.seal(head, data);
+            out += TRANSFORM;
+        }
         if out > 4 {
             c.out[..4].copy_from_slice(&((out - 4) as u32).to_be_bytes());
             c.out_pos = 0;
@@ -509,7 +528,29 @@ impl Server {
             let frame = frame_copy(&c.inbuf[4..4 + len]);
             c.inbuf.copy_within(4 + len..c.in_len, 0);
             c.in_len -= 4 + len;
-            self.frame(c, frame);
+            if frame.starts_with(b"\xfdSMB") {
+                // An encrypted request: a transform header, then the
+                // messages. Anything that does not decrypt ends the
+                // connection.
+                if frame.len() < TRANSFORM + HEADER {
+                    c.used = false;
+                    return;
+                }
+                let (head, data) = frame.split_at_mut(TRANSFORM);
+                let ok = c.session.ready()
+                    && le::u64(head, 44) == c.session.id
+                    && le::u32(head, 36) as usize == data.len()
+                    && le::u16(head, 42) == 1
+                    && c.session.open(head, data);
+                if !ok {
+                    println!("smbd: request that does not decrypt, disconnecting");
+                    c.used = false;
+                    return;
+                }
+                self.frame(c, data, true);
+            } else {
+                self.frame(c, frame, false);
+            }
         }
     }
 }
@@ -527,12 +568,12 @@ fn reply_buf() -> &'static mut [u8] {
 static mut FRAME: [u8; IN_SIZE] = [0; IN_SIZE];
 
 /// Copies a request frame to a buffer of its own.
-fn frame_copy(src: &[u8]) -> &'static [u8] {
+fn frame_copy(src: &[u8]) -> &'static mut [u8] {
     // SAFETY: single-threaded; each frame is handled completely before
     // the next one is copied here.
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
     buf[..src.len()].copy_from_slice(src);
-    &buf[..src.len()]
+    &mut buf[..src.len()]
 }
 
 fn main() -> i32 {

@@ -2,7 +2,7 @@
 //! TREE_CONNECT and IOCTL.
 
 use crate::{Conn, Header, MAX_IO, MAX_TREES, Reply, Server, status};
-use foddi_crypto::aes::Cmac;
+use foddi_crypto::aes::{self, Aes128, Cmac};
 use foddi_crypto::hash::{Hash, Hmac, Sha256, Sha512};
 use foddi_smb::{le, ntlm, smb3, spnego, util};
 use libfoddi::println;
@@ -48,6 +48,10 @@ pub struct Session {
     /// SMB 3.1.1: the hash over the negotiate and session setup
     /// messages so far, which the signing key is derived from.
     preauth: [u8; 64],
+    /// SMB 3 encryption (AES-128-CCM): the keys the client and the
+    /// server encrypt with, and the count of messages sent (the nonce).
+    cipher: Option<([u8; 16], [u8; 16])>,
+    sent: u64,
     logged_off: bool,
 }
 
@@ -59,6 +63,8 @@ impl Session {
             key: None,
             cmac: false,
             preauth: [0; 64],
+            cipher: None,
+            sent: 0,
             logged_off: false,
         }
     }
@@ -76,6 +82,33 @@ impl Session {
     /// has a key (signing is required by this server).
     pub fn signs(&self, _request_signed: bool) -> bool {
         self.key.is_some()
+    }
+
+    /// The session's requests and responses are encrypted.
+    pub fn encrypts(&self) -> bool {
+        self.cipher.is_some()
+    }
+
+    /// Decrypts a request in place: `head` is its transform header.
+    pub fn open(&self, head: &[u8], data: &mut [u8]) -> bool {
+        let Some((key, _)) = self.cipher.as_ref() else { return false };
+        aes::ccm_open(&Aes128::new(key), &head[20..31], &head[20..52], data, &head[4..20])
+    }
+
+    /// Encrypts a response in place and fills in its transform header
+    /// (52 bytes before the message).
+    pub fn seal(&mut self, head: &mut [u8], data: &mut [u8]) {
+        let Some((_, key)) = self.cipher.as_ref() else { return };
+        head.fill(0);
+        head[..4].copy_from_slice(b"\xfdSMB");
+        // The nonce must never repeat under a key: a message counter.
+        self.sent += 1;
+        head[20..28].copy_from_slice(&self.sent.to_le_bytes());
+        le::put32(head, 36, data.len() as u32);
+        le::put16(head, 42, 1); // encrypted (AES-128-CCM)
+        le::put64(head, 44, self.id);
+        let (tag, aad) = head[4..].split_at_mut(16);
+        aes::ccm_seal(&Aes128::new(key), &aad[..11], &aad[..32], data, tag);
     }
 
     /// Adds a session setup message to the SMB 3.1.1 integrity hash.
@@ -134,6 +167,8 @@ struct Contexts {
     sha512: bool,
     /// Signing algorithms were listed, AES-CMAC among them.
     cmac: bool,
+    /// AES-128-CCM is among the ciphers.
+    ccm: bool,
 }
 
 fn contexts(msg: &[u8], body: &[u8]) -> Contexts {
@@ -152,6 +187,7 @@ fn contexts(msg: &[u8], body: &[u8]) -> Contexts {
         };
         match le::u16(head, 0) {
             1 => out.sha512 = list(4).any(|a| a == 1),
+            2 => out.ccm = list(2).any(|a| a == 1),
             8 => out.cmac = list(2).any(|a| a == 1),
             _ => {}
         }
@@ -184,6 +220,13 @@ pub fn negotiate(server: &mut Server, c: &mut Conn, msg: &[u8], body: &[u8], r: 
     }
     c.dialect = best;
     negotiate_response(server, best, r);
+    // SMB 3.0 clients announce encryption with a capability, and the
+    // cipher is always AES-128-CCM.
+    const CAP_ENCRYPTION: u32 = 0x40;
+    c.cipher = matches!(best, 0x0300 | 0x0302) && le::u32(body, 8) & CAP_ENCRYPTION != 0;
+    if c.cipher {
+        le::put32(r.body(), 24, CAP_ENCRYPTION);
+    }
     if best == 0x0311 {
         let offered = contexts(msg, body);
         if !offered.sha512 {
@@ -215,6 +258,19 @@ pub fn negotiate(server: &mut Server, c: &mut Conn, msg: &[u8], body: &[u8], r: 
             at += 12;
             count += 1;
         }
+        if offered.ccm {
+            // Encryption: AES-128-CCM.
+            at = at.div_ceil(8) * 8;
+            b[at..at + 16].fill(0);
+            le::put16(b, at, 2);
+            le::put16(b, at + 2, 4);
+            le::put16(b, at + 8, 1);
+            le::put16(b, at + 10, 1);
+            at += 12;
+            count += 1;
+        }
+        c.cipher = offered.ccm;
+        let b = r.body();
         le::put16(b, 6, count);
         le::put32(b, 60, (64 + first) as u32);
         r.len = at;
@@ -334,6 +390,8 @@ fn start(c: &mut Conn, request: &[u8], blob: &[u8], r: &mut Reply) {
         key: None,
         cmac: false,
         preauth: chain(&c.preauth, request),
+        cipher: None,
+        sent: 0,
         logged_off: false,
     };
     r.session_id = Some(id);
@@ -403,11 +461,26 @@ fn authenticate(
         0x0311 => smb3::kdf(&key, smb3::SIGN_LABEL_311, &c.session.preauth),
         _ => key,
     });
+    if c.cipher {
+        c.session.cipher = Some(if c.dialect == 0x0311 {
+            let h = &c.session.preauth;
+            (
+                smb3::kdf(&key, smb3::CIPHER_IN_LABEL_311, h),
+                smb3::kdf(&key, smb3::CIPHER_OUT_LABEL_311, h),
+            )
+        } else {
+            (
+                smb3::kdf(&key, smb3::CIPHER_LABEL_30, smb3::CIPHER_IN_CONTEXT_30),
+                smb3::kdf(&key, smb3::CIPHER_LABEL_30, smb3::CIPHER_OUT_CONTEXT_30),
+            )
+        });
+    }
     println!(
-        "smbd: '{user}' signed in (SMB {}.{}.{})",
+        "smbd: '{user}' signed in (SMB {}.{}.{}{})",
         c.dialect >> 8,
         (c.dialect >> 4) & 15,
-        c.dialect & 15
+        c.dialect & 15,
+        if c.cipher { ", encrypted" } else { "" }
     );
     if spnego {
         let sig = if mic { ntlm::server_signature(&key, flags, 0, mech_list) } else { [0; 16] };
@@ -423,6 +496,10 @@ fn authenticate(
         setup_reply(r, status::SUCCESS, &wrapped[..n]);
     } else {
         setup_reply(r, status::SUCCESS, &[]);
+    }
+    if c.cipher {
+        // SMB2_SESSION_FLAG_ENCRYPT_DATA: the client must encrypt.
+        le::put16(r.body(), 2, 0x0004);
     }
 }
 
@@ -476,6 +553,8 @@ pub fn ioctl(server: &Server, c: &Conn, r: &mut Reply, body: &[u8]) {
             le::put32(b, 24, 64 + 48);
             le::put32(b, 32, 64 + 48);
             le::put32(b, 36, 24);
+            // The same capabilities as in the NEGOTIATE response.
+            le::put32(b, 48, if c.cipher { 0x40 } else { 0 });
             b[52..68].copy_from_slice(&server.guid);
             le::put16(b, 68, SECURITY_MODE);
             le::put16(b, 70, c.dialect);

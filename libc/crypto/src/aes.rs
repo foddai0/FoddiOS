@@ -1,9 +1,11 @@
-//! AES-128 encryption (FIPS 197) and AES-CMAC (RFC 4493, NIST SP 800-38B).
+//! AES-128 encryption (FIPS 197), AES-CMAC (RFC 4493, NIST SP 800-38B)
+//! and AES-CCM (RFC 3610, NIST SP 800-38C).
 //!
 //! Only the forward cipher is here: CMAC (and the counter modes that may
 //! follow) never decrypt blocks. The S-box is a 256-byte table, with no
 //! larger lookup tables, which keeps what timing can reveal small; it is
-//! not a constant-time implementation. Used for SMB 3 message signing.
+//! not a constant-time implementation. Used for SMB 3 signing and
+//! encryption.
 
 const fn xtime(x: u8) -> u8 {
     (x << 1) ^ if x & 0x80 != 0 { 0x1b } else { 0 }
@@ -194,6 +196,102 @@ impl Cmac {
     }
 }
 
+/// CBC-MAC state for CCM: absorbs bytes block by block.
+struct CbcMac<'a> {
+    aes: &'a Aes128,
+    x: [u8; 16],
+    fill: usize,
+}
+
+impl CbcMac<'_> {
+    fn update(&mut self, data: &[u8]) {
+        for &b in data {
+            self.x[self.fill] ^= b;
+            self.fill += 1;
+            if self.fill == 16 {
+                self.aes.encrypt(&mut self.x);
+                self.fill = 0;
+            }
+        }
+    }
+
+    /// Zero padding up to the block boundary.
+    fn pad(&mut self) {
+        if self.fill != 0 {
+            self.aes.encrypt(&mut self.x);
+            self.fill = 0;
+        }
+    }
+}
+
+/// The CCM authentication value before it is encrypted (RFC 3610, 2.2).
+fn ccm_mac(aes: &Aes128, nonce: &[u8], aad: &[u8], plain: &[u8], tag_len: usize) -> [u8; 16] {
+    let l = 15 - nonce.len();
+    let mut b0 = [0u8; 16];
+    b0[0] = (u8::from(!aad.is_empty()) << 6) | (((tag_len - 2) / 2) as u8) << 3 | (l as u8 - 1);
+    b0[1..1 + nonce.len()].copy_from_slice(nonce);
+    let len = (plain.len() as u64).to_be_bytes();
+    b0[16 - l..].copy_from_slice(&len[8 - l..]);
+    aes.encrypt(&mut b0);
+    let mut mac = CbcMac { aes, x: b0, fill: 0 };
+    if !aad.is_empty() {
+        mac.update(&(aad.len() as u16).to_be_bytes());
+        mac.update(aad);
+        mac.pad();
+    }
+    mac.update(plain);
+    mac.pad();
+    mac.x
+}
+
+/// Applies the CCM key stream to `data` (counter blocks from 1) and
+/// returns the block for counter 0, which masks the tag.
+fn ccm_ctr(aes: &Aes128, nonce: &[u8], data: &mut [u8]) -> [u8; 16] {
+    let l = 15 - nonce.len();
+    let block = |counter: u64| {
+        let mut a = [0u8; 16];
+        a[0] = l as u8 - 1;
+        a[1..1 + nonce.len()].copy_from_slice(nonce);
+        a[16 - l..].copy_from_slice(&counter.to_be_bytes()[8 - l..]);
+        aes.encrypt(&mut a);
+        a
+    };
+    for (i, chunk) in data.chunks_mut(16).enumerate() {
+        let s = block(i as u64 + 1);
+        for (d, k) in chunk.iter_mut().zip(&s) {
+            *d ^= k;
+        }
+    }
+    block(0)
+}
+
+/// AES-CCM (RFC 3610, NIST SP 800-38C): encrypts `data` in place and
+/// writes the tag (4 to 16 bytes, even). The nonce is 7 to 13 bytes and
+/// the associated data shorter than 0xff00 bytes.
+pub fn ccm_seal(aes: &Aes128, nonce: &[u8], aad: &[u8], data: &mut [u8], tag: &mut [u8]) {
+    let mac = ccm_mac(aes, nonce, aad, data, tag.len());
+    let s0 = ccm_ctr(aes, nonce, data);
+    for (t, (m, s)) in tag.iter_mut().zip(mac.iter().zip(&s0)) {
+        *t = m ^ s;
+    }
+}
+
+/// Decrypts `data` in place and checks the tag. On a wrong tag the data
+/// is wiped and the result is false.
+pub fn ccm_open(aes: &Aes128, nonce: &[u8], aad: &[u8], data: &mut [u8], tag: &[u8]) -> bool {
+    let s0 = ccm_ctr(aes, nonce, data);
+    let mac = ccm_mac(aes, nonce, aad, data, tag.len());
+    let mut expected = [0u8; 16];
+    for (e, (m, s)) in expected.iter_mut().zip(mac.iter().zip(&s0)) {
+        *e = m ^ s;
+    }
+    let ok = tag.len() <= 16 && crate::ct_eq(&expected[..tag.len()], tag);
+    if !ok {
+        crate::wipe(data);
+    }
+    ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +324,47 @@ mod tests {
         let mut block = arr("3243f6a8885a308d313198a2e0370734");
         aes.encrypt(&mut block);
         assert_eq!(block, arr("3925841d02dc09fbdc118597196a0b32"));
+    }
+
+    #[test]
+    fn rfc3610_ccm_vector_1() {
+        extern crate std;
+        let aes = Aes128::new(&arr("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"));
+        let nonce = hex("00000003020100a0a1a2a3a4a5");
+        let aad = hex("0001020304050607");
+        let plain = hex("08090a0b0c0d0e0f101112131415161718191a1b1c1d1e");
+        let mut data = plain.clone();
+        let mut tag = [0u8; 8];
+        ccm_seal(&aes, &nonce, &aad, &mut data, &mut tag);
+        assert_eq!(data, hex("588c979a61c663d2f066d0c2c0f989806d5f6b61dac384"));
+        assert_eq!(tag.to_vec(), hex("17e8d12cfdf926e0"));
+        assert!(ccm_open(&aes, &nonce, &aad, &mut data, &tag));
+        assert_eq!(data, plain);
+        // A changed byte of the associated data fails the tag.
+        ccm_seal(&aes, &nonce, &aad, &mut data, &mut tag);
+        let mut bad = aad.clone();
+        bad[0] ^= 1;
+        assert!(!ccm_open(&aes, &nonce, &bad, &mut data, &tag));
+        assert!(data.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn ccm_smb_parameters() {
+        // SMB 3: 11-byte nonce, 16-byte tag, 32 bytes of associated data.
+        extern crate std;
+        let aes = Aes128::new(&arr("000102030405060708090a0b0c0d0e0f"));
+        let (nonce, aad) = ([7u8; 11], [9u8; 32]);
+        let plain: std::vec::Vec<u8> = (0..100u8).collect();
+        let mut data = plain.clone();
+        let mut tag = [0u8; 16];
+        ccm_seal(&aes, &nonce, &aad, &mut data, &mut tag);
+        assert_ne!(data, plain);
+        tag[15] ^= 1;
+        let mut copy = data.clone();
+        assert!(!ccm_open(&aes, &nonce, &aad, &mut copy, &tag));
+        tag[15] ^= 1;
+        assert!(ccm_open(&aes, &nonce, &aad, &mut data, &tag));
+        assert_eq!(data, plain);
     }
 
     #[test]
