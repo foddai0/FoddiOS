@@ -413,7 +413,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus.exe: menu bar height 22" \
 	      "menus.exe: accelerators: 2 commands (1201, 1004)" "menus.exe: All menu checks passed" \
 	      "winrun: menus.exe exited with code 46" \
-	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: list box: 7 items" \
+	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: wrapped into" "lists.exe: list box: 7 items" \
 	      "lists.exe: combo box: 3 items, chose 'Roma'" "lists.exe: All list checks passed" \
 	      "winrun: lists.exe exited with code 47" \
 	      "filedlg.exe: save as: C:\\DlgTest\\dialogo.txt (name at 11, extension at 19)" \

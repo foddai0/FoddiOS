@@ -121,6 +121,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     CHECK(si.nPos == first + 2, "edit scroll position");
     printf("lists.exe: edit: %d lines, %u visible, first %d\n", si.nMax + 1, si.nPage, si.nPos);
 
+    /* Word wrap: without ES_AUTOHSCROLL a long line breaks after a space. */
+    const char *para = "Una riga lunga che non entra nella larghezza del controllo e va a capo da sola";
+    SetWindowTextA(edit, para);
+    int wrapped = (int)SendMessageW(edit, EM_GETLINECOUNT, 0, 0);
+    int second = (int)SendMessageW(edit, EM_LINEINDEX, 1, 0);
+    CHECK(wrapped > 1 && second > 0 && para[second - 1] == ' ', "word wrap");
+    CHECK(SendMessageW(edit, EM_LINEFROMCHAR, second, 0) == 1, "wrapped line from char");
+    CHECK(SendMessageW(edit, EM_LINELENGTH, second, 0) > 0, "wrapped line length");
+    HWND wide = CreateWindowExW(0, L"EDIT", NULL, WS_CHILD | ES_MULTILINE | ES_AUTOHSCROLL, 0, 0,
+                                200, 100, h, NULL, inst, NULL);
+    SetWindowTextA(wide, para);
+    CHECK(SendMessageW(wide, EM_GETLINECOUNT, 0, 0) == 1, "no wrap with ES_AUTOHSCROLL");
+    DestroyWindow(wide);
+    printf("lists.exe: wrapped into %d lines, the second at %d\n", wrapped, second);
+
     /* LISTBOX: sorted, single selection. */
     HWND list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL,
                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_SORT, 220, 0, 150, 90,

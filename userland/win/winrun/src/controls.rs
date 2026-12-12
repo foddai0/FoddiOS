@@ -69,6 +69,7 @@ const EN_UPDATE: u32 = 0x0400;
 const ES_CENTER: u32 = 0x1;
 const ES_RIGHT: u32 = 0x2;
 const ES_MULTILINE: u32 = 0x4;
+const ES_AUTOHSCROLL: u32 = 0x80;
 const ES_PASSWORD: u32 = 0x20;
 const ES_READONLY: u32 = 0x800;
 const ES_WANTRETURN: u32 = 0x1000;
@@ -571,25 +572,96 @@ fn chars(h: u64) -> Vec<char> {
     text(h).chars().collect()
 }
 
-/// Start index of each line ("\r\n" or "\n" ends a line).
-fn line_starts(c: &[char]) -> Vec<usize> {
+/// Whether a multi-line edit wraps long lines at its right edge: it
+/// does unless it scrolls sideways (ES_AUTOHSCROLL or WS_HSCROLL).
+fn wraps(h: u64) -> bool {
+    let st = style(h);
+    st & ES_MULTILINE != 0 && st & (ES_AUTOHSCROLL | scroll::WS_HSCROLL) == 0
+}
+
+/// Start index of each line shown on screen: "\r\n" or "\n" ends a
+/// line, and so does the right edge of an edit that wraps words.
+fn line_starts(h: u64, c: &[char]) -> Vec<usize> {
     let mut v = alloc::vec![0];
-    for (i, &ch) in c.iter().enumerate() {
-        if ch == '\n' {
-            v.push(i + 1);
+    let room = client(h).w - 2 * MARGIN;
+    if !wraps(h) || room <= 0 {
+        for (i, &ch) in c.iter().enumerate() {
+            if ch == '\n' {
+                v.push(i + 1);
+            }
         }
+        return v;
     }
+    let dc = edit_dc(h);
+    let mut s = 0;
+    while s <= c.len() {
+        let mut e = c[s..].iter().position(|&ch| ch == '\n').map_or(c.len(), |n| s + n);
+        let next = e + 1;
+        if e > s && c[e - 1] == '\r' {
+            e -= 1;
+        }
+        wrap_line(h, dc, c, s, e, room, &mut v);
+        if next > c.len() {
+            break;
+        }
+        v.push(next);
+        s = next;
+    }
+    gdi::delete(dc);
     v
+}
+
+/// Breaks the text from `s` to `e` (one line, no line break) into pieces
+/// at most `room` pixels wide, pushing the start of each new piece. A
+/// piece ends after the last space that fits; a word wider than the
+/// whole line is broken between characters.
+fn wrap_line(h: u64, dc: u64, c: &[char], s: usize, e: usize, room: i32, v: &mut Vec<usize>) {
+    let width = |a: usize, b: usize| width_of(dc, &shown(h, &c[a..b]));
+    let mut start = s;
+    let mut w = 0;
+    let mut after_space = None;
+    let mut i = s;
+    while i < e {
+        let cw = width(i, i + 1);
+        if c[i] == ' ' {
+            // Spaces hang past the edge instead of starting a line.
+            w += cw;
+            after_space = Some(i + 1);
+            i += 1;
+            continue;
+        }
+        if w + cw > room && i > start {
+            let b = match after_space {
+                Some(b) if b > start => b,
+                _ => i,
+            };
+            v.push(b);
+            start = b;
+            after_space = None;
+            w = width(b, i);
+            continue;
+        }
+        w += cw;
+        i += 1;
+    }
 }
 
 /// The characters of line `i` shown on screen (without the line break).
 fn line_range(c: &[char], starts: &[usize], i: usize) -> (usize, usize) {
     let s = starts[i];
-    let mut e = starts.get(i + 1).map_or(c.len(), |&n| n - 1);
+    let mut e = starts.get(i + 1).map_or(c.len(), |&n| if c[n - 1] == '\n' { n - 1 } else { n });
     if e > s && c.get(e - 1) == Some(&'\r') {
         e -= 1;
     }
     (s, e.max(s))
+}
+
+/// The last position the caret can take on line `i`: its end, or for a
+/// line that wraps, the place before its last character (the end itself
+/// is the start of the next line).
+fn line_end(c: &[char], starts: &[usize], i: usize) -> usize {
+    let (s, e) = line_range(c, starts, i);
+    if starts.get(i + 1) == Some(&e) && e > s { e - 1 } else { e }
 }
 
 fn line_of(starts: &[usize], pos: usize) -> usize {
@@ -646,7 +718,7 @@ fn x_of(h: u64, dc: u64, c: &[char], starts: &[usize], pos: usize) -> i32 {
 
 fn scroll_to_caret(h: u64) {
     let c = chars(h);
-    let starts = line_starts(&c);
+    let starts = line_starts(h, &c);
     let dc = edit_dc(h);
     let lh = line_height(dc);
     let r = client(h);
@@ -683,7 +755,7 @@ fn scroll_lines(h: u64, to: i64) {
     if style(h) & ES_MULTILINE == 0 {
         return;
     }
-    let lines = line_starts(&chars(h)).len();
+    let lines = line_starts(h, &chars(h)).len();
     let rows = edit_rows(h);
     let last = lines.saturating_sub(rows) as i64;
     let to = to.clamp(0, last.max(0)) as usize;
@@ -700,7 +772,7 @@ fn update_scroll(h: u64) {
     if style(h) & scroll::WS_VSCROLL == 0 || style(h) & ES_MULTILINE == 0 {
         return;
     }
-    let lines = line_starts(&chars(h)).len() as i32;
+    let lines = line_starts(h, &chars(h)).len() as i32;
     let rows = edit_rows(h) as u32;
     let first = edit(h).first_line as i32;
     let mask = scroll::SIF_RANGE | scroll::SIF_PAGE | scroll::SIF_POS | scroll::SIF_DISABLENOSCROLL;
@@ -716,7 +788,7 @@ fn update_scroll(h: u64) {
 /// The text position under the client point (x, y).
 fn hit(h: u64, x: i32, y: i32) -> usize {
     let c = chars(h);
-    let starts = line_starts(&c);
+    let starts = line_starts(h, &c);
     let dc = edit_dc(h);
     let lh = line_height(dc);
     let e = edit(h);
@@ -726,7 +798,8 @@ fn hit(h: u64, x: i32, y: i32) -> usize {
     } else {
         0
     };
-    let (s, end) = line_range(&c, &starts, line);
+    let (s, _) = line_range(&c, &starts, line);
+    let end = line_end(&c, &starts, line);
     let target = x - MARGIN + e.x_scroll;
     let mut pos = end;
     for i in s..end {
@@ -751,7 +824,7 @@ fn paint_edit(h: u64) {
     let ink = gdi::dc(dc).map_or(TEXT, |d| gdi::pixel(d.text_colour));
     fill(dc, r, bg);
     let c = chars(h);
-    let starts = line_starts(&c);
+    let starts = line_starts(h, &c);
     let lh = line_height(dc);
     let e = edit(h);
     let (first, xs) = (e.first_line, e.x_scroll);
@@ -806,17 +879,17 @@ fn move_caret(h: u64, to: usize, extend: bool) {
 
 fn edit_key(h: u64, key: u32) {
     let c = chars(h);
-    let starts = line_starts(&c);
+    let starts = line_starts(h, &c);
     let e = edit(h);
     let caret = e.caret.min(c.len());
     let shift = user::key_down(vk::SHIFT);
     let ctrl = user::key_down(vk::CONTROL);
     let line = line_of(&starts, caret);
-    let (ls, le) = line_range(&c, &starts, line);
+    let (ls, _) = line_range(&c, &starts, line);
+    let le = line_end(&c, &starts, line);
     let vertical = |to: usize| -> usize {
         let col = caret - ls;
-        let (s, e) = line_range(&c, &starts, to);
-        (s + col).min(e)
+        (starts[to] + col).min(line_end(&c, &starts, to))
     };
     let to = match key {
         vk::LEFT => {
@@ -1052,7 +1125,7 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
         }
         wm::VSCROLL => {
             let rows = edit_rows(h);
-            let lines = line_starts(&chars(h)).len();
+            let lines = line_starts(h, &chars(h)).len();
             let e = edit(h);
             let first = e.first_line as i64;
             let to = match (wparam & 0xffff) as u32 {
@@ -1138,17 +1211,17 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
             user::invalidate(h, None, true);
             1
         }
-        EM_GETLINECOUNT => line_starts(&chars(h)).len() as i64,
+        EM_GETLINECOUNT => line_starts(h, &chars(h)).len() as i64,
         EM_LINEINDEX => {
             let c = chars(h);
-            let starts = line_starts(&c);
+            let starts = line_starts(h, &c);
             let line =
                 if wparam as i64 == -1 { line_of(&starts, edit(h).caret) } else { wparam as usize };
             starts.get(line).map_or(-1, |&s| s as i64)
         }
         EM_LINELENGTH => {
             let c = chars(h);
-            let starts = line_starts(&c);
+            let starts = line_starts(h, &c);
             let pos = if wparam as i64 == -1 { edit(h).caret } else { wparam as usize };
             let (s, e) = line_range(&c, &starts, line_of(&starts, pos.min(c.len())));
             (e - s) as i64
@@ -1156,11 +1229,11 @@ extern "win64" fn edit_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64 {
         EM_LINEFROMCHAR => {
             let c = chars(h);
             let pos = if wparam as i64 == -1 { edit(h).caret } else { wparam as usize };
-            line_of(&line_starts(&c), pos.min(c.len())) as i64
+            line_of(&line_starts(h, &c), pos.min(c.len())) as i64
         }
         EM_GETLINE => {
             let c = chars(h);
-            let starts = line_starts(&c);
+            let starts = line_starts(h, &c);
             if wparam as usize >= starts.len() || lparam == 0 {
                 return 0;
             }

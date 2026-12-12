@@ -110,8 +110,11 @@ presented to the display when the thread runs out of messages (and on
   message boxes do, so test programs never wait. `filedlg.exe` checks
   them (exit code 48), and the persistence test uses the Save As dialog
   of `xnote.exe` on the desktop.
-- Not yet: word
-  wrap in multi-line edits, icons and cursors, regions,
+- Step 7 wraps long lines in multi-line edits that do not scroll
+  sideways, breaking after the last space that fits. The line messages
+  count lines as shown, as on Windows, so a program sees the same line
+  numbers it would see there.
+- Not yet: icons and cursors, regions,
   minimized/maximized state, or anti-aliased shapes. A DLL whose preferred
   base is in the display's surface area (from 0x2_0000_0000) is not yet
   kept away from it. These are the next steps of M21.
