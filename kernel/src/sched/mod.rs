@@ -377,6 +377,33 @@ pub fn kill_process_threads() {
     })
 }
 
+/// Marks every thread of process `pid` as killed and makes the waiting
+/// ones runnable, so that they exit at their next return to user mode.
+/// Returns false if the process has no thread left. Not for the running
+/// thread's own process (see [`kill_process_threads`]).
+pub fn kill_process(pid: crate::proc::Pid) -> bool {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return false };
+        let mut wake = Vec::new();
+        let mut found = false;
+        for t in sched.threads.iter_mut() {
+            if t.state == State::Dead || !t.process.as_ref().is_some_and(|p| p.pid == pid) {
+                continue;
+            }
+            found = true;
+            t.killed = true;
+            if matches!(t.state, State::Blocked | State::Sleeping { .. }) {
+                wake.push(t.id);
+            }
+        }
+        for id in wake {
+            sched.make_ready(id);
+        }
+        found
+    })
+}
+
 /// True if the running thread's process is ending (see
 /// [`kill_process_threads`]): the thread must exit, not return to user mode.
 pub fn current_killed() -> bool {

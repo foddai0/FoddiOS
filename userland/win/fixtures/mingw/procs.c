@@ -149,7 +149,16 @@ int main(int argc, char **argv) {
               GetLastError() == ERROR_FILE_NOT_FOUND,
           "missing program");
 
-    /* 4. Pipes. */
+    /* 4. TerminateProcess on a child that would sleep for 100 s. */
+    p = start(1, 100000, NULL);
+    check(WaitForSingleObject(p, 50) == WAIT_TIMEOUT, "sleeping child");
+    check(TerminateProcess(p, 99), "TerminateProcess");
+    check(WaitForSingleObject(p, 30000) == WAIT_OBJECT_0 && GetExitCodeProcess(p, &code) && code == 99,
+          "terminated child's exit code");
+    printf("terminated child returned %lu\n", code);
+    CloseHandle(p);
+
+    /* 5. Pipes. */
     pipes();
 
     puts(ok ? "All process checks passed" : "FAILED");

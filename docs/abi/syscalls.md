@@ -55,6 +55,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 41 | `proc_watch` | `process`, `notification`, `bits` | 0; `bits` are signalled when the process exits (at once if it already has) |
 | 42 | `proc_status` | `process` | exit code, or `EAGAIN` while it runs (`-1` means killed by the kernel) |
 | 43 | `proc_pid` | `process` | the process id |
+| 44 | `proc_kill` | `process`, `code` | 0; ends the process with exit code `code` (the low 32 bits, sign-extended); its threads exit at their next return to user mode (needs `WRITE`; `EINVAL` for the caller's own process) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -81,7 +82,7 @@ file in the initrd), capability list pointer and length (at most 8), and the
 four start arguments. Each capability entry is `handle | rights << 32`; the
 caller needs `GRANT` on each handle and the child receives a copy with
 `rights ∩ original`, at handles 0, 1, 2, ... in list order. The result is a
-process capability, used with calls 41–43.
+process capability, used with calls 41–44.
 
 ## Messages
 

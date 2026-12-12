@@ -62,6 +62,7 @@ pub const PROC_SPAWN: u64 = 40;
 pub const PROC_WATCH: u64 = 41;
 pub const PROC_STATUS: u64 = 42;
 pub const PROC_PID: u64 = 43;
+pub const PROC_KILL: u64 = 44;
 pub const HV_INFO: u64 = 64;
 pub const VM_CREATE: u64 = 65;
 pub const VM_MAP: u64 = 66;
@@ -317,6 +318,31 @@ fn process_status(handle: u64) -> Result<Arc<crate::proc::ProcessStatus>, i64> {
     }
 }
 
+/// `proc_kill`: ends another process with exit code `code` (needs `WRITE`
+/// on its capability). Its threads exit at their next return to user mode;
+/// the exit code is recorded and the watcher notified at once.
+fn proc_kill(handle: u64, code: u64) -> Result<i64, i64> {
+    let cap = get_cap(handle)?;
+    let Object::Process(status) = cap.object else { return Err(EBADF) };
+    if !cap.rights.contains(Rights::WRITE) {
+        return Err(EPERM);
+    }
+    if sched::current_pid() == Some(status.pid) {
+        return Err(EINVAL);
+    }
+    if status.exit_code().is_none() {
+        sched::kill_process(status.pid);
+        status.ended(code as i32 as i64);
+        let by = sched::current_pid().unwrap_or(0);
+        crate::serial_println!(
+            "[kernel] process {} killed by process {by} with code {}",
+            status.pid,
+            code as i32
+        );
+    }
+    Ok(0)
+}
+
 /// `proc_spawn`: starts a program from the initrd. The request in user
 /// memory is 8 words: name pointer, name length, pointer to an array of
 /// capability entries, entry count, 4 start arguments. Each entry is a
@@ -448,6 +474,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         PROC_STATUS => process_status(a0)?.exit_code().ok_or(EAGAIN),
         PROC_PID => Ok(process_status(a0)?.pid as i64),
+        PROC_KILL => proc_kill(a0, a1),
         IRQ_BIND => {
             let source = irq_source(a0)?;
             let n = notification(a1, Rights::SEND)?;

@@ -34,6 +34,7 @@ const FALSE: BOOL = 0;
 
 exports! {
     CreatePipe, CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
+    TerminateProcess,
 }
 
 /// The longest command line Windows accepts (in characters).
@@ -362,5 +363,23 @@ extern "win64" fn GetProcessId(handle: u64) -> u32 {
     match process_object(handle).as_deref().map(Waitable::kind) {
         Some(Kind::Process { pid, .. }) => *pid,
         _ => fail(error::INVALID_HANDLE, 0),
+    }
+}
+
+/// Ends a process at once with `code`. Its pipe ends stay counted as open
+/// (as after a crash), so a reader of its output waits until the other
+/// writers close.
+extern "win64" fn TerminateProcess(handle: u64, code: u32) -> BOOL {
+    if handle == CURRENT_PROCESS {
+        crate::process::exit(code);
+    }
+    let Some(o) = process_object(handle) else { return fail(error::INVALID_HANDLE, FALSE) };
+    let Kind::Process { process: kernel, .. } = o.kind() else { return FALSE };
+    match process::kill(*kernel, code as i32) {
+        Ok(()) => {
+            o.process_code();
+            TRUE
+        }
+        Err(_) => fail(werr::ACCESS_DENIED, FALSE),
     }
 }

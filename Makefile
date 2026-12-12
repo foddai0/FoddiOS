@@ -294,7 +294,7 @@ test: iso test-isos $(DISK)
 	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
 	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
 	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
-	      "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" || exit 1; \
+	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" || exit 1; \
 	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

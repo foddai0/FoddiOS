@@ -59,7 +59,9 @@ impl ProcessStatus {
         }
     }
 
-    fn ended(&self, code: i64) {
+    /// Records the exit code (the first one counts) and notifies the
+    /// watcher.
+    pub(crate) fn ended(&self, code: i64) {
         let watch = {
             let mut st = self.state.lock();
             if st.exit_code.is_some() {
