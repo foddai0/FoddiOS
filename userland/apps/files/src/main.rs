@@ -225,7 +225,7 @@ impl Edit {
     }
 
     fn key(&mut self, code: u32) {
-        match code {
+        match key::plain(code) {
             key::BACKSPACE => {
                 if !self.drop_selection() && self.caret > 0 {
                     self.cut(self.prev(), self.caret);
@@ -1166,7 +1166,29 @@ impl Explorer<'_> {
     }
 
     fn key(&mut self, d: &mut Display, code: u32) {
-        if self.edit.is_some() {
+        if let Some(edit) = self.edit.as_mut() {
+            if code == key::CTRL | 'v' as u32 {
+                // Paste: the clipboard's text, without line breaks.
+                let mut buf = [0u8; 256];
+                if let Ok((len, _)) = d.clipboard(&mut buf) {
+                    let n = len.min(buf.len());
+                    let text = match core::str::from_utf8(&buf[..n]) {
+                        Ok(t) => t,
+                        Err(e) => core::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or(""),
+                    };
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        edit.insert(c);
+                    }
+                }
+                return;
+            }
+            if code == key::CTRL | 'c' as u32 {
+                // Copy: the selected part of the name, or all of it.
+                let text = edit.text();
+                let part = if edit.selected > 0 { &text[..edit.selected] } else { text };
+                let _ = d.set_clipboard(part.as_bytes());
+                return;
+            }
             self.key_edit(code);
             return;
         }
@@ -1186,7 +1208,7 @@ impl Explorer<'_> {
                 Some(s) => (s as isize + by).clamp(0, last as isize) as usize,
             })
         };
-        match code {
+        match key::plain(code) {
             key::DOWN => self.selected = move_to(self.selected, 1),
             key::UP => self.selected = move_to(self.selected, -1),
             key::PAGE_DOWN => self.selected = move_to(self.selected, self.rows() as isize),

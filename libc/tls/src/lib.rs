@@ -1,12 +1,17 @@
-//! foddi-tls: a TLS 1.3 client (RFC 8446) with X.509 certificate checks,
-//! and a small HTTP/1.1 client on top of it. Written from the RFCs; the
-//! cryptography comes from `foddi-crypto`.
+//! foddi-tls: a TLS client, TLS 1.3 (RFC 8446) and TLS 1.2 (RFC 5246),
+//! with X.509 certificate checks, and a small HTTP/1.1 client on top of
+//! it. Written from the RFCs; the cryptography comes from `foddi-crypto`.
 //!
-//! Choices, on the conservative side: TLS 1.3 only, two cipher suites
-//! (TLS_CHACHA20_POLY1305_SHA256, preferred, and TLS_AES_128_GCM_SHA256,
-//! which every TLS 1.3 server must support), one key exchange group (X25519), full
-//! handshakes only (no resumption, no 0-RTT). No heap: the client works
-//! in caller-provided buffers.
+//! Choices, on the conservative side: TLS 1.3 preferred, with two cipher
+//! suites (TLS_CHACHA20_POLY1305_SHA256, preferred, and
+//! TLS_AES_128_GCM_SHA256, which every TLS 1.3 server must support) and
+//! two key exchange groups (X25519 and secp256r1, a key share for each in
+//! the ClientHello). TLS 1.2 only for servers without 1.3, and only with
+//! forward secrecy and AEAD: ECDHE with ECDSA or RSA certificates and
+//! ChaCha20-Poly1305 or AES-128-GCM, the extended master secret when the
+//! server offers it, downgrade detection. Full handshakes only (no
+//! resumption, no 0-RTT, no renegotiation). No heap: the client works in
+//! caller-provided buffers.
 
 #![no_std]
 

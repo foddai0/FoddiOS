@@ -54,6 +54,9 @@ pub const FS_RENAME: u64 = 9;
 /// FS: remove the file or empty directory whose path is in the buffer
 /// (`data[0]` = length).
 pub const FS_REMOVE: u64 = 10;
+/// FS: size of the file system: replies `data[0]` = total bytes,
+/// `data[1]` = free bytes.
+pub const FS_STATFS: u64 = 11;
 
 /// Longest name a directory entry reply carries, in bytes.
 pub const NAME_MAX: usize = 255;
@@ -368,6 +371,12 @@ impl Mount {
         };
         entry.name[..entry.name_len].copy_from_slice(&self.buf[..entry.name_len]);
         Ok(Some(entry))
+    }
+
+    /// The file system's size and free space in bytes: (total, free).
+    pub fn statfs(&mut self) -> Result<(u64, u64), i64> {
+        let reply = self.call_plain(Message::new(FS_STATFS))?;
+        Ok((reply.data[0], reply.data[1]))
     }
 
     pub fn close(&mut self, file: FileInfo) {

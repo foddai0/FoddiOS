@@ -7,6 +7,9 @@
 #   by itself, as it does for a restart with -no-reboot).
 # Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
+#   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
+#   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
+#   log path in $SERIAL_LOG) that must exit 0.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
 #   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
 set -uo pipefail
@@ -63,11 +66,14 @@ if [[ -n "${QEMU_DISK2:-}" ]]; then
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
+    NETDEV="user,id=net0"
+    IFS=',' read -ra FWDS <<< "${QEMU_HOSTFWD:-}"
+    for fwd in "${FWDS[@]}"; do NETDEV+=",hostfwd=$fwd"; done
     # QEMU_NIC picks another card model (e1000, e1000e, igb).
     if [[ -n "${QEMU_NIC:-}" ]]; then
-        QEMU_ARGS+=(-netdev user,id=net0 -device "$QEMU_NIC,netdev=net0")
+        QEMU_ARGS+=(-netdev "$NETDEV" -device "$QEMU_NIC,netdev=net0")
     else
-        QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off)
+        QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)
     fi
 else
     QEMU_ARGS+=(-nic none)
@@ -118,6 +124,13 @@ if [[ -n "${QEMU_KEYS:-}" ]]; then
     KEYS_PID=$!
 fi
 
+HOST_PID=""
+if [[ -n "${QEMU_HOST_CHECK:-}" ]]; then
+    rm -f "$LOG"
+    SERIAL_LOG="$LOG" bash -c "$QEMU_HOST_CHECK" > "$LOG.host" 2>&1 &
+    HOST_PID=$!
+fi
+
 timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}" &
 QEMU_PID=$!
 EARLY=""
@@ -127,6 +140,9 @@ if [[ "$EXPECT" == "timeout" ]]; then
     while kill -0 "$QEMU_PID" 2>/dev/null; do
         sleep 1
         if [[ -n "$KEYS_PID" ]] && kill -0 "$KEYS_PID" 2>/dev/null; then
+            continue
+        fi
+        if [[ -n "$HOST_PID" ]] && kill -0 "$HOST_PID" 2>/dev/null; then
             continue
         fi
         all=1
@@ -145,6 +161,12 @@ wait "$QEMU_PID"
 STATUS=$?
 [[ -n "$EARLY" ]] && STATUS=124
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
+HOST_STATUS=0
+if [[ -n "$HOST_PID" ]]; then
+    kill "$HOST_PID" 2>/dev/null
+    wait "$HOST_PID"
+    HOST_STATUS=$?
+fi
 for pid in "${SCREEN_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 
 case "$EXPECT" in
@@ -157,6 +179,13 @@ esac
 
 OK=1
 [[ $STATUS -eq $WANT ]] || OK=0
+if [[ $HOST_STATUS -ne 0 ]]; then
+    echo "host check failed (status $HOST_STATUS):"
+    cat "$LOG.host"
+    OK=0
+elif [[ -n "$HOST_PID" ]]; then
+    sed 's/^/    /' "$LOG.host"
+fi
 for text in "$@"; do
     grep -qF -- "$text" "$LOG" || { echo "missing: $text"; OK=0; }
 done

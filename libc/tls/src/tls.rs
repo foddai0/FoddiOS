@@ -1,10 +1,15 @@
-//! The TLS 1.3 client (RFC 8446).
+//! The TLS client: TLS 1.3 (RFC 8446), and TLS 1.2 (RFC 5246) for
+//! servers that do not speak 1.3 yet, limited to what modern servers
+//! offer: ECDHE key exchange (X25519 or P-256, RFC 8422) with RSA or
+//! ECDSA signatures, AES-128-GCM (RFC 5288) or ChaCha20-Poly1305
+//! (RFC 7905), and the extended master secret (RFC 7627). No
+//! renegotiation, no resumption.
 
 use crate::{Error, x509};
 use foddi_crypto::hash::{Hash, Hmac, Sha256, hkdf_expand, hkdf_extract};
 use foddi_crypto::sig::{self, Curve, HashAlg};
-use foddi_crypto::x25519;
 use foddi_crypto::{aes, chacha};
+use foddi_crypto::{p256, x25519};
 
 /// A reliable byte stream (a TCP connection).
 pub trait Transport {
@@ -18,15 +23,21 @@ const MAX_CIPHER: usize = MAX_PLAIN + 256;
 const RX_SIZE: usize = 5 + MAX_CIPHER;
 /// Room for handshake messages; certificate chains are the largest.
 const HS_SIZE: usize = 48 * 1024;
-const TX_SIZE: usize = 5 + MAX_PLAIN + 1 + 16;
+/// Room for a TLS 1.3 record (type byte and tag) or a TLS 1.2 one
+/// (explicit nonce and tag).
+const TX_SIZE: usize = 5 + 8 + MAX_PLAIN + 16;
 
 // Record content types.
 const CHANGE_CIPHER_SPEC: u8 = 20;
+const SERVER_KEY_EXCHANGE: u8 = 12;
+const SERVER_HELLO_DONE: u8 = 14;
+const CLIENT_KEY_EXCHANGE: u8 = 16;
 const ALERT: u8 = 21;
 const HANDSHAKE: u8 = 22;
 const APPLICATION_DATA: u8 = 23;
 
 // Handshake message types.
+const HELLO_REQUEST: u8 = 0;
 const CLIENT_HELLO: u8 = 1;
 const SERVER_HELLO: u8 = 2;
 const NEW_SESSION_TICKET: u8 = 4;
@@ -39,7 +50,15 @@ const KEY_UPDATE: u8 = 24;
 
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const TLS_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+const TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: u16 = 0xcca9;
+const TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: u16 = 0xcca8;
+const TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: u16 = 0xc02b;
+const TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: u16 = 0xc02f;
+/// The last 8 bytes of a TLS 1.3 server's random when it answers with an
+/// older version (RFC 8446 section 4.1.3): a sign of a downgrade attack.
+const DOWNGRADE_12: [u8; 8] = *b"DOWNGRD\x01";
 const X25519: u16 = 0x001d;
+const SECP256R1: u16 = 0x0017;
 
 /// Signature schemes offered, in order of preference.
 const SCHEMES: [u16; 8] = [
@@ -117,6 +136,60 @@ fn transcript_hash(t: &Sha256) -> [u8; 32] {
     out
 }
 
+/// The TLS 1.2 pseudorandom function with SHA-256 (RFC 5246 section 5):
+/// P_SHA256(secret, label + seed).
+fn prf(secret: &[u8], label: &[u8], seeds: &[&[u8]], out: &mut [u8]) {
+    let mut a = [0u8; 32];
+    let mut m = Hmac::<Sha256>::new(secret);
+    m.update(label);
+    for s in seeds {
+        m.update(s);
+    }
+    m.finish(&mut a);
+    let mut pos = 0;
+    while pos < out.len() {
+        let mut m = Hmac::<Sha256>::new(secret);
+        m.update(&a);
+        m.update(label);
+        for s in seeds {
+            m.update(s);
+        }
+        let mut block = [0u8; 32];
+        m.finish(&mut block);
+        let n = (out.len() - pos).min(32);
+        out[pos..pos + n].copy_from_slice(&block[..n]);
+        pos += n;
+        let mut m = Hmac::<Sha256>::new(secret);
+        m.update(&a);
+        m.finish(&mut a);
+    }
+}
+
+/// Our key shares, kept for TLS 1.2, where the server names its group
+/// only in the ServerKeyExchange.
+struct Shares {
+    x_secret: [u8; 32],
+    x_public: [u8; 32],
+    p_secret: [u8; 32],
+    p_public: [u8; 65],
+}
+
+impl Drop for Shares {
+    fn drop(&mut self) {
+        foddi_crypto::wipe(&mut self.x_secret);
+        foddi_crypto::wipe(&mut self.p_secret);
+    }
+}
+
+/// What the TLS 1.2 handshake keeps from the hellos.
+struct Hello12 {
+    client_random: [u8; 32],
+    server_random: [u8; 32],
+    aes: bool,
+    /// The server agreed to the extended master secret.
+    ems: bool,
+}
+
 /// Keys and sequence number for one direction.
 struct Direction {
     secret: [u8; 32],
@@ -126,6 +199,10 @@ struct Direction {
     aes: bool,
     iv: [u8; 12],
     seq: u64,
+    /// TLS 1.2 record protection: the record type is in the header, the
+    /// additional data carries the sequence number, and AES-GCM nonces
+    /// have an explicit part sent with each record.
+    v12: bool,
 }
 
 impl Direction {
@@ -135,7 +212,58 @@ impl Direction {
         let key_len = if aes { 16 } else { 32 };
         expand_label(&secret, b"key", b"", &mut key[..key_len]);
         expand_label(&secret, b"iv", b"", &mut iv);
-        Direction { secret, key, aes, iv, seq: 0 }
+        Direction { secret, key, aes, iv, seq: 0, v12: false }
+    }
+
+    /// TLS 1.2 keys from the key block: the write key and the IV (4
+    /// implicit bytes for AES-GCM, 12 for ChaCha20-Poly1305).
+    fn new12(k: &[u8], v: &[u8], aes: bool) -> Self {
+        let mut key = [0u8; 32];
+        key[..k.len()].copy_from_slice(k);
+        let mut iv = [0u8; 12];
+        iv[..v.len()].copy_from_slice(v);
+        Direction { secret: [0; 32], key, aes, iv, seq: 0, v12: true }
+    }
+
+    /// The TLS 1.2 nonce for sequence number `seq`: the AES-GCM explicit
+    /// part is the sequence number itself (RFC 5288 allows it).
+    fn nonce12(&self, seq: u64, explicit: &[u8; 8]) -> [u8; 12] {
+        let mut n = self.iv;
+        if self.aes {
+            n[4..].copy_from_slice(explicit);
+        } else {
+            for (i, b) in seq.to_be_bytes().iter().enumerate() {
+                n[4 + i] ^= b;
+            }
+        }
+        n
+    }
+
+    /// The additional data of a TLS 1.2 record.
+    fn aad12(seq: u64, typ: u8, len: usize) -> [u8; 13] {
+        let mut a = [0u8; 13];
+        a[..8].copy_from_slice(&seq.to_be_bytes());
+        a[8] = typ;
+        a[9] = 3;
+        a[10] = 3;
+        a[11..].copy_from_slice(&(len as u16).to_be_bytes());
+        a
+    }
+
+    fn seal_with(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+        if self.aes {
+            aes::seal(&self.key[..16], nonce, aad, data)
+        } else {
+            chacha::seal(&self.key, nonce, aad, data)
+        }
+    }
+
+    fn open_with(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8]) -> bool {
+        if self.aes {
+            aes::open(&self.key[..16], nonce, aad, data, tag)
+        } else {
+            chacha::open(&self.key, nonce, aad, data, tag)
+        }
     }
 
     /// Encrypts a record body in place and returns its tag.
@@ -305,8 +433,10 @@ impl ServerKey {
         Ok(k)
     }
 
-    /// Verifies a CertificateVerify signature.
-    fn verify(&self, scheme: u16, msg: &[u8], signature: &[u8]) -> bool {
+    /// Verifies a CertificateVerify (TLS 1.3) or ServerKeyExchange (TLS
+    /// 1.2) signature. TLS 1.2 also allows PKCS#1 v1.5 signatures and
+    /// ECDSA with any hash on any curve.
+    fn verify(&self, scheme: u16, msg: &[u8], signature: &[u8], v12: bool) -> bool {
         let n = &self.rsa_n[..self.n_len];
         let e = &self.rsa_e[..self.e_len];
         let point = &self.point[..self.point_len];
@@ -316,6 +446,22 @@ impl ServerKey {
             }
             (0x0503, Some(Curve::P384)) => {
                 sig::ecdsa_verify(Curve::P384, point, HashAlg::Sha384, msg, signature)
+            }
+            (0x0403 | 0x0503 | 0x0603, Some(curve)) if v12 => {
+                let hash = match scheme {
+                    0x0403 => HashAlg::Sha256,
+                    0x0503 => HashAlg::Sha384,
+                    _ => HashAlg::Sha512,
+                };
+                sig::ecdsa_verify(curve, point, hash, msg, signature)
+            }
+            (0x0401 | 0x0501 | 0x0601, None) if v12 && self.n_len > 0 => {
+                let hash = match scheme {
+                    0x0401 => HashAlg::Sha256,
+                    0x0501 => HashAlg::Sha384,
+                    _ => HashAlg::Sha512,
+                };
+                sig::rsa_pkcs1_verify(n, e, hash, msg, signature)
             }
             (0x0804, None) if self.n_len > 0 => {
                 sig::rsa_pss_verify(n, e, HashAlg::Sha256, msg, signature)
@@ -332,9 +478,11 @@ impl ServerKey {
 }
 
 /// Checks the Certificate message body and returns the server's key.
-fn check_certificate(body: &[u8], cfg: &Config) -> Result<ServerKey, Error> {
+/// TLS 1.2 bodies have no request context and no per-certificate
+/// extensions.
+fn check_certificate(body: &[u8], cfg: &Config, v12: bool) -> Result<ServerKey, Error> {
     let mut r = Reader { data: body };
-    if !r.vec8()?.is_empty() {
+    if !v12 && !r.vec8()?.is_empty() {
         return Err(Error::Protocol);
     }
     let mut list = Reader { data: r.vec24()? };
@@ -342,7 +490,9 @@ fn check_certificate(body: &[u8], cfg: &Config) -> Result<ServerKey, Error> {
     let mut count = 0;
     while !list.data.is_empty() {
         let cert = list.vec24()?;
-        list.vec16()?; // per-certificate extensions (OCSP, SCT): ignored
+        if !v12 {
+            list.vec16()?; // per-certificate extensions (OCSP, SCT): ignored
+        }
         if count == x509::MAX_CHAIN {
             return Err(Error::TooBig);
         }
@@ -353,7 +503,7 @@ fn check_certificate(body: &[u8], cfg: &Config) -> Result<ServerKey, Error> {
     ServerKey::from(&leaf.key)
 }
 
-/// A TLS 1.3 connection.
+/// A TLS 1.3 or 1.2 connection.
 pub struct Client<'b, T: Transport> {
     t: T,
     b: &'b mut Buffers,
@@ -388,6 +538,11 @@ impl<'b, T: Transport> Client<'b, T> {
         c.handshake(cfg)?;
         c.handshaking = false;
         Ok(c)
+    }
+
+    /// The protocol version in use: 0x0304 (TLS 1.3) or 0x0303 (TLS 1.2).
+    pub fn version(&self) -> u16 {
+        if self.read.as_ref().is_some_and(|d| d.v12) { 0x0303 } else { 0x0304 }
     }
 
     /// The underlying transport.
@@ -437,6 +592,25 @@ impl<'b, T: Transport> Client<'b, T> {
             let Some(dir) = self.read.as_mut() else {
                 return Ok((typ, 5, 5 + len));
             };
+            if dir.v12 {
+                let explicit = if dir.aes { 8 } else { 0 };
+                if len < explicit + 16 {
+                    return Err(Error::Protocol);
+                }
+                let plain = len - explicit - 16;
+                let seq = dir.seq;
+                dir.seq += 1;
+                let mut ex = [0u8; 8];
+                ex[..explicit].copy_from_slice(&self.b.rx[5..5 + explicit]);
+                let nonce = dir.nonce12(seq, &ex);
+                let aad = Direction::aad12(seq, typ, plain);
+                let start = 5 + explicit;
+                let (body, tag) = self.b.rx[start..5 + len].split_at_mut(plain);
+                if !dir.open_with(&nonce, &aad, body, tag) {
+                    return Err(Error::BadRecord);
+                }
+                return Ok((typ, start, start + plain));
+            }
             if typ != APPLICATION_DATA || len < 17 {
                 return Err(Error::Protocol);
             }
@@ -521,6 +695,22 @@ impl<'b, T: Transport> Client<'b, T> {
                     tx[5..5 + n].copy_from_slice(chunk);
                     5 + n
                 }
+                Some(dir) if dir.v12 => {
+                    let explicit = if dir.aes { 8 } else { 0 };
+                    let seq = dir.seq;
+                    dir.seq += 1;
+                    let ex = seq.to_be_bytes();
+                    let len = explicit + n + 16;
+                    tx[..5].copy_from_slice(&[typ, 3, 3, (len >> 8) as u8, len as u8]);
+                    tx[5..5 + explicit].copy_from_slice(&ex[..explicit]);
+                    let body = 5 + explicit;
+                    tx[body..body + n].copy_from_slice(chunk);
+                    let nonce = dir.nonce12(seq, &ex);
+                    let aad = Direction::aad12(seq, typ, n);
+                    let tag = dir.seal_with(&nonce, &aad, &mut tx[body..body + n]);
+                    tx[body + n..body + n + 16].copy_from_slice(&tag);
+                    5 + len
+                }
                 Some(dir) => {
                     let len = n + 1 + 16;
                     let header = [APPLICATION_DATA, 3, 3, (len >> 8) as u8, len as u8];
@@ -541,12 +731,21 @@ impl<'b, T: Transport> Client<'b, T> {
         let mut secret = [0u8; 32];
         (cfg.random)(&mut secret);
         let public = x25519::public_key(&secret);
+        // A P-256 share too, for servers that do not offer X25519.
+        let mut p_secret = [0u8; 32];
+        loop {
+            (cfg.random)(&mut p_secret);
+            if p256::valid_secret(&p_secret) {
+                break;
+            }
+        }
+        let p_public = p256::public_key(&p_secret);
         let mut random = [0u8; 64];
         (cfg.random)(&mut random);
         let (client_random, session_id) = random.split_at(32);
 
         // ClientHello.
-        let mut hello = [0u8; 512];
+        let mut hello = [0u8; 640];
         let mut w = Writer { buf: &mut hello, len: 0 };
         w.u8(CLIENT_HELLO);
         let msg = w.open(3);
@@ -554,10 +753,22 @@ impl<'b, T: Transport> Client<'b, T> {
         w.put(client_random);
         w.u8(32);
         w.put(session_id);
-        // ChaCha20 first: our AES is constant-time but slower.
-        w.u16(4);
-        w.u16(TLS_CHACHA20_POLY1305_SHA256);
-        w.u16(TLS_AES_128_GCM_SHA256);
+        // ChaCha20 first: our AES is constant-time but slower. TLS 1.3
+        // suites, then TLS 1.2 ones, then the renegotiation SCSV (RFC
+        // 5746: we never renegotiate).
+        let suites = [
+            TLS_CHACHA20_POLY1305_SHA256,
+            TLS_AES_128_GCM_SHA256,
+            TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+            TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            0x00ff,
+        ];
+        w.u16(2 * suites.len() as u16);
+        for suite in suites {
+            w.u16(suite);
+        }
         w.put(&[1, 0]); // compression: null only
         let exts = w.open(2);
         // server_name
@@ -575,8 +786,9 @@ impl<'b, T: Transport> Client<'b, T> {
         w.close(e);
         // supported_groups
         w.u16(10);
-        w.put(&[0, 4, 0, 2]);
+        w.put(&[0, 6, 0, 4]);
         w.u16(X25519);
+        w.u16(SECP256R1);
         // signature_algorithms
         w.u16(13);
         let e = w.open(2);
@@ -586,9 +798,15 @@ impl<'b, T: Transport> Client<'b, T> {
         }
         w.close(list);
         w.close(e);
-        // supported_versions: TLS 1.3 only
+        // supported_versions: TLS 1.3, then 1.2
         w.u16(43);
-        w.put(&[0, 3, 2, 3, 4]);
+        w.put(&[0, 5, 4, 3, 4, 3, 3]);
+        // TLS 1.2: ec_point_formats (uncompressed only) and
+        // extended_master_secret.
+        w.u16(11);
+        w.put(&[0, 2, 1, 0]);
+        w.u16(23);
+        w.put(&[0, 0]);
         // key_share
         w.u16(51);
         let e = w.open(2);
@@ -596,6 +814,9 @@ impl<'b, T: Transport> Client<'b, T> {
         w.u16(X25519);
         w.u16(32);
         w.put(&public);
+        w.u16(SECP256R1);
+        w.u16(65);
+        w.put(&p_public);
         w.close(list);
         w.close(e);
         // application_layer_protocol_negotiation
@@ -620,61 +841,109 @@ impl<'b, T: Transport> Client<'b, T> {
         if typ != SERVER_HELLO {
             return Err(Error::Protocol);
         }
-        let mut server_key = [0u8; 32];
+        let mut server_key = [0u8; 65];
+        let mut group = 0;
         let aes;
+        let mut server_random = [0u8; 32];
+        let (mut v13, mut ems) = (false, false);
+        let suite;
         {
             let mut r = Reader { data: &self.b.hs[4..len] };
             if r.u16()? != 0x0303 {
                 return Err(Error::Protocol);
             }
-            if r.take(32)? == HRR_RANDOM {
-                // A retry means the server wants a group other than X25519.
+            server_random.copy_from_slice(r.take(32)?);
+            if server_random == HRR_RANDOM {
+                // A retry means the server wants a group we did not offer.
                 return Err(Error::Unsupported);
             }
-            if r.vec8()? != session_id {
-                return Err(Error::Protocol);
-            }
-            aes = match r.u16()? {
-                TLS_CHACHA20_POLY1305_SHA256 => false,
-                TLS_AES_128_GCM_SHA256 => true,
-                _ => return Err(Error::Unsupported),
-            };
+            let echoed = r.vec8()?;
+            suite = r.u16()?;
             if r.u8()? != 0 {
                 return Err(Error::Unsupported);
             }
-            let mut exts = Reader { data: r.vec16()? };
-            let (mut version_ok, mut key_ok) = (false, false);
+            // A TLS 1.2 ServerHello may have no extensions at all.
+            let mut exts = Reader { data: if r.data.is_empty() { &[] } else { r.vec16()? } };
+            let mut key_ok = false;
             while !exts.data.is_empty() {
                 let kind = exts.u16()?;
                 let mut body = Reader { data: exts.vec16()? };
                 match kind {
-                    43 => version_ok = body.u16()? == 0x0304,
-                    51 => {
-                        if body.u16()? != X25519 {
+                    43 => {
+                        if body.u16()? != 0x0304 {
                             return Err(Error::Unsupported);
                         }
+                        v13 = true;
+                    }
+                    23 => ems = true,
+                    51 => {
+                        group = body.u16()?;
                         let key = body.vec16()?;
-                        if key.len() != 32 {
+                        let want = match group {
+                            X25519 => 32,
+                            SECP256R1 => 65,
+                            _ => return Err(Error::Unsupported),
+                        };
+                        if key.len() != want {
                             return Err(Error::Protocol);
                         }
-                        server_key.copy_from_slice(key);
+                        server_key[..want].copy_from_slice(key);
                         key_ok = true;
                     }
                     _ => {}
                 }
             }
-            if !version_ok || !key_ok {
-                return Err(Error::Unsupported);
+            if v13 {
+                if echoed != session_id || !key_ok {
+                    return Err(Error::Protocol);
+                }
+                aes = match suite {
+                    TLS_CHACHA20_POLY1305_SHA256 => false,
+                    TLS_AES_128_GCM_SHA256 => true,
+                    _ => return Err(Error::Unsupported),
+                };
+            } else {
+                // TLS 1.2. A server that speaks 1.3 marks a forced
+                // downgrade in its random.
+                if server_random[24..] == DOWNGRADE_12 {
+                    return Err(Error::Protocol);
+                }
+                aes = match suite {
+                    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+                    | TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => false,
+                    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+                    | TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => true,
+                    _ => return Err(Error::Unsupported),
+                };
             }
+        }
+        if !v13 {
+            transcript.update(&self.b.hs[..len]);
+            self.consume_handshake(len);
+            let mut cr = [0u8; 32];
+            cr.copy_from_slice(client_random);
+            let keys = Shares { x_secret: secret, x_public: public, p_secret, p_public };
+            foddi_crypto::wipe(&mut secret);
+            foddi_crypto::wipe(&mut p_secret);
+            let hello = Hello12 { client_random: cr, server_random, aes, ems };
+            return self.handshake12(cfg, transcript, hello, keys);
         }
         transcript.update(&self.b.hs[..len]);
         self.consume_handshake(len);
 
-        let mut shared = x25519::x25519(&secret, &server_key);
+        let mut shared = if group == X25519 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&server_key[..32]);
+            let s = x25519::x25519(&secret, &key);
+            if s.iter().all(|&b| b == 0) {
+                return Err(Error::Protocol);
+            }
+            s
+        } else {
+            p256::shared_secret(&p_secret, &server_key).ok_or(Error::Protocol)?
+        };
         foddi_crypto::wipe(&mut secret);
-        if shared.iter().all(|&b| b == 0) {
-            return Err(Error::Protocol);
-        }
+        foddi_crypto::wipe(&mut p_secret);
 
         // Key schedule up to the handshake secrets.
         let zeros = [0u8; 32];
@@ -708,7 +977,7 @@ impl<'b, T: Transport> Client<'b, T> {
                     cert_request = Some((c, ctx.len()));
                 }
                 CERTIFICATE if seen_ee && key.is_none() => {
-                    key = Some(check_certificate(body, cfg)?)
+                    key = Some(check_certificate(body, cfg, false)?)
                 }
                 CERTIFICATE_VERIFY if key.is_some() => {
                     let mut r = Reader { data: body };
@@ -718,7 +987,8 @@ impl<'b, T: Transport> Client<'b, T> {
                     content[..64].fill(0x20);
                     content[64..98].copy_from_slice(b"TLS 1.3, server CertificateVerify\0");
                     content[98..].copy_from_slice(&transcript_hash(&transcript));
-                    let ok = key.as_ref().is_some_and(|k| k.verify(scheme, &content, signature));
+                    let ok =
+                        key.as_ref().is_some_and(|k| k.verify(scheme, &content, signature, false));
                     if !ok {
                         return Err(Error::BadSignature);
                     }
@@ -789,6 +1059,150 @@ impl<'b, T: Transport> Client<'b, T> {
         Ok(())
     }
 
+    /// The rest of a TLS 1.2 handshake (RFC 5246 section 7.3), after the
+    /// ServerHello: Certificate, ServerKeyExchange (ECDHE, signed),
+    /// [CertificateRequest], ServerHelloDone; then our ClientKeyExchange,
+    /// ChangeCipherSpec and Finished, and the server's.
+    fn handshake12(
+        &mut self,
+        cfg: &Config,
+        mut transcript: Sha256,
+        h: Hello12,
+        keys: Shares,
+    ) -> Result<(), Error> {
+        let (typ, len) = self.next_handshake()?;
+        if typ != CERTIFICATE {
+            return Err(Error::Protocol);
+        }
+        let key = check_certificate(&self.b.hs[4..len], cfg, true)?;
+        transcript.update(&self.b.hs[..len]);
+        self.consume_handshake(len);
+
+        // ServerKeyExchange: the server's ECDHE share, signed together
+        // with both randoms.
+        let (typ, len) = self.next_handshake()?;
+        if typ != SERVER_KEY_EXCHANGE {
+            return Err(Error::Protocol);
+        }
+        let mut pms: [u8; 32];
+        let mut ours = [0u8; 65];
+        let ours_len;
+        {
+            let body = &self.b.hs[4..len];
+            let mut r = Reader { data: body };
+            if r.u8()? != 3 {
+                return Err(Error::Unsupported); // not a named curve
+            }
+            let group = r.u16()?;
+            let point = r.vec8()?;
+            let params = &body[..4 + point.len()];
+            let scheme = r.u16()?;
+            let signature = r.vec16()?;
+            let mut signed = [0u8; 64 + 4 + 255];
+            signed[..32].copy_from_slice(&h.client_random);
+            signed[32..64].copy_from_slice(&h.server_random);
+            signed[64..64 + params.len()].copy_from_slice(params);
+            if !key.verify(scheme, &signed[..64 + params.len()], signature, true) {
+                return Err(Error::BadSignature);
+            }
+            match group {
+                X25519 if point.len() == 32 => {
+                    let mut peer = [0u8; 32];
+                    peer.copy_from_slice(point);
+                    pms = x25519::x25519(&keys.x_secret, &peer);
+                    if pms.iter().all(|&b| b == 0) {
+                        return Err(Error::Protocol);
+                    }
+                    ours[..32].copy_from_slice(&keys.x_public);
+                    ours_len = 32;
+                }
+                SECP256R1 => {
+                    pms = p256::shared_secret(&keys.p_secret, point).ok_or(Error::Protocol)?;
+                    ours = keys.p_public;
+                    ours_len = 65;
+                }
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        drop(keys);
+        transcript.update(&self.b.hs[..len]);
+        self.consume_handshake(len);
+
+        // [CertificateRequest], ServerHelloDone.
+        let mut cert_requested = false;
+        loop {
+            let (typ, len) = self.next_handshake()?;
+            transcript.update(&self.b.hs[..len]);
+            self.consume_handshake(len);
+            match typ {
+                CERTIFICATE_REQUEST if !cert_requested => cert_requested = true,
+                SERVER_HELLO_DONE if len == 4 => break,
+                _ => return Err(Error::Protocol),
+            }
+        }
+        if self.hs_len != 0 {
+            return Err(Error::Protocol);
+        }
+
+        // Our flight: [empty Certificate], ClientKeyExchange.
+        if cert_requested {
+            let msg = [CERTIFICATE, 0, 0, 3, 0, 0, 0];
+            transcript.update(&msg);
+            self.write_record(HANDSHAKE, &msg)?;
+        }
+        let mut cke = [0u8; 4 + 1 + 65];
+        cke[..5].copy_from_slice(&[CLIENT_KEY_EXCHANGE, 0, 0, 1 + ours_len as u8, ours_len as u8]);
+        cke[5..5 + ours_len].copy_from_slice(&ours[..ours_len]);
+        transcript.update(&cke[..5 + ours_len]);
+        self.write_record(HANDSHAKE, &cke[..5 + ours_len])?;
+
+        // Master secret and keys.
+        let mut master = [0u8; 48];
+        if h.ems {
+            prf(&pms, b"extended master secret", &[&transcript_hash(&transcript)], &mut master);
+        } else {
+            prf(&pms, b"master secret", &[&h.client_random, &h.server_random], &mut master);
+        }
+        foddi_crypto::wipe(&mut pms);
+        let (kl, il) = if h.aes { (16, 4) } else { (32, 12) };
+        let mut block = [0u8; 2 * 32 + 2 * 12];
+        let kb = &mut block[..2 * (kl + il)];
+        prf(&master, b"key expansion", &[&h.server_random, &h.client_random], kb);
+        let (client_key, rest) = kb.split_at(kl);
+        let (server_key, rest) = rest.split_at(kl);
+        let (client_iv, server_iv) = rest.split_at(il);
+        let write = Direction::new12(client_key, client_iv, h.aes);
+        let read = Direction::new12(server_key, server_iv, h.aes);
+        foddi_crypto::wipe(&mut block);
+
+        self.write_record(CHANGE_CIPHER_SPEC, &[1])?;
+        self.write = Some(write);
+        let mut fin = [0u8; 4 + 12];
+        fin[..4].copy_from_slice(&[FINISHED, 0, 0, 12]);
+        prf(&master, b"client finished", &[&transcript_hash(&transcript)], &mut fin[4..]);
+        transcript.update(&fin);
+        self.write_record(HANDSHAKE, &fin)?;
+
+        // The server's ChangeCipherSpec (skipped while handshaking) and
+        // Finished, under its keys.
+        self.read = Some(read);
+        let (typ, len) = self.next_handshake()?;
+        if typ != FINISHED || len != 4 + 12 {
+            return Err(Error::Protocol);
+        }
+        let mut expect = [0u8; 12];
+        prf(&master, b"server finished", &[&transcript_hash(&transcript)], &mut expect);
+        foddi_crypto::wipe(&mut master);
+        if !foddi_crypto::ct_eq(&expect, &self.b.hs[4..len]) {
+            return Err(Error::BadSignature);
+        }
+        self.consume_handshake(len);
+        if self.hs_len != 0 {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
     /// Sends application data.
     pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         self.write_record(APPLICATION_DATA, data)
@@ -847,7 +1261,9 @@ impl<'b, T: Transport> Client<'b, T> {
                 break;
             }
             match self.b.hs[0] {
-                NEW_SESSION_TICKET => {}
+                // TLS 1.3 session tickets; TLS 1.2 HelloRequest (a wish to
+                // renegotiate, which a client may ignore).
+                NEW_SESSION_TICKET | HELLO_REQUEST => {}
                 KEY_UPDATE if len == 5 => {
                     let requested = self.b.hs[4] == 1;
                     if let Some(r) = self.read.as_mut() {
@@ -870,5 +1286,40 @@ impl<'b, T: Transport> Client<'b, T> {
     /// Tells the server we are done (close_notify).
     pub fn close(&mut self) {
         let _ = self.write_record(ALERT, &[1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex<const N: usize>(s: &str) -> [u8; N] {
+        let mut out = [0u8; N];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+        }
+        out
+    }
+
+    /// The TLS 1.2 PRF with SHA-256: the test vector circulated on the
+    /// IETF TLS list (secret, seed and label "test label", 100 bytes).
+    #[test]
+    fn prf_sha256() {
+        let mut out = [0u8; 100];
+        prf(
+            &hex::<16>("9bbe436ba940f017b17652849a71db35"),
+            b"test label",
+            &[&hex::<16>("a0ba9f936cda311827a6f796ffd5198c")],
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            hex::<100>(concat!(
+                "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a",
+                "6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab",
+                "4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff701",
+                "87347b66"
+            ))
+        );
     }
 }

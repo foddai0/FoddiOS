@@ -701,6 +701,7 @@ impl<'a> Desktop<'a> {
             Service::ClaudeSettings => &[
                 Grant::all(cap),
                 Grant::only(crate::CLAUDE_SETTINGS, rights::SEND),
+                Grant::only(crate::VFS, rights::SEND),
                 Grant::only(crate::UPDATES, rights::SEND),
             ],
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],

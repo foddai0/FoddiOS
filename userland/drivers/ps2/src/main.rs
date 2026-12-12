@@ -116,6 +116,12 @@ struct Keyboard {
 }
 
 impl Keyboard {
+    /// The modifier bits navigation keys carry (Shift selects, Ctrl moves
+    /// by words or to the ends).
+    fn mods(&self) -> u32 {
+        (if self.shift { key::SHIFT } else { 0 }) | if self.ctrl { key::CTRL } else { 0 }
+    }
+
     /// Turns a scancode byte into a key code, if it completes a key press.
     fn byte(&mut self, code: u8) -> Option<u32> {
         if code == 0xe0 {
@@ -132,19 +138,22 @@ impl Keyboard {
             if released {
                 return None;
             }
-            return match k {
-                0x48 => Some(key::UP),
-                0x50 => Some(key::DOWN),
-                0x4b => Some(key::LEFT),
-                0x4d => Some(key::RIGHT),
-                0x47 => Some(key::HOME),
-                0x4f => Some(key::END),
-                0x53 => Some(key::DELETE),
-                0x49 => Some(key::PAGE_UP),
-                0x51 => Some(key::PAGE_DOWN),
-                0x1c => Some(key::ENTER), // keypad Enter
-                _ => None,
+            let nav = match k {
+                0x48 => key::UP,
+                0x50 => key::DOWN,
+                0x4b => key::LEFT,
+                0x4d => key::RIGHT,
+                0x47 => key::HOME,
+                0x4f => key::END,
+                0x53 => key::DELETE,
+                0x49 => key::PAGE_UP,
+                0x51 => key::PAGE_DOWN,
+                0x1c => return Some(key::ENTER), // keypad Enter
+                // Also the fake Shift codes some keyboards send around
+                // navigation keys: they must not change the Shift state.
+                _ => return None,
             };
+            return Some(nav | self.mods());
         }
         match k {
             LEFT_SHIFT | RIGHT_SHIFT => {
@@ -160,7 +169,7 @@ impl Keyboard {
                 None
             }
             _ if released => None,
-            0x3c => Some(key::F2),
+            0x3c => Some(key::F2 | self.mods()),
             k if (k as usize) < NORMAL.len() => {
                 let mut c = if self.shift { SHIFTED[k as usize] } else { NORMAL[k as usize] };
                 if self.caps && c.is_ascii_alphabetic() {
@@ -253,7 +262,8 @@ fn main() -> i32 {
     let mut pending: Option<Motion> = None;
     let flush = |pending: &mut Option<Motion>| {
         if let Some((dx, dy, dz, buttons)) = pending.take() {
-            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64]);
+            let now = libfoddi::syscall::uptime_ms();
+            send(INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64, now]);
         }
     };
     loop {

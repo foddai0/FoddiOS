@@ -499,7 +499,7 @@ fn main() -> i32 {
                 app.scroll = (app.scroll as i32 + e.code as i32 * 3).clamp(0, max) as usize;
                 dirty = true;
             } else if e.is(EventKind::Key) {
-                match e.code {
+                match key::plain(e.code) {
                     key::UP => app.move_selection(-1),
                     key::DOWN => app.move_selection(1),
                     key::HOME => app.move_selection(-(MAX_PROCESSES as i32)),

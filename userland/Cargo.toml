@@ -29,6 +29,9 @@ members = [
     "servers/updated",
     "apps/claude",
     "win/winrun",
+    "servers/webadmin",
+    "servers/smbd",
+    "servers/nfsd",
     "apps/browser",
 ]
 

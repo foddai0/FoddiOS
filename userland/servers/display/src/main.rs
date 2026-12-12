@@ -195,11 +195,19 @@ struct Server {
     drag: Option<(usize, i32, i32)>,
     /// Caption button that got the button press.
     pressed: Option<(usize, Caption)>,
-    /// Window and time (milliseconds since boot) of the last press on a
-    /// title bar, for double clicks.
-    title_click: Option<(usize, u64)>,
+    /// The last press on a title bar, for double clicks: window, when the
+    /// driver read it and when it was handled (milliseconds since boot).
+    title_click: Option<(usize, u64, u64)>,
+    /// When the input driver read the mouse event being handled
+    /// (milliseconds since boot).
+    input_time: u64,
     hover: Hit,
     placed: i32,
+    /// The system clipboard: the server's own copy of the text (memory,
+    /// address, mapped size), its length and sequence number.
+    clip: Option<(Handle, u64, u64)>,
+    clip_len: u64,
+    clip_seq: u64,
 }
 
 fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
@@ -814,17 +822,23 @@ impl Server {
                     self.compose(self.surfaces[i].unwrap().button(b));
                 }
                 Hit::Title(i) if button == 0 => {
-                    let now = syscall::uptime_ms();
-                    let double = self
-                        .title_click
-                        .is_some_and(|(w, t)| w == i && now.saturating_sub(t) <= DOUBLE_CLICK_MS);
+                    // Timed from when the driver read each press, or from
+                    // when the first one was handled here: a driver that
+                    // waited for this server while it was busy reads the
+                    // second press late.
+                    let now = self.input_time;
+                    let double = self.title_click.is_some_and(|(w, read, handled)| {
+                        w == i
+                            && (now.saturating_sub(read) <= DOUBLE_CLICK_MS
+                                || now.saturating_sub(handled) <= DOUBLE_CLICK_MS)
+                    });
                     let s = self.surfaces[i].unwrap();
                     if double {
                         // Like the maximize button.
                         self.title_click = None;
                         self.toggle_maximize(i);
                     } else {
-                        self.title_click = Some((i, now));
+                        self.title_click = Some((i, now, syscall::uptime_ms()));
                         // A maximized window stays where it is.
                         if s.restore.is_none() {
                             self.drag = Some((i, self.x - s.rect.x, self.y - s.rect.y));
@@ -1001,6 +1015,50 @@ impl Server {
             target: None,
         });
         Ok(self.next_id as u64)
+    }
+
+    /// Replaces the clipboard with the `len` bytes at the start of memory
+    /// object `src` (none: empties it), keeping a copy of its own.
+    fn set_clipboard(&mut self, src: Option<Handle>, len: u64) -> Result<(), i64> {
+        if len > CLIPBOARD_MAX || (len > 0 && src.is_none()) {
+            return Err(EINVAL);
+        }
+        if let Some((mem, addr, size)) = self.clip.take() {
+            self.slots.unmap(addr, size);
+            let _ = ipc::cap_close(mem);
+        }
+        self.clip_len = 0;
+        self.clip_seq += 1;
+        let Some(src) = src.filter(|_| len > 0) else { return Ok(()) };
+        let (from, from_size) = self.slots.map(src, len)?;
+        let copy = (|| {
+            if from_size < len {
+                return Err(EINVAL);
+            }
+            let mem = ipc::mem_create(len.div_ceil(4096) * 4096)?;
+            match self.slots.map(mem, len) {
+                Ok((to, size)) => {
+                    // SAFETY: `from` maps at least `len` bytes of the
+                    // client's object, `to` at least `len` bytes of ours.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            from as *const u8,
+                            to as *mut u8,
+                            len as usize,
+                        )
+                    };
+                    Ok((mem, to, size))
+                }
+                Err(e) => {
+                    let _ = ipc::cap_close(mem);
+                    Err(e)
+                }
+            }
+        })();
+        self.slots.unmap(from, from_size);
+        self.clip = Some(copy?);
+        self.clip_len = len;
+        Ok(())
     }
 
     fn handle(&mut self, badge: u64, msg: &Message, reply: &mut Message) -> Result<(), i64> {
@@ -1185,8 +1243,43 @@ impl Server {
             }
             INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
             INPUT_MOUSE if badge == BADGE_INPUT => {
+                // When the driver read the event; drivers that do not say
+                // get the time it arrives here.
+                self.input_time = match msg.data[4] {
+                    0 => syscall::uptime_ms(),
+                    t => t,
+                };
                 self.mouse(msg.data[0] as i64, msg.data[1] as i64, msg.data[2]);
                 self.wheel(msg.data[3] as i64);
+            }
+            CLIPBOARD_SET if badge != BADGE_INPUT && badge != BADGE_GPU => {
+                let cap = (msg.cap != ipc::NO_CAP).then_some(msg.cap as Handle);
+                let result = self.set_clipboard(cap, msg.data[0]);
+                if let Some(c) = cap {
+                    let _ = ipc::cap_close(c);
+                }
+                result?;
+                reply.data[0] = self.clip_seq;
+            }
+            CLIPBOARD_GET if badge != BADGE_INPUT && badge != BADGE_GPU => {
+                if msg.cap != ipc::NO_CAP {
+                    let cap = msg.cap as Handle;
+                    let mapped = self.slots.map(cap, self.clip_len);
+                    let _ = ipc::cap_close(cap);
+                    let (to, size) = mapped?;
+                    if let Some((_, from, _)) = self.clip {
+                        let n = self.clip_len.min(size) as usize;
+                        // SAFETY: the clipboard copy holds `clip_len` bytes at
+                        // `from`, and the client's memory `size` bytes at `to`;
+                        // they are different objects.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, n)
+                        };
+                    }
+                    self.slots.unmap(to, size);
+                }
+                reply.data[0] = self.clip_len;
+                reply.data[1] = self.clip_seq;
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
             | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE => {
@@ -1374,8 +1467,12 @@ fn main() -> i32 {
         drag: None,
         pressed: None,
         title_click: None,
+        input_time: 0,
         hover: Hit::None,
         placed: 0,
+        clip: None,
+        clip_len: 0,
+        clip_seq: 0,
     };
     s.compose(s.bounds());
     println!("display: ready ({width}x{height})");

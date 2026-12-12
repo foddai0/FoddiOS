@@ -47,6 +47,8 @@ fn start_helper() -> Option<Helper> {
         if TcpStream::connect("127.0.0.1:8443").is_ok()
             && TcpStream::connect("127.0.0.1:8444").is_ok()
             && TcpStream::connect("127.0.0.1:8446").is_ok()
+            && TcpStream::connect("127.0.0.1:8447").is_ok()
+            && TcpStream::connect("127.0.0.1:8448").is_ok()
         {
             return Some(helper);
         }
@@ -100,10 +102,26 @@ fn handshake_and_http() {
             Error::UnknownIssuer
         );
     }
-    // The server on 8446 only speaks TLS_AES_128_GCM_SHA256; its status
-    // page names the cipher in use.
+    // The server on 8446 only speaks TLS_AES_128_GCM_SHA256 with the
+    // P-256 key exchange; its status page names the cipher in use.
     let r = get(8446, "foddios.test", "/", TEST_ROOT, &mut body).expect("AES-GCM request");
     assert_eq!(r.status, 200);
     let page = String::from_utf8_lossy(&body[..r.body_len]);
     assert!(page.contains("TLS_AES_128_GCM_SHA256"), "{page}");
+
+    // TLS 1.2 only: ECDSA, ChaCha20-Poly1305, X25519 on 8447; RSA with
+    // PKCS#1 v1.5 signatures, AES-128-GCM, P-256 on 8448.
+    for (port, host, cipher) in [
+        (8447, "foddios.test", "ECDHE-ECDSA-CHACHA20-POLY1305"),
+        (8448, "www.foddios.test", "ECDHE-RSA-AES128-GCM-SHA256"),
+    ] {
+        let r = get(port, host, "/", TEST_ROOT, &mut body).expect("TLS 1.2 request");
+        assert_eq!(r.status, 200);
+        let page = String::from_utf8_lossy(&body[..r.body_len]);
+        assert!(page.contains("TLSv1.2") && page.contains(cipher), "{page}");
+        assert_eq!(
+            get(port, "foddios.test", "/", foddi_tls::x509::ROOTS, &mut body).unwrap_err(),
+            Error::UnknownIssuer
+        );
+    }
 }

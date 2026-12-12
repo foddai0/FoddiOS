@@ -33,8 +33,19 @@ arrive, so `netd` never polls.
 | 4 | `NET_PING` | `data[0]` IPv4 address | `data[0]` round trip in ms |
 | 5 | `TCP_CONNECT` | `data[0]` address, `data[1]` port | `data[0]` socket id |
 | 6 | `TCP_SEND` | `data[0]` socket, `data[1]` length, bytes in the buffer | `data[0]` bytes accepted |
-| 7 | `TCP_RECV` | `data[0]` socket, `data[1]` maximum length | `data[0]` bytes in the buffer, 0 when the peer closed |
-| 8 | `TCP_CLOSE` | `data[0]` socket | – |
+| 7 | `TCP_RECV` | `data[0]` socket, `data[1]` maximum length, `data[2]` flags (`NOWAIT` = 1: answer `EAGAIN` instead of waiting) | `data[0]` bytes in the buffer, 0 when the peer closed |
+| 8 | `TCP_CLOSE` | `data[0]` socket (a connection or a listener) | – |
+| 9 | `TCP_LISTEN` | `data[0]` port | `data[0]` listener socket id (`EEXIST` if the port is taken) |
+| 10 | `TCP_ACCEPT` | `data[0]` listener, `data[1]` flags (`NOWAIT`) | `data[0]` new socket id, `data[1]` peer address, `data[2]` peer port |
+| 11 | `NET_WAIT` | `data[0]` sockets to report when writable (bit n = socket n), `data[1]` timeout in ms (0 = just look) | `data[0]` sockets that are readable (data, end of stream, reset) or, for listeners, have a connection to accept; `data[1]` the requested sockets with room in their send buffer |
+
+Servers are single-threaded: they listen, then loop on `NET_WAIT`, accept
+and read with `NOWAIT`, and write what fits (`TCP_SEND` returns the number
+of bytes it queued). A client has at most one `NET_WAIT` pending; a new one
+answers the old one with nothing ready. Connections accepted from a
+listener belong to the listener's client and keep their socket id after
+the peer goes away, until the client closes them, so the client always
+learns that a connection ended (`TCP_RECV` returns 0 or `EPIPE`).
 
 IPv4 addresses are `u32` in host byte order (`10.0.2.15` = `0x0a00020f`).
 
@@ -45,7 +56,9 @@ not found), `EINVAL`, `ENOMEM` (no free socket).
 ## What netd implements
 
 Ethernet II, ARP (cache and requests), IPv4 (no fragmentation), ICMP echo,
-UDP, a DHCP client, DNS A-record lookups, and a TCP client: active open,
-in-order receive, go-back-N retransmission with a 500 ms timeout doubling up
-to 8 s, FIN handling in both directions. Not yet: listening sockets, IPv6,
-out-of-order segment queueing, window scaling.
+UDP, a DHCP client, DNS A-record lookups, and TCP: active and passive open
+(32 sockets, a backlog of 8 per listener), the MSS option, random initial
+sequence numbers, in-order receive, go-back-N retransmission with a 500 ms
+timeout doubling up to 8 s, FIN handling in both directions, resets for
+segments that match no connection. Not yet: IPv6, out-of-order segment
+queueing, window scaling, TIME-WAIT.

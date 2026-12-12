@@ -4,7 +4,7 @@
 //! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM only), trusting the test root of
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting the test root of
 //! `tools/tls-test`. Without it, the check tries the real internet
 //! (example.com) and only reports what happens.
 
@@ -112,7 +112,8 @@ fn https_get(
     };
     let result = Client::connect(Tcp { net: &mut *net, socket }, bufs, &cfg).and_then(|mut tls| {
         println!(
-            "net-check: {label}: TLS 1.3 handshake ok, certificate valid for {host} ({} ms)",
+            "net-check: {label}: TLS 1.{} handshake ok, certificate valid for {host} ({} ms)",
+            if tls.version() == 0x0303 { 2 } else { 3 },
             syscall::uptime_ms() - start
         );
         let r = http::request(&mut tls, "GET", host, path, &[], &[], body);
@@ -135,6 +136,73 @@ fn https_get(
         }
         Err(e) => println!("net-check: {label}: HTTPS failed: {e}"),
     }
+}
+
+/// A connection of the echo server: bytes received, not yet sent back.
+struct Echo {
+    socket: u64,
+    pending: [u8; 8192],
+    len: usize,
+}
+
+/// Serves TCP echo (RFC 862) on port 7 to the host's checker
+/// (`tools/tcp-echo-check.py`, through a QEMU port forward) until three
+/// connections have ended, all in one thread with `wait`. Returns the
+/// number of connections served.
+fn echo_server(net: &mut Net) -> Result<u32, i64> {
+    let listener = net.tcp_listen(7)?;
+    println!("net-check: echo server listening on port 7");
+    let mut conns: [Option<Echo>; 4] = [const { None }; 4];
+    let (mut served, mut ended) = (0u32, 0u32);
+    let deadline = syscall::uptime_ms() + 60_000;
+    while ended < 3 && syscall::uptime_ms() < deadline {
+        let want_write =
+            conns.iter().flatten().filter(|c| c.len > 0).fold(0, |m, c| m | 1 << c.socket);
+        let (readable, writable) = net.wait(want_write, 1000)?;
+        if readable & 1 << listener != 0
+            && let Some(slot) = conns.iter_mut().find(|c| c.is_none())
+        {
+            match net.tcp_accept(listener, false) {
+                Ok((socket, ip, port)) => {
+                    println!("net-check: echo connection from {ip}:{port}");
+                    *slot = Some(Echo { socket, pending: [0; 8192], len: 0 });
+                    served += 1;
+                }
+                Err(libfoddi::syscall::EAGAIN) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for slot in conns.iter_mut() {
+            let Some(c) = slot else { continue };
+            let bit = 1u64 << c.socket;
+            if writable & bit != 0 && c.len > 0 {
+                let n = net.tcp_send_some(c.socket, &c.pending[..c.len])?;
+                c.pending.copy_within(n..c.len, 0);
+                c.len -= n;
+            }
+            if readable & bit != 0 && c.len < c.pending.len() {
+                match net.tcp_recv_now(c.socket, &mut c.pending[c.len..]) {
+                    Ok(0) => {
+                        // The peer is done: send back the rest, then close.
+                        net.tcp_send(c.socket, &c.pending[..c.len])?;
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                    Ok(n) => c.len += n,
+                    Err(libfoddi::syscall::EAGAIN) => {}
+                    Err(e) => {
+                        println!("net-check: echo connection failed: error {e}");
+                        net.tcp_close(c.socket);
+                        *slot = None;
+                        ended += 1;
+                    }
+                }
+            }
+        }
+    }
+    net.tcp_close(listener);
+    Ok(served)
 }
 
 fn main() -> i32 {
@@ -179,8 +247,16 @@ fn main() -> i32 {
         https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
         // A server that only offers TLS_AES_128_GCM_SHA256.
         https_get(&mut net, HOST, 8446, "foddios.test", "/", TEST_ROOT, "https-aes");
+        // TLS 1.2 only: ECDSA with ChaCha20 over X25519, and RSA (PKCS#1
+        // v1.5 signatures) with AES-128-GCM over P-256.
+        https_get(&mut net, HOST, 8447, "foddios.test", "/", TEST_ROOT, "https-tls12-ecdsa");
+        https_get(&mut net, HOST, 8448, "www.foddios.test", "/", TEST_ROOT, "https-tls12-rsa");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
+        match echo_server(&mut net) {
+            Ok(n) => println!("net-check: echo server served {n} connections"),
+            Err(e) => println!("net-check: echo server failed: error {e}"),
+        }
     } else {
         match net.resolve("example.com", None) {
             Ok(ip) => {

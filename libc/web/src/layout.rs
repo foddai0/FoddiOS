@@ -2,11 +2,14 @@
 //! boxes stacked vertically with margins (adjacent vertical margins
 //! collapse), borders, padding, `width`/`max-width` and `margin: auto`
 //! centring; inline content broken into lines at spaces, with alignment,
-//! `white-space: pre`, list markers and line breaks. Table rows are
-//! blocks and cells sit side by side on a line. The result is a
+//! `white-space: pre`, list markers and line breaks. Images sit on the
+//! line like words, at the size the page or the picture gives, never
+//! wider than their block. Table rows are blocks and cells sit side by
+//! side on a line. The result is a
 //! [`Page`]: rectangles and text runs in page coordinates, plus the
 //! rectangles of links and the positions of named anchors.
 
+use crate::form;
 use crate::html::{Document, Kind, ROOT};
 use crate::style::{Align, Display, Len, ListStyle, Style, Styler};
 use alloc::string::String;
@@ -40,6 +43,20 @@ pub enum Item {
     Text { x: i32, y: i32, font: FontKey, color: u32, text: String, underline: bool },
     /// An outlined box for a form control or a missing image.
     Frame { x: i32, y: i32, w: i32, h: i32, color: u32 },
+    /// A picture scaled to `w` x `h`; `image` is an index into
+    /// [`Page::images`].
+    Image { x: i32, y: i32, w: i32, h: i32, image: u32 },
+}
+
+/// A form control's area on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// The control's element in the document.
+    pub node: u32,
 }
 
 /// A link's area on the page.
@@ -59,6 +76,10 @@ pub struct Page {
     /// The `href` of each link, as written in the page.
     pub links: Vec<String>,
     pub areas: Vec<LinkArea>,
+    /// Where the form controls are.
+    pub controls: Vec<ControlArea>,
+    /// The `src` of each picture drawn, as written in the page.
+    pub images: Vec<String>,
     /// Element ids and `<a name>` with the top of their box.
     pub anchors: Vec<(String, i32)>,
     pub width: i32,
@@ -74,6 +95,19 @@ impl Page {
             .iter()
             .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
             .map(|a| self.links[a.link as usize].as_str())
+    }
+
+    /// The form control under the point, if any.
+    pub fn control_at(&self, x: i32, y: i32) -> Option<ControlArea> {
+        self.controls
+            .iter()
+            .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
+            .copied()
+    }
+
+    /// The area of a control, by its element.
+    pub fn control_area(&self, node: usize) -> Option<ControlArea> {
+        self.controls.iter().find(|a| a.node as usize == node).copied()
     }
 
     pub fn anchor(&self, name: &str) -> Option<i32> {
@@ -95,6 +129,11 @@ struct Frag {
     link: Option<u32>,
     /// A form control box of this height instead of plain text.
     boxed: Option<i32>,
+    /// The control's element, and whether it is a checked box.
+    control: Option<(u32, bool)>,
+    /// A picture of this height (and width `w`) instead of text: its
+    /// index in the page's list, or `None` for a picture that is missing.
+    image: Option<(Option<u32>, i32)>,
 }
 
 /// The content box of the block being filled.
@@ -124,6 +163,8 @@ struct Layouter<'a> {
     /// A list marker waiting for the first line of its item.
     marker: Option<(String, FontKey, u32)>,
     link: Option<u32>,
+    /// The size of a loaded picture, by its `src`.
+    sizes: &'a dyn Fn(&str) -> Option<(i32, i32)>,
 }
 
 fn font_of(s: &Style) -> FontKey {
@@ -165,15 +206,18 @@ impl Layouter<'_> {
         self.settle();
         let c = self.container();
         let mut ascent = self.m.ascent(self.line_font);
-        let mut height = self.m.line_height(self.line_font);
+        let mut descent = self.m.line_height(self.line_font) - ascent;
         for f in &self.line {
-            let (a, h) = match f.boxed {
-                Some(h) => (self.m.ascent(f.font) + (h - self.m.line_height(f.font)) / 2, h),
-                None => (self.m.ascent(f.font), self.m.line_height(f.font)),
+            let (a, h) = match (f.boxed, f.image) {
+                // A picture stands on the baseline.
+                (_, Some((_, h))) => (h, h + self.m.line_height(f.font) - self.m.ascent(f.font)),
+                (Some(h), _) => (self.m.ascent(f.font) + (h - self.m.line_height(f.font)) / 2, h),
+                _ => (self.m.ascent(f.font), self.m.line_height(f.font)),
             };
             ascent = ascent.max(a);
-            height = height.max(h + (ascent - a));
+            descent = descent.max(h - a);
         }
+        let height = ascent + descent;
         let used = self.line.last().map_or(0, |f| f.x + f.w);
         let shift = match c.align {
             Align::Left => 0,
@@ -195,6 +239,18 @@ impl Layouter<'_> {
             if let Some(h) = f.boxed {
                 let y = baseline - self.m.ascent(f.font) - (h - self.m.line_height(f.font)) / 2;
                 self.push(Item::Frame { x, y, w: f.w, h, color: 0x8a8a8a });
+                if let Some((node, checked)) = f.control {
+                    self.page.controls.push(ControlArea { x, y, w: f.w, h, node });
+                    if checked {
+                        self.push(Item::Rect {
+                            x: x + 3,
+                            y: y + 3,
+                            w: f.w - 6,
+                            h: h - 6,
+                            color: 0x2563eb,
+                        });
+                    }
+                }
                 if !f.text.is_empty() {
                     self.push(Item::Text {
                         x: x + 6,
@@ -206,6 +262,16 @@ impl Layouter<'_> {
                     });
                 }
                 continue;
+            }
+            if let Some((image, h)) = f.image {
+                if let Some(p) = prev.take() {
+                    self.push(p);
+                }
+                let y = baseline - h;
+                match image {
+                    Some(image) => self.push(Item::Image { x, y, w: f.w, h, image }),
+                    None => self.push(Item::Frame { x, y, w: f.w, h, color: 0xb4b4b4 }),
+                }
             }
             if let Some(link) = f.link {
                 match &mut prev_link {
@@ -231,6 +297,9 @@ impl Layouter<'_> {
                     h: height,
                     link: l,
                 });
+            }
+            if f.image.is_some() {
+                continue;
             }
             // Merge runs that continue each other in the same style.
             if let Some(Item::Text { x: px, font, color, text, underline, .. }) = &mut prev
@@ -306,6 +375,8 @@ impl Layouter<'_> {
             underline: s.underline,
             link: if s.hidden { None } else { self.link },
             boxed,
+            image: None,
+            control: None,
         });
         if s.hidden {
             // Hidden content takes space but draws nothing.
@@ -348,6 +419,10 @@ impl Layouter<'_> {
                     // Space after an inline element: attach it to the
                     // previous fragment.
                     if let Some(last) = self.line.last_mut()
+                        && last.image.is_some()
+                    {
+                        self.pen += self.m.width(font_of(s), " ");
+                    } else if let Some(last) = self.line.last_mut()
                         && last.boxed.is_none()
                     {
                         last.text.push(' ');
@@ -397,12 +472,7 @@ impl Layouter<'_> {
                 return;
             }
             "img" => {
-                if let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty()) {
-                    let mut st = s.clone();
-                    st.color = 0x6b6b6b;
-                    self.text(&st, alt);
-                    self.text(&st, " ");
-                }
+                self.image(n, &s);
                 self.link = saved_link;
                 return;
             }
@@ -427,6 +497,75 @@ impl Layouter<'_> {
         self.link = saved_link;
     }
 
+    /// A picture. Its size comes from the `width` and `height` attributes
+    /// or the style, completed by the picture's own proportions, and is
+    /// reduced to fit the block. Without a loaded picture and without a
+    /// size given by the page, the alternative text is shown instead.
+    fn image(&mut self, n: usize, s: &Style) {
+        let doc = self.doc;
+        let Some(e) = doc.element(n) else { return };
+        let c = self.container();
+        let attr = |name: &str| -> Option<i32> {
+            let v = e.attr(name)?.trim();
+            let v = v.strip_suffix("px").unwrap_or(v);
+            v.parse::<i32>().ok().filter(|v| (0..=20_000).contains(v))
+        };
+        let src = e.attr("src").map(str::trim).filter(|v| !v.is_empty());
+        let natural = src.and_then(|v| (self.sizes)(v)).filter(|&(w, h)| w > 0 && h > 0);
+        let want_w = s.width.map(|w| w.of(c.width)).or_else(|| attr("width"));
+        let want_h = attr("height");
+        let scale = |a: i32, num: i32, den: i32| (a as i64 * num as i64 / den.max(1) as i64) as i32;
+        let size = match (want_w, want_h, natural) {
+            (Some(w), Some(h), _) => Some((w, h)),
+            (Some(w), None, Some((nw, nh))) => Some((w, scale(w, nh, nw))),
+            (None, Some(h), Some((nw, nh))) => Some((scale(h, nw, nh), h)),
+            (None, None, Some(n)) => Some(n),
+            _ => None,
+        };
+        let Some((mut w, mut h)) = size else {
+            if let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty()) {
+                let mut st = s.clone();
+                st.color = 0x6b6b6b;
+                self.text(&st, alt);
+                self.text(&st, " ");
+            }
+            return;
+        };
+        let limit = s.max_width.map_or(c.width, |m| m.of(c.width).min(c.width));
+        if w > limit {
+            h = scale(h, limit, w);
+            w = limit;
+        }
+        let (w, h) = (w.max(0), h.clamp(0, 20_000));
+        if w == 0 || h == 0 {
+            return;
+        }
+        let block = matches!(s.display, Display::Block | Display::ListItem);
+        if block || (!self.line.is_empty() && self.pen + w > c.width) {
+            self.flush(false);
+        }
+        let index = match (natural, src) {
+            (Some(_), Some(src)) if !s.hidden => {
+                let known = self.page.images.iter().position(|i| i == src);
+                Some(known.unwrap_or_else(|| {
+                    self.page.images.push(String::from(src));
+                    self.page.images.len() - 1
+                }) as u32)
+            }
+            _ => None,
+        };
+        self.frag(s, font_of(s), String::new(), w, None);
+        if let Some(f) = self.line.last_mut()
+            && !s.hidden
+        {
+            f.image = Some((index, h));
+        }
+        self.space = false;
+        if block {
+            self.flush(false);
+        }
+    }
+
     /// A form control: a frame with its text (not interactive yet).
     fn control(&mut self, n: usize, s: &Style) {
         let doc = self.doc;
@@ -436,10 +575,10 @@ impl Layouter<'_> {
         let (label, min_w, muted) = match e.name.as_str() {
             "button" => (collapse(&doc.text_of(n)), 0, false),
             "select" => {
-                let first = doc.descendants(n).into_iter().find(|&i| doc.nodes[i].is("option"));
-                (first.map(|o| collapse(&doc.text_of(o))).unwrap_or_default(), 80, false)
+                let chosen = form::selected_option(doc, n);
+                (chosen.map(|o| form::option_label(doc, o)).unwrap_or_default() + " ▾", 80, false)
             }
-            "textarea" => (collapse(&doc.text_of(n)), 240, false),
+            "textarea" => (collapse(&form::text_value(doc, n)), 240, false),
             _ => match kind.as_str() {
                 "submit" | "button" | "reset" => {
                     let v = e.attr("value").map(String::from).unwrap_or_else(|| {
@@ -468,6 +607,13 @@ impl Layouter<'_> {
         }
         let label = if kind == "password" { label.chars().map(|_| '•').collect() } else { label };
         self.frag(&st, font, label, w, Some(h));
+        if !s.hidden
+            && let Some(f) = self.line.last_mut()
+        {
+            let checked =
+                matches!(kind.as_str(), "checkbox" | "radio") && e.attr("checked").is_some();
+            f.control = form::control(doc, n).map(|_| (n as u32, checked));
+        }
         self.pen += 4;
         self.space = false;
     }
@@ -596,8 +742,22 @@ fn collapse(s: &str) -> String {
 }
 
 /// Lays out `doc` for a viewport `width` pixels wide, with the page's
-/// style sheets `styler`.
+/// style sheets `styler`. No pictures are loaded: see
+/// [`layout_with_images`].
 pub fn layout(doc: &Document, styler: &Styler, width: i32, metrics: &dyn Metrics) -> Page {
+    layout_with_images(doc, styler, width, metrics, &|_| None)
+}
+
+/// Like [`layout`], with the pictures the browser has loaded: `sizes`
+/// gives the width and height of a picture by its `src` attribute (as
+/// written in the page), or `None` when it could not be loaded.
+pub fn layout_with_images(
+    doc: &Document,
+    styler: &Styler,
+    width: i32,
+    metrics: &dyn Metrics,
+    sizes: &dyn Fn(&str) -> Option<(i32, i32)>,
+) -> Page {
     let root = Style { display: Display::Block, ..Style::initial() };
     let mut l = Layouter {
         doc,
@@ -613,6 +773,7 @@ pub fn layout(doc: &Document, styler: &Styler, width: i32, metrics: &dyn Metrics
         space: true,
         marker: None,
         link: None,
+        sizes,
     };
     // The page background comes from html, or from body (CSS 2.1,
     // section 14.2), even when the page leaves those tags out.
@@ -669,6 +830,20 @@ pub fn style_sources(doc: &Document, width: i32) -> Vec<StyleSource> {
                 }
             }
             _ => {}
+        }
+    }
+    out
+}
+
+/// The `src` of the page's pictures in document order, each one once.
+pub fn image_sources(doc: &Document) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in doc.elements_named("img") {
+        if let Some(src) = doc.element(n).and_then(|e| e.attr("src")).map(str::trim)
+            && !src.is_empty()
+            && !out.iter().any(|o| o == src)
+        {
+            out.push(String::from(src));
         }
     }
     out
@@ -808,6 +983,81 @@ mod tests {
         let p = page("<body style='background: #fef3c7'><p>x</p>", "", 800);
         assert_eq!(p.background, 0xfef3c7);
         assert!(!p.items.iter().any(|i| matches!(i, Item::Rect { .. })));
+    }
+
+    #[test]
+    fn images() {
+        let src = "<p>ab <img src=a.png> cd <a href=/x><img src=b.png width=40></a>\
+                   <img src=gone.png width=10 height=10><img src=gone.png alt=missing></p>\
+                   <img src=a.png style='display: block'><img src=wide.png><img src=a.png height=5>";
+        let doc = html::parse(src);
+        assert_eq!(image_sources(&doc), ["a.png", "b.png", "gone.png", "wide.png"]);
+        let styler =
+            Styler::new(alloc::vec![css::parse("body { margin: 0 } p { margin: 0 }", 200)], 200);
+        let sizes = |s: &str| match s {
+            "a.png" => Some((30, 20)),
+            "b.png" => Some((80, 60)),
+            "wide.png" => Some((400, 100)),
+            _ => None,
+        };
+        let p = layout_with_images(&doc, &styler, 200, &Fixed, &sizes);
+        assert_eq!(p.images, ["a.png", "b.png", "wide.png"]);
+        let pics: Vec<(i32, i32, i32, i32, u32)> = p
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Image { x, y, w, h, image } => Some((*x, *y, *w, *h, *image)),
+                _ => None,
+            })
+            .collect();
+        // First line: "ab " (24 px), a.png 30x20, " cd " , b.png scaled to
+        // 40x30, a 10x10 frame, then the alternative text. The tallest
+        // picture (30) sets the baseline; the text needs 4 px below it.
+        assert_eq!(pics[0], (24, 10, 30, 20, 0));
+        assert_eq!(pics[1], (24 + 30 + 8 + 24, 0, 40, 30, 1));
+        assert!(p.items.contains(&Item::Frame { x: 126, y: 20, w: 10, h: 10, color: 0xb4b4b4 }));
+        assert_eq!(p.link_at(90, 5), Some("/x"));
+        assert_eq!(p.link_at(30, 15), None);
+        let t = texts(&p);
+        assert_eq!(t[0], (0, 30, String::from("ab ")));
+        assert!(t.iter().any(|x| x.2 == "missing"));
+        // Then a.png as a block on a line of its own, wide.png reduced to
+        // the page width, and a.png 5 px high with its proportions.
+        assert_eq!(pics[2], (0, 34, 30, 20, 0));
+        assert_eq!(pics[3], (0, 58, 200, 50, 2));
+        assert_eq!((pics[4].2, pics[4].3), (7, 5));
+        // Without loaded pictures only the sized one keeps its place.
+        let p = layout(&doc, &styler, 200, &Fixed);
+        assert!(p.images.is_empty());
+        assert!(!p.items.iter().any(|i| matches!(i, Item::Image { .. })));
+        assert!(p.items.iter().any(|i| matches!(i, Item::Frame { w: 10, h: 10, .. })));
+    }
+
+    #[test]
+    fn form_controls() {
+        let p = page(
+            "<form><input name=q value=ciao><input type=checkbox checked><input type=hidden name=h>\
+             <select><option>uno<option selected>due</select><input type=submit disabled></form>",
+            "body { margin: 0 }",
+            800,
+        );
+        // Text field, checkbox, select; the disabled button is drawn but
+        // cannot be used.
+        assert_eq!(p.controls.len(), 3);
+        let q = p.controls[0];
+        assert_eq!(p.control_at(q.x + 2, q.y + 2), Some(q));
+        assert_eq!(p.control_area(q.node as usize), Some(q));
+        let cb = p.controls[1];
+        assert!(p.items.contains(&Item::Rect {
+            x: cb.x + 3,
+            y: cb.y + 3,
+            w: cb.w - 6,
+            h: cb.h - 6,
+            color: 0x2563eb
+        }));
+        let t: Vec<String> = texts(&p).into_iter().map(|x| x.2).collect();
+        assert!(t.iter().any(|x| x == "ciao"));
+        assert!(t.iter().any(|x| x.starts_with("due")));
     }
 
     #[test]
