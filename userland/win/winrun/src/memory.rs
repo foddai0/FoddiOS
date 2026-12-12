@@ -580,8 +580,8 @@ impl ImagePages {
 pub fn fault(addr: u64, execute: bool) -> bool {
     let p = crate::process::get();
     let page = addr & !(PAGE - 1);
-    let state = if addr >= p.image_base && addr < p.image_base + p.image_size {
-        p.image_pages.pages.get_mut(((addr - p.image_base) / PAGE) as usize)
+    let state = if let Some(image) = crate::modules::image_at(addr) {
+        image.pages.pages.get_mut(((addr - image.base) / PAGE) as usize)
     } else {
         p.virt.region_mut(addr).map(|r| {
             let i = r.page_index(addr);

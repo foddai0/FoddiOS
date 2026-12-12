@@ -17,7 +17,7 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
+    DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
     GetTimeZoneInformation, LocalAlloc, LocalFree,
     GetACP, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
@@ -257,13 +257,19 @@ extern "win64" fn OutputDebugStringW(text: *const u16) {
 // ---- Modules ---------------------------------------------------------------
 
 fn load_library(name: &[u8]) -> u64 {
-    match super::find(name) {
-        Some(i) => super::module_handle(i),
-        None => fail(error::MOD_NOT_FOUND, 0),
+    if let Some(i) = super::find(name) {
+        return super::module_handle(i);
+    }
+    match crate::modules::load(name) {
+        Ok(i) => {
+            crate::modules::attach_new();
+            process::get().dlls[i].base
+        }
+        Err(e) => fail(e, 0),
     }
 }
 
-/// Loads a DLL: only the built-in ones for now (DLL files come later).
+/// Loads a DLL: one FoddiOS provides, or a DLL file (`modules`).
 extern "win64" fn LoadLibraryA(name: *const u8) -> u64 {
     // SAFETY: the program passes a NUL-terminated string.
     load_library(unsafe { cstr(name) })
@@ -287,6 +293,7 @@ extern "win64" fn FreeLibrary(_module: u64) -> BOOL {
     TRUE
 }
 
+/// A loaded module by name (`GetModuleHandle` loads nothing).
 fn module_handle(name: &[u8]) -> u64 {
     if name.is_empty() {
         return process::get().image_base;
@@ -295,7 +302,13 @@ fn module_handle(name: &[u8]) -> u64 {
     if name.eq_ignore_ascii_case(p.name.as_bytes()) {
         return p.image_base;
     }
-    load_library(name)
+    if let Some(i) = super::find(name) {
+        return super::module_handle(i);
+    }
+    match crate::modules::find(name) {
+        Some(i) => process::get().dlls[i].base,
+        None => fail(error::MOD_NOT_FOUND, 0),
+    }
 }
 
 extern "win64" fn GetModuleHandleA(name: *const u8) -> u64 {
@@ -320,8 +333,7 @@ fn module_handle_ex(flags: u32, name: u64, by_name: impl FnOnce() -> u64, out: *
         return fail(error::INVALID_PARAMETER, FALSE);
     }
     let handle = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
-        let p = process::get();
-        if (p.image_base..p.image_base + p.image_size).contains(&name) { p.image_base } else { 0 }
+        crate::modules::image_at(name).map_or(0, |i| i.base)
     } else {
         by_name()
     };
@@ -349,16 +361,25 @@ extern "win64" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut u64
 }
 
 extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
+    use foddi_pe::ImportName;
     // Values below 64 Ki are ordinals; built-in DLLs export by name only.
-    if (name as u64) < 0x1_0000 {
-        return fail(error::PROC_NOT_FOUND, 0);
-    }
-    // SAFETY: a NUL-terminated string.
-    let name = unsafe { cstr(name) };
-    let found = match super::module_index(module) {
-        Some(i) => super::export(i, name),
-        None if module == process::get().image_base => crate::loader::own_export(name),
-        None => return fail(error::MOD_NOT_FOUND, 0),
+    let wanted = if (name as u64) < 0x1_0000 {
+        ImportName::Ordinal(name as u16)
+    } else {
+        // SAFETY: a NUL-terminated string.
+        ImportName::Name { hint: 0, name: unsafe { cstr(name) } }
+    };
+    let found = if let Some(i) = super::module_index(module) {
+        match wanted {
+            ImportName::Name { name, .. } => super::export(i, name),
+            ImportName::Ordinal(_) => None,
+        }
+    } else if module == 0 || module == process::get().image_base {
+        crate::loader::own_export(wanted)
+    } else if let Some(m) = crate::modules::by_handle(module) {
+        crate::modules::export_of(m.base, m.size, wanted, 0)
+    } else {
+        return fail(error::MOD_NOT_FOUND, 0);
     };
     found.unwrap_or_else(|| fail(error::PROC_NOT_FOUND, 0))
 }
@@ -378,21 +399,41 @@ pub(super) fn copy_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) ->
     if n < text.len() { fail(error::INSUFFICIENT_BUFFER, size) } else { n as u32 }
 }
 
-extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+/// The path of the program (`module` 0 or its handle) or of a DLL file.
+fn module_path(module: u64) -> Option<alloc::string::String> {
     let p = process::get();
-    if module != 0 && module != p.image_base {
-        return fail(error::MOD_NOT_FOUND, 0);
+    if module == 0 || module == p.image_base {
+        return Some(p.path.clone());
     }
-    copy_out(p.path.as_bytes(), buf, size)
+    crate::modules::by_handle(module).map(|m| m.path.clone())
+}
+
+extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+    match module_path(module) {
+        Some(path) => copy_out(path.as_bytes(), buf, size),
+        None => fail(error::MOD_NOT_FOUND, 0),
+    }
 }
 
 extern "win64" fn GetModuleFileNameW(module: u64, buf: *mut u16, size: u32) -> u32 {
-    let p = process::get();
-    if module != 0 && module != p.image_base {
-        return fail(error::MOD_NOT_FOUND, 0);
+    match module_path(module) {
+        Some(path) => {
+            let path: alloc::vec::Vec<u16> = path.encode_utf16().collect();
+            copy_out(&path, buf, size)
+        }
+        None => fail(error::MOD_NOT_FOUND, 0),
     }
-    let path: alloc::vec::Vec<u16> = p.path.encode_utf16().collect();
-    copy_out(&path, buf, size)
+}
+
+/// Stops `DllMain` calls for threads starting and ending.
+extern "win64" fn DisableThreadLibraryCalls(module: u64) -> BOOL {
+    match crate::modules::by_handle(module) {
+        Some(m) => {
+            m.no_thread_calls = true;
+            TRUE
+        }
+        None => fail(error::INVALID_HANDLE, FALSE),
+    }
 }
 
 // ---- Memory ----------------------------------------------------------------
@@ -520,8 +561,8 @@ extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut
     let p = process::get();
     let start = addr & !(PAGE - 1);
     let length = size as u64 + (addr - start);
-    let before = if addr >= p.image_base && addr < p.image_base + p.image_size {
-        p.image_pages.protect(p.image_base, start, length, protect)
+    let before = if let Some(image) = crate::modules::image_at(addr) {
+        image.pages.protect(image.base, start, length, protect)
     } else {
         p.virt.protect(start, length, protect)
     };
@@ -541,13 +582,13 @@ extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
     }
     let page = addr & !(PAGE - 1);
     let p = process::get();
-    let in_image = addr >= p.image_base && addr < p.image_base + p.image_size;
+    let image = crate::modules::image_at(addr);
     // (allocation base, region size, state, protection, type)
     let (alloc_base, size, state, protect, kind): (u64, u64, u32, u32, u32) =
-        if let Some((s, same)) =
-            in_image.then(|| p.image_pages.query(page - p.image_base)).flatten()
+        if let Some((image_base, (s, same))) =
+            image.and_then(|i| Some((i.base, i.pages.query(page - i.base)?)))
         {
-            (p.image_base, same, MEM_COMMIT, s.protect, 0x100_0000) // MEM_IMAGE
+            (image_base, same, MEM_COMMIT, s.protect, 0x100_0000) // MEM_IMAGE
         } else if let Some((s, same)) = p.virt.query(addr) {
             let base = p.virt.region(addr).map_or(0, |r| r.base);
             let (state, protect) =

@@ -29,6 +29,7 @@ mod files;
 mod layout;
 mod loader;
 mod memory;
+mod modules;
 mod pipe;
 mod process;
 mod sync;
@@ -167,13 +168,18 @@ fn main() -> i32 {
     run()
 }
 
-/// Runs on the program's stack: the TLS callbacks (DLL_PROCESS_ATTACH),
+/// Runs on the program's stack: the DLLs' `DllMain`, the program's TLS
+/// callbacks (DLL_PROCESS_ATTACH),
 /// then the entry point, whose result is the exit code, as with
 /// `ExitProcess`. The program's code runs without the winrun lock (see
 /// `threads`); there is only this thread until the program starts more.
 extern "win64" fn start() -> ! {
     let p = process::get();
     let (base, callbacks, entry) = (p.image_base, p.tls_callbacks.clone(), p.entry);
+    // The DLLs it imports first (`DllMain`), as the Windows loader does.
+    if !modules::attach_new() {
+        process::exit(0xc000_0142) // STATUS_DLL_INIT_FAILED
+    }
     for f in callbacks {
         // SAFETY: a callback of the program, called as Windows does.
         let f: extern "win64" fn(u64, u32, u64) = unsafe { core::mem::transmute(f) };

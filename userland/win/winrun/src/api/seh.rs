@@ -260,9 +260,9 @@ pub(super) fn read<T: Copy>(addr: u64) -> T {
     unsafe { (addr as *const T).read_unaligned() }
 }
 
+/// Whether `pc` is in the program or one of its DLLs.
 pub(super) fn in_image(pc: u64) -> bool {
-    let p = process::get();
-    pc >= p.image_base && pc < p.image_base + p.image_size
+    crate::modules::image_at(pc).is_some()
 }
 
 /// A plausible establisher frame: aligned and inside the program stack.
@@ -448,23 +448,20 @@ fn restore(ctx: &Context) -> ! {
 
 // ---- Unwinding one frame ---------------------------------------------------
 
-/// `RtlLookupFunctionEntry`: the program's `RUNTIME_FUNCTION` covering
-/// `pc`, or 0 (a leaf function, or an address outside the program).
+/// `RtlLookupFunctionEntry`: the `RUNTIME_FUNCTION` of the program or DLL
+/// covering `pc`, or 0 (a leaf function, or an address outside them).
 pub(super) extern "win64" fn RtlLookupFunctionEntry(
     pc: u64,
     base_out: *mut u64,
     _history: u64,
 ) -> u64 {
-    if !in_image(pc) {
-        return 0;
-    }
-    let p = process::get();
-    let base = p.image_base;
+    let Some(image) = crate::modules::image_at(pc) else { return 0 };
+    let base = image.base;
     if !base_out.is_null() {
         // SAFETY: the program passed room for the image base.
         unsafe { base_out.write(base) };
     }
-    let (rva, size) = p.exception_table;
+    let (rva, size) = image.exceptions;
     let table = base + rva as u64;
     let rel = (pc - base) as u32;
     let (mut lo, mut hi) = (0u64, size as u64 / 12);

@@ -628,8 +628,7 @@ extern "win64" fn cxx_throw(object: u64, info: u64, ctx: *mut Context) -> ! {
         e.rethrown = true;
         e.thrown.unwrap_or(Thrown { object, info, base: 0 })
     } else {
-        let p = crate::process::get();
-        let base = if seh::in_image(info) { p.image_base } else { 0 };
+        let base = crate::modules::image_at(info).map_or(0, |i| i.base);
         Thrown { object, info, base }
     };
     let args = [CXX_MAGIC, t.object, t.info, t.base];

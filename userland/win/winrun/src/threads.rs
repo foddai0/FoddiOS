@@ -71,8 +71,9 @@ pub struct Thread {
     /// 0 until the thread may run (it starts suspended or its creator is
     /// still setting it up).
     gate: AtomicU32,
-    /// The thread's static TLS block and the array pointing at it.
-    tls_block: Vec<u8>,
+    /// The thread's static TLS blocks (one per module with TLS) and the
+    /// array pointing at them (`ThreadLocalStoragePointer`, never resized).
+    tls_blocks: Vec<Vec<u8>>,
     tls_array: Vec<u64>,
 }
 
@@ -89,6 +90,8 @@ struct Table {
     /// Threads that have not ended.
     live: usize,
     next_id: u32,
+    /// The first thread's record.
+    main: *mut Thread,
 }
 
 struct Global(UnsafeCell<Table>);
@@ -97,8 +100,12 @@ struct Global(UnsafeCell<Table>);
 // program has a second thread).
 unsafe impl Sync for Global {}
 
-static TABLE: Global =
-    Global(UnsafeCell::new(Table { slots: Vec::new(), live: 1, next_id: 0x1000 }));
+static TABLE: Global = Global(UnsafeCell::new(Table {
+    slots: Vec::new(),
+    live: 1,
+    next_id: 0x1000,
+    main: core::ptr::null_mut(),
+}));
 
 fn table() -> &'static mut Table {
     // SAFETY: see `Global`; no caller keeps the reference across a call out.
@@ -357,9 +364,50 @@ fn new_record(id: u32, teb: u64, slot: usize) -> Thread {
         start: 0,
         param: 0,
         gate: AtomicU32::new(0),
-        tls_block: Vec::new(),
-        tls_array: Vec::new(),
+        tls_blocks: Vec::new(),
+        tls_array: alloc::vec![0; TLS_MODULES],
     }
+}
+
+/// Most modules with static TLS (`ThreadLocalStoragePointer` entries).
+pub const TLS_MODULES: usize = 64;
+
+impl Thread {
+    /// Gives the thread its own copy of every module's static TLS data.
+    fn fill_tls(&mut self) {
+        for (i, template) in process::get().tls_templates.iter().enumerate() {
+            let block = template.clone();
+            self.tls_array[i] = block.as_ptr() as u64;
+            self.tls_blocks.push(block);
+        }
+        write64(self.teb + teb::TLS_POINTER, self.tls_array.as_ptr() as u64);
+    }
+}
+
+/// Registers a module's static TLS data: every thread, the running ones
+/// included, gets a copy. Returns the module's TLS index, or `None` when
+/// there are too many. Called with the lock held (or with one thread).
+pub fn add_tls_module(template: Vec<u8>) -> Option<u32> {
+    let p = process::get();
+    let index = p.tls_templates.len();
+    if index >= TLS_MODULES {
+        return None;
+    }
+    let t = table();
+    let mut records: Vec<*mut Thread> = t.slots.clone();
+    records.push(t.main);
+    for r in records {
+        // SAFETY: records are never freed; the ones in use belong to live
+        // threads, whose TLS arrays winrun owns.
+        let r = unsafe { &mut *r };
+        if r.in_use {
+            let block = template.clone();
+            r.tls_array[index] = block.as_ptr() as u64;
+            r.tls_blocks.push(block);
+        }
+    }
+    p.tls_templates.push(template);
+    Some(index as u32)
 }
 
 fn write64(addr: u64, value: u64) {
@@ -388,7 +436,10 @@ pub fn init_main() -> Result<(), i64> {
     object.set_thread_id(id);
     main.object = Some(object);
     let record = Box::into_raw(Box::new(main));
+    t.main = record;
     fill_teb(TEB, record, id, STACK_TOP, 0);
+    // SAFETY: just made.
+    unsafe { (*record).fill_tls() };
     let r = syscall::set_gs_base(TEB);
     if r < 0 { Err(r) } else { Ok(()) }
 }
@@ -397,19 +448,6 @@ pub fn init_main() -> Result<(), i64> {
 /// loaded.
 pub fn finish_main(stack_size: u64) {
     write64(TEB + teb::STACK_LIMIT, STACK_TOP - stack_size);
-    write64(TEB + teb::TLS_POINTER, process::get().tls_array);
-}
-
-/// A copy of the program's static TLS data for a new thread: the block and
-/// the one-module array pointing at it.
-fn static_tls() -> (Vec<u8>, Vec<u64>) {
-    let p = process::get();
-    if p.tls_array == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let block = p.tls_template.clone();
-    let array = alloc::vec![block.as_ptr() as u64; 4];
-    (block, array)
 }
 
 /// Largest stack: one memory object, so that one `mem_unmap` frees it.
@@ -470,7 +508,6 @@ pub fn create(
     t.next_id += 4;
     let record = t.slots[slot];
     let object = Arc::new(Waitable::thread());
-    let (block, array) = static_tls();
     // SAFETY: the slot is free: no thread uses the record or the TEB.
     unsafe {
         core::ptr::write_bytes(teb_at as *mut u8, 0, TEB_SIZE as usize);
@@ -480,12 +517,8 @@ pub fn create(
         r.start = start;
         r.param = param;
         r.gate.store(if suspended { 0 } else { 1 }, Ordering::Relaxed);
-        r.tls_block = block;
-        r.tls_array = array;
         fill_teb(teb_at, record, id, base + size, size - PAGE);
-        if !r.tls_array.is_empty() {
-            write64(teb_at + teb::TLS_POINTER, r.tls_array.as_ptr() as u64);
-        }
+        r.fill_tls();
     }
     t.live += 1;
     // As after a call: the stack pointer is 8 below a multiple of 16.
@@ -539,6 +572,7 @@ extern "C" fn thread_start(record: *mut Thread) -> ! {
         syscall::futex_wait(t.gate.as_ptr(), 0, syscall::FOREVER);
     }
     lock();
+    crate::modules::thread_event(2);
     tls_callbacks(2);
     // SAFETY: the thread's start function, as the program gave it.
     let start: extern "win64" fn(u64) -> u32 = unsafe { core::mem::transmute(t.start) };
@@ -551,6 +585,7 @@ extern "C" fn thread_start(record: *mut Thread) -> ! {
 /// Called with the lock held. The last thread ends the program.
 pub fn exit_thread(code: u32) -> ! {
     tls_callbacks(3);
+    crate::modules::thread_event(3);
     let t = current();
     if let Some(o) = t.object.take() {
         o.thread_ended(code);

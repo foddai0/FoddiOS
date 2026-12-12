@@ -62,11 +62,9 @@ pub struct Process {
     pub command_line_w: Vec<u16>,
     /// Imports FoddiOS does not provide: (DLL, function), by stub index.
     pub missing: Vec<(String, String)>,
-    /// The array of static TLS blocks (`ThreadLocalStoragePointer`) of the
-    /// first thread, or 0 for a program without static TLS.
-    pub tls_array: u64,
-    /// The initial contents of a thread's static TLS block.
-    pub tls_template: Vec<u8>,
+    /// The initial contents of each module's static TLS block, by TLS
+    /// index (the program's and its DLLs'; see `threads::add_tls_module`).
+    pub tls_templates: Vec<Vec<u8>>,
     /// Default stack size of a thread (the image's stack reserve).
     pub stack_size: u64,
     /// TLS callbacks, called before the entry point.
@@ -78,6 +76,10 @@ pub struct Process {
     pub mounts: Vec<(String, libfoddi::fs::Mount)>,
     /// Objects behind file and search handles.
     pub handles: Vec<Option<crate::files::Object>>,
+    /// DLL files loaded (`modules`), and those whose `DllMain` still has to
+    /// be called, dependencies first.
+    pub dlls: Vec<crate::modules::Module>,
+    pub dll_order: Vec<usize>,
     /// Standard input, output and error when they are not the console:
     /// a file or pipe handle (`SetStdHandle`, or passed on by the parent).
     pub std: [Option<u64>; 3],
@@ -122,8 +124,7 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         command_line,
         command_line_w,
         missing: Vec::new(),
-        tls_array: 0,
-        tls_template: Vec::new(),
+        tls_templates: Vec::new(),
         stack_size: 1 << 20,
         tls_callbacks: Vec::new(),
         entry: 0,
@@ -131,6 +132,8 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         mounts: Vec::new(),
         handles: Vec::new(),
         std: [None; 3],
+        dlls: Vec::new(),
+        dll_order: Vec::new(),
     };
     // SAFETY: called once, before anything reads it.
     unsafe { *PROCESS.0.get() = Some(p) };

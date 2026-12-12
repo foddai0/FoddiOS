@@ -24,7 +24,9 @@ HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude li
 MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES)
+# DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -61,6 +63,20 @@ build/win/ucrt.specs:
 
 $(MINGW_UCRT_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c build/win/ucrt.specs
 	x86_64-w64-mingw32-gcc -specs=build/win/ucrt.specs -D_UCRT -D__MSVCRT_VERSION__=0xE00 -O2 -s -Wall -Werror $< -o $@
+
+# DLLs: mathlib.dll (C++, with an import library), plugin.dll (imports
+# mathlib.dll, exports by ordinal) and dlls.exe, which imports mathlib.dll.
+# The import library goes to its own directory: build/win holds minimal
+# kernel32.lib and others that would shadow MinGW's.
+build/win/mathlib.dll: userland/win/fixtures/mingw/dll/mathlib.cpp
+	mkdir -p build/win/implib
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ -shared $< -o $@ -Wl,--out-implib,build/win/implib/libmathlib.a
+
+build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def build/win/mathlib.dll
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared userland/win/fixtures/mingw/dll/plugin.c userland/win/fixtures/mingw/dll/plugin.def -o $@ -Lbuild/win/implib -lmathlib
+
+build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -294,8 +310,11 @@ test: iso test-isos $(DISK)
 	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
 	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
 	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
-	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
+	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
+	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
+	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \

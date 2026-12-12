@@ -283,6 +283,21 @@ pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u6
     Ok((insert(Object::File(f)), existed))
 }
 
+/// Reads a whole file (a DLL or program) of at most 256 MiB.
+pub fn read_all(path: &str) -> Result<Vec<u8>, u32> {
+    let (handle, _) = open(path, true, false, OPEN_EXISTING)?;
+    let f = file(handle).ok_or(werr::INVALID_HANDLE)?;
+    if f.info.size > 256 << 20 {
+        close(handle);
+        return Err(crate::api::error::NOT_ENOUGH_MEMORY);
+    }
+    let mut data = alloc::vec![0u8; f.info.size as usize];
+    let r = f.read(&mut data);
+    close(handle);
+    data.truncate(r?);
+    Ok(data)
+}
+
 impl OpenFile {
     pub fn read(&mut self, out: &mut [u8]) -> Result<usize, u32> {
         if !self.can_read {
