@@ -11,6 +11,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
+- HTTPS on TCP 127.0.0.1:8447 and 8448: `openssl s_server` speaking only
+  TLS 1.2: ECDHE-ECDSA-CHACHA20-POLY1305 over X25519 on 8447, and
+  ECDHE-RSA-AES128-GCM-SHA256 over P-256 with PKCS#1 v1.5 signatures
+  (www.foddios.test) on 8448.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
@@ -83,13 +87,29 @@ def image_fixture(name):
         return f.read()
 
 
-# Pages for the browser test (ADR-0015): an external style sheet (the
+# Pages for the browser test (ADR-0023): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
 # left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
 # Latin-1 bytes
 # declared by the header, and a long second page. The first page is
 # always sent gzip-compressed (see GZIP), as some servers do.
 GZIP = {"/web/"}
+
+# Forms and cookies (browser test): form.html sets a cookie; its text
+# field sends a GET to echo, whose button sends a POST to echo. The echo
+# page names the method, the fields and the cookie in its title, which
+# the browser logs.
+FORM_PAGE = b"""<!doctype html><title>Modulo</title><body style="margin:0">
+<form action="echo"><input name="q" size="20"> <input type="checkbox" name="ok" value="si" checked>
+<input type="submit" value="Cerca"></form>"""
+
+
+def echo_page(method, data, cookie):
+    import html as h
+    title = f"Eco {method} {data} {cookie}".strip()
+    return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
+            f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
+            f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -121,7 +141,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def send_page(self, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path == "/web/echo" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+            self.send_page(echo_page("POST", data, self.headers.get("Cookie", "")))
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
     def do_GET(self):
+        if self.path == "/web/form.html":
+            self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
+                                             ("Set-Cookie", "altro=1; Path=/elsewhere")])
+            return
+        if self.path.startswith("/web/echo"):
+            query = self.path.partition("?")[2]
+            self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
+            return
         if self.path in WEB:
             ctype, body = WEB[self.path]
             self.send_response(200)
@@ -352,25 +403,28 @@ def https_server(port, kind, handler=Handler):
     server.serve_forever()
 
 
-def aes_server():
-    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 and the
-    secp256r1 group (Python's ssl
-    module cannot restrict TLS 1.3 suites, so this one is OpenSSL's own
-    test server; "-www" answers every GET with a status page that names
-    the cipher). The child dies with this helper."""
+def openssl_server(port, kind, args):
+    """HTTPS on `port` from OpenSSL's own test server, for what Python's ssl
+    module cannot set up (TLS 1.3 suites, groups, signature algorithms).
+    "-www" answers every GET with a status page that names the cipher.
+    The child dies with this helper."""
     def die_with_parent():
         ctypes.CDLL("libc.so.6").prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
     subprocess.Popen(
-        ["openssl", "s_server", "-accept", "127.0.0.1:8446", "-tls1_3",
-         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256", "-www", "-quiet",
-         "-cert", os.path.join(CERTS, "server-ec.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
-         "-key", os.path.join(CERTS, "server-ec.key")],
+        ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-www", "-quiet",
+         "-cert", os.path.join(CERTS, f"server-{kind}.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
+         "-key", os.path.join(CERTS, f"server-{kind}.key")] + args,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=die_with_parent)
 
 
-aes_server()
+# 8446: TLS 1.3 with only TLS_AES_128_GCM_SHA256 and the secp256r1 group.
+openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256"])
+# 8447 and 8448: TLS 1.2 only.
+openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
+openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
+                             "-sigalgs", "RSA+SHA256"])
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()

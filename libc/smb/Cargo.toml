@@ -1,0 +1,9 @@
+[package]
+name = "foddi-smb"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS SMB2 server building blocks without a heap: NTLMv2 authentication, SPNEGO, signing, wildcards and times"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }

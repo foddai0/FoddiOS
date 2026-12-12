@@ -18,8 +18,8 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscmp, wcscpy, wcslen;
-    data: __initenv, __mb_cur_max, __winitenv, _commode, _fmode, _iob, _pctype,
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper;
+    data: __initenv, __mb_cur_max, __winitenv, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
 /// A static the program may write to (a C global it imports).
@@ -45,6 +45,10 @@ pub(super) static _commode: Global<i32> = Global::new(0);
 static __mb_cur_max: Global<i32> = Global::new(1);
 pub(super) static __initenv: Global<u64> = Global::new(0);
 pub(super) static __winitenv: Global<u64> = Global::new(0);
+/// The command line, as `GetCommandLineA`/`W` return it (the start-up
+/// code of GUI programs reads these to find `WinMain`'s argument).
+static _acmdln: Global<u64> = Global::new(0);
+static _wcmdln: Global<u64> = Global::new(0);
 static ERRNO: Global<i32> = Global::new(0);
 static RAND: Global<u32> = Global::new(1);
 pub(super) static EXIT_FUNCTIONS: Global<Vec<u64>> = Global::new(Vec::new());
@@ -420,6 +424,18 @@ extern "win64" fn __pctype_func() -> *const u16 {
 /// Sets `_pctype` before the program starts (it may read it directly).
 pub fn init() {
     __pctype_func();
+    let p = crate::process::get();
+    // SAFETY: winrun's own statics, before the program runs.
+    unsafe {
+        *_acmdln.ptr() = p.command_line.as_ptr() as u64;
+        *_wcmdln.ptr() = p.command_line_w.as_ptr() as u64;
+    }
+}
+
+/// `_ismbblead`: the multibyte code page is UTF-8, which has no lead bytes
+/// in the DBCS sense.
+extern "win64" fn _ismbblead(_c: u32) -> i32 {
+    0
 }
 
 fn ctype(c: i32, mask: u16) -> i32 {
@@ -591,6 +607,110 @@ extern "win64" fn wcscmp(a: *const u16, b: *const u16) -> i32 {
         }
     }
     0
+}
+
+/// Compares at most `n` UTF-16 units, optionally without regard to case.
+fn wide_compare(a: *const u16, b: *const u16, n: usize, fold: bool) -> i32 {
+    // SAFETY: NUL-terminated strings of the program.
+    let (a, b) = unsafe { (wstr(a), wstr(b)) };
+    let f = |c: u16| if fold { wide_lower(c) } else { c };
+    for i in 0..a.len().max(b.len()).min(n) {
+        let (x, y) = (f(a.get(i).copied().unwrap_or(0)), f(b.get(i).copied().unwrap_or(0)));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+    }
+    0
+}
+
+fn wide_lower(c: u16) -> u16 {
+    char::from_u32(c as u32)
+        .and_then(|ch| ch.to_lowercase().next())
+        .filter(|l| (*l as u32) < 0x1_0000)
+        .map_or(c, |l| l as u16)
+}
+
+fn wide_upper(c: u16) -> u16 {
+    char::from_u32(c as u32)
+        .and_then(|ch| {
+            let mut u = ch.to_uppercase();
+            let first = u.next();
+            if u.next().is_some() { None } else { first }
+        })
+        .filter(|l| (*l as u32) < 0x1_0000)
+        .map_or(c, |l| l as u16)
+}
+
+extern "win64" fn wcsncmp(a: *const u16, b: *const u16, n: usize) -> i32 {
+    wide_compare(a, b, n, false)
+}
+
+extern "win64" fn _wcsicmp(a: *const u16, b: *const u16) -> i32 {
+    wide_compare(a, b, usize::MAX, true)
+}
+
+extern "win64" fn _wcsnicmp(a: *const u16, b: *const u16, n: usize) -> i32 {
+    wide_compare(a, b, n, true)
+}
+
+extern "win64" fn towlower(c: u32) -> u32 {
+    wide_lower(c as u16) as u32
+}
+
+extern "win64" fn towupper(c: u32) -> u32 {
+    wide_upper(c as u16) as u32
+}
+
+extern "win64" fn wcsncpy(dst: *mut u16, src: *const u16, n: usize) -> *mut u16 {
+    // SAFETY: the program's string and a buffer of `n` units, padded with
+    // NULs as the C standard says.
+    unsafe {
+        let s = wstr(src);
+        for i in 0..n {
+            *dst.add(i) = s.get(i).copied().unwrap_or(0);
+        }
+    }
+    dst
+}
+
+extern "win64" fn wcscat(dst: *mut u16, src: *const u16) -> *mut u16 {
+    // SAFETY: the program's strings; `dst` has room for both.
+    unsafe {
+        let n = wstr(dst).len();
+        let s = wstr(src);
+        core::ptr::copy(s.as_ptr(), dst.add(n), s.len());
+        *dst.add(n + s.len()) = 0;
+    }
+    dst
+}
+
+extern "win64" fn wcschr(s: *const u16, c: u16) -> *const u16 {
+    // SAFETY: the program's string; the NUL counts as part of it.
+    let w = unsafe { wstr(s) };
+    if c == 0 {
+        // SAFETY: one past the last unit is the NUL.
+        return unsafe { s.add(w.len()) };
+    }
+    w.iter().position(|&x| x == c).map_or(core::ptr::null(), |i| unsafe { s.add(i) })
+}
+
+extern "win64" fn wcsrchr(s: *const u16, c: u16) -> *const u16 {
+    // SAFETY: as for `wcschr`.
+    let w = unsafe { wstr(s) };
+    if c == 0 {
+        // SAFETY: as above.
+        return unsafe { s.add(w.len()) };
+    }
+    w.iter().rposition(|&x| x == c).map_or(core::ptr::null(), |i| unsafe { s.add(i) })
+}
+
+extern "win64" fn wcsstr(s: *const u16, sub: *const u16) -> *const u16 {
+    // SAFETY: the program's strings.
+    let (w, n) = unsafe { (wstr(s), wstr(sub)) };
+    if n.is_empty() {
+        return s;
+    }
+    w.windows(n.len()).position(|win| win == n).map_or(core::ptr::null(), |i| unsafe { s.add(i) })
 }
 
 extern "win64" fn strcpy(dst: *mut u8, src: *const u8) -> *mut u8 {

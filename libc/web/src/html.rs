@@ -30,6 +30,18 @@ impl Element {
         self.attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 
+    /// Sets an attribute (a form control's state, changed by the user).
+    pub fn set_attr(&mut self, name: &str, value: &str) {
+        match self.attrs.iter_mut().find(|(n, _)| n == name) {
+            Some((_, v)) => *v = String::from(value),
+            None => self.attrs.push((String::from(name), String::from(value))),
+        }
+    }
+
+    pub fn remove_attr(&mut self, name: &str) {
+        self.attrs.retain(|(n, _)| n != name);
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.attr("id")
     }
@@ -73,6 +85,26 @@ pub struct Document {
 impl Document {
     pub fn element(&self, n: usize) -> Option<&Element> {
         self.nodes[n].element()
+    }
+
+    pub fn element_mut(&mut self, n: usize) -> Option<&mut Element> {
+        match &mut self.nodes.get_mut(n)?.kind {
+            Kind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The nearest ancestor of `n` (or `n` itself) named `name`.
+    pub fn ancestor_named(&self, mut n: usize, name: &str) -> Option<usize> {
+        loop {
+            if self.nodes[n].is(name) {
+                return Some(n);
+            }
+            if n == ROOT {
+                return None;
+            }
+            n = self.nodes[n].parent;
+        }
     }
 
     /// Every node below `n` in document order (not `n` itself).

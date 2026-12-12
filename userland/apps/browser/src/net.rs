@@ -1,5 +1,6 @@
 //! Fetching pages: DNS through netd, a TCP connection, TLS 1.3 for
-//! `https`, an HTTP/1.1 GET, redirects, and gzip-compressed bodies.
+//! `https`, an HTTP/1.1 GET or POST, cookies, redirects, and
+//! gzip-compressed bodies.
 //!
 //! Hosts under `.test` (a name reserved for testing, RFC 6761) are looked
 //! up with the boot test's DNS helper and trusted only with the test root
@@ -12,6 +13,7 @@ use alloc::vec::Vec;
 use foddi_tls::http::{self, Stream};
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::{Error, x509};
+use foddi_web::cookie::Jar;
 use foddi_web::url::Url;
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
@@ -119,28 +121,51 @@ fn connect(url: &Url) -> Result<Tcp, FetchError> {
     Ok(Tcp { socket })
 }
 
+/// What to ask for.
+pub struct Request<'a> {
+    /// "GET" or "POST".
+    pub method: &'a str,
+    /// The body of a POST.
+    pub body: &'a [u8],
+    pub content_type: Option<&'a str>,
+    pub accept: &'a str,
+}
+
+impl Request<'_> {
+    pub fn get(accept: &str) -> Request<'_> {
+        Request { method: "GET", body: &[], content_type: None, accept }
+    }
+}
+
+fn now() -> i64 {
+    (syscall::time_now_ms() / 1000) as i64
+}
+
 /// One request, no redirects. Returns the response and its head.
 fn get_once(
     url: &Url,
-    accept: &str,
+    req: &Request,
+    cookie: Option<&str>,
     body: &mut [u8],
     head: &mut [u8],
 ) -> Result<(http::Response, usize), FetchError> {
-    let headers: [(&str, &str); 3] =
-        [("Accept", accept), ("Accept-Language", "en,it;q=0.8"), ("Accept-Encoding", "gzip")];
+    let mut headers: Vec<(&str, &str)> = vec![
+        ("Accept", req.accept),
+        ("Accept-Language", "en,it;q=0.8"),
+        ("Accept-Encoding", "gzip"),
+    ];
+    if let Some(c) = cookie {
+        headers.push(("Cookie", c));
+    }
+    if let Some(t) = req.content_type {
+        headers.push(("Content-Type", t));
+    }
     let host = url.host_port();
     let tcp = connect(url)?;
     if !url.is_https() {
         let mut tcp = tcp;
         return http::request_with_head(
-            &mut tcp,
-            "GET",
-            &host,
-            &url.path,
-            &headers,
-            &[],
-            body,
-            head,
+            &mut tcp, req.method, &host, &url.path, &headers, req.body, body, head,
         )
         .map_err(|e| match e {
             Error::Io(code) => FetchError::Connect(code),
@@ -159,8 +184,9 @@ fn get_once(
     // this borrow is dropped before this function returns.
     let bufs = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
     let mut tls = Client::connect(tcp, bufs, &cfg).map_err(FetchError::Tls)?;
-    let result =
-        http::request_with_head(&mut tls, "GET", &host, &url.path, &headers, &[], body, head);
+    let result = http::request_with_head(
+        &mut tls, req.method, &host, &url.path, &headers, req.body, body, head,
+    );
     tls.close();
     result.map_err(|e| match e {
         Error::Protocol => FetchError::Protocol,
@@ -174,18 +200,28 @@ pub const ACCEPT_PAGE: &str =
 /// What a picture asks for: the formats the browser can show.
 pub const ACCEPT_IMAGE: &str = "image/png,image/jpeg,image/gif;q=0.9";
 
-/// Fetches `url`, following redirects, with `accept` as the Accept
-/// header. Bodies the server compressed with gzip are unpacked.
-pub fn fetch(url: &Url, accept: &str) -> Result<Fetched, FetchError> {
+/// Fetches `url`, following redirects, sending the cookies of `jar` and
+/// keeping the ones the server sets. Bodies the server compressed with
+/// gzip are unpacked. A POST that is redirected with 301, 302 or 303
+/// becomes a GET, as browsers do.
+pub fn fetch(url: &Url, req: &Request, jar: &mut Jar) -> Result<Fetched, FetchError> {
     let mut url = url.clone();
+    let mut req = Request { ..*req };
     let mut body = vec![0u8; MAX_BODY];
     let mut head = vec![0u8; 16 * 1024];
     for _ in 0..MAX_REDIRECTS {
-        let (resp, head_len) = get_once(&url, accept, &mut body, &mut head)?;
+        let cookie = jar.header(&url, now());
+        let (resp, head_len) = get_once(&url, &req, cookie.as_deref(), &mut body, &mut head)?;
         let head = &head[..head_len];
+        for c in http::headers(head, "set-cookie") {
+            jar.set(&url, c, now());
+        }
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
             && let Some(next) = http::header(head, "location").and_then(|l| url.join(l))
         {
+            if resp.status <= 303 {
+                req = Request { method: "GET", body: &[], content_type: None, accept: req.accept };
+            }
             let fragment = url.fragment.take();
             url = next;
             if url.fragment.is_none() {
