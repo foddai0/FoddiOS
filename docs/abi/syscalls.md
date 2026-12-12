@@ -70,7 +70,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 
 ## System information
 
-`system` is the system control capability (ADR-0015): init holds it and passes it to the shell
+`system` is the system control capability (ADR-0016): init holds it and passes it to the shell
 and the Task Manager. `sys_info` needs no capability.
 
 The `sys_info` record is 18 little-endian 64-bit words: total RAM in bytes, free RAM, kernel
@@ -153,6 +153,45 @@ loads the registers itself. A fault while the handler cannot be entered
 (the stack is not writable) ends the process as before. The Windows
 subsystem uses this to deliver access violations, divisions by zero and
 breakpoints to structured exception handlers.
+
+## Virtual machines
+
+Calls 64–69 drive the hypervisor (ADR-0015). All need hardware support
+(`hv_info` bit 2); otherwise they fail with `ENODEV` (-19).
+
+| # | Name | Arguments | Result |
+|---|------|-----------|--------|
+| 64 | `hv_info` | — | bits: 0 AMD-V present, 1 Intel VT-x present, 2 usable, 3 next-RIP saving, 4 decode assists |
+| 65 | `vm_create` | hypervisor capability | VM handle |
+| 66 | `vm_map` | VM, memory object, guest-physical address \| flags | 0. The address is page-aligned; flag bit 0 maps read-only (needs READ; otherwise READ and WRITE). The whole object is mapped; the VM keeps it alive |
+| 67 | `vcpu_create` | VM | vCPU handle; the vCPU starts in the reset state (real mode, CS base FFFF0000, IP FFF0) |
+| 68 | `vcpu_run` | vCPU, run record pointer, notification or -1 | 0, with the record updated; `EBUSY` (-16) if the vCPU is already running |
+| 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE |
+
+The **run record** is 32 words: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
+R8–R15 (0–15), RIP (16), RFLAGS (17), exit reason (18), three details
+(19–21), the hardware exit code (22), the next instruction's address when
+the hardware gives it, else 0 (23), up to 16 instruction bytes (24–25),
+an event to inject on entry (26: bit 31 valid, bits 0–7 vector, 8–10
+type, bit 11 error code valid, error code in 32–63), requests (27: bit 0
+exit once the guest can take an interrupt), host interrupts taken during
+the call (28) and the guest's interrupt state (29: bit 0 IF, bit 1
+interrupt shadow, bit 2 an event is still waiting to be delivered).
+
+Exit reasons: 1 port I/O (detail 0: port, size << 16, in << 24, string
+<< 25, rep << 26; the next instruction's address is in word 23), 2 MMIO
+(guest-physical address, fault code with bit 1 = write, instruction byte
+count), 3 HLT, 4 shutdown (triple fault), 5 CPUID, 6 MSR read, 7 MSR
+write (register in RCX), 8 notified (detail 0: the notification bits,
+which are taken), 9 VMMCALL, 10 interrupt window, 254 the processor
+refused the guest state, 255 other (details: raw exit information). The
+monitor advances RIP itself.
+
+The **state record** is 32 words: CR0, CR2, CR3, CR4, EFER, then eight
+segment registers (ES, CS, SS, DS, FS, GS, LDTR, TR) of two words each
+(selector \| attributes << 16 \| limit << 32, then the base; attributes
+in the packed VMCB format: descriptor bits 40–47 in bits 0–7, bits 52–55
+in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT.
 
 ## Program layout
 

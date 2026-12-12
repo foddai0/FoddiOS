@@ -67,6 +67,12 @@ pub enum Object {
     /// their priority, power off and restart (held by init, handed to the
     /// shell and the Task Manager).
     System,
+    /// Root right to create virtual machines.
+    Hypervisor,
+    /// A virtual machine's guest-physical address space.
+    Vm(Arc<crate::hv::Vm>),
+    /// A virtual processor.
+    Vcpu(Arc<crate::hv::Vcpu>),
 }
 
 #[derive(Clone)]

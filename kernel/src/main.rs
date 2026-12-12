@@ -15,6 +15,7 @@ mod arch;
 mod boot;
 mod cap;
 mod console;
+mod hv;
 mod initrd;
 mod ipc;
 mod irq;
@@ -112,6 +113,7 @@ extern "C" fn kmain() -> ! {
     ));
     let sources = random::init(now);
     log::ok(format_args!("Random numbers seeded from {sources}"));
+    hv::init();
     sched::init();
     log::ok(format_args!(
         "Scheduler started ({} ms time slice)",
@@ -187,6 +189,9 @@ extern "C" fn kmain() -> ! {
     }
     if has_flag("ipctest") {
         run_ipc_test();
+    }
+    if has_flag("vmtest") {
+        run_vm_test();
     }
     start_init(has_flag("crashtest"), has_flag("nettest"));
 
@@ -295,6 +300,18 @@ fn run_ipc_test() {
     sched::join(client.1);
     sched::join(server.1);
     kprintln!("ipc test done");
+    qemu::exit(qemu::ExitCode::Success);
+}
+
+/// Runs `vm-check`, a minimal virtual machine monitor, with the right to
+/// create virtual machines.
+fn run_vm_test() {
+    use cap::{Capability, Object, Rights};
+    let hv_cap = Capability { object: Object::Hypervisor, rights: Rights::ALL };
+    let (_, tid) =
+        proc::spawn_from_initrd_with("vm-check", alloc::vec![hv_cap], [0; 4]).expect("vm-check");
+    sched::join(tid);
+    kprintln!("vm test done");
     qemu::exit(qemu::ExitCode::Success);
 }
 

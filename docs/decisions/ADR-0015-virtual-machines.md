@@ -1,0 +1,58 @@
+# ADR-0015: Virtual machines (the FoddiOS hypervisor)
+
+- Status: accepted (2026-12-12, start of the virtualization track V1–V6)
+
+## Context
+Valerio wants FoddiOS, on a desktop or on a server, to run virtual machines inside it, in the way Hyper-V does on Windows: several guest operating systems at once, each with its own IP address on the network. As everywhere in FoddiOS, nothing is copied: we implement the same concepts (hardware-assisted virtualization, virtual devices, a virtual switch) from public specifications only:
+
+- AMD64 Architecture Programmer's Manual, volume 2, chapter 15 (SVM) and appendices B and C (VMCB layout, exit codes);
+- Intel 64 and IA-32 Architectures Software Developer's Manual, volume 3C (VMX, EPT);
+- the OASIS Virtual I/O Device (virtio) 1.2 specification for the guests' disks and network cards;
+- the IEEE 802.1D bridging model, RFC 2131 (DHCP) and RFC 3022 (NAT) for the network side.
+
+No code from KVM, Xen, bhyve, QEMU, VirtualBox, Hyper-V or any other hypervisor is used.
+
+## Decision
+
+### Split between kernel and user space (like a Hyper-V "root partition")
+FoddiOS is a microkernel, so the hypervisor follows the same rule as drivers: only what must run in ring 0 goes into the kernel.
+
+- **Kernel (`kernel/src/hv`)**: detects the hardware, enables it, owns the guest-physical address space (nested page tables), switches the processor between host and guest, and returns every exit it does not handle itself to user space. Host interrupts that arrive while a guest runs end the guest's turn, are handled by the host, and the guest resumes (the scheduler keeps working while guests run).
+- **Virtual machine monitor (user space, one process per VM)**: emulates the devices (serial port, interrupt controllers and timer, virtio disk and network card, framebuffer), loads the guest's firmware or kernel, and runs the virtual CPUs. A crash of a monitor ends only its VM, as a crash of Hyper-V's worker process `vmwp.exe` does.
+
+### Kernel interface
+New capability types: `Hypervisor` (root right to create VMs, held by init and handed to the VM manager), `Vm` and `Vcpu`. System calls 64–69 (`docs/abi/syscalls.md`): `hv_info`, `vm_create`, `vm_map` (a memory object at a guest-physical address), `vcpu_create`, `vcpu_run`, `vcpu_state` (get/set control registers, segments, descriptor tables). `vcpu_run` exchanges a 32-word run record: guest registers in, exit reason and details out. The exit reasons are generic (port I/O, MMIO, HLT, CPUID, MSR read/write, shutdown, interrupt window...) so that the same monitor works on AMD and Intel. A notification passed to `vcpu_run` makes it return as soon as it is signalled, so a single-threaded monitor can react to its devices (a packet for the guest, a key press) while a guest runs. The run record can inject an interrupt or exception into the guest and ask for an exit when the guest can take an interrupt.
+
+### Hardware backends
+- **AMD-V (SVM) first.** It is the backend QEMU can emulate without hardware support (TCG implements SVM with nested paging), so `make test` can check it in CI on every push, where no KVM is available. Requirements: SVM with nested paging (NPT), enabled by the firmware. Every port and MSR access is intercepted (all-ones permission maps); the monitor decides. One ASID for all guests with a TLB flush on each entry for now (correct and simple; per-VM ASIDs come with SMP).
+- **Intel VT-x (VMX) with EPT next (V2)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on real hardware or under KVM with nested virtualization (`kvm_intel nested=1`, e.g. a GitHub runner with `/dev/kvm`, or VirtualBox/Hyper-V with nested virtualization turned on).
+- Guest memory is made of ordinary memory objects mapped with `vm_map`: the monitor maps the same objects into its own address space to load the guest and to reach virtio queues. Guest RAM is limited to the first 512 GiB of guest-physical space.
+
+### Virtual devices (V3)
+virtio over PCI (modern interface) for disks (`virtio-blk`, backed by an image file on a FoddiOS disk through the vfs) and network (`virtio-net`); a 16550 serial port; a linear framebuffer shown in a window of the VM manager; local APIC, I/O APIC and a timer for guests that need them. Firmware: Linux direct boot first (the guest kernel and initrd are loaded by the monitor), then our own minimal firmware for other guests.
+
+### Network: a virtual switch in `netd` (V4)
+Hyper-V's three switch types, implemented in `netd`:
+- **External**: VM ports are bridged to a physical network card. Each VM has its own MAC address (locally administered, `02:fd:...`), the card is put in promiscuous mode, and frames are switched by MAC (learning table, broadcast flooding). Each VM gets its own IP from the real network's DHCP server, like another computer on the LAN. FoddiOS's own IP stack becomes one more port on that switch.
+- **Internal**: VMs and FoddiOS only, no physical card.
+- **NAT** (the "Default switch"): a private subnet (192.168.137.0/24 by default) with a DHCP server and port translation in `netd`; VMs reach the network through FoddiOS's own address. Port forwarding rules make services in a VM reachable from outside.
+Several IP addresses on one card is therefore real bridging, not aliasing: each VM is a separate Ethernet station. This needs drivers that can receive in promiscuous mode (virtio-net `VIRTIO_NET_F_CTRL_RX`; the Intel cards of the NIC-drivers work set `RCTL.UPE`); Wi-Fi cards cannot bridge (802.11 allows one MAC per station), so on Wi-Fi the switch falls back to NAT, as Hyper-V does.
+
+### VM manager (V5)
+An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in the style of Hyper-V Manager: list of VMs with state, new VM wizard (name, memory, processors, disk size or image, switch), start/stop/pause, the guest's screen in a window, settings. A `vmmd` server owns the configurations (`/disk/FoddiOS/vms/<name>/vm.cfg`) and starts one monitor per running VM; on a server without a desktop it runs VMs at boot. Claude gets tools to list, start and stop VMs (ADR-0012 rules: stopping asks unless full control is on).
+
+## Milestones (the "V" track, independent of M18–M30)
+| # | What | Done when |
+|---|------|-----------|
+| V1 | Hypervisor core on AMD-V: VM and vCPU objects, nested paging, world switch, exits to user space, guest FPU state, interrupt injection | `vmtest`: a 32-bit and a 64-bit guest run in QEMU (BIOS and UEFI), with port I/O, MMIO, CPUID, host interrupts during the guest, a stop notification and a refused invalid state |
+| V2 | Intel VT-x with EPT behind the same interface | the same `vm-check` passes on an Intel machine (KVM nested or real hardware) |
+| V3 | User-space monitor `vmm`: serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | a small Linux guest boots to a shell on its serial console in QEMU |
+| V4 | Virtual switch in `netd`: external (bridge), internal, NAT with DHCP | two guests and FoddiOS each have their own IP (in QEMU, from slirp's DHCP on the external switch) and ping each other |
+| V5 | `vmmd` and the Virtual machines app | a VM is created from the app, started, shown in a window, and keeps its settings after a reboot |
+| V6 | Multiprocessor guests (with SMP in the kernel), per-VM ASIDs/VPIDs, memory ballooning, snapshots | a 2-vCPU guest runs |
+
+## Consequences
+- The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.
+- **QEMU limitation found in V1:** QEMU before 9.2 does not apply nested paging to guests that run without paging (real mode, or protected mode with CR0.PG=0) under TCG — fixed upstream as "target/i386: Walk NPT in guest real mode" (QEMU 9.2 and the stable branches). The CI's Ubuntu 24.04 ships QEMU 8.2, so the boot test only uses guests with paging on. Real hardware is not affected. Guests that start in real mode (BIOS firmware) are tested once CI has a newer QEMU or KVM.
+- QEMU stores VMEXIT_INVALID (-1) in the low 32 bits only; the kernel accepts both forms.
+- QEMU's TCG does not offer next-RIP saving or decode assists: the monitor computes instruction lengths and decodes MMIO instructions from guest memory itself. On hardware with these features the run record carries them.

@@ -45,6 +45,10 @@ path = "src/spin.rs"
 name = "sys-check"
 path = "src/sys_check.rs"
 
+[[bin]]
+name = "vm-check"
+path = "src/vm_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }

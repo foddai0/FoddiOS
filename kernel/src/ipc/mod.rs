@@ -277,7 +277,7 @@ impl Notification {
     }
 
     /// Takes and clears the pending bits without waiting.
-    fn take(&self) -> u64 {
+    pub(crate) fn take(&self) -> u64 {
         core::mem::take(&mut self.state.lock().bits)
     }
 
