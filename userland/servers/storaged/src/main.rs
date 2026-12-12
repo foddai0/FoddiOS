@@ -163,9 +163,26 @@ struct Volume {
     number: u32,
     process: Handle,
     endpoint: Handle,
-    /// A mirror's server process and endpoint.
-    mirror: Option<(Handle, Handle)>,
+    /// A mirror's server.
+    mirror: Option<MirrorRef>,
 }
+
+/// The `mirror` server of a mirrored volume and where its members are
+/// (`NOWHERE` for a member that was never found).
+#[derive(Clone, Copy)]
+struct MirrorRef {
+    process: Handle,
+    endpoint: Handle,
+    members: [(usize, u64); 2],
+}
+
+const NOWHERE: (usize, u64) = (usize::MAX, 0);
+
+// Requests of the `mirror` server (see its documentation).
+const MIRROR_FAIL: u64 = 0x100;
+const MIRROR_STATUS: u64 = 0x101;
+const MIRROR_ADD: u64 = 0x102;
+const PACER: u64 = 1 << 63;
 
 impl Volume {
     fn at(&self, disk: usize, first: u64) -> bool {
@@ -264,7 +281,7 @@ impl State {
         for disk in 0..self.count {
             let l = &mut self.layouts[disk];
             for item in l.items[..l.count].iter_mut() {
-                item.flags &= !stg::ITEM_MOUNTED;
+                item.flags &= !(stg::ITEM_MOUNTED | stg::ITEM_DEGRADED | stg::ITEM_SYNCING);
                 item.volume = 0;
                 if l.system && item.kind == stg::KIND_FAT32 {
                     // Served as /disk or /system.
@@ -274,6 +291,17 @@ impl State {
                 if let Some(v) = found {
                     item.flags |= stg::ITEM_MOUNTED;
                     item.volume = v.number;
+                    if let Some(m) = v.mirror {
+                        let (working, _) = mirror_status(&m);
+                        let filling = working >> 2 & 3;
+                        if working & 3 != 3 || filling != 0 {
+                            item.flags |= stg::ITEM_DEGRADED;
+                        }
+                        let k = m.members.iter().position(|&p| p == (disk, item.first));
+                        if k.is_some_and(|k| filling & (1 << k) != 0) {
+                            item.flags |= stg::ITEM_SYNCING;
+                        }
+                    }
                 }
             }
         }
@@ -448,7 +476,14 @@ impl State {
             number,
             process: 0,
             endpoint: 0,
-            mirror: Some((process, endpoint)),
+            mirror: Some(MirrorRef {
+                process,
+                endpoint,
+                members: [
+                    members[0].map_or(NOWHERE, |m| (m.0, m.1)),
+                    members[1].map_or(NOWHERE, |m| (m.0, m.1)),
+                ],
+            }),
         };
         let fat_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
         let n = self.start_volume(slot, volume, fat_blk, 1, 0)?;
@@ -465,6 +500,60 @@ impl State {
             );
         }
         Ok(n)
+    }
+
+    /// The mirrored volume one of whose members is GPT entry `entry` of
+    /// `disk`, with the member's index.
+    fn mirror_of(&self, disk: usize, entry: usize) -> Result<(usize, usize), i64> {
+        let l = self.layouts.get(disk).ok_or(EINVAL)?;
+        let item = l.items[..l.count]
+            .iter()
+            .find(|i| i.kind == stg::KIND_MIRROR && i.entry == entry)
+            .ok_or(ENOENT)?;
+        self.volumes
+            .iter()
+            .enumerate()
+            .find_map(|(slot, v)| {
+                let m = v.as_ref()?.mirror?;
+                let k = m.members.iter().position(|&p| p == (disk, item.first))?;
+                Some((slot, k))
+            })
+            .ok_or(ENOENT)
+    }
+
+    /// Takes a member out of its mirror (to replace its disk): the
+    /// mirror goes on with the other one.
+    fn mirror_detach(&mut self, disk: usize, entry: usize) -> Result<(), i64> {
+        self.editable(disk)?;
+        let (slot, k) = self.mirror_of(disk, entry)?;
+        let m = self.volumes[slot].and_then(|v| v.mirror).ok_or(ENOENT)?;
+        let mut msg = Message::new(MIRROR_FAIL);
+        msg.data[0] = k as u64;
+        ipc::call(m.endpoint, &mut msg)?;
+        fs::check(&msg)?;
+        println!("storaged: member {} of the mirror taken out (disk {})", k + 1, disk + 1);
+        Ok(())
+    }
+
+    /// Puts a member back into its mirror and starts copying into it.
+    fn mirror_repair(&mut self, disk: usize, entry: usize) -> Result<(), i64> {
+        self.editable(disk)?;
+        let (slot, k) = self.mirror_of(disk, entry)?;
+        let m = self.volumes[slot].and_then(|v| v.mirror).ok_or(ENOENT)?;
+        let (disk, first) = m.members[k];
+        let mut msg = Message::new(MIRROR_ADD);
+        msg.data[0] = k as u64;
+        msg.data[1] = disk as u64;
+        msg.data[2] = first;
+        ipc::call(m.endpoint, &mut msg)?;
+        fs::check(&msg)?;
+        let pacer = ipc::cap_mint(m.endpoint, rights::SEND | rights::GRANT, 0x7ace)?;
+        let spawned =
+            process::spawn("mirror", &[Grant::only(pacer, rights::SEND)], [PACER, 0, 0, 0]);
+        let _ = ipc::cap_close(pacer);
+        let _ = ipc::cap_close(spawned?);
+        println!("storaged: repairing the mirror: copying onto disk {}", disk + 1);
+        Ok(())
     }
 
     /// Makes a mirrored volume from the largest free area of disks `a` and
@@ -724,10 +813,20 @@ fn stop(v: &Volume) {
         let _ = ipc::cap_close(v.process);
         let _ = ipc::cap_close(v.endpoint);
     }
-    if let Some((process, endpoint)) = v.mirror {
-        let _ = process::terminate(process, 0);
-        let _ = ipc::cap_close(process);
-        let _ = ipc::cap_close(endpoint);
+    if let Some(m) = v.mirror {
+        let _ = process::terminate(m.process, 0);
+        let _ = ipc::cap_close(m.process);
+        let _ = ipc::cap_close(m.endpoint);
+    }
+}
+
+/// A mirror server's members: bit K when member K works, bit K + 2 when
+/// it is being filled; and the copy's progress.
+fn mirror_status(m: &MirrorRef) -> (u64, u64) {
+    let mut msg = Message::new(MIRROR_STATUS);
+    match ipc::call(m.endpoint, &mut msg).and_then(|()| fs::check(&msg)) {
+        Ok(()) => (msg.data[0], msg.data[1]),
+        Err(_) => (0, 0),
     }
 }
 
@@ -826,6 +925,8 @@ fn main() -> i32 {
                 Ok(())
             }
             stg::STG_DISK if disk < s.count => s.disks.info(disk).map(|info| {
+                // Mirror states change without a scan.
+                s.mark_mounted();
                 let l = &s.layouts[disk];
                 reply.data[0] = info.sectors;
                 reply.data[1] = match l.table {
@@ -859,6 +960,8 @@ fn main() -> i32 {
                 let label = if label.is_empty() { "MIRROR" } else { label };
                 s.make_mirror(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
             }
+            stg::STG_MIRROR_DETACH => s.mirror_detach(disk, msg.data[1] as usize),
+            stg::STG_MIRROR_REPAIR => s.mirror_repair(disk, msg.data[1] as usize),
             stg::STG_NEW_TABLE => s.new_table(disk),
             stg::STG_CREATE => {
                 let name = text(&msg.data[3..6], &mut buf);
@@ -879,6 +982,8 @@ fn main() -> i32 {
                 | stg::STG_DELETE
                 | stg::STG_FORMAT
                 | stg::STG_MIRROR
+                | stg::STG_MIRROR_DETACH
+                | stg::STG_MIRROR_REPAIR
         ) {
             s.scan();
         }

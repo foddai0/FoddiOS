@@ -347,6 +347,11 @@ impl Settings<'_> {
                 let _ = write!(right, "{} · ", tr(l, kind_key(item.kind)));
             }
             let _ = write!(right, "{}", size_text(item.sectors).as_str());
+            if item.flags & stg::ITEM_SYNCING != 0 {
+                let _ = write!(right, " · {}", tr(l, "settings.storage.syncing"));
+            } else if item.flags & stg::ITEM_DEGRADED != 0 {
+                let _ = write!(right, " · {}", tr(l, "settings.storage.degraded"));
+            }
             if item.volume > 0 {
                 let _ = write!(right, " · /vol{}", item.volume);
             } else if item.flags & stg::ITEM_MOUNTED != 0 {

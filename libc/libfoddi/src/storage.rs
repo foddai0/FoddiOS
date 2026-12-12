@@ -40,6 +40,13 @@ pub const STG_HEALTH: u64 = 8;
 /// formats it as FAT32 labelled by `data[3..6]` and mounts it. Reply:
 /// `data[0]` the volume number.
 pub const STG_MIRROR: u64 = 9;
+/// Takes the mirror member in GPT entry `data[1]` of disk `data[0]` out
+/// of its mirror (before replacing the disk); the mirror goes on with the
+/// other member.
+pub const STG_MIRROR_DETACH: u64 = 10;
+/// Puts the mirror member in GPT entry `data[1]` of disk `data[0]` back
+/// and copies the other member into it in the background.
+pub const STG_MIRROR_REPAIR: u64 = 11;
 
 /// Disk flags ([`STG_DISK`]).
 pub const DISK_SYSTEM: u64 = 1 << 0;
@@ -55,6 +62,10 @@ pub const KIND_OTHER: u64 = 3;
 pub const KIND_MIRROR: u64 = 4;
 /// Item flags.
 pub const ITEM_MOUNTED: u64 = 1 << 0;
+/// A mirror member whose mirror runs on one disk (or is being repaired).
+pub const ITEM_DEGRADED: u64 = 1 << 1;
+/// A mirror member being filled from the other one.
+pub const ITEM_SYNCING: u64 = 1 << 2;
 
 /// Packs up to 24 bytes of text into three message words.
 pub fn pack24(text: &str, words: &mut [u64]) {
@@ -227,6 +238,20 @@ impl Storage {
         msg.data[1] = b as u64;
         pack24(label, &mut msg.data[3..6]);
         Ok(self.call(msg)?.data[0] as u32)
+    }
+
+    pub fn mirror_detach(&self, disk: usize, entry: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_MIRROR_DETACH);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        self.call(msg).map(|_| ())
+    }
+
+    pub fn mirror_repair(&self, disk: usize, entry: usize) -> Result<(), i64> {
+        let mut msg = Message::new(STG_MIRROR_REPAIR);
+        msg.data[0] = disk as u64;
+        msg.data[1] = entry as u64;
+        self.call(msg).map(|_| ())
     }
 
     pub fn health(&self, disk: usize) -> Result<crate::fs::Health, i64> {

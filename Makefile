@@ -472,7 +472,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
 	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" \
 	      "storaged: mirror 'MIRROR' created on disks 2 and 3" "storaged: mirror on disks 2 and 3 mounted as /vol2" \
-	      "disk-check: /vol2 holds mirror.txt" || exit 1; \
+	      "disk-check: /vol2 holds mirror.txt" "storaged: member 2 of the mirror taken out (disk 3)" "disk-check: mirror degraded" \
+	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
@@ -485,6 +486,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/mirror-check.py build/scratch-$$fw.img build/scratch2-$$fw.img build/mirror-$$fw.img || exit 1; \
 	  fsck.fat -n build/mirror-$$fw.img || exit 1; \
 	  mtype -i build/mirror-$$fw.img ::/mirror.txt | grep -qx "Copia su due dischi" || exit 1; \
+	  mtype -i build/mirror-$$fw.img ::/degraded.txt | grep -qx "Scritto con un disco solo" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \

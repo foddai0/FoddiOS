@@ -17,6 +17,9 @@ zero padded.
 | 6 `DELETE` | `data[0]` disk, `data[1]` GPT entry | – |
 | 7 `FORMAT` | `data[0]` disk, `data[1]` GPT entry, `data[3..6]` label (≤ 11 ASCII characters) | `data[0]` volume number (mounted as `/volN`) |
 | 8 `HEALTH` | `data[0]` disk | `data[0]` bit 0 monitored, bit 1 failing; `data[1]` temperature (°C), `data[2]` power-on hours, `data[3]` reallocated sectors, `data[4]` pending sectors (`u64::MAX`: unknown) |
+| 9 `MIRROR` | `data[0]`, `data[1]` two disks, `data[3..6]` label | `data[0]` volume number (a mirror of the largest free area of each, ADR-0024) |
+| 10 `MIRROR_DETACH` | `data[0]` disk, `data[1]` GPT entry of a mirror member | – (the mirror goes on with the other member) |
+| 11 `MIRROR_REPAIR` | `data[0]` disk, `data[1]` GPT entry of a member taken out | – (the copy runs in the background; item flags 2 degraded, 4 copying) |
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another

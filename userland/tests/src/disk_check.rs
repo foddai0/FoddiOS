@@ -13,7 +13,7 @@
 use libfoddi::fs::{self, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
-use libfoddi::storage::{self as stg, Storage};
+use libfoddi::storage::{self as stg, Item, Storage};
 use libfoddi::syscall::EPERM;
 
 libfoddi::entry!(main);
@@ -149,9 +149,41 @@ fn run(s: &Storage) -> Result<bool, i64> {
         s.new_table(d2)?;
         let vm = s.mirror(d, d2, "MIRROR")?;
         write_read(vm, "mirror.txt", "Copia su due dischi", 0x5000_0000)?;
+        println!("disk-check: mirror mounted as /{}", vol_name(vm, &mut name));
+        // Take the second disk's member out, keep working, put it back.
+        let member = |disk: usize| -> Result<Item, i64> {
+            let mut i = 0;
+            while let Some(item) = s.item(disk, i)? {
+                if item.kind == stg::KIND_MIRROR {
+                    return Ok(item);
+                }
+                i += 1;
+            }
+            Err(-2)
+        };
+        let e2 = member(d2)?.entry;
+        s.mirror_detach(d2, e2)?;
+        s.disk(d)?;
+        let degraded = member(d)?.flags & stg::ITEM_DEGRADED != 0;
+        println!("disk-check: mirror {}", if degraded { "degraded" } else { "NOT DEGRADED" });
+        write_read(vm, "degraded.txt", "Scritto con un disco solo", 0x6000_0000)?;
+        s.mirror_repair(d2, e2)?;
+        let mut repaired = false;
+        for _ in 0..600 {
+            s.disk(d)?;
+            let flags = member(d)?.flags | member(d2)?.flags;
+            if flags & (stg::ITEM_DEGRADED | stg::ITEM_SYNCING) == 0 {
+                repaired = true;
+                break;
+            }
+            libfoddi::syscall::sleep_ms(100);
+        }
+        println!("disk-check: mirror {}", if repaired { "repaired" } else { "NOT REPAIRED" });
         layout(s, d);
         layout(s, d2);
-        println!("disk-check: mirror mounted as /{}", vol_name(vm, &mut name));
+        if !degraded || !repaired {
+            return Err(-3);
+        }
     }
     Ok(gone)
 }

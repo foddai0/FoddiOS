@@ -6,11 +6,18 @@
 //! other member's header is marked "degraded" with a higher generation,
 //! and the mirror goes on with one disk.
 //!
+//! A member added back (`MIRROR_ADD`) is filled from the other one in
+//! 1 MiB steps (`MIRROR_STEP`); a second `mirror` process started in
+//! "pacer" mode sends the steps, so client requests are served between
+//! them. Writes go to the member being filled too; reads do not, until
+//! the copy ends and both headers say clean.
+//!
 //! Capabilities: 0 = own endpoint (receive), 1 = the block driver (a badge
 //! of its own). Start arguments: 0 = member 0's disk | member 1's disk
 //! << 8 | present members << 16 (bit 0: member 0, bit 1: member 1),
 //! 1 and 2 = the first sector of each member's partition, 3 = data size
-//! in sectors.
+//! in sectors. In pacer mode (argument 0 = `PACER`), capability 0 is the
+//! mirror's endpoint and the process sends steps until the copy ends.
 
 #![no_std]
 #![no_main]
@@ -31,13 +38,27 @@ const CLIENTS_BASE: u64 = 0x2000_0000;
 /// Test aid: treat member `data[0]` as failed from now on (QEMU cannot
 /// pull a disk out of a running AHCI controller).
 pub const MIRROR_FAIL: u64 = 0x100;
-/// Reply: `data[0]` bit K set when member K works.
+/// Reply: `data[0]` bit K set when member K works, bit K + 2 when it is
+/// being filled; `data[1]` the next sector to copy.
 pub const MIRROR_STATUS: u64 = 0x101;
+/// Member `data[0]` is back, as the partition at sector `data[2]` of
+/// disk `data[1]`: its header says "resyncing" and the copy starts.
+pub const MIRROR_ADD: u64 = 0x102;
+/// Copies the next 1 MiB into the member being filled. Reply: `data[0]`
+/// 1 while there is more to copy, 0 when done.
+pub const MIRROR_STEP: u64 = 0x103;
+/// Start argument 0 of a pacer.
+const PACER: u64 = 1 << 63;
+/// Sectors per step, and how often the header records progress.
+const STEP: u64 = 2048;
+const SAVE_EVERY: u64 = 64 * 2048;
 
 struct Member {
     disk: usize,
     first: u64,
     ok: bool,
+    /// Being filled: the next sector to copy.
+    sync: Option<u64>,
 }
 
 struct Mirror {
@@ -72,7 +93,90 @@ impl Mirror {
     }
 
     fn working(&self) -> u64 {
-        self.members.iter().enumerate().filter(|(_, m)| m.ok).fold(0, |a, (i, _)| a | 1 << i)
+        let mut bits = 0;
+        for (i, m) in self.members.iter().enumerate() {
+            if m.ok {
+                bits |= 1 << i;
+                if m.sync.is_some() {
+                    bits |= 1 << (i + 2);
+                }
+            }
+        }
+        bits
+    }
+
+    /// Reads member `m`'s header.
+    fn header(&mut self, m: usize) -> Option<Header> {
+        self.io(m, false, 0, 1).ok()?;
+        Header::decode(self.buf).ok()
+    }
+
+    fn put_header(&mut self, m: usize, h: &Header) -> Result<(), i64> {
+        self.buf[..SECTOR].copy_from_slice(&h.encode());
+        self.io(m, true, 0, 1)
+    }
+
+    /// Takes member `m` back at `disk`/`first` and starts filling it.
+    fn add(&mut self, m: usize, disk: usize, first: u64) -> Result<(), i64> {
+        let source = m ^ 1;
+        if self.members[m].ok || !self.members[source].ok || self.members[source].sync.is_some() {
+            return Err(EINVAL);
+        }
+        let mut h = self.header(source).ok_or(EIO)?;
+        h.generation += 1;
+        self.put_header(source, &h)?;
+        self.members[m] = Member { disk, first, ok: true, sync: Some(0) };
+        let mine = Header { member: m as u32, state: State::Resyncing { next: 0 }, ..h };
+        if let Err(e) = self.put_header(m, &mine) {
+            self.fail(m);
+            return Err(e);
+        }
+        println!("mirror: filling member {} on disk {}", m + 1, disk + 1);
+        Ok(())
+    }
+
+    /// One step of the copy into the member being filled; true while
+    /// there is more to do.
+    fn step(&mut self) -> Result<bool, i64> {
+        let Some(m) = (0..2).find(|&m| self.members[m].ok && self.members[m].sync.is_some()) else {
+            return Ok(false);
+        };
+        let source = m ^ 1;
+        let next = self.members[m].sync.unwrap_or(0);
+        let per = (BUF_SIZE / SECTOR) as u64;
+        let end = (next + STEP).min(self.sectors);
+        let mut at = next;
+        while at < end {
+            let n = per.min(end - at) as usize;
+            if self.io(source, false, DATA_OFFSET + at, n).is_err() {
+                self.fail(source);
+                return Err(EIO);
+            }
+            if self.io(m, true, DATA_OFFSET + at, n).is_err() {
+                self.fail(m);
+                return Err(EIO);
+            }
+            at += n as u64;
+        }
+        self.members[m].sync = Some(end);
+        if end >= self.sectors {
+            // Done: both clean, one generation on.
+            let mut h = self.header(source).ok_or(EIO)?;
+            h.generation += 1;
+            h.state = State::Clean;
+            self.put_header(source, &h)?;
+            self.put_header(m, &Header { member: m as u32, ..h })?;
+            self.members[m].sync = None;
+            println!("mirror: member {} is a full copy again", m + 1);
+            return Ok(false);
+        }
+        if end.is_multiple_of(SAVE_EVERY)
+            && let Some(mut h) = self.header(m)
+        {
+            h.state = State::Resyncing { next: end };
+            let _ = self.put_header(m, &h);
+        }
+        Ok(true)
     }
 
     fn fail(&mut self, m: usize) {
@@ -88,7 +192,7 @@ impl Mirror {
         let first = self.next_read;
         self.next_read ^= 1;
         for m in [first, first ^ 1] {
-            if !self.members[m].ok {
+            if !self.members[m].ok || self.members[m].sync.is_some() {
                 continue;
             }
             match self.io(m, false, DATA_OFFSET + sector, count) {
@@ -107,7 +211,7 @@ impl Mirror {
                 continue;
             }
             match self.io(m, true, DATA_OFFSET + sector, count) {
-                Ok(()) => written = true,
+                Ok(()) => written |= self.members[m].sync.is_none(),
                 Err(_) => self.fail(m),
             }
         }
@@ -125,17 +229,15 @@ impl Mirror {
                 missing + 1,
                 self.members[missing].disk + 1
             );
+            self.members[missing].sync = None;
             let other = missing ^ 1;
-            if !self.members[other].ok {
+            if !self.members[other].ok || self.members[other].sync.is_some() {
                 continue;
             }
-            let header =
-                self.io(other, false, 0, 1).ok().and_then(|()| Header::decode(self.buf).ok());
-            if let Some(mut h) = header {
+            if let Some(mut h) = self.header(other) {
                 h.generation += 1;
                 h.state = State::Degraded { missing: missing as u32 };
-                self.buf[..SECTOR].copy_from_slice(&h.encode());
-                if self.io(other, true, 0, 1).is_err() {
+                if self.put_header(other, &h).is_err() {
                     println!("mirror: cannot update the header of member {}", other + 1);
                 }
             }
@@ -143,13 +245,31 @@ impl Mirror {
     }
 }
 
+/// Pacer mode: asks the mirror for copy steps until it is done.
+fn pace() -> i32 {
+    loop {
+        let mut msg = Message::new(MIRROR_STEP);
+        if ipc::call(ENDPOINT, &mut msg).is_err() || fs::check(&msg).is_err() {
+            return 1;
+        }
+        if msg.data[0] == 0 {
+            return 0;
+        }
+        libfoddi::syscall::yield_now();
+    }
+}
+
 fn main() -> i32 {
     let [disks, first0, first1, sectors] = libfoddi::start_args();
+    if disks == PACER {
+        return pace();
+    }
     let present = (disks >> 16) & 3;
     let member = |i: u64, first: u64| Member {
         disk: ((disks >> (8 * i)) & 0xff) as usize,
         first,
         ok: present & (1 << i) != 0,
+        sync: None,
     };
     let setup = (|| {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
@@ -216,7 +336,14 @@ fn main() -> i32 {
                 mirror.fail(msg.data[0] as usize);
                 Ok(0)
             }
-            MIRROR_STATUS => Ok(mirror.working()),
+            MIRROR_STATUS => {
+                reply.data[1] = mirror.members.iter().find_map(|m| m.sync).unwrap_or(0);
+                Ok(mirror.working())
+            }
+            MIRROR_ADD if msg.data[0] < 2 => {
+                mirror.add(msg.data[0] as usize, msg.data[1] as usize, msg.data[2]).map(|()| 0)
+            }
+            MIRROR_STEP => mirror.step().map(u64::from),
             _ => Err(EINVAL),
         };
         mirror.record_failures();
