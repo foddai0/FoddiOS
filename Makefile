@@ -467,7 +467,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
 	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
 	      "nfsd: deleted 'linux.bin'" \
-	      "storaged: ready, 2 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
+	      "storaged: ready, 3 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
 	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" \
