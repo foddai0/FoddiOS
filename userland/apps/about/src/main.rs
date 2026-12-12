@@ -56,8 +56,8 @@ fn main() -> i32 {
     let uptime_row = Rect::new(PAD, rows_y + 3 * ROW, W - 2 * PAD, ROW);
     let mut version = Text::<48>::new();
     let _ = match Updates::new(1).status() {
-        Ok(s) if s.build != 0 => write!(version, "{} (build {})", s.name(), s.build),
-        _ => version.write_str("?"),
+        Ok(s) if s.build != 0 => write!(version, "{} (build {})", libfoddi::VERSION, s.build),
+        _ => version.write_str(libfoddi::VERSION),
     };
 
     let draw = |win: &mut libfoddi::display::Surface, state: State| {

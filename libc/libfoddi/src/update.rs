@@ -94,7 +94,7 @@ impl Status {
         }
     }
 
-    /// The running version name, such as `0.19.0`.
+    /// The running version name, such as `0.2.0`.
     pub fn name(&self) -> &str {
         name_str(&self.name)
     }

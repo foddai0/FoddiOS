@@ -364,10 +364,10 @@ impl Settings<'_> {
         let mut t = Text::<48>::new();
         match self.update_status {
             Some(s) if s.build != 0 => {
-                let _ = write!(t, "{} (build {})", s.name(), s.build);
+                let _ = write!(t, "{} (build {})", libfoddi::VERSION, s.build);
             }
             _ => {
-                let _ = t.write_str("?");
+                let _ = t.write_str(libfoddi::VERSION);
             }
         }
         t

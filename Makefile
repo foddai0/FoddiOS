@@ -535,16 +535,16 @@ test-install:
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
 	  echo https://foddios.test:8447/stable | mcopy -o -i $$ESP - ::/foddios/server
-	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.19.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.2.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.19.0" "updated: update server foddios.test:8447/stable" "updated: manifest refused: Signature" \
-	    "updated: package verified" "updated: installed 0.19.1" "into slot b" "updated: restarting into the update" || exit 1; \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.0-dev" "updated: update server foddios.test:8447/stable" "updated: manifest refused: Signature" \
+	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
-	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.19.1" \
-	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.19.1" "shell: ready" || exit 1; \
+	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.1" "shell: ready" || exit 1; \
 	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	fsck.fat -n build/install-esp.img || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
@@ -553,8 +553,8 @@ test-install:
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.19.1" "updated: up to date (0.19.1" "shell: ready" \
-	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.19.1" || exit 1
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: up to date (0.2.1" "shell: ready" \
+	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.1" || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;
@@ -581,7 +581,7 @@ test-install-disks: $(DISK)
 	sgdisk -v build/install2.img | grep -q "No problems found"
 	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
-	    "fat: it is on disk 2 of 2" "updated: running 0.19.0" "shell: ready"
+	    "fat: it is on disk 2 of 2" "updated: running 0.2.0-dev" "shell: ready"
 	sha256sum -c build/other.sha256
 	# The same with the second disk on NVMe: two controllers, joined by
 	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
@@ -623,6 +623,9 @@ release: iso
 	cp $(ISO) build/release/foddios.iso
 
 lint:
+	@v=$$(cat VERSION); \
+	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
+	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }
 	@for ws in $(WORKSPACES); do \
 	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
 	done

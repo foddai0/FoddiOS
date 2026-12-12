@@ -25,8 +25,14 @@ Updates says "No update server is set").
 
 ## Making a release
 
-1. Raise `VERSION` (for example `0.19.0` → `0.20.0`) and commit. The build
-   number is the commit time, so every new commit is newer than the last.
+1. Prepare the release as ADR-0022 describes: on `develop`, set the version
+   (for example `0.2.0-dev` → `0.2.0`) in `VERSION`, `kernel/Cargo.toml` and
+   `libfoddi::VERSION` (`make lint` checks they agree), date its
+   `CHANGELOG.md` section, merge `develop` into `main` and tag `vX.Y.Z`.
+   Build the release from that commit on `main`. The build number is the
+   commit time, so every new commit is newer than the last; the update
+   service shows at most 8 characters of an update's version name, so keep
+   release names short (`0.2.0`, `0.10.1`).
 2. Build and sign, with the release key's private half (never commit it):
 
    ```sh
