@@ -376,7 +376,9 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
 fn class_name(class: u8, subclass: u8) -> &'static str {
     match (class, subclass) {
         (0x01, 0x01) => "IDE controller",
+        (0x01, 0x04) => "RAID controller",
         (0x01, 0x06) => "SATA controller",
+        (0x01, 0x07) => "SAS controller",
         (0x01, 0x08) => "NVMe controller",
         (0x01, _) => "storage controller",
         (0x02, 0x00) => "Ethernet controller",
@@ -394,10 +396,42 @@ fn class_name(class: u8, subclass: u8) -> &'static str {
     }
 }
 
+/// What FoddiOS does with a device, for the log: empty for devices that
+/// need no driver here, otherwise the driver or its absence.
+fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8) -> &'static str {
+    match (class, subclass) {
+        _ if vendor == VIRTIO_VENDOR => "",
+        (0x01, 0x06) if interface == 0x01 => " (AHCI: supported)",
+        (0x01, 0x06) => {
+            " (not in AHCI mode: no driver yet; switch the controller to AHCI in the firmware setup)"
+        }
+        (0x01, 0x04) => {
+            " (no driver yet; switch the controller to AHCI in the firmware setup if it can)"
+        }
+        (0x01, _) => " (no driver yet)",
+        (0x02, 0x00) if vendor == 0x8086 && intel_nic_family(device).is_some() => {
+            " (Intel gigabit: supported)"
+        }
+        (0x02, _) => " (no driver yet)",
+        (0x0c, 0x03) => match interface {
+            0x00 => " (UHCI, USB 1: no driver yet)",
+            0x10 => " (OHCI, USB 1: no driver yet)",
+            0x20 => " (EHCI, USB 2: no driver yet)",
+            0x30 => " (xHCI, USB 3: no driver yet)",
+            _ => " (no driver yet)",
+        },
+        _ => "",
+    }
+}
+
 fn main() -> i32 {
-    if libfoddi::start_args()[0] == NO_DEVICE {
+    let [mode, summary, ..] = libfoddi::start_args();
+    if mode == NO_DEVICE {
         return serve_no_device();
     }
+    // In text mode the log is read on the screen: list only what matters
+    // for running FoddiOS (storage, network, display, USB).
+    let summary = summary != 0;
     let mut count = 0;
     let mut ahci = None;
     let mut intel_nic = None;
@@ -415,12 +449,16 @@ fn main() -> i32 {
                 }
                 let class = read(bus, dev, func, 0x08);
                 let (c, sc) = ((class >> 24) as u8, (class >> 16) as u8);
-                println!(
-                    "devmgr: {bus:02x}:{dev:02x}.{func} {:04x}:{:04x} {}",
-                    id & 0xffff,
-                    id >> 16,
-                    class_name(c, sc)
-                );
+                let interface = (class >> 8) as u8;
+                if !summary || matches!((c, sc), (0x01..=0x03, _) | (0x0c, 0x03)) {
+                    println!(
+                        "devmgr: {bus:02x}:{dev:02x}.{func} {:04x}:{:04x} {}{}",
+                        id & 0xffff,
+                        id >> 16,
+                        class_name(c, sc),
+                        driver_note(id & 0xffff, id >> 16, c, sc, interface)
+                    );
+                }
                 count += 1;
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_BLK_LEGACY {
                     start_virtio_blk(bus, dev, func);

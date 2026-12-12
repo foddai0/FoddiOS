@@ -168,11 +168,13 @@ extern "C" fn kmain() -> ! {
         Some("b") => 2,
         _ => 0,
     };
-    // "updatetest": the boot tests' update server and key (bit 59).
+    // "updatetest": the boot tests' update server and key. "textmode":
+    // no desktop, the log stays on the screen (the hardware report for
+    // machines where the desktop cannot be used yet).
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),
-        slot | (has_flag("updatetest") as u64) << 2,
+        slot | (has_flag("updatetest") as u64) << 2 | (has_flag("textmode") as u64) << 3,
     );
 
     kprintln!();
@@ -222,16 +224,25 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
         Capability { object: Object::Power, rights: Rights::ALL },
     ];
-    let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
+    let text_mode = slot_flags >> 3 & 1 != 0;
+    // In text mode init is told there is no screen: the kernel keeps it.
+    let mut args = match fb {
+        Some(fb) if !text_mode => [fb.width, fb.height, fb.pitch, fb.shifts],
+        _ => [0; 4],
+    };
     if crash_test {
         args[3] |= 1 << 63;
     }
     if net_test {
         args[3] |= 1 << 62;
     }
-    // Slot in bits 60-61, the update test flag (bit 2 of slot_flags) in 59.
-    args[3] |= (slot_flags & 3) << 60 | (slot_flags >> 2 & 1) << 59;
+    // Slot in bits 60-61, the update test flag (bit 2 of slot_flags) in
+    // 59, text mode (bit 3) in 58.
+    args[3] |= (slot_flags & 3) << 60 | (slot_flags >> 2 & 1) << 59 | (slot_flags >> 3 & 1) << 58;
     match proc::spawn_from_initrd_with("init", caps, args) {
+        Ok((pid, _)) if text_mode => {
+            log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));
+        }
         Ok((pid, _)) => {
             log::ok(format_args!("Started init (pid {pid}); handing the screen over to userspace"));
             console::hand_off();

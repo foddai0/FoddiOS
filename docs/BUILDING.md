@@ -53,3 +53,21 @@ The CI uploads `foddios.iso` as an artifact on every push. You can also boot it 
   Hypervisor Platform" and Memory Integrity makes VirtualBox fast again, but stops WSL 2
   and Docker; QEMU for Windows with `-accel whpx` is an alternative that works with
   Hyper-V on.
+
+## Trying FoddiOS on a real computer
+
+Write `foddios.iso` to a USB stick as a raw image (Rufus in "DD image" mode on Windows, or
+`dd if=foddios.iso of=/dev/sdX bs=4M` on Linux) and boot from it, in BIOS or UEFI mode. The boot
+menu has two entries:
+
+- **FoddiOS**: the live desktop, with *Install FoddiOS* on the welcome window.
+- **FoddiOS: hardware report (text mode, no desktop)**: nothing graphical starts and the log stays
+  on screen. It lists the disk, network, display and USB controllers with what FoddiOS does with
+  each ("AHCI: supported", "no driver yet"...), the disk and network card the drivers found and
+  the address the network gave. Use it when the desktop cannot be used (for example no working
+  keyboard) and send a photo of the screen with the problem report.
+
+What works today on real hardware: SATA disks on an AHCI controller (the first disk), Intel
+gigabit network cards, PS/2 keyboards and mice (or USB ones the firmware presents as PS/2, usually
+only when booting in BIOS/legacy mode). RAID, SAS and NVMe controllers and other network cards
+have no driver yet.

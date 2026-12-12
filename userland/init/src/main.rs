@@ -79,7 +79,10 @@ fn main() -> i32 {
     let net_test = shifts & (1 << 62) != 0;
     let slot = shifts >> 60 & 3;
     let update_test = shifts >> 59 & 1;
-    let shifts = shifts & !(0x1f << 59);
+    // Text mode (`textmode` on the kernel command line): no desktop and no
+    // demos, so the kernel's log on the screen is a short hardware report.
+    let text_mode = shifts >> 58 & 1 != 0;
+    let shifts = shifts & !(0x3f << 58);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -184,7 +187,7 @@ fn main() -> i32 {
                 Grant::only(net_events, rights::SEND | rights::GRANT),
                 Grant::only(display_gpu, rights::SEND | rights::GRANT),
             ],
-            [0; 4],
+            [0, u64::from(text_mode), 0, 0],
             false,
         ),
         Service::new(
@@ -339,6 +342,9 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
+        if text_mode && matches!(s.name, "fs-check" | "winrun" | "net-check") {
+            continue;
+        }
         if s.start(events, 1 << i) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
@@ -346,6 +352,15 @@ fn main() -> i32 {
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
+    if text_mode {
+        // Give the drivers time to find their devices and the network.
+        libfoddi::syscall::sleep_ms(10_000);
+        println!("init: text mode: this is the hardware report, the desktop is not started.");
+        println!("init:   devmgr lists the disk, network and USB controllers and their drivers;");
+        println!("init:   ahci or virtio-blk show the disk, e1000 or virtio-net the network card,");
+        println!("init:   netd the address the network gave this computer.");
+        println!("init: take a photo of this screen, then switch off with the power button.");
+    }
 
     loop {
         let Ok(bits) = ipc::notify_wait(events) else { return 1 };
