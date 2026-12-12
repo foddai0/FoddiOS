@@ -27,12 +27,20 @@ Userspace has no threads yet (they come with M20), so servers are single-threade
 - **Files**: browse, download, upload (the page's script sends each file with `PUT`, streamed to the disk), new folder, delete. The system folder `FoddiOS` (API key, admin password) is never shown or reachable.
 - **Languages**: English and Italian, picked from the browser's `Accept-Language`, through the `web.*` keys of the locale catalogs.
 
+### SMB file server (S3, first part)
+- **SMB 2.0.2 and 2.1 only** for now (`smbd`, port 445; `libc/smb` holds NTLM, SPNEGO and helpers, host tested with the [MS-NLMP] 4.2.4 vectors). Every current Windows, macOS and Linux client still speaks 2.1. SMB 3 needs AES-CMAC/GMAC signing, key derivation (SP800-108) and pre-authentication integrity; it is the next step, together with encryption.
+- **Sign-in**: NTLMv2 inside SPNEGO (with the mechListMIC that Windows asks for), one user `admin` with the panel's password. NTLM needs the password's NT hash (MD4 of the UTF-16 password) itself, so webadmin stores it in `FoddiOS/smb` next to the PBKDF2 record when the password is set. That hash is as good as the password for SMB; it lives in the system folder, which neither the panel nor SMB ever shows. MD4, MD5, HMAC-MD5 and RC4 are in `libc/crypto/src/legacy.rs`, only for NTLM. No guest access, no NTLMv1.
+- **Signing is required** (SecurityMode 0x3): every response of a signed-in session is signed with HMAC-SHA256, and unsigned or badly signed requests are refused (`ACCESS_DENIED`), so a machine in the middle cannot change requests.
+- **One share**, `Disk` (the data disk); `IPC$` connects but has no pipes, so `\\server` lists nothing and the share is opened by name (`\\server\Disk`, `smb://server/Disk`). The `FoddiOS` folder is hidden and refused, as in the panel. No locks, leases, oplocks or change notifications yet; reads and writes are at most 64 KiB (no multi-credit requests).
+- **Free space** is reported as a fixed placeholder until vfs can ask a file system for its size (part of S1).
+- **Test**: the SATA boot forwards port 445 and `tools/smb-check.py` drives the share with Samba's `smbclient` (signing required): wrong password, listing, read, folder, 200 KB upload and read back, rename, delete, non-empty folder, system folder. CI installs `smbclient`.
+
 ## Alternatives
 - A threaded server per connection: needs user threads (M20). The event loop with `NET_WAIT` works now and keeps memory fixed.
 - An SSH-like remote shell instead of a web panel: needs a terminal (M29) and SSH's key exchange and signatures; a browser is available on every computer and phone.
 - Showing the setup code only at the machine: works for servers with a screen; headless machines can read it from the serial console. A later option is to accept it from a USB stick.
 
 ## Consequences
-- Passwords cross the network in clear text until the panel has HTTPS.
+- Passwords cross the network in clear text until the panel has HTTPS (SMB never sends the password itself, but its data is not encrypted before SMB 3).
 - A server holds at most 32 sockets in total, shared by every service; enough for a home NAS, to be raised with dynamic buffers.
 - netd's per-client `NET_WAIT` slot list (8) limits how many single-threaded servers can wait at once.

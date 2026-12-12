@@ -11,6 +11,8 @@ use libfoddi::fs::Mount;
 use libfoddi::syscall::{random, uptime_ms};
 
 pub const ADMIN_FILE: &str = "FoddiOS/admin";
+/// The NT hash of the password, for the SMB file server's NTLMv2 sign-in.
+pub const SMB_FILE: &str = "FoddiOS/smb";
 const ITERATIONS: u32 = 50_000;
 const SESSION_MS: u64 = 12 * 3600 * 1000;
 const MAX_SESSIONS: usize = 16;
@@ -150,7 +152,16 @@ impl Auth {
         put(&hex);
         put(b"\n");
         let _ = m.create("FoddiOS", true).map(|f| m.close(f));
-        m.save(ADMIN_FILE, &line[..n]).is_ok()
+        let saved = m.save(ADMIN_FILE, &line[..n]).is_ok();
+        // NTLM needs the NT hash (MD4 of the UTF-16 password) itself, so
+        // it is stored too, in the same folder that is never shared.
+        let mut nt = foddi_smb::ntlm::nt_hash(password);
+        let mut smb = *b"user=admin\nnt=0123456789abcdef0123456789abcdef\n";
+        hex_into(&nt, &mut smb[14..46]);
+        foddi_crypto::wipe(&mut nt);
+        let smb_saved = m.save(SMB_FILE, &smb).is_ok();
+        foddi_crypto::wipe(&mut smb);
+        saved && smb_saved
     }
 
     /// Checks a password, with a pause after repeated failures.

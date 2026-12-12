@@ -175,10 +175,22 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
     }
     let _ = write!(
         o,
-        "</dd><dt>{}</dt><dd>{}</dd></dl></div></main>",
+        "</dd><dt>{}</dt><dd>{}</dd></dl></div>",
         tr(lang, "web.overview.services"),
         tr(lang, "web.overview.panel")
     );
+    if let (Some([ip, _, _]), true) = (s.address, s.disk) {
+        let _ = write!(
+            o,
+            "<div class=\"card\"><h2>{}</h2><dl><dt>Windows</dt><dd>\\\\{ip}\\Disk</dd>\
+             <dt>{}</dt><dd>smb://{ip}/Disk</dd><dt>{}</dt><dd>{}</dd></dl></div>",
+            tr(lang, "web.overview.sharing"),
+            tr(lang, "web.overview.sharing.other"),
+            tr(lang, "web.overview.sharing.user"),
+            tr(lang, "web.overview.sharing.login")
+        );
+    }
+    o.str("</main>");
     end(o);
 }
 

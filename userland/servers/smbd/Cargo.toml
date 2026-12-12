@@ -1,0 +1,11 @@
+[package]
+name = "smbd"
+version = "0.1.0"
+edition = "2024"
+description = "SMB 2 file server: shares the disk with Windows, macOS and Linux"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-smb = { path = "../../../libc/smb" }
+foddi-crypto = { path = "../../../libc/crypto" }

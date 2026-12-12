@@ -19,6 +19,7 @@
 pub mod bignum;
 pub mod chacha;
 pub mod hash;
+pub mod legacy;
 pub mod sig;
 pub mod x25519;
 

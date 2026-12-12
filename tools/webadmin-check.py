@@ -87,6 +87,7 @@ def main():
     check(status == 303 and loc == "/" and p.cookie, "password set, signed in")
     status, _, page = p.request("GET", "/")
     check(status == 200 and b"10.0.2.15" in page and b"Mounted" in page, "overview shows the address and the disk")
+    check(b"\\\\10.0.2.15\\Disk" in page, "overview shows the network share")
     status, _, page = p.request("GET", "/files/")
     check(status == 200 and b"hello.txt" in page and b"FoddiOS" not in page.split(b"<main>")[1].split(b"</h1>")[1],
           "listing shows hello.txt and hides FoddiOS")

@@ -23,6 +23,7 @@ members = [
     "apps/claude",
     "win/winrun",
     "servers/webadmin",
+    "servers/smbd",
 ]
 
 [profile.dev]

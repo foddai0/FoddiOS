@@ -104,6 +104,13 @@ name = "foddi-qr"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-smb"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
+
+[[package]]
 name = "foddi-tls"
 version = "0.1.0"
 dependencies = [
@@ -165,6 +172,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "smbd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-smb",
+ "libfoddi",
+]
+
+[[package]]
 name = "usertests"
 version = "0.1.0"
 dependencies = [
@@ -206,6 +222,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-crypto",
  "foddi-locale",
+ "foddi-smb",
  "foddi-web",
  "libfoddi",
 ]

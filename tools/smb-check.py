@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Drives FoddiOS's SMB server (smbd) from the host with smbclient.
+
+Usage: smb-check.py SERIAL_LOG PORT
+
+Runs while QEMU is up, after webadmin-check.py has set the administrator
+password (smbd signs users in with it). Checks: a wrong password is
+refused, the share lists the disk without the system folder, a file is
+read, a folder is made, a 200 KB file goes up and comes back unchanged,
+a rename, a delete, and that the system folder cannot be reached.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+PASSWORD = "foddios-test-pw"
+failures = 0
+
+
+def check(ok, what):
+    global failures
+    print(("ok: " if ok else "FAIL: ") + what, flush=True)
+    if not ok:
+        failures += 1
+
+
+def smb(port, commands, password=PASSWORD, cwd=None):
+    """Runs smbclient commands against //127.0.0.1/Disk; returns (rc, output)."""
+    args = [
+        "smbclient", "//127.0.0.1/Disk", "-p", str(port), "-U", "admin%" + password,
+        "-m", "SMB2", "--option=client min protocol=SMB2_02",
+        "--option=client signing=required", "-c", commands,
+    ]
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=60, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return 1, "timeout"
+    return p.returncode, p.stdout + p.stderr
+
+
+def wait_for(log, text, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            with open(log, errors="replace") as f:
+                if text in f.read():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def main():
+    log, port = sys.argv[1], int(sys.argv[2])
+    if not wait_for(log, "smbd: ready, share", 120):
+        print("FAIL: smbd did not start")
+        return 1
+
+    rc, out = smb(port, "ls", password="wrong-password")
+    check(rc != 0 and "LOGON_FAILURE" in out, "wrong password refused")
+
+    rc, out = smb(port, "ls")
+    check(rc == 0 and "hello.txt" in out and "Dal web" in out, "share listed")
+    check("FoddiOS" not in out, "system folder hidden")
+    if rc != 0:
+        print(out)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, out = smb(port, "get hello.txt hello.txt", cwd=tmp)
+        data = open(os.path.join(tmp, "hello.txt"), "rb").read() if rc == 0 else b""
+        check(b"Ciao dal disco di FoddiOS!" in data, "file read")
+
+        blob = os.urandom(200_000)
+        with open(os.path.join(tmp, "archivio.bin"), "wb") as f:
+            f.write(blob)
+        with open(os.path.join(tmp, "leggimi.txt"), "w") as f:
+            f.write("Scritto via SMB dal computer di prova\n")
+        rc, out = smb(
+            port,
+            'mkdir "Da Windows"; cd "Da Windows"; put archivio.bin; put leggimi.txt; '
+            "get archivio.bin indietro.bin",
+            cwd=tmp,
+        )
+        back = open(os.path.join(tmp, "indietro.bin"), "rb").read() if rc == 0 else b""
+        check(rc == 0 and back == blob, "200 KB file uploaded and read back")
+        if rc != 0:
+            print(out)
+
+    rc, out = smb(port, 'cd "Da Windows"; rename archivio.bin copia.bin; ls')
+    check(rc == 0 and "copia.bin" in out and "archivio.bin" not in out, "file renamed")
+    rc, out = smb(port, 'cd "Da Windows"; del copia.bin; ls')
+    check(rc == 0 and "copia.bin" not in out and "leggimi.txt" in out, "file deleted")
+    rc, out = smb(port, 'rmdir "Da Windows"')
+    check("NOT_EMPTY" in out, "non-empty folder kept")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, out = smb(port, "get FoddiOS/admin admin", cwd=tmp)
+        check(not os.path.exists(os.path.join(tmp, "admin")), "system folder refused")
+
+    print("smb-check: %s" % ("all checks passed" if failures == 0 else "%d failure(s)" % failures))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
