@@ -4,7 +4,7 @@
 //! Capabilities: 0 = netd endpoint. Start argument 0 = 1 runs the local
 //! checks against helper servers on the QEMU host (`tools/nethelper.py`):
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
-//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), trusting the test root of
+//! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only), trusting the test root of
 //! `tools/tls-test`. Without it, the check tries the real internet
 //! (example.com) and only reports what happens.
 
@@ -112,7 +112,8 @@ fn https_get(
     };
     let result = Client::connect(Tcp { net: &mut *net, socket }, bufs, &cfg).and_then(|mut tls| {
         println!(
-            "net-check: {label}: TLS 1.3 handshake ok, certificate valid for {host} ({} ms)",
+            "net-check: {label}: TLS 1.{} handshake ok, certificate valid for {host} ({} ms)",
+            if tls.version() == 0x0303 { 2 } else { 3 },
             syscall::uptime_ms() - start
         );
         let r = http::request(&mut tls, "GET", host, path, &[], &[], body);
@@ -246,6 +247,10 @@ fn main() -> i32 {
         https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
         // A server that only offers TLS_AES_128_GCM_SHA256.
         https_get(&mut net, HOST, 8446, "foddios.test", "/", TEST_ROOT, "https-aes");
+        // TLS 1.2 only: ECDSA with ChaCha20 over X25519, and RSA (PKCS#1
+        // v1.5 signatures) with AES-128-GCM over P-256.
+        https_get(&mut net, HOST, 8447, "foddios.test", "/", TEST_ROOT, "https-tls12-ecdsa");
+        https_get(&mut net, HOST, 8448, "www.foddios.test", "/", TEST_ROOT, "https-tls12-rsa");
         // The real roots do not include the test root: must be refused.
         https_get(&mut net, HOST, 8443, "foddios.test", "/", x509::ROOTS, "https-untrusted");
         match echo_server(&mut net) {
