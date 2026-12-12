@@ -260,6 +260,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # wheel and go back with the Back button; then open a form page (it sets a
 # cookie), type in its field and press Enter (GET), and press the button of
 # the answer page (POST); the answers name the fields and the cookie.
+# Last, a page with a flex row, a table and a float, checked by colour.
 # The window opens at 25,42: the page starts at 26,132, Back is at 53,106.
 BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1 dump:build/screen-browser-home-$$fw.ppm \
   h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b ret \
@@ -270,7 +271,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
   ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash f o r m dot h t m l ret \
   until:browser:_loaded_https://foddios.test:8443/web/form.html wait:0.5 move:-2000,-2000 move:60,142 press release until:browser:_field \
   c i a o ret until:browser:_loaded_https://foddios.test:8443/web/echo wait:0.5 dump:build/screen-browser-form-$$fw.ppm \
-  move:-2000,-2000 move:46,142 press release until:browser:_submit_POST until:browser:_loaded_https://foddios.test:8443/web/echo
+  move:-2000,-2000 move:46,142 press release until:browser:_submit_POST until:browser:_loaded_https://foddios.test:8443/web/echo \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash l a y o u t dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/layout.html wait:1 dump:build/screen-browser-layout-$$fw.ppm
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -521,6 +524,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \

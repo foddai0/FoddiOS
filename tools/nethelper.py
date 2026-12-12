@@ -139,6 +139,15 @@ WEB = {
     "/web/logo.png": ("image/png", test_png()),
     "/web/foto.jpg": ("image/jpeg", image_fixture("jpeg-420-odd.jpg")),
     "/web/anim.gif": ("image/gif", image_fixture("gif-16colors-interlaced.gif")),
+    # Layout (browser test): a flex row, a table with a fixed column and
+    # a float, as coloured boxes the test finds on the screen.
+    "/web/layout.html": ("text/html; charset=utf-8", b"""<!doctype html><title>Impaginazione</title>
+<body style="margin:0">
+<div style="display:flex"><div style="flex:1;background:#dc2626;padding:30px">A</div>
+<div style="width:200px;background:#16a34a;padding:30px">B</div></div>
+<table style="border-spacing:0;width:100%"><tr><td style="background:#2563eb;padding:30px">cella</td>
+<td style="background:#f59e0b;padding:30px;width:300px">due</td></tr></table>
+<div style="float:right;width:100px;background:#7c3aed;padding:30px">F</div>"""),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))

@@ -31,7 +31,7 @@ What FoddiOS has today: a microkernel and servers written in Rust, no POSIX laye
 1. **More sites over HTTPS**: AES-128-GCM (done on 2026-12-12: constant-time AES without tables in `foddi-crypto`, offered after ChaCha20, tested against `openssl s_server`), then the secp256r1 key exchange (done on 2026-12-12: constant-time, a key share for each group), TLS 1.2 (done on 2026-12-12: ECDHE with ECDSA or RSA, AES-128-GCM or ChaCha20-Poly1305, extended master secret, downgrade detection), then AES-256-GCM with SHA-384 (done on 2026-12-12, TLS 1.3 and 1.2); `Accept-Encoding: gzip` with an inflate decoder.
 2. **Images**: PNG, JPEG and GIF decoders, `<img>` with sizes, scaled to fit. (PNG and gzip done on 2026-12-12 in `libc/image`, written from RFC 1950–1952 and the PNG specification; JPEG (baseline and progressive) and GIF followed the same day.)
 3. **Forms** (text fields, buttons, GET and POST), cookies (both done on 2026-12-12; cookies are kept in memory only until there is a writable profile directory), keyboard navigation of links, text selection and copy (with the clipboard, when it exists).
-4. **Layout**: floats, `inline-block` widths, simple flexbox, real tables with column widths, more font sizes (a scalable font renderer).
+4. **Layout**: floats, `inline-block` widths, simple flexbox, real tables with column widths (tables, flexbox and side-by-side floats done on 2026-12-12; text does not flow around floats yet), more font sizes (a scalable font renderer).
 5. **Responsiveness**: load in a separate thread (needs threads per process, M20) so the window keeps reacting while a page loads; tabs.
 6. **JavaScript**: our own interpreter for a subset, or a properly licensed engine — a separate ADR.
 
