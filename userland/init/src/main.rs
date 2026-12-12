@@ -139,7 +139,7 @@ fn main() -> i32 {
     let block_fat_system =
         ipc::cap_mint(block_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     let vfs_ep = ipc::endpoint_create().expect("init: endpoint");
-    // Disk management (ADR-0022): storaged registers volumes with vfs
+    // Disk management (ADR-0023): storaged registers volumes with vfs
     // under its own badge; Settings and the web panel call it.
     let storaged_ep = ipc::endpoint_create().expect("init: endpoint");
     let storaged_vfs = ipc::cap_mint(vfs_ep, rights::SEND | rights::GRANT, fs::VFS_STORAGED_BADGE)

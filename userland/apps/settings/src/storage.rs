@@ -1,6 +1,6 @@
 //! The Storage page (System > Storage): the disks `storaged` sees, the
 //! layout of the chosen one as a bar and a list, and what can be done
-//! with the chosen item (ADR-0022): give an empty disk a partition table,
+//! with the chosen item (ADR-0023): give an empty disk a partition table,
 //! make a partition in free space, format or delete a partition. Deleting
 //! and formatting ask for a second click. `storaged` enforces the rules
 //! (the system disk is never changed); the page only offers what it
@@ -34,6 +34,8 @@ pub enum Action {
     CreateAll,
     Format,
     Delete,
+    /// A mirrored volume from this free area and another disk.
+    Mirror,
     /// Second click of Format or Delete.
     Confirm,
     Cancel,
@@ -90,6 +92,14 @@ impl Page {
         }
     }
 
+    /// The disk a mirror pairs the current one with: the first other
+    /// disk that is not the system's and not MBR.
+    fn mirror_partner(&self) -> Option<usize> {
+        self.disks.iter().enumerate().position(|(i, d)| {
+            i != self.disk && d.is_some_and(|d| d.flags & (stg::DISK_SYSTEM | stg::DISK_MBR) == 0)
+        })
+    }
+
     fn count(&self) -> usize {
         self.disks.iter().flatten().count()
     }
@@ -125,8 +135,14 @@ impl Page {
             Some(i) if i.kind == stg::KIND_FREE => {
                 out[0] = Action::CreateHalf;
                 out[1] = Action::CreateAll;
+                if self.mirror_partner().is_some() {
+                    out[2] = Action::Mirror;
+                    return 3;
+                }
                 2
             }
+            // Mirror members are managed as a whole (later steps).
+            Some(i) if i.kind == stg::KIND_MIRROR => 0,
             Some(_) => {
                 out[0] = Action::Format;
                 out[1] = Action::Delete;
@@ -144,6 +160,7 @@ fn label_key(a: Action, confirm: Option<Action>) -> &'static str {
         Action::CreateAll => "settings.storage.create_all",
         Action::Format => "settings.storage.format",
         Action::Delete => "settings.storage.delete",
+        Action::Mirror => "settings.storage.mirror",
         Action::Confirm if confirm == Some(Action::Delete) => "settings.storage.confirm_delete",
         Action::Confirm => "settings.storage.confirm_format",
         Action::Cancel => "settings.storage.cancel",
@@ -171,6 +188,7 @@ fn kind_key(kind: u64) -> &'static str {
         stg::KIND_FREE => "settings.storage.kind.free",
         stg::KIND_FAT32 => "settings.storage.kind.fat32",
         stg::KIND_EFI => "settings.storage.kind.efi",
+        stg::KIND_MIRROR => "settings.storage.kind.mirror",
         _ => "settings.storage.kind.other",
     }
 }
@@ -180,6 +198,7 @@ fn kind_color(kind: u64) -> Color {
         stg::KIND_FREE => color::CONTROL_BORDER,
         stg::KIND_FAT32 => color::PRIMARY,
         stg::KIND_EFI => Color::hex(0x8b5cf6),
+        stg::KIND_MIRROR => Color::hex(0x14b8a6),
         _ => Color::hex(0x5b8def),
     }
 }
@@ -359,6 +378,9 @@ impl Settings<'_> {
             (None, _) if page.confirm == Some(Action::Format) => {
                 Some(("settings.storage.format_note", true))
             }
+            (None, _) if page.selected().is_some_and(|i| i.kind == stg::KIND_MIRROR) => {
+                Some(("settings.storage.mirror_note", false))
+            }
             (None, Some(d)) if d.flags & stg::DISK_GPT != 0 && page.item.is_none() => {
                 Some(("settings.storage.pick_note", false))
             }
@@ -427,6 +449,24 @@ impl Settings<'_> {
                 page.storage.create(disk, i.first, sectors, name).map(|e| {
                     println!("settings: storage: created partition {} on disk {}", e + 1, disk + 1);
                 })
+            }
+            (Action::Mirror, Some(_)) => {
+                match page.mirror_partner() {
+                    Some(other) => {
+                        // An empty partner gets a partition table first.
+                        let empty = page.disks[other].is_some_and(|d| d.flags & stg::DISK_GPT == 0);
+                        let prepared = if empty { page.storage.new_table(other) } else { Ok(()) };
+                        let mirror_label = tr(self.lang, "settings.storage.mirror_label");
+                        prepared.and_then(|()| page.storage.mirror(disk, other, mirror_label)).map(|v| {
+                        println!(
+                            "settings: storage: mirror on disks {} and {}, mounted as /vol{v}",
+                            disk + 1,
+                            other + 1
+                        );
+                    })
+                    }
+                    None => return,
+                }
             }
             (Action::Format | Action::Delete, Some(_)) => {
                 page.confirm = Some(a);

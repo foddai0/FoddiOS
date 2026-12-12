@@ -1,7 +1,7 @@
 # Disk management protocol (`storaged`)
 
 Implemented in `libc/libfoddi/src/storage.rs` (constants and the client
-`Storage`); the server is `userland/servers/storaged`. Design: ADR-0022.
+`Storage`); the server is `userland/servers/storaged`. Design: ADR-0023.
 Messages use the layout in `syscalls.md`; a reply's label is 0 on success
 or a negative error code. Disks are numbered from 0 in the block driver's
 order. Text (names, labels, models) travels as UTF-8 in message words,

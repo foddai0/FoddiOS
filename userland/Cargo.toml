@@ -33,6 +33,7 @@ members = [
     "servers/smbd",
     "servers/nfsd",
     "servers/storaged",
+    "servers/mirror",
     "apps/browser",
 ]
 

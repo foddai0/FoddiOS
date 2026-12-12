@@ -13,6 +13,8 @@
 
 #![no_std]
 
+pub mod mirror;
+
 pub const SECTOR: usize = 512;
 /// Entries in a table written by this crate (the usual minimum).
 pub const MAX_ENTRIES: usize = 128;

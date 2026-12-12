@@ -2,7 +2,7 @@
 //! partitions and the free areas between them, in disk order.
 
 use crate::Disks;
-use foddi_part::{ENTRY_SIZE, Guid, SECTOR};
+use foddi_part::{ENTRY_SIZE, Guid, SECTOR, mirror};
 use libfoddi::fs::BUF_SIZE;
 use libfoddi::storage::{self as stg, Item};
 
@@ -191,6 +191,12 @@ fn read_gpt(disks: &mut Disks, disk: usize, l: &mut Layout) {
         let item = if kind == Guid::EFI_SYSTEM {
             // An EFI system partition stays one even though it holds FAT32.
             Item::new(first, sectors, stg::KIND_EFI, i, name)
+        } else if kind == mirror::MEMBER {
+            // A mirror member: named after the volume it holds.
+            let mut item = probe(disks, disk, first + mirror::DATA_OFFSET, sectors, 0, i, name);
+            item.first = first;
+            item.kind = stg::KIND_MIRROR;
+            item
         } else {
             probe(disks, disk, first, sectors, stg::KIND_OTHER, i, name)
         };

@@ -1,4 +1,4 @@
-# ADR-0022: Disk management (`storaged`) and run-time mounts
+# ADR-0023: Disk management (`storaged`) and run-time mounts
 
 - Status: accepted (2026-12-12, S1)
 - Number: 0021 is reserved for the firewall (PR 38), which renamed its ADR away from 0020.

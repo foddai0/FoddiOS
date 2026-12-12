@@ -1,4 +1,4 @@
-//! The STG protocol of `storaged` (disk management, ADR-0022) and a client
+//! The STG protocol of `storaged` (disk management, ADR-0023) and a client
 //! for it. See `docs/abi/storage.md`.
 //!
 //! Everything fits in message words: a disk or a partition per call. A
@@ -35,6 +35,11 @@ pub const STG_FORMAT: u64 = 7;
 /// [`crate::fs::BLK_HEALTH`]; a disk whose driver cannot tell is reported
 /// as not monitored.
 pub const STG_HEALTH: u64 = 8;
+/// Makes a mirrored volume (RAID1, ADR-0024) from the largest free area
+/// of disk `data[0]` and of disk `data[1]` (the smaller size for both),
+/// formats it as FAT32 labelled by `data[3..6]` and mounts it. Reply:
+/// `data[0]` the volume number.
+pub const STG_MIRROR: u64 = 9;
 
 /// Disk flags ([`STG_DISK`]).
 pub const DISK_SYSTEM: u64 = 1 << 0;
@@ -46,6 +51,8 @@ pub const KIND_FREE: u64 = 0;
 pub const KIND_FAT32: u64 = 1;
 pub const KIND_EFI: u64 = 2;
 pub const KIND_OTHER: u64 = 3;
+/// A member of a mirrored volume.
+pub const KIND_MIRROR: u64 = 4;
 /// Item flags.
 pub const ITEM_MOUNTED: u64 = 1 << 0;
 
@@ -211,6 +218,15 @@ impl Storage {
         msg.data[0] = disk as u64;
         msg.data[1] = entry as u64;
         self.call(msg).map(|_| ())
+    }
+
+    /// Makes a mirrored volume on two disks; returns its volume number.
+    pub fn mirror(&self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+        let mut msg = Message::new(STG_MIRROR);
+        msg.data[0] = a as u64;
+        msg.data[1] = b as u64;
+        pack24(label, &mut msg.data[3..6]);
+        Ok(self.call(msg)?.data[0] as u32)
     }
 
     pub fn health(&self, disk: usize) -> Result<crate::fs::Health, i64> {

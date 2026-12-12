@@ -1,4 +1,4 @@
-//! Disk management check (S1, ADR-0022). Only acts on a disk whose model
+//! Disk management check (S1, ADR-0023). Only acts on a disk whose model
 //! is "FoddiOS scratch" (set by the test with QEMU_DISK2_MODEL) and that
 //! holds nothing: it writes a GPT, creates two partitions, formats both as
 //! FAT32, writes and reads a file on each volume through vfs, then deletes
@@ -21,6 +21,8 @@ libfoddi::entry!(main);
 const VFS: Handle = 0;
 const STORAGED: Handle = 1;
 const SCRATCH_MODEL: &str = "FoddiOS scratch";
+/// A third disk for the mirror test (ADR-0024).
+const SECOND_MODEL: &str = "FoddiOS scratch 2";
 
 fn vol_name(n: u32, out: &mut [u8; 8]) -> &str {
     out[..3].copy_from_slice(b"vol");
@@ -63,6 +65,7 @@ fn layout(s: &Storage, disk: usize) {
             stg::KIND_FREE => "free",
             stg::KIND_FAT32 => "FAT32",
             stg::KIND_EFI => "EFI",
+            stg::KIND_MIRROR => "mirror",
             _ => "other",
         };
         println!(
@@ -80,6 +83,7 @@ fn layout(s: &Storage, disk: usize) {
 fn run(s: &Storage) -> Result<bool, i64> {
     let count = s.disks()?;
     let mut scratch = None;
+    let mut mirror_disk = None;
     for d in 0..count {
         let disk = s.disk(d)?;
         println!(
@@ -95,6 +99,9 @@ fn run(s: &Storage) -> Result<bool, i64> {
         }
         if disk.model() == SCRATCH_MODEL {
             scratch = Some((d, disk));
+        }
+        if disk.model() == SECOND_MODEL && disk.flags & (stg::DISK_GPT | stg::DISK_MBR) == 0 {
+            mirror_disk = Some(d);
         }
     }
     let Some((d, disk)) = scratch else { return Ok(false) };
@@ -136,6 +143,16 @@ fn run(s: &Storage) -> Result<bool, i64> {
         if gone { "gone" } else { "STILL THERE" }
     );
     layout(s, d);
+    if let Some(d2) = mirror_disk {
+        // A mirror from the free half of the scratch disk and the second
+        // scratch disk.
+        s.new_table(d2)?;
+        let vm = s.mirror(d, d2, "MIRROR")?;
+        write_read(vm, "mirror.txt", "Copia su due dischi", 0x5000_0000)?;
+        layout(s, d);
+        layout(s, d2);
+        println!("disk-check: mirror mounted as /{}", vol_name(vm, &mut name));
+    }
     Ok(gone)
 }
 

@@ -1,4 +1,4 @@
-//! `storaged`: disk management (ADR-0022, protocol in `docs/abi/storage.md`).
+//! `storaged`: disk management (ADR-0023, protocol in `docs/abi/storage.md`).
 //!
 //! It lists the disks of the block driver and their partitions, creates
 //! and deletes GPT partitions, formats them as FAT32, and mounts the FAT32
@@ -17,7 +17,7 @@
 
 mod layout;
 
-use foddi_part::{ENTRY_SECTORS, ENTRY_SIZE, Entry, Gpt, Guid, MAX_ENTRIES, SECTOR};
+use foddi_part::{ENTRY_SECTORS, ENTRY_SIZE, Entry, Gpt, Guid, MAX_ENTRIES, SECTOR, mirror};
 use layout::{Layout, Table};
 use libfoddi::fs::{self, BUF_SIZE, Mount};
 use libfoddi::ipc::{self, Handle, Message, rights};
@@ -38,6 +38,8 @@ const MAX_VOLUMES: usize = 15;
 /// uses 0x10-0x12, init 1 and 2).
 const BADGE_SELF: u64 = 0x20;
 const BADGE_VOLUME: u64 = 0x21;
+/// Badges of the mirror servers (one per volume slot).
+const BADGE_MIRROR: u64 = 0x40;
 
 const BLK_BUF: u64 = 0x1000_0000;
 const MOUNT_BUF: u64 = 0x2000_0000;
@@ -150,14 +152,54 @@ impl foddi_fatfmt::Sectors for Partition<'_> {
 }
 
 /// A volume storaged serves: where it is and the fat server behind it.
+/// A mirrored volume is found by either member's partition and has a
+/// `mirror` server between `fat` and the disks.
 #[derive(Clone, Copy)]
 struct Volume {
     disk: usize,
     first: u64,
+    /// The other member of a mirror.
+    other: Option<(usize, u64)>,
     number: u32,
     process: Handle,
     endpoint: Handle,
+    /// A mirror's server process and endpoint.
+    mirror: Option<(Handle, Handle)>,
 }
+
+impl Volume {
+    fn at(&self, disk: usize, first: u64) -> bool {
+        (self.disk, self.first) == (disk, first) || self.other == Some((disk, first))
+    }
+}
+
+/// Both members of a mirror seen by the FAT32 formatter.
+struct Mirrored<'a> {
+    disks: &'a mut Disks,
+    /// (disk, first data sector) of each member.
+    members: [(usize, u64); 2],
+}
+
+impl foddi_fatfmt::Sectors for Mirrored<'_> {
+    type Error = i64;
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
+        for (disk, start) in self.members {
+            self.disks.write(disk, start + lba, data)?;
+        }
+        Ok(())
+    }
+
+    fn zero(&mut self, lba: u64, count: u64) -> Result<(), i64> {
+        for (disk, start) in self.members {
+            self.disks.zero(disk, start + lba, count)?;
+        }
+        Ok(())
+    }
+}
+
+/// A mirror member found on a disk: (disk, partition's first sector, its
+/// header).
+type Found = (usize, u64, mirror::Header);
 
 struct State {
     disks: Disks,
@@ -214,6 +256,7 @@ impl State {
                 }
             }
         }
+        self.assemble();
         self.mark_mounted();
     }
 
@@ -227,8 +270,7 @@ impl State {
                     // Served as /disk or /system.
                     item.flags |= stg::ITEM_MOUNTED;
                 }
-                let found =
-                    self.volumes.iter().flatten().find(|v| v.disk == disk && v.first == item.first);
+                let found = self.volumes.iter().flatten().find(|v| v.at(disk, item.first));
                 if let Some(v) = found {
                     item.flags |= stg::ITEM_MOUNTED;
                     item.volume = v.number;
@@ -238,7 +280,7 @@ impl State {
     }
 
     fn volume_at(&self, disk: usize, first: u64) -> Option<usize> {
-        self.volumes.iter().position(|v| v.is_some_and(|v| v.disk == disk && v.first == first))
+        self.volumes.iter().position(|v| v.is_some_and(|v| v.at(disk, first)))
     }
 
     /// Starts a fat server for the FAT32 volume at `first` on `disk` and
@@ -248,19 +290,43 @@ impl State {
         let number = (1..=MAX_VOLUMES as u32)
             .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
             .ok_or(ENOSPC)?;
-        let endpoint = ipc::endpoint_create()?;
         let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
-        let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
-        let spawned = process::spawn("fat", &grants, [3, disk as u64 + 1, first, 0]);
-        let _ = ipc::cap_close(blk);
-        let process = match spawned {
-            Ok(p) => p,
+        let volume =
+            Volume { disk, first, other: None, number, process: 0, endpoint: 0, mirror: None };
+        self.start_volume(slot, volume, blk, disk as u64 + 1, first)
+    }
+
+    /// Starts `fat` on the block device `blk` (disk `fat_disk` from 1,
+    /// volume at `fat_first`), checks it, and registers it with vfs.
+    fn start_volume(
+        &mut self,
+        slot: usize,
+        mut volume: Volume,
+        blk: Handle,
+        fat_disk: u64,
+        fat_first: u64,
+    ) -> Result<u32, i64> {
+        let (disk, first, number) = (volume.disk, volume.first, volume.number);
+        let endpoint = match ipc::endpoint_create() {
+            Ok(e) => e,
             Err(e) => {
-                let _ = ipc::cap_close(endpoint);
+                let _ = ipc::cap_close(blk);
+                stop(&volume);
                 return Err(e);
             }
         };
-        let volume = Volume { disk, first, number, process, endpoint };
+        let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
+        let spawned = process::spawn("fat", &grants, [3, fat_disk, fat_first, 0]);
+        let _ = ipc::cap_close(blk);
+        match spawned {
+            Ok(p) => volume.process = p,
+            Err(e) => {
+                let _ = ipc::cap_close(endpoint);
+                stop(&volume);
+                return Err(e);
+            }
+        }
+        volume.endpoint = endpoint;
         // Check that it mounted before telling vfs.
         let checked = ipc::cap_mint(endpoint, fs::CLIENT_RIGHTS, 1).and_then(|client| {
             let r = Mount::attach(client, MOUNT_BUF).and_then(|mut m| {
@@ -294,6 +360,192 @@ impl State {
         self.volumes[slot] = Some(volume);
         println!("storaged: volume at sector {first} of disk {} mounted as /{name}", disk + 1);
         Ok(number)
+    }
+
+    /// Starts the mirrors whose members are on the disks and not served
+    /// yet. When the members disagree, the one with the higher generation
+    /// wins; a member its partner recorded as failed stays out.
+    fn assemble(&mut self) {
+        let mut found: [Option<Found>; 8] = [None; 8];
+        let mut n = 0;
+        for disk in 0..self.count {
+            if self.layouts[disk].system {
+                continue;
+            }
+            for i in 0..self.layouts[disk].count {
+                let item = self.layouts[disk].items[i];
+                if item.kind != stg::KIND_MIRROR || self.volume_at(disk, item.first).is_some() {
+                    continue;
+                }
+                let header = self.disks.read(disk, item.first, 1).ok().map(mirror::Header::decode);
+                if let (Some(Ok(h)), true) = (header, n < found.len()) {
+                    found[n] = Some((disk, item.first, h));
+                    n += 1;
+                }
+            }
+        }
+        for i in 0..n {
+            let Some((disk, first, h)) = found[i].take() else { continue };
+            let mut members: [Option<Found>; 2] = [None, None];
+            if (h.member as usize) < 2 {
+                members[h.member as usize] = Some((disk, first, h));
+            }
+            for other in found[i + 1..n].iter_mut() {
+                if other.is_some_and(|o| o.2.mirror == h.mirror)
+                    && let Some(o) = other.take()
+                    && (o.2.member as usize) < 2
+                {
+                    members[o.2.member as usize] = Some(o);
+                }
+            }
+            let newest = members.iter().flatten().map(|m| m.2.generation).max().unwrap_or(0);
+            let mut present = 0u64;
+            for (k, m) in members.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let dropped = members.iter().flatten().any(|o| {
+                    o.2.generation == newest
+                        && o.2.state == mirror::State::Degraded { missing: k as u32 }
+                });
+                if m.2.generation == newest && !dropped {
+                    present |= 1 << k;
+                }
+            }
+            if present != 0 {
+                let _ = self.start_mirror(&members, present);
+            }
+        }
+    }
+
+    /// Starts a `mirror` server for the members in `present` and mounts
+    /// the volume it serves.
+    fn start_mirror(&mut self, members: &[Option<Found>; 2], present: u64) -> Result<u32, i64> {
+        let slot = self.volumes.iter().position(Option::is_none).ok_or(ENOSPC)?;
+        let number = (1..=MAX_VOLUMES as u32)
+            .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
+            .ok_or(ENOSPC)?;
+        let at = |k: usize| members[k].map_or((0, 0), |m| (m.0, m.1));
+        let sectors = members.iter().flatten().map(|m| m.2.sectors).min().unwrap_or(0);
+        let (main, other) = if present & 1 != 0 { (at(0), at(1)) } else { (at(1), at(0)) };
+        let endpoint = ipc::endpoint_create()?;
+        let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_MIRROR + slot as u64)?;
+        let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
+        let args =
+            [at(0).0 as u64 | (at(1).0 as u64) << 8 | present << 16, at(0).1, at(1).1, sectors];
+        let spawned = process::spawn("mirror", &grants, args);
+        let _ = ipc::cap_close(blk);
+        let process = match spawned {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ipc::cap_close(endpoint);
+                return Err(e);
+            }
+        };
+        let both = present == 3;
+        let volume = Volume {
+            disk: main.0,
+            first: main.1,
+            other: members.iter().flatten().count().eq(&2).then_some(other),
+            number,
+            process: 0,
+            endpoint: 0,
+            mirror: Some((process, endpoint)),
+        };
+        let fat_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
+        let n = self.start_volume(slot, volume, fat_blk, 1, 0)?;
+        if both {
+            println!(
+                "storaged: mirror on disks {} and {} mounted as /vol{n}",
+                at(0).0 + 1,
+                at(1).0 + 1
+            );
+        } else {
+            println!(
+                "storaged: mirror on disk {} mounted as /vol{n}, DEGRADED (one disk missing)",
+                main.0 + 1
+            );
+        }
+        Ok(n)
+    }
+
+    /// Makes a mirrored volume from the largest free area of disks `a` and
+    /// `b` (ADR-0024), formats it and mounts it.
+    fn make_mirror(&mut self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+        self.editable(a)?;
+        self.editable(b)?;
+        if a == b {
+            return Err(EINVAL);
+        }
+        // The largest free area of each disk, from a 1 MiB boundary.
+        let area = |l: &Layout| {
+            l.items[..l.count]
+                .iter()
+                .filter(|i| i.kind == stg::KIND_FREE)
+                .map(|i| {
+                    let start = i.first.div_ceil(2048) * 2048;
+                    (start, (i.first + i.sectors).saturating_sub(start))
+                })
+                .max_by_key(|&(_, n)| n)
+        };
+        let (Some((sa, na)), Some((sb, nb))) = (area(&self.layouts[a]), area(&self.layouts[b]))
+        else {
+            return Err(ENOSPC);
+        };
+        let size = na.min(nb) / 2048 * 2048;
+        if size < 2 * 2048 {
+            return Err(ENOSPC);
+        }
+        let id = random_guid();
+        let data = mirror::Header::data_sectors(size);
+        for (k, disk, start) in [(0u32, a, sa), (1, b, sb)] {
+            let gpt = self.load_gpt(disk)?;
+            gpt.add(Entry::new(
+                mirror::MEMBER,
+                random_guid(),
+                start,
+                start + size - 1,
+                "FoddiOS mirror",
+            ))
+            .map_err(|_| ENOSPC)?;
+            self.store_gpt(disk)?;
+            let header = mirror::Header {
+                member: k,
+                mirror: id,
+                sectors: data,
+                generation: 1,
+                state: mirror::State::Clean,
+            };
+            self.disks.write(disk, start, &header.encode())?;
+        }
+        let mut serial = [0u8; 4];
+        syscall::random(&mut serial);
+        let upper = label_bytes(label);
+        let opts = foddi_fatfmt::Options {
+            sectors: data,
+            hidden: 0,
+            label: &upper,
+            serial: u32::from_le_bytes(serial),
+            cluster_sectors: 0,
+        };
+        let members = [(a, sa + mirror::DATA_OFFSET), (b, sb + mirror::DATA_OFFSET)];
+        // Both copies must match from the start, unused sectors too: old
+        // data left in a free area would make reads differ by member.
+        // (Step 3 of ADR-0024 replaces this with a background copy.)
+        for (disk, start) in members {
+            self.disks.zero(disk, start, data)?;
+        }
+        let mut dev = Mirrored { disks: &mut self.disks, members };
+        foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
+            foddi_fatfmt::Error::BadSize => ENOSPC,
+            foddi_fatfmt::Error::Io(e) => e,
+        })?;
+        println!(
+            "storaged: mirror '{label}' created on disks {} and {}: {data} sectors",
+            a + 1,
+            b + 1
+        );
+        self.scan();
+        let slot = self.volume_at(a, sa).ok_or(EIO)?;
+        Ok(self.volumes[slot].map_or(0, |v| v.number))
     }
 
     /// Unmounts the volume in `slot`: vfs forgets the name, then its fat
@@ -435,15 +687,15 @@ impl State {
     }
 
     fn format(&mut self, disk: usize, entry: usize, label: &str) -> Result<u32, i64> {
+        let l = self.layouts.get(disk).ok_or(EINVAL)?;
+        if l.items[..l.count].iter().any(|i| i.kind == stg::KIND_MIRROR && i.entry == entry) {
+            // Formatting one member would break the mirror.
+            return Err(EINVAL);
+        }
         let (_, part) = self.take_partition(disk, entry)?;
         let mut serial = [0u8; 4];
         syscall::random(&mut serial);
-        let mut upper = [b' '; 11];
-        for (u, c) in
-            upper.iter_mut().zip(label.bytes().filter(|c| c.is_ascii_graphic() || *c == b' '))
-        {
-            *u = c.to_ascii_uppercase();
-        }
+        let upper = label_bytes(label);
         let opts = foddi_fatfmt::Options {
             sectors: part.sectors(),
             hidden: u32::try_from(part.first_lba).unwrap_or(u32::MAX),
@@ -467,9 +719,26 @@ impl State {
 }
 
 fn stop(v: &Volume) {
-    let _ = process::terminate(v.process, 0);
-    let _ = ipc::cap_close(v.process);
-    let _ = ipc::cap_close(v.endpoint);
+    if v.process != 0 {
+        let _ = process::terminate(v.process, 0);
+        let _ = ipc::cap_close(v.process);
+        let _ = ipc::cap_close(v.endpoint);
+    }
+    if let Some((process, endpoint)) = v.mirror {
+        let _ = process::terminate(process, 0);
+        let _ = ipc::cap_close(process);
+        let _ = ipc::cap_close(endpoint);
+    }
+}
+
+/// A FAT32 label: up to 11 ASCII characters, upper case, space padded.
+fn label_bytes(label: &str) -> [u8; 11] {
+    let mut upper = [b' '; 11];
+    for (u, c) in upper.iter_mut().zip(label.bytes().filter(|c| c.is_ascii_graphic() || *c == b' '))
+    {
+        *u = c.to_ascii_uppercase();
+    }
+    upper
 }
 
 fn volume_name(number: u32, out: &mut [u8; 8]) -> &str {
@@ -585,6 +854,11 @@ fn main() -> i32 {
                 }
             }
             stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|h| h.encode(&mut reply)),
+            stg::STG_MIRROR => {
+                let label = text(&msg.data[3..6], &mut buf);
+                let label = if label.is_empty() { "MIRROR" } else { label };
+                s.make_mirror(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
+            }
             stg::STG_NEW_TABLE => s.new_table(disk),
             stg::STG_CREATE => {
                 let name = text(&msg.data[3..6], &mut buf);
@@ -600,7 +874,11 @@ fn main() -> i32 {
         };
         if matches!(
             msg.label,
-            stg::STG_NEW_TABLE | stg::STG_CREATE | stg::STG_DELETE | stg::STG_FORMAT
+            stg::STG_NEW_TABLE
+                | stg::STG_CREATE
+                | stg::STG_DELETE
+                | stg::STG_FORMAT
+                | stg::STG_MIRROR
         ) {
             s.scan();
         }
