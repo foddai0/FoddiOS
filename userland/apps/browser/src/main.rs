@@ -1,5 +1,5 @@
 //! Browser: opens web pages with FoddiOS's own web engine (`foddi-web`,
-//! ADR-0015).
+//! ADR-0023).
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 =
 //! netd endpoint (SEND and GRANT, a badge of its own). Start arguments:

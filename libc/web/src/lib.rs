@@ -1,4 +1,4 @@
-//! foddi-web: the web engine of the FoddiOS browser (ADR-0015).
+//! foddi-web: the web engine of the FoddiOS browser (ADR-0023).
 //!
 //! Written from the WHATWG HTML and URL standards and the CSS 2.1
 //! specification; no code from other engines. It is small on purpose:

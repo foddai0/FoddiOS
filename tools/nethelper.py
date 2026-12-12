@@ -87,7 +87,7 @@ def image_fixture(name):
         return f.read()
 
 
-# Pages for the browser test (ADR-0015): an external style sheet (the
+# Pages for the browser test (ADR-0023): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
 # left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
 # Latin-1 bytes

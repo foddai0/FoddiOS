@@ -1,4 +1,4 @@
-# ADR-0015: A web browser with FoddiOS's own engine
+# ADR-0023: A web browser with FoddiOS's own engine
 
 - Status: accepted (2026-12-12)
 

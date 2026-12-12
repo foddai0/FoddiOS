@@ -19,7 +19,7 @@ release moves it under its version when `develop` is merged into `main`.
 - SMEP, SMAP and UMIP are turned on when the processor has them; the Local
   APIC driver works in x2APIC mode (system audit K3, K5).
 - Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
-  gzip-compressed pages, with the new `foddi-image` crate (ADR-0015).
+  gzip-compressed pages, with the new `foddi-image` crate (ADR-0023).
 - TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
   servers without X25519 work.
 
@@ -27,6 +27,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Title bar double clicks are timed from when the mouse driver read them,
   so a busy display server no longer turns them into two single clicks
   (the intermittent UEFI desktop test failure).
+
+### Changed
+- The browser's decision record is now ADR-0023 (it shared number 0015
+  with the virtual machines ADR).
 
 ## [0.1.0] — 2026-12-12
 
