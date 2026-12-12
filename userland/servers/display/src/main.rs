@@ -34,9 +34,13 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
 const FB_ADDR: u64 = 0x1_0000_0000;
-/// Client rings and surfaces are mapped one after another from here.
-/// Mappings are never removed (no unmap call yet); the space is large.
+/// Client rings and surfaces are mapped from here, in slots of whole
+/// 2 MiB steps. A slot is unmapped when its surface or client goes away
+/// and reused by a later mapping that fits.
 const MAP_BASE: u64 = 0x2_0000_0000;
+const MAP_STEP: u64 = 0x20_0000;
+/// Most freed slots remembered for reuse.
+const MAX_FREE_SLOTS: usize = 64;
 
 const MAX_CLIENTS: usize = 16;
 const MAX_SURFACES: usize = 32;
@@ -72,6 +76,8 @@ const SHADOW_COLOR: Color = Color::hex(0x000000);
 struct Client {
     badge: u64,
     ring: u64,
+    /// Bytes mapped at `ring`.
+    ring_size: u64,
     notify: Option<(Handle, u64)>,
 }
 
@@ -177,7 +183,7 @@ struct Server {
     next_id: u32,
     next_z: u32,
     next_badge: u64,
-    next_map: u64,
+    slots: Slots,
     x: i32,
     y: i32,
     buttons: u64,
@@ -199,8 +205,58 @@ struct Server {
 fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
     let addr = *next;
     let size = ipc::mem_map(mem, addr)?;
-    *next += size.div_ceil(0x20_0000).max(1) * 0x20_0000;
+    *next += size.div_ceil(MAP_STEP).max(1) * MAP_STEP;
     Ok((addr, size))
+}
+
+/// Address space for client memory: fresh slots from a growing end, and
+/// the slots of surfaces and clients that went away.
+struct Slots {
+    next: u64,
+    /// Freed slots: (address, steps).
+    free: [(u64, u64); MAX_FREE_SLOTS],
+    free_count: usize,
+}
+
+impl Slots {
+    /// Maps `mem`, expected to hold `expect` bytes, in a freed slot that
+    /// fits, else at the end. Returns the address and the size mapped.
+    fn map(&mut self, mem: Handle, expect: u64) -> Result<(u64, u64), i64> {
+        let want = expect.div_ceil(MAP_STEP).max(1);
+        if let Some(i) = (0..self.free_count).find(|&i| self.free[i].1 >= want) {
+            let (addr, steps) = self.free[i];
+            match ipc::mem_map(mem, addr) {
+                Ok(size) if size.div_ceil(MAP_STEP).max(1) <= steps => {
+                    // Keep what the mapping does not use.
+                    let used = size.div_ceil(MAP_STEP).max(1);
+                    self.free[i] = (addr + used * MAP_STEP, steps - used);
+                    if used == steps {
+                        self.free_count -= 1;
+                        self.free[i] = self.free[self.free_count];
+                    }
+                    return Ok((addr, size));
+                }
+                // The object is larger than the program said: it does not
+                // belong in this slot.
+                Ok(_) => {
+                    let _ = ipc::mem_unmap(addr);
+                }
+                Err(_) => {}
+            }
+        }
+        map(&mut self.next, mem)
+    }
+
+    /// Unmaps the `size` bytes mapped at `addr` and keeps the slot for reuse.
+    fn unmap(&mut self, addr: u64, size: u64) {
+        if ipc::mem_unmap(addr).is_err() {
+            return;
+        }
+        if self.free_count < MAX_FREE_SLOTS {
+            self.free[self.free_count] = (addr, size.div_ceil(MAP_STEP).max(1));
+            self.free_count += 1;
+        }
+    }
 }
 
 impl Server {
@@ -280,11 +336,11 @@ impl Server {
     fn gpu_output(&mut self, g: Handle, index: usize, rect: Rect) -> Result<Output, i64> {
         let size = rect.w as u64 * rect.h as u64 * 4;
         let back = ipc::mem_create(size)?;
-        let mapped = map(&mut self.next_map, back);
+        let mapped = map(&mut self.slots.next, back);
         let _ = ipc::cap_close(back);
         let (back, _) = mapped?;
         let mem = ipc::mem_create(size)?;
-        let (scan, _) = map(&mut self.next_map, mem)?;
+        let (scan, _) = map(&mut self.slots.next, mem)?;
         let shared = ipc::cap_dup(mem, rights::READ | rights::WRITE | rights::GRANT)?;
         let _ = ipc::cap_close(mem);
         let mut msg = Message::new(gpu::GPU_SETUP);
@@ -550,6 +606,8 @@ impl Server {
         let Some(s) = self.surfaces[i].take() else { return };
         self.forget(i);
         self.compose(s.footprint());
+        // Nothing reads the pixels any more: give the memory back.
+        self.slots.unmap(s.addr, s.capacity);
         if self.focus == Some(i) {
             self.focus = None;
             self.focus_top_window();
@@ -591,22 +649,33 @@ impl Server {
     /// The program redrew surface `i` at `w` x `h`, in new memory `mem` if
     /// the old one was too small.
     fn resize(&mut self, i: usize, w: i32, h: i32, mem: Option<Handle>) -> Result<(), i64> {
+        let want = w.max(0) as u64 * h.max(0) as u64 * 4;
         let mapped = mem.map(|m| {
-            let mapped = map(&mut self.next_map, m);
+            let mapped = self.slots.map(m, want);
             let _ = ipc::cap_close(m);
             mapped
         });
-        if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
-            return Err(EINVAL);
-        }
-        let s = self.surfaces[i].as_mut().ok_or(EINVAL)?;
-        let (addr, capacity) = match mapped {
-            Some(m) => m?,
-            None => (s.addr, s.capacity),
+        let new = match mapped {
+            Some(m) => Some(m?),
+            None => None,
         };
-        if capacity < w as u64 * h as u64 * 4 {
+        let ok = w > 0 && h > 0 && w <= 4096 && h <= 4096 && self.surfaces[i].is_some();
+        let (addr, capacity) = match (new, self.surfaces[i]) {
+            (Some(n), _) => n,
+            (None, Some(s)) => (s.addr, s.capacity),
+            (None, None) => return Err(EINVAL),
+        };
+        if !ok || capacity < want {
+            if let Some((a, c)) = new {
+                self.slots.unmap(a, c);
+            }
             return Err(EINVAL);
         }
+        if let Some(old) = self.surfaces[i].filter(|_| new.is_some()) {
+            // The program drew into the new memory: the old one is unused.
+            self.slots.unmap(old.addr, old.capacity);
+        }
+        let s = self.surfaces[i].as_mut().unwrap();
         let before = s.footprint();
         (s.addr, s.capacity) = (addr, capacity);
         match s.target.take() {
@@ -891,10 +960,11 @@ impl Server {
         }
         let slot = self.surfaces.iter().position(|s| s.is_none()).ok_or(ENOMEM)?;
         let mem = msg.cap as Handle;
-        let mapped = map(&mut self.next_map, mem);
+        let mapped = self.slots.map(mem, w as u64 * h as u64 * 4);
         let _ = ipc::cap_close(mem);
         let (addr, capacity) = mapped?;
         if capacity < w as u64 * h as u64 * 4 {
+            self.slots.unmap(addr, capacity);
             return Err(EINVAL);
         }
         let layer = (msg.data[2] & 0xff).min(LAYER_TOP);
@@ -940,18 +1010,31 @@ impl Server {
         match msg.label {
             DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
                 let mem = msg.cap as Handle;
-                let mapped = map(&mut self.next_map, mem);
-                let _ = ipc::cap_close(mem);
-                let (ring, size) = mapped?;
-                if size < 4096 {
-                    return Err(EINVAL);
-                }
                 let slot =
                     match self.clients.iter().position(|c| c.is_some_and(|c| c.badge == badge)) {
-                        Some(i) => i,
-                        None => self.clients.iter().position(|c| c.is_none()).ok_or(ENOMEM)?,
+                        Some(i) => Some(i),
+                        None => self.clients.iter().position(|c| c.is_none()),
                     };
-                self.clients[slot] = Some(Client { badge, ring, notify: None });
+                let Some(slot) = slot else {
+                    let _ = ipc::cap_close(mem);
+                    return Err(ENOMEM);
+                };
+                let mapped = self.slots.map(mem, 4096);
+                let _ = ipc::cap_close(mem);
+                let (ring, ring_size) = mapped?;
+                if ring_size < 4096 {
+                    self.slots.unmap(ring, ring_size);
+                    return Err(EINVAL);
+                }
+                // A program that says hello again replaces its old ring.
+                if let Some(old) =
+                    self.clients[slot].replace(Client { badge, ring, ring_size, notify: None })
+                {
+                    self.slots.unmap(old.ring, old.ring_size);
+                    if let Some((n, _)) = old.notify {
+                        let _ = ipc::cap_close(n);
+                    }
+                }
                 let p = self.primary();
                 reply.data[0] = p.w as u64;
                 reply.data[1] = p.h as u64;
@@ -1070,10 +1153,11 @@ impl Server {
                 if let Some(slot) =
                     self.clients.iter().position(|c| c.is_some_and(|c| c.badge == gone))
                 {
-                    if let Some((n, _)) = self.clients[slot].unwrap().notify {
+                    let c = self.clients[slot].take().unwrap();
+                    if let Some((n, _)) = c.notify {
                         let _ = ipc::cap_close(n);
                     }
-                    self.clients[slot] = None;
+                    self.slots.unmap(c.ring, c.ring_size);
                 }
             }
             OUTPUT_LIST => {
@@ -1281,7 +1365,7 @@ fn main() -> i32 {
         next_id: 0,
         next_z: 0,
         next_badge: FIRST_CLIENT_BADGE,
-        next_map,
+        slots: Slots { next: next_map, free: [(0, 0); MAX_FREE_SLOTS], free_count: 0 },
         x: width as i32 / 2,
         y: height as i32 / 2,
         buttons: 0,
