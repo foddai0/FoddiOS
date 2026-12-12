@@ -33,6 +33,10 @@ path = "src/fs_check.rs"
 name = "net-check"
 path = "src/net_check.rs"
 
+[[bin]]
+name = "vm-check"
+path = "src/vm_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }
