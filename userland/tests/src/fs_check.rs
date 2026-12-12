@@ -94,6 +94,10 @@ fn main() -> i32 {
         Ok(()) => println!("fs-check: write checks ok"),
         Err((step, e)) => println!("fs-check: write check '{step}' failed: error {e}"),
     }
+    match space_check(&mut disk) {
+        Ok((total, free)) => println!("fs-check: space ok, {total} bytes, {free} free"),
+        Err((step, e)) => println!("fs-check: space check '{step}' failed: error {e}"),
+    }
     println!("fs-check: done");
     0
 }
@@ -154,6 +158,29 @@ fn numbered(i: usize, out: &mut [u8; 32]) -> &str {
 /// Creates, writes, reads back, renames and removes files and folders
 /// under /disk/fs-check. It leaves "fs-check/Renamed folder/nota con un
 /// nome lungo.txt" and "fs-check/big copy.bin" (5000 bytes) behind.
+/// The free space goes down when a file grows and back when it goes.
+fn space_check(disk: &mut Mount) -> Result<(u64, u64), (&'static str, i64)> {
+    const PATH: &str = "fs-check-space.bin";
+    let _ = disk.remove(PATH);
+    let (total, free) = disk.statfs().map_err(|e| ("statfs", e))?;
+    if total == 0 || free > total {
+        return Err(("sizes", 0));
+    }
+    let mut f = disk.create(PATH, false).map_err(|e| ("create", e))?;
+    let data = [0x5au8; 4096];
+    for i in 0..25 {
+        disk.write_all(&mut f, i * 4096, &data).map_err(|e| ("write", e))?;
+    }
+    disk.close(f);
+    let (_, during) = disk.statfs().map_err(|e| ("statfs", e))?;
+    disk.remove(PATH).map_err(|e| ("remove", e))?;
+    let (_, after) = disk.statfs().map_err(|e| ("statfs", e))?;
+    if during + 100_000 > free || after != free {
+        return Err(("free space follows the file", (free - during) as i64));
+    }
+    Ok((total, free))
+}
+
 fn write_checks(disk: &mut Mount) -> Result<(), (&'static str, i64)> {
     use libfoddi::syscall::{EEXIST, ENOTEMPTY};
     // Leftovers of an interrupted earlier run.

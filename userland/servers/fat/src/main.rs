@@ -231,6 +231,12 @@ fn main() -> i32 {
                     open.update(slot, None);
                     Ok(())
                 }
+                fs::FS_STATFS => {
+                    let unit = vol.cluster_bytes() as u64;
+                    reply.data[1] = vol.free_clusters()? as u64 * unit;
+                    reply.data[0] = vol.cluster_count as u64 * unit;
+                    Ok(())
+                }
                 _ => Err(EINVAL),
             }
         })();

@@ -310,10 +310,12 @@ impl Server {
                 nfs[..nfs_len].copy_from_slice(&net[..nfs_len]);
             }
         }
+        let space = self.disk.as_mut().and_then(|m| m.statfs().ok());
         pages::Status {
             address,
             uptime_ms: uptime_ms(),
             disk,
+            space,
             local_net: self.local_net(),
             nfs,
             nfs_len,

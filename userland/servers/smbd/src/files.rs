@@ -3,7 +3,7 @@
 
 use crate::{
     CLOSE, Conn, Header, MAX_IO, Open, QUERY_DIRECTORY, QUERY_INFO, READ, Reply, SET_INFO, Server,
-    WRITE, fs_status, status,
+    WRITE, fs_status, pipe, status,
 };
 use foddi_smb::{le, util};
 use libfoddi::fs::{FileInfo, Mount};
@@ -16,11 +16,8 @@ const ATTR_ARCHIVE: u32 = 0x20;
 const FULL_ACCESS: u32 = 0x001f_01ff;
 /// Files the client sees that are not on the disk ("." and "..").
 const DOTS: u64 = 2;
-/// File system size reported to clients. vfs has no way to ask the file
-/// system for its size yet, so these are fixed placeholders (64 GiB,
-/// half of it free) until it does.
-const TOTAL_UNITS: u64 = 16 * 1024 * 1024;
-const FREE_UNITS: u64 = 8 * 1024 * 1024;
+/// Allocation unit reported to clients (4 KiB: 8 sectors).
+const UNIT: u64 = 4096;
 const UNIT_SECTORS: u32 = 8;
 const SECTOR: u32 = 512;
 
@@ -119,13 +116,6 @@ pub fn create(
     if body.len() < 56 {
         return r.error(status::INVALID_PARAMETER);
     }
-    if c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.1) {
-        // No named pipes (share listing over srvsvc) yet.
-        return r.error(status::OBJECT_NAME_NOT_FOUND);
-    }
-    let Some(disk) = server.disk.as_mut() else {
-        return r.error(status::NETWORK_NAME_DELETED);
-    };
     let disposition = le::u32(body, 36);
     let options = le::u32(body, 40);
     let off = le::u16(body, 44) as usize;
@@ -134,6 +124,12 @@ pub fn create(
     let mut pb = [0u8; 512];
     let Some(path) = mount_path(name, &mut pb) else {
         return r.error(status::OBJECT_NAME_INVALID);
+    };
+    if c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.1) {
+        return open_pipe(c, h, path, r, last_file);
+    }
+    let Some(disk) = server.disk.as_mut() else {
+        return r.error(status::NETWORK_NAME_DELETED);
     };
     if hidden(path) {
         return r.error(status::ACCESS_DENIED);
@@ -207,6 +203,7 @@ pub fn create(
         pattern: [0; 256],
         pattern_len: 0,
         listed: false,
+        pipe: false,
     };
     open.path[..path.len()].copy_from_slice(path.as_bytes());
     c.opens[slot] = Some(open);
@@ -255,6 +252,9 @@ pub fn with_file(
     else {
         return r.error(status::FILE_CLOSED);
     };
+    if c.opens[slot].is_some_and(|o| o.pipe) {
+        return pipe_op(c, slot, h, body, r);
+    }
     let Some(disk) = server.disk.as_mut() else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
@@ -269,9 +269,138 @@ pub fn with_file(
         READ => read(disk, open, body, r),
         WRITE => write(disk, open, body, r),
         QUERY_DIRECTORY => query_directory(disk, open, body, r),
-        QUERY_INFO => query_info(open, body, r),
+        QUERY_INFO => query_info(disk, open, body, r),
         _ => set_info(disk, open, body, r),
     }
+}
+
+/// FSCTL_PIPE_TRANSCEIVE: a write and a read on a pipe in one request.
+pub const FSCTL_PIPE_TRANSCEIVE: u32 = 0x0011_c017;
+
+/// Opens a named pipe on IPC$.
+fn open_pipe(c: &mut Conn, h: &Header, name: &str, r: &mut Reply, last_file: &mut Option<u64>) {
+    if !pipe::known(name) {
+        return r.error(status::OBJECT_NAME_NOT_FOUND);
+    }
+    let Some(slot) = c.opens.iter().position(|o| o.is_none()) else {
+        return r.error(status::INSUFFICIENT_RESOURCES);
+    };
+    let id = c.next_id;
+    c.next_id += 1;
+    c.opens[slot] = Some(Open {
+        id,
+        tree: h.tree_id,
+        file: FileInfo { id: 0, size: 0, is_dir: false, modified: 0 },
+        path: [0; 512],
+        path_len: 0,
+        delete_on_close: false,
+        cursor: 0,
+        pattern: [0; 256],
+        pattern_len: 0,
+        listed: false,
+        pipe: true,
+    });
+    c.pipe_len = 0;
+    *last_file = Some(id);
+    let b = r.body();
+    b[..89].fill(0);
+    le::put16(b, 0, 89);
+    le::put32(b, 4, 1); // opened
+    le::put32(b, 56, 0x80); // FILE_ATTRIBUTE_NORMAL
+    le::put64(b, 64, id);
+    le::put64(b, 72, id);
+    r.len = 89;
+}
+
+/// READ, WRITE, CLOSE and QUERY_INFO on a named pipe.
+fn pipe_op(c: &mut Conn, slot: usize, h: &Header, body: &[u8], r: &mut Reply) {
+    match h.command {
+        CLOSE => {
+            c.opens[slot] = None;
+            c.pipe_len = 0;
+            r.len = 60;
+            let b = r.body();
+            b[..60].fill(0);
+            le::put16(b, 0, 60);
+        }
+        WRITE => {
+            let off = (le::u16(body, 2) as usize).saturating_sub(64);
+            let len = le::u32(body, 4) as usize;
+            let Some(data) = body.get(off..off + len) else {
+                return r.error(status::INVALID_PARAMETER);
+            };
+            c.pipe_len = pipe::transact(data, &mut c.pipe_out);
+            let b = r.body();
+            b[..17].fill(0);
+            le::put16(b, 0, 17);
+            le::put32(b, 4, len as u32);
+            r.len = 17;
+        }
+        READ => {
+            if c.pipe_len == 0 {
+                return r.error(status::PIPE_EMPTY);
+            }
+            let want = (le::u32(body, 4) as usize).min(c.pipe_len);
+            let n = c.pipe_len;
+            let b = r.body();
+            b[..16].fill(0);
+            le::put16(b, 0, 17);
+            b[2] = 64 + 16;
+            le::put32(b, 4, want as u32);
+            b[16..16 + want].copy_from_slice(&c.pipe_out[..want]);
+            c.pipe_out.copy_within(want..n, 0);
+            c.pipe_len = n - want;
+            if c.pipe_len > 0 {
+                r.status = status::BUFFER_OVERFLOW;
+            }
+            r.len = 16 + want.max(1);
+        }
+        QUERY_INFO if body[2] == 1 && body[3] == 5 => {
+            // FileStandardInformation of a pipe.
+            let b = r.body();
+            b[..8 + 24].fill(0);
+            le::put16(b, 0, 9);
+            le::put16(b, 2, 64 + 8);
+            le::put32(b, 4, 24);
+            le::put32(b, 8 + 16, 1);
+            b[8 + 20] = 1; // delete pending, as Windows reports for pipes
+            r.len = 8 + 24;
+        }
+        _ => r.error(status::NOT_SUPPORTED),
+    }
+}
+
+/// IOCTL FSCTL_PIPE_TRANSCEIVE.
+pub fn transceive(c: &mut Conn, h: &Header, body: &[u8], r: &mut Reply, last_file: Option<u64>) {
+    if body.len() < 56 {
+        return r.error(status::INVALID_PARAMETER);
+    }
+    let mut id = le::u64(body, 8);
+    if id == u64::MAX {
+        id = last_file.unwrap_or(0);
+    }
+    if !c.opens.iter().flatten().any(|o| o.id == id && o.tree == h.tree_id && o.pipe) {
+        return r.error(status::FILE_CLOSED);
+    }
+    let in_off = (le::u32(body, 24) as usize).saturating_sub(64);
+    let in_len = le::u32(body, 28) as usize;
+    let max_out = le::u32(body, 44) as usize;
+    let Some(input) = body.get(in_off..in_off + in_len) else {
+        return r.error(status::INVALID_PARAMETER);
+    };
+    let mut tmp = [0u8; 2048];
+    let n = pipe::transact(input, &mut tmp).min(max_out);
+    let b = r.body();
+    b[..48].fill(0);
+    le::put16(b, 0, 49);
+    le::put32(b, 4, FSCTL_PIPE_TRANSCEIVE);
+    le::put64(b, 8, id);
+    le::put64(b, 16, id);
+    le::put32(b, 24, 64 + 48);
+    le::put32(b, 32, 64 + 48);
+    le::put32(b, 36, n as u32);
+    b[48..48 + n].copy_from_slice(&tmp[..n]);
+    r.len = 48 + n.max(1);
 }
 
 fn close(disk: &mut Mount, open: Open, body: &[u8], r: &mut Reply) {
@@ -508,7 +637,7 @@ fn info_reply(r: &mut Reply, max: usize, n: usize, fixed: bool) {
     r.len = 8 + len.max(1);
 }
 
-fn query_info(open: &Open, body: &[u8], r: &mut Reply) {
+fn query_info(disk: &mut Mount, open: &Open, body: &[u8], r: &mut Reply) {
     if body.len() < 40 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -516,6 +645,11 @@ fn query_info(open: &Open, body: &[u8], r: &mut Reply) {
     let class = body[3];
     let max = (le::u32(body, 4) as usize).min(4096);
     let f = open.file;
+    let (total, free) = if kind == 2 {
+        disk.statfs().map(|(t, f)| (t / UNIT, f / UNIT)).unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
     let d = &mut r.body()[8..8 + 4096];
     d[..512].fill(0);
     let (n, fixed) = match (kind, class) {
@@ -600,8 +734,8 @@ fn query_info(open: &Open, body: &[u8], r: &mut Reply) {
         }
         // FileFsSizeInformation
         (2, 3) => {
-            le::put64(d, 0, TOTAL_UNITS);
-            le::put64(d, 8, FREE_UNITS);
+            le::put64(d, 0, total);
+            le::put64(d, 8, free);
             le::put32(d, 16, UNIT_SECTORS);
             le::put32(d, 20, SECTOR);
             (24, true)
@@ -621,9 +755,9 @@ fn query_info(open: &Open, body: &[u8], r: &mut Reply) {
         }
         // FileFsFullSizeInformation
         (2, 7) => {
-            le::put64(d, 0, TOTAL_UNITS);
-            le::put64(d, 8, FREE_UNITS);
-            le::put64(d, 16, FREE_UNITS);
+            le::put64(d, 0, total);
+            le::put64(d, 8, free);
+            le::put64(d, 16, free);
             le::put32(d, 24, UNIT_SECTORS);
             le::put32(d, 28, SECTOR);
             (32, true)

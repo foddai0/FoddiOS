@@ -134,6 +134,8 @@ pub struct Status {
     pub address: Option<[libfoddi::net::Ipv4; 3]>,
     pub uptime_ms: u64,
     pub disk: bool,
+    /// Disk size and free space in bytes.
+    pub space: Option<(u64, u64)>,
     /// The machine's network and prefix length.
     pub local_net: Option<(libfoddi::net::Ipv4, u32)>,
     /// The network NFS is allowed for (empty: NFS is off).
@@ -175,6 +177,12 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
     let _ = write!(o, "{h} h {m} min</dd><dt>{}</dt><dd>", tr(lang, "web.overview.disk"));
     if s.disk {
         let _ = write!(o, "<span class=\"ok\">{}</span>", tr(lang, "web.overview.disk.ok"));
+        if let Some((total, free)) = s.space {
+            o.str(" · ");
+            size(o, lang, free);
+            let _ = write!(o, " {} ", tr(lang, "web.overview.disk.free_of"));
+            size(o, lang, total);
+        }
     } else {
         o.str(tr(lang, "web.overview.disk.none"));
     }

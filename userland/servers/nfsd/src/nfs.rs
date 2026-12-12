@@ -42,10 +42,6 @@ const ERR_BADHANDLE: u32 = 10001;
 const ERR_NOTSUPP: u32 = 10004;
 const ERR_SERVERFAULT: u32 = 10006;
 
-/// File system size reported to clients: fixed placeholders until vfs
-/// can ask the file system (as in smbd).
-const TOTAL_BYTES: u64 = 64 << 30;
-const FREE_BYTES: u64 = 32 << 30;
 /// FAT32 files end before 4 GiB.
 const MAX_FILE: u64 = 0xffff_ffff;
 
@@ -716,9 +712,10 @@ impl Server {
         match proc_ {
             // FSSTAT
             18 => {
-                w.u64(TOTAL_BYTES);
-                w.u64(FREE_BYTES);
-                w.u64(FREE_BYTES);
+                let (total, free) = self.disk()?.statfs().map_err(nfs_error)?;
+                w.u64(total);
+                w.u64(free);
+                w.u64(free);
                 for _ in 0..3 {
                     w.u64(1 << 20);
                 }

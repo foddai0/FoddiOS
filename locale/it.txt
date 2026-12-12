@@ -254,6 +254,7 @@ web.overview.version = Versione
 web.overview.uptime = Acceso da
 web.overview.disk = Disco
 web.overview.disk.ok = Montato (FAT32)
+web.overview.disk.free_of = liberi su
 web.overview.disk.none = Nessun disco
 web.overview.services = Servizi
 web.overview.panel = Amministrazione web (questa pagina)

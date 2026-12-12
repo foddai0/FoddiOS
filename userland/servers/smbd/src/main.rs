@@ -15,6 +15,7 @@
 #![no_main]
 
 mod files;
+mod pipe;
 mod session;
 
 use foddi_smb::le;
@@ -98,6 +99,7 @@ pub mod status {
     pub const FS_DRIVER_REQUIRED: u32 = 0xC000_019C;
     pub const USER_SESSION_DELETED: u32 = 0xC000_0203;
     pub const INSUFFICIENT_RESOURCES: u32 = 0xC000_009A;
+    pub const PIPE_EMPTY: u32 = 0xC000_00D9;
 }
 
 /// A file or directory opened by a client.
@@ -115,6 +117,8 @@ pub struct Open {
     pub pattern: [u8; 256],
     pub pattern_len: usize,
     pub listed: bool,
+    /// A named pipe on IPC$ (`srvsvc`), not a file.
+    pub pipe: bool,
 }
 
 impl Open {
@@ -140,6 +144,9 @@ pub struct Conn {
     pub trees: [Option<(u32, bool)>; MAX_TREES],
     pub opens: [Option<Open>; MAX_OPENS],
     pub next_id: u64,
+    /// The answer waiting to be read from a named pipe.
+    pub pipe_out: [u8; 2048],
+    pub pipe_len: usize,
     last: u64,
 }
 
@@ -158,6 +165,8 @@ impl Conn {
             trees: [None; MAX_TREES],
             opens: [None; MAX_OPENS],
             next_id: 1,
+            pipe_out: [0; 2048],
+            pipe_len: 0,
             last: 0,
         }
     }
@@ -173,6 +182,7 @@ impl Conn {
         self.trees = [None; MAX_TREES];
         self.opens = [None; MAX_OPENS];
         self.next_id = 1;
+        self.pipe_len = 0;
         self.last = uptime_ms();
     }
 }
@@ -273,7 +283,9 @@ impl Server {
             SESSION_SETUP => session::setup(self, c, h, body, r),
             LOGOFF => {
                 for o in c.opens.iter_mut() {
-                    if let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut()) {
+                    if let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut())
+                        && !open.pipe
+                    {
                         disk.close(open.file);
                     }
                 }
@@ -286,6 +298,7 @@ impl Server {
                 for o in c.opens.iter_mut() {
                     if o.is_some_and(|o| o.tree == h.tree_id)
                         && let (Some(open), Some(disk)) = (o.take(), self.disk.as_mut())
+                        && !open.pipe
                     {
                         disk.close(open.file);
                     }
@@ -300,6 +313,9 @@ impl Server {
             ECHO | FLUSH | LOCK => r.empty(4),
             CANCEL => r.none = true,
             CHANGE_NOTIFY => r.error(status::NOT_SUPPORTED),
+            IOCTL if body.len() >= 8 && le::u32(body, 4) == files::FSCTL_PIPE_TRANSCEIVE => {
+                files::transceive(c, h, body, r, *last_file)
+            }
             IOCTL => session::ioctl(r, body),
             CREATE => files::create(self, c, h, msg, body, r, last_file),
             CLOSE | READ | WRITE | QUERY_DIRECTORY | QUERY_INFO | SET_INFO => {
@@ -596,7 +612,9 @@ fn main() -> i32 {
             }
             if !c.used {
                 for o in c.opens.iter_mut() {
-                    if let (Some(open), Some(disk)) = (o.take(), server.disk.as_mut()) {
+                    if let (Some(open), Some(disk)) = (o.take(), server.disk.as_mut())
+                        && !open.pipe
+                    {
                         disk.close(open.file);
                     }
                 }

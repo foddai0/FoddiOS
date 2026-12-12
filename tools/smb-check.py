@@ -63,8 +63,19 @@ def main():
     rc, out = smb(port, "ls", password="wrong-password")
     check(rc != 0 and "LOGON_FAILURE" in out, "wrong password refused")
 
+    p = subprocess.run(
+        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB2",
+         "--option=client min protocol=SMB2_02", "--option=client signing=required"],
+        capture_output=True, text=True, timeout=60)
+    shares = p.stdout + p.stderr
+    check(p.returncode == 0 and "Disk" in shares and "FoddiOS disk" in shares, "shares listed (srvsvc)")
+    if p.returncode != 0:
+        print(shares)
+
     rc, out = smb(port, "ls")
     check(rc == 0 and "hello.txt" in out and "Dal web" in out, "share listed")
+    # 64 MiB test disk: 129022 clusters of 512 bytes = 16127 units of 4 KiB.
+    check("16127 blocks of size 4096" in out, "disk size reported")
     check("FoddiOS" not in out, "system folder hidden")
     if rc != 0:
         print(out)
