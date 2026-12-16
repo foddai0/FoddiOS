@@ -164,30 +164,89 @@ fn enable_msix(bus: u8, dev: u8, func: u8) -> Option<Handle> {
     Some(msi)
 }
 
+/// How a device's interrupts reach its driver (start argument).
+const IRQ_NONE: u64 = 0;
+const IRQ_MSIX: u64 = 1;
+const IRQ_MSI: u64 = 2;
+const IRQ_INTX: u64 = 3;
+
+/// Sets up the best interrupt the device offers: MSI-X, then plain MSI,
+/// then its legacy INTx line (VirtualBox's default PIIX3 chipset has no
+/// MSI at all). Returns the IRQ capability and its kind, or `IRQ_NONE`
+/// when the driver must poll.
+/// Without `msix`, MSI-X is skipped (the 82574L routes its causes to MSI-X
+/// vectors only after extra set-up; plain MSI is simpler).
+fn device_interrupt(bus: u8, dev: u8, func: u8, msix: bool) -> (Option<Handle>, u64) {
+    if msix && let Some(irq) = enable_msix(bus, dev, func) {
+        return (Some(irq), IRQ_MSIX);
+    }
+    if let Some(irq) = enable_msi(bus, dev, func) {
+        return (Some(irq), IRQ_MSI);
+    }
+    // Legacy INTx: pin in byte 0x3d (0 = none), the firmware's IRQ number
+    // in byte 0x3c (0xff = not connected).
+    let reg = read(bus, dev, func, 0x3c);
+    let (line, pin) = (reg as u8, (reg >> 8) as u8);
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    if pin != 0 && line != 0xff {
+        // Interrupt Disable (bit 10) off: the pin may assert again.
+        write(bus, dev, func, 0x04, command & !(1 << 10));
+        match libfoddi::device::irq_line(IRQ_CONTROL, line) {
+            Ok(irq) => return (Some(irq), IRQ_INTX),
+            Err(e) => println!("devmgr: cannot claim IRQ {line}: error {e}"),
+        }
+    }
+    (None, IRQ_NONE)
+}
+
+fn irq_kind(kind: u64) -> &'static str {
+    match kind {
+        IRQ_MSIX => "MSI-X",
+        IRQ_MSI => "MSI",
+        IRQ_INTX => "INTx",
+        _ => "polling",
+    }
+}
+
+/// Grants for a network driver: its device resource, the interrupt if
+/// any, the NIC endpoint and netd's notification.
+fn spawn_nic(name: &str, device: Handle, irq: Option<Handle>, args: [u64; 4]) {
+    let mut grants = [
+        Grant::all(device),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+        Grant::all(0),
+    ];
+    let mut count = 3;
+    if let Some(irq) = irq {
+        grants[3] = Grant::all(irq);
+        count = 4;
+    }
+    match process::spawn(name, &grants[..count], args) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!(
+                "devmgr: started {name} (pid {}) with {} interrupts",
+                process::pid(p),
+                irq_kind(args[2])
+            )
+        }
+        Err(e) => println!("devmgr: cannot start {name}: error {e}"),
+    }
+}
+
 /// Starts the virtio network driver for the device at bus/dev/func.
 fn start_virtio_net(bus: u8, dev: u8, func: u8) {
     let Some((base, size)) = io_bar0(bus, dev, func) else {
         println!("devmgr: virtio-net has no I/O BAR, skipped");
         return;
     };
-    let Some(irq) = enable_msix(bus, dev, func) else {
-        println!("devmgr: cannot set up MSI-X for virtio-net");
-        return;
-    };
+    // I/O decoding and bus mastering (the device does DMA).
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    write(bus, dev, func, 0x04, command | 0x1 | 0x4);
+    let (irq, kind) = device_interrupt(bus, dev, func, true);
     let Ok(ports) = ports_narrow(ALL_PORTS, base, size) else { return };
-    let grants = [
-        Grant::all(ports),
-        Grant::all(irq),
-        Grant::only(NIC_ENDPOINT, rights::RECV),
-        Grant::only(NETD_EVENTS, rights::SEND),
-    ];
-    match process::spawn("virtio-net", &grants, [base as u64, size as u64, 0, 0]) {
-        Ok(p) => {
-            NIC_STARTED.store(true, Ordering::Relaxed);
-            println!("devmgr: started virtio-net (pid {}) for ports {base:#x}", process::pid(p))
-        }
-        Err(e) => println!("devmgr: cannot start virtio-net: error {e}"),
-    }
+    spawn_nic("virtio-net", ports, irq, [base as u64, size as u64, kind, 0]);
 }
 
 /// The family of an Intel gigabit controller the e1000 driver knows

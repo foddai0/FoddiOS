@@ -149,6 +149,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -193,6 +194,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # make another folder and delete it with the Delete key and the dialog.
 # Last, maximize the window with its button (at 983,81) and put it back
 # with a double click on the title bar.
+# Inside Progetti, nota.txt is copied and pasted (as "nota (2).txt"), the
+# copy is cut and pasted again at the top of the disk.
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
@@ -202,7 +205,9 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
   move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
   n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
+  ctrl-c until:files:_copied wait:0.3 ctrl-v until:files:_pasted wait:0.5 ctrl-x until:files:_cut wait:0.3 \
   move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
+  ctrl-v until:files:_moved wait:0.5 \
   end ret until:files:_viewing wait:1 \
   move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
   esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
@@ -226,6 +231,8 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
 # click on Claude's title bar then maximizes the chat.
+# The Network page's connection card opens the Connection page (IPv4 and
+# IPv6 in detail) before the ping switch is used.
 # Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
@@ -238,6 +245,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   dump:build/screen-settings-network-$$fw.ppm \
+  move:-2000,-2000 move:773,200 press release until:settings:_page_connection wait:0.5 \
+  dump:build/screen-settings-connection-$$fw.ppm \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
@@ -414,7 +424,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
-	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
+	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" "files: copied 'nota.txt'" "files: pasted 'Progetti/nota.txt' as 'Progetti/nota (2).txt'" "files: cut 'nota (2).txt'" "files: moved 'Progetti/nota (2).txt' as 'nota (2).txt'" \
 	      "display: window 'File' maximized at 1,38 size 1278x713" "display: window 'File' restored at 72,100 size 980x600" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
@@ -423,7 +433,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
-	      "settings: firewall on, " "settings: page network" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
+	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
@@ -539,6 +549,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
+	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
+	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
@@ -714,7 +726,11 @@ test: iso test-isos $(DISK) $(USB_DISK)
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
 # 82540EM (VirtualBox's default card is the same family), 82574L and
-# 82576 (igb, as on servers).
+# 82576 (igb, as on servers); then a virtio card without MSI-X, which must
+# work through its legacy INTx line (VirtualBox's default chipset has no
+# MSI); last an IPv6-only network (tools/net6peer.py, since the build
+# machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
+# lookup and HTTP over TCP/IPv6.
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
@@ -723,6 +739,21 @@ test-nics:
 	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	done; \
+	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
+	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
+	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	python3 tools/net6peer.py 47600 47601 & PEER=$$!; trap 'kill $$HELPER $$PEER' EXIT; \
+	for fw in bios uefi; do \
+	  QEMU_NIC=e1000 QEMU_NET=v6peer QEMU_IDLE_TIMEOUT=60 tools/qemu-test.sh build/test/net6test.iso $$fw timeout \
+	    "netd: IPv6 link-local address fe80::5054:ff:fe12:3456" "netd: IPv6 default router fe80::1" \
+	    "netd: IPv6 address 2001:db8:1:0:5054:ff:fe12:3456/64" "netd: IPv6 DNS server 2001:db8:1::1" "netd: IPv6 DNS server 2001:db8:1::53" \
+	    "net-check: ping6 2001:db8:1::1: reply in" "net-check: www.foddios.test has 2001:db8:1::1" \
+	    "net-check: v6: HTTP/1.0 200 OK" "net-check: v6: body: Hello over IPv6!" \
+	    "net-check: v6-big: 100043 bytes received" "net-check: done" || exit 1; \
+	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
 	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through

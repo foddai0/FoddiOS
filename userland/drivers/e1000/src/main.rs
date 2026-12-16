@@ -76,6 +76,9 @@ const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
 const STATUS_LU: u32 = 1 << 1;
 const RCTL_EN: u32 = 1 << 1;
+/// Multicast promiscuous: IPv6 neighbour discovery needs the all-nodes and
+/// solicited-node groups, and a filter table is not worth it for them.
+const RCTL_MPE: u32 = 1 << 4;
 const RCTL_BAM: u32 = 1 << 15;
 const RCTL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
@@ -289,7 +292,7 @@ impl Nic {
             }
         }
         // 2 KiB buffers (BSIZE 0), broadcast, strip the CRC.
-        nic.write(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+        nic.write(RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC);
         nic.write(RDT, (RX_COUNT - 1) as u32);
         // Pad short frames, collision threshold 15, distance 64 (full duplex).
         nic.write(TCTL, TCTL_EN | TCTL_PSP | 0x0f << 4 | 0x40 << 12);

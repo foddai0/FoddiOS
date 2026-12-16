@@ -112,12 +112,13 @@ fn is_test_host(host: &str) -> bool {
 
 fn connect(url: &Url) -> Result<Tcp, FetchError> {
     let n = net()?;
-    if n.config().ok().flatten().is_none() {
+    if !n.status().is_ok_and(|s| s.online()) {
         return Err(FetchError::NoNetwork);
     }
     let dns = is_test_host(&url.host).then_some((Ipv4::new(10, 0, 2, 2), 5353));
-    let ip = n.resolve(&url.host, dns).map_err(|_| FetchError::NotFound)?;
-    let socket = n.tcp_connect(ip, url.port).map_err(FetchError::Connect)?;
+    // Every address of the name, IPv6 first when the network has it.
+    let addrs = n.resolve_all(&url.host, dns).map_err(|_| FetchError::NotFound)?;
+    let (socket, _) = n.connect_any(&addrs, url.port).map_err(FetchError::Connect)?;
     Ok(Tcp { socket })
 }
 

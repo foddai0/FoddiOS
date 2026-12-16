@@ -68,6 +68,7 @@ pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
 pub const PROC_TERMINATE: u64 = 50;
+pub const IRQ_LINE: u64 = 51;
 
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
@@ -639,6 +640,13 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             root_cap(a0, |o| matches!(o, Object::IrqControl))?;
             let vector = crate::irq::alloc_msi().ok_or(ENOMEM)?;
             install_cap(Capability::new(Object::Msi(vector), Rights::ALL)).map(|h| h as i64)
+        }
+        IRQ_LINE => {
+            // A PCI device's legacy INTx line, by the ISA IRQ number the
+            // firmware wrote in its Interrupt Line register.
+            root_cap(a0, |o| matches!(o, Object::IrqControl))?;
+            let gsi = crate::irq::claim_pci_line(a1).ok_or(EBUSY)?;
+            install_cap(Capability::new(Object::Irq(gsi), Rights::ALL)).map(|h| h as i64)
         }
         MSI_INFO => {
             // What a device must write to raise this interrupt: the vector

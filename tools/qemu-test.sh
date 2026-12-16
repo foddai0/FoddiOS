@@ -5,7 +5,7 @@
 #   failure, e.g. an expected panic), "timeout" (kernel kept running) or
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb another model); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
 #   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
@@ -71,12 +71,23 @@ if [[ -n "${QEMU_DISK3:-}" ]]; then
     QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
-    # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
+    # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3;
+    # IPv6 prefix fec0::/64 by router advertisements.
     NETDEV="user,id=net0"
     IFS=',' read -ra FWDS <<< "${QEMU_HOSTFWD:-}"
     for fwd in "${FWDS[@]}"; do NETDEV+=",hostfwd=$fwd"; done
-    # QEMU_NIC picks another card model (e1000, e1000e, igb).
-    if [[ -n "${QEMU_NIC:-}" ]]; then
+    # QEMU_NET=v6peer joins a link with tools/net6peer.py (started by the
+    # caller, listening on UDP 127.0.0.1:47600) instead: an IPv6-only
+    # network.
+    if [[ "$QEMU_NET" == v6peer ]]; then
+        NETDEV="socket,id=net0,udp=127.0.0.1:47600,localaddr=127.0.0.1:47601"
+    fi
+    # QEMU_NIC picks another card model (e1000, e1000e, igb), or
+    # virtio-intx: a virtio card without MSI-X (its legacy INTx line, as on
+    # VirtualBox's default chipset).
+    if [[ "${QEMU_NIC:-}" == virtio-intx ]]; then
+        QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off,vectors=0)
+    elif [[ -n "${QEMU_NIC:-}" ]]; then
         QEMU_ARGS+=(-netdev "$NETDEV" -device "$QEMU_NIC,netdev=net0")
     else
         QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)

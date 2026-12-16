@@ -182,8 +182,7 @@ fn random(out: &mut [u8]) {
 
 /// Opens a TLS connection to the API.
 fn connect(ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
-    let ip = net()?.resolve(ep.host, ep.dns)?;
-    let socket = net()?.tcp_connect(ip, ep.port)?;
+    let (socket, _) = net()?.connect_host(ep.host, ep.port, ep.dns)?;
     let cfg = Config {
         host: ep.host,
         now: (syscall::time_now_ms() / 1000) as i64,

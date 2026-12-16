@@ -1,5 +1,5 @@
-//! Paths, directory listings and recursive removal on top of
-//! `libfoddi::fs::Mount`.
+//! Paths, directory listings, recursive copy and recursive removal on
+//! top of `libfoddi::fs::Mount`.
 
 use libfoddi::fs::{DirEntry, Mount, NAME_MAX};
 use libfoddi::syscall::{EEXIST, EINVAL, ENAMETOOLONG, ENOENT};
@@ -235,4 +235,101 @@ fn remove_at(m: &mut Mount, path: &Path, depth: usize) -> Result<(), i64> {
         Err(ENOENT) => Ok(()),
         r => r,
     }
+}
+
+/// The mount to write to: `dst`, or `src` itself when copying inside one
+/// mount.
+fn pick<'a>(src: &'a mut Mount, dst: &'a mut Option<&mut Mount>) -> &'a mut Mount {
+    match dst {
+        Some(d) => d,
+        None => src,
+    }
+}
+
+/// Bytes copied per read.
+const CHUNK: usize = 16 * 1024;
+static mut CHUNK_BUF: [u8; CHUNK] = [0; CHUNK];
+
+/// Copies a file, or a folder with everything in it, from `from` on `src`
+/// to `to` on `dst` (`None`: the same mount). `to` must not exist yet.
+/// Returns the number of bytes copied.
+pub fn copy_tree(
+    src: &mut Mount,
+    from: &Path,
+    mut dst: Option<&mut Mount>,
+    to: &Path,
+) -> Result<u64, i64> {
+    copy_at(src, from, &mut dst, to, 0)
+}
+
+fn copy_at(
+    src: &mut Mount,
+    from: &Path,
+    dst: &mut Option<&mut Mount>,
+    to: &Path,
+    depth: usize,
+) -> Result<u64, i64> {
+    let f = src.open(from.as_str())?;
+    let result = if f.is_dir {
+        copy_dir(src, &f, from, dst, to, depth)
+    } else {
+        copy_file(src, &f, dst, to)
+    };
+    src.close(f);
+    result
+}
+
+fn copy_dir(
+    src: &mut Mount,
+    dir: &libfoddi::fs::FileInfo,
+    from: &Path,
+    dst: &mut Option<&mut Mount>,
+    to: &Path,
+    depth: usize,
+) -> Result<u64, i64> {
+    if depth >= MAX_DEPTH {
+        return Err(ENAMETOOLONG);
+    }
+    let made = pick(src, dst).create(to.as_str(), true)?;
+    pick(src, dst).close(made);
+    let mut total = 0;
+    let mut index = 0;
+    while let Some(e) = src.read_dir(dir, index)? {
+        index += 1;
+        total += copy_at(src, &from.join(e.name())?, dst, &to.join(e.name())?, depth + 1)?;
+    }
+    Ok(total)
+}
+
+fn copy_file(
+    src: &mut Mount,
+    file: &libfoddi::fs::FileInfo,
+    dst: &mut Option<&mut Mount>,
+    to: &Path,
+) -> Result<u64, i64> {
+    // SAFETY: the program is single-threaded and nothing else uses the
+    // buffer; copies do not nest inside a file copy.
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(CHUNK_BUF) };
+    let mut out = pick(src, dst).create(to.as_str(), false)?;
+    let mut offset = 0u64;
+    let result = loop {
+        let n = match src.read(file, offset, buf) {
+            Ok(0) => break Ok(offset),
+            Ok(n) => n,
+            Err(e) => break Err(e),
+        };
+        if let Err(e) = pick(src, dst).write_all(&mut out, offset, &buf[..n]) {
+            break Err(e);
+        }
+        offset += n as u64;
+    };
+    pick(src, dst).close(out);
+    result
+}
+
+/// True if `inner` is `outer` or lies inside it (a folder cannot be
+/// copied or moved into itself).
+pub fn within(inner: &Path, outer: &Path) -> bool {
+    let (i, o) = (inner.as_str(), outer.as_str());
+    o.is_empty() || i == o || (i.starts_with(o) && i.as_bytes().get(o.len()) == Some(&b'/'))
 }

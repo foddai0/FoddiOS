@@ -34,7 +34,9 @@ use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MAX_OUTPUTS, Output,
     PLACE_AUTO, Surface, key,
 };
-use libfoddi::net::{Blocked, Config, FirewallStatus, Ipv4, Net, Proto, Rule, Scope};
+use libfoddi::net::{
+    Blocked, Config, FirewallStatus, IpAddr, Ipv4, Net, Proto, Rule, Scope, Status,
+};
 use libfoddi::println;
 use libfoddi::syscall::{EACCES, EINVAL, ENODEV, ENOMEM};
 use libfoddi::update::{self, Updates};
@@ -170,7 +172,15 @@ struct NetState {
     firewall: FirewallStatus,
     rules: [Option<Rule>; libfoddi::net::MAX_RULES],
     blocked: [Option<Blocked>; BLOCKED_SHOWN],
+    /// Both address families in detail (the Connection page); `None`
+    /// from a netd that does not answer `NET_STATUS`.
+    status: Option<Status>,
 }
+
+/// The Connection page: an IPv4 card, then an IPv6 card below it.
+const V4_CARD_Y: i32 = 80;
+const V4_ROWS: usize = 5;
+const V6_ROWS_MAX: usize = 8;
 
 /// Rows of the System page: title and description keys and icon. Only
 /// the first one (Displays) exists so far.
@@ -194,6 +204,8 @@ enum Page {
     Displays,
     /// Network & internet > Firewall: the allow rules.
     Firewall,
+    /// Network & internet > Connection: IPv4 and IPv6 in detail.
+    Connection,
     /// System > Storage: disks and partitions.
     Storage,
 }
@@ -219,6 +231,8 @@ enum Target {
     Ping,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
+    /// The connection card of the Network page (opens the Connection page).
+    Connection,
     PortField,
     /// TCP (0) or UDP (1) for a new rule.
     RuleProto(usize),
@@ -411,7 +425,10 @@ impl Settings<'_> {
 
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
-        if self.page == Page::Firewall { NAV_NETWORK } else { NAV_SYSTEM }
+        match self.page {
+            Page::Firewall | Page::Connection => NAV_NETWORK,
+            _ => NAV_SYSTEM,
+        }
     }
 
     /// A page title under System, with the breadcrumb: "System > `page`".
@@ -475,8 +492,12 @@ impl Settings<'_> {
                 if PING_ROW.contains(x, y) {
                     return Some(Target::Ping);
                 }
+                if NET_HEAD.contains(x, y) {
+                    return Some(Target::Connection);
+                }
                 RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
             }
+            Page::Connection => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
                     return Some(Target::Crumb);
@@ -572,6 +593,7 @@ impl Settings<'_> {
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(NAV_NETWORK) => self.draw_network(c),
             Page::Firewall => self.draw_firewall(c),
+            Page::Connection => self.draw_connection(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
@@ -591,7 +613,7 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall => NAV_NETWORK,
+            Page::Firewall | Page::Connection => NAV_NETWORK,
             Page::Displays | Page::Storage => NAV_SYSTEM,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
@@ -821,7 +843,12 @@ impl Settings<'_> {
 
     /// A card's head: a tinted icon tile, a title and a description.
     fn head(&self, c: &mut Canvas, r: Rect, glyph: Icon, title: &str, desc: &str) {
-        Self::card(c, r, State::Normal);
+        self.head_in(c, r, State::Normal, glyph, title, desc);
+    }
+
+    /// [`Self::head`] on a card that reacts to the pointer.
+    fn head_in(&self, c: &mut Canvas, r: Rect, state: State, glyph: Icon, title: &str, desc: &str) {
+        Self::card(c, r, state);
         let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
         c.fill_round_rect(t, 10, color::BRAND_SOFT);
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
@@ -837,10 +864,12 @@ impl Settings<'_> {
             let (title, desc) = (tr(lang, "settings.net.none"), tr(lang, "settings.net.none.desc"));
             return self.head(c, NET_HEAD, icons::WIFI_OFF, title, desc);
         };
-        // Connection.
+        // Connection: IPv4 first; IPv6 when it is the only way out.
         let mut desc = Text::<96>::new();
-        match n.config {
-            Some(cfg) => {
+        let v6 = n.status.filter(|s| s.online()).and_then(|s| s.ipv6[0]);
+        let state = self.state(Target::Connection);
+        match (n.config, v6) {
+            (Some(cfg), _) => {
                 let _ = write!(
                     desc,
                     "{} {} \u{2022} {} {} \u{2022} DNS {}",
@@ -850,20 +879,21 @@ impl Settings<'_> {
                     cfg.gateway,
                     cfg.dns
                 );
-                self.head(
-                    c,
-                    NET_HEAD,
-                    icons::WIFI,
-                    tr(lang, "settings.net.connected"),
-                    desc.as_str(),
-                );
+                let title = tr(lang, "settings.net.connected");
+                self.head_in(c, NET_HEAD, state, icons::WIFI, title, desc.as_str());
             }
-            None => {
+            (None, Some(a)) => {
+                let _ = write!(desc, "IPv6 {}", a.address);
+                let title = tr(lang, "settings.net.connected");
+                self.head_in(c, NET_HEAD, state, icons::WIFI, title, desc.as_str());
+            }
+            (None, None) => {
                 let (title, text) =
                     (tr(lang, "settings.net.waiting"), tr(lang, "settings.net.waiting.desc"));
-                self.head(c, NET_HEAD, icons::WIFI_OFF, title, text);
+                self.head_in(c, NET_HEAD, state, icons::WIFI_OFF, title, text);
             }
         }
+        ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::MUTED);
         // Firewall: always on; the number of packets it dropped.
         let (title, text) = (tr(lang, "settings.fw.on"), tr(lang, "settings.fw.on.desc"));
         self.head(c, FW_HEAD, icons::SHIELD_CHECK, title, text);
@@ -926,6 +956,124 @@ impl Settings<'_> {
             let row = list_row(r, i);
             ui::property_row(c, &f.regular14, &f.medium14, row, from.as_str(), value.as_str());
         }
+    }
+
+    /// Network & internet > Connection: what each address family got
+    /// from the network.
+    fn draw_connection(&self, c: &mut Canvas) {
+        let f = self.f;
+        let lang = self.lang;
+        let crumb = self.crumb_rect();
+        let crumb_color =
+            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+        f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
+        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        let page = tr(lang, "settings.net.details");
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+        let Some(st) = self.net_state.and_then(|n| n.status) else {
+            let (title, desc) = (tr(lang, "settings.net.none"), tr(lang, "settings.net.none.desc"));
+            return self.head(c, NET_HEAD, icons::WIFI_OFF, title, desc);
+        };
+        let none = tr(lang, "settings.net.value.none");
+        let row = |card: Rect, i: usize| {
+            Rect::new(card.x + 20, card.y + 40 + i as i32 * LIST_ROW_H, card.w - 40, LIST_ROW_H)
+        };
+        let prop = |c: &mut Canvas, r: Rect, label: &str, value: &str| {
+            ui::property_row(c, &f.regular14, &f.medium14, r, label, value);
+        };
+        // IPv4.
+        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, 44 + V4_ROWS as i32 * LIST_ROW_H + 8);
+        Self::card(c, v4, State::Normal);
+        f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::FOREGROUND);
+        let mut v = Text::<64>::new();
+        let m = st.mac;
+        let _ = write!(
+            v,
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        );
+        prop(c, row(v4, 0), tr(lang, "settings.net.mac"), v.as_str());
+        let mut addr = Text::<64>::new();
+        let mut gw = Text::<64>::new();
+        let mut lease = Text::<64>::new();
+        match st.ipv4 {
+            Some(cfg) => {
+                let _ = write!(addr, "{}/{}", cfg.address, cfg.netmask.0.count_ones());
+                let _ = write!(gw, "{}", cfg.gateway);
+                let (h, min) = (st.lease_left / 3600, st.lease_left / 60 % 60);
+                if st.lease_left == u32::MAX {
+                    let _ = write!(lease, "{}", tr(lang, "settings.net.lease.infinite"));
+                } else {
+                    let _ = write!(lease, "{h} h {min} min");
+                }
+            }
+            None => {
+                let _ = write!(addr, "{}", tr(lang, "settings.net.waiting.desc"));
+                let _ = write!(gw, "{none}");
+                let _ = write!(lease, "{none}");
+            }
+        }
+        prop(c, row(v4, 1), tr(lang, "settings.net.address"), addr.as_str());
+        prop(c, row(v4, 2), tr(lang, "settings.net.gateway"), gw.as_str());
+        prop(c, row(v4, 4), tr(lang, "settings.net.lease"), lease.as_str());
+        let mut dns = Text::<96>::new();
+        for d in st.dns.iter().flatten().filter(|d| matches!(d, IpAddr::V4(_))) {
+            let sep = if dns.as_str().is_empty() { "" } else { ", " };
+            let _ = write!(dns, "{sep}{d}");
+        }
+        if dns.as_str().is_empty() {
+            let _ = write!(dns, "{none}");
+        }
+        prop(c, row(v4, 3), "DNS", dns.as_str());
+        // IPv6: link-local, the addresses, router, DNS.
+        let globals = st.ipv6.iter().flatten().count();
+        let rows = 3 + globals.max(1);
+        let y = v4.bottom() + 12;
+        let v6 =
+            Rect::new(CONTENT_X, y, CONTENT_W, 44 + rows.min(V6_ROWS_MAX) as i32 * LIST_ROW_H + 8);
+        Self::card(c, v6, State::Normal);
+        f.medium14.draw(c, v6.x + 20, v6.y + 30, "IPv6", color::FOREGROUND);
+        let mut v = Text::<64>::new();
+        match st.link_local {
+            Some(a) => {
+                let _ = write!(v, "{a}");
+            }
+            None => {
+                let _ = write!(v, "{}", tr(lang, "settings.net.checking"));
+            }
+        }
+        prop(c, row(v6, 0), tr(lang, "settings.net.link_local"), v.as_str());
+        let mut i = 1;
+        for a in st.ipv6.iter().flatten() {
+            let mut v = Text::<64>::new();
+            let how = if a.slaac { "SLAAC" } else { "DHCPv6" };
+            let _ = write!(v, "{}/{} ({how})", a.address, a.prefix_len);
+            prop(c, row(v6, i), tr(lang, "settings.net.address"), v.as_str());
+            i += 1;
+        }
+        if globals == 0 {
+            prop(c, row(v6, i), tr(lang, "settings.net.address"), none);
+            i += 1;
+        }
+        let mut v = Text::<64>::new();
+        match st.router6 {
+            Some(r) => {
+                let _ = write!(v, "{r}");
+            }
+            None => {
+                let _ = write!(v, "{none}");
+            }
+        }
+        prop(c, row(v6, i), tr(lang, "settings.net.router"), v.as_str());
+        let mut dns = Text::<128>::new();
+        for d in st.dns.iter().flatten().filter(|d| matches!(d, IpAddr::V6(_))).take(2) {
+            let sep = if dns.as_str().is_empty() { "" } else { ", " };
+            let _ = write!(dns, "{sep}{d}");
+        }
+        if dns.as_str().is_empty() {
+            let _ = write!(dns, "{none}");
+        }
+        prop(c, row(v6, i + 1), "DNS", dns.as_str());
     }
 
     fn draw_firewall(&self, c: &mut Canvas) {
@@ -1080,9 +1228,11 @@ impl Settings<'_> {
                 firewall: net.firewall().ok()?,
                 rules: [None; libfoddi::net::MAX_RULES],
                 blocked: [None; BLOCKED_SHOWN],
+                status: None,
             };
             net.firewall_rules(&mut state.rules).ok()?;
             net.firewall_log(&mut state.blocked).ok()?;
+            state.status = net.status().ok();
             Some(state)
         });
     }
@@ -1481,6 +1631,32 @@ impl Settings<'_> {
                 self.load_network();
                 "firewall"
             }
+            Page::Connection => {
+                self.load_network();
+                if let Some(st) = self.net_state.and_then(|n| n.status) {
+                    let mut v4 = Text::<24>::new();
+                    match st.ipv4 {
+                        Some(cfg) => {
+                            let _ = write!(v4, "{}", cfg.address);
+                        }
+                        None => {
+                            let _ = write!(v4, "none");
+                        }
+                    }
+                    let n6 = st.ipv6.iter().flatten().count();
+                    match st.ipv6[0] {
+                        Some(a) => println!(
+                            "settings: connection: IPv4 {}, IPv6 {} ({n6} global)",
+                            v4.as_str(),
+                            a.address
+                        ),
+                        None => {
+                            println!("settings: connection: IPv4 {}, no global IPv6", v4.as_str())
+                        }
+                    }
+                }
+                "connection"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -1563,6 +1739,7 @@ impl Settings<'_> {
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::FirewallRules => self.open(Page::Firewall),
+            Target::Connection => self.open(Page::Connection),
             Target::PortField => {}
             Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
             Target::RuleScope(i) => {
