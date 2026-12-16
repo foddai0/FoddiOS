@@ -1,0 +1,118 @@
+# Changelog
+
+All notable changes to FoddiOS are recorded here, following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[semantic versioning](https://semver.org/spec/v2.0.0.html) (ADR-0022).
+Work in progress is listed under "Unreleased" on the `develop` branch; a
+release moves it under its version when `develop` is merged into `main`.
+
+## [Unreleased]
+
+## [0.2.0] — 2026-12-16
+
+### Added
+- Open source release preparation: a short README with screenshots and a
+  no-warranty disclaimer, the MIT `LICENSE`, and contributing guidelines.
+- Networking: IPv6 (SLAAC, router and neighbour discovery, DHCPv6, ICMPv6
+  echo, TCP and DNS over IPv6), AAAA lookups, DHCPv4 lease renewal, and
+  network cards without MSI (VirtualBox's default chipset) through their
+  INTx line or polling (ADR-0029). Settings shows the connection in detail.
+- Files: cut, copy and paste of files and folders (Ctrl+X, Ctrl+C, Ctrl+V),
+  also between the disk, USB drives and other volumes. New folder, rename
+  and delete now act on the volume being shown, not always the disk.
+- Browser: tables with automatic column widths, flexbox rows and columns,
+  and floats side by side.
+- TLS: AES-256-GCM with SHA-384 (TLS 1.3 and TLS 1.2).
+- Browser: forms (text fields, check boxes, radio buttons, selects, GET and
+  POST) and cookies kept in memory (RFC 6265).
+- TLS 1.2 for servers without TLS 1.3: ECDHE with ECDSA or RSA, AES-128-GCM
+  or ChaCha20-Poly1305, extended master secret, downgrade detection.
+- Versioning: the `VERSION` file, this changelog, the `develop` branch for
+  day-to-day work and `main` for releases (ADR-0022).
+- Server and NAS features (ADR-0020): a web administration panel on port
+  80 (sign-in, overview, file browsing, uploads and downloads), SMB file
+  sharing (SMB 2.0.2 to 3.1.1, NTLMv2, signing, AES-CCM and AES-GCM
+  encryption) and NFSv3 sharing limited to the local network; the
+  `foddi-http` and `foddi-smb` libraries; CMAC and CCM in `foddi-crypto`.
+- Disk management (ADR-0024): `storaged` lists disks and partitions (GPT
+  and MBR), creates, formats and removes FAT32 partitions and mounts them
+  at run time as `/volN`; Settings > System > Storage, volumes in Files,
+  each volume shared over SMB and NFS and listed in the web panel.
+- Disk health from S.M.A.R.T. (temperature, hours on, reallocated sectors)
+  in Settings and the web panel.
+- Mirrored volumes (RAID1, ADR-0025): a `mirror` server keeps two
+  partitions on different disks identical, fills a new member in the
+  background, keeps working when a member is taken out or fails, and
+  repairs it from Settings.
+- Disk health alerts (ADR-0026): storaged reads every disk's S.M.A.R.T.
+  report every 6 hours and the desktop shows a notification when a disk
+  starts failing or needs attention.
+- USB disks show up in Settings > Storage when they are plugged in and
+  disappear when they are pulled out.
+- HTTPS for the web panel on port 443 (ADR-0027): a TLS 1.3 server in
+  `foddi-tls`, ECDSA P-256 signing (RFC 6979) in `foddi-crypto`, and a
+  self-signed certificate whose fingerprint the panel shows.
+- The merge gate is local: `tools/local-gate.sh` runs `make lint` and the
+  full `make test` (BIOS and UEFI); GitHub Actions runs only by hand
+  (CONTRIBUTING.md).
+- Windows programs (winrun): the registry (M20); windows, messages and GDI
+  drawing, resources, dialogs and the standard controls (BUTTON, STATIC,
+  EDIT, LISTBOX, COMBOBOX, SCROLLBAR), menus and accelerators, scroll bars,
+  word wrap in multi-line edits, and the Open and Save As dialogs of COMDLG32 (M21, ADR-0020).
+- A system clipboard kept by the display server; Windows programs copy and
+  paste text through it (M21).
+- Shift and Ctrl now reach programs together with the arrows, Home, End,
+  Page Up/Down, Delete and F2 (selection and word moves in Windows edits).
+- Ctrl+V pastes into Claude's key and message fields, the rename field of
+  Files and the browser's address bar.
+- SMEP, SMAP and UMIP are turned on when the processor has them; the Local
+  APIC driver works in x2APIC mode (system audit K3, K5).
+- Browser: PNG, JPEG (baseline and progressive) and GIF pictures and
+  gzip-compressed pages, with the new `foddi-image` crate (ADR-0023).
+- TLS: the secp256r1 (P-256) key exchange next to X25519, so TLS 1.3
+  servers without X25519 work.
+- Installation and updates (M19, ADR-0018): the ISO boots from a USB stick
+  in BIOS and UEFI mode and has an installer (choose the disk, GPT, FAT32,
+  Limine) and a text-mode hardware report; installed systems keep two
+  system slots and install Ed25519-signed updates from a configurable
+  server, with a trial boot and rollback (`make release`,
+  `docs/RELEASING.md`); Settings > Updates. New drivers: NVMe, Intel
+  e1000/e1000e/igb, Realtek RTL8169/8168/8111 (untested on hardware), and
+  several disks at once.
+- Virtual machines get their own IP address: the first virtual machine
+  monitor (`vmm`: ELF direct boot, serial port, PCI, virtio-net) and an
+  external virtual switch in netd (`PORT_OPEN/SEND/RECV`), tested by the
+  `vmnettest` boot image with two VMs (ADR-0015).
+- Firewall in `netd` (ADR-0021): inbound traffic is blocked unless a rule
+  allows its port (local network or anyone), silent drops, a ping policy,
+  a log of blocked senders; rules saved in `FoddiOS/firewall.conf` and
+  edited in Settings > Network & internet > Firewall, which also shows the
+  connection. Network hardening: random DNS ids and ports with answers
+  checked against the asked server, stricter DHCP and ARP, UDP checksums,
+  random TCP ports and initial sequence numbers.
+
+### Fixed
+- Kernel: a call to an endpoint nobody can receive on any more (its server
+  ended) fails with `EPIPE` instead of waiting forever (ADR-0028).
+- Desktop boot tests: the test tool sends a step's mouse motion and clicks
+  again when the line the step waits for does not appear (QEMU's emulated
+  PS/2 mouse sometimes loses motion or a button change), and moves the
+  pointer in smaller steps. The desktop boot test may take up to 6 minutes
+  (it ends as soon as every expected line appeared).
+- Title bar double clicks are timed from when the mouse driver read them,
+  so a busy display server no longer turns them into two single clicks
+  (the intermittent UEFI desktop test failure).
+
+### Changed
+- The browser's decision record is now ADR-0023 (it shared number 0015
+  with the virtual machines ADR).
+
+## [0.1.0] — 2026-12-12
+
+Everything up to the merge of the system audit (PR 33) and the work merged
+before it: the microkernel with capabilities and IPC, the desktop (display
+server, taskbar, Start menu, Files, Settings, Claude, Browser, Task
+Manager), storage (virtio-blk, AHCI, FAT), networking (virtio-net, DHCP,
+DNS, TCP, TLS 1.3), USB (xHCI, HID, storage), the first Windows programs
+(winrun, M18), virtual machines on AMD-V (V1), ACPI power off and restart.
+See `docs/STATUS.md` for the milestone history.

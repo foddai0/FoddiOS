@@ -6,6 +6,10 @@
 
 #![no_std]
 
+/// The FoddiOS version (semantic versioning; the `VERSION` file at the top
+/// of the repository, checked by `make lint`).
+pub const VERSION: &str = "0.2.0";
+
 pub mod claude;
 pub mod device;
 pub mod display;
@@ -14,9 +18,12 @@ pub mod ipc;
 pub mod net;
 pub mod process;
 pub mod shell;
+pub mod storage;
 pub mod syscall;
 pub mod system;
+pub mod update;
 pub mod vm;
+pub mod volumes;
 
 static mut START_ARGS: [u64; 4] = [0; 4];
 

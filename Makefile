@@ -8,8 +8,8 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check virtio-net netd net-check virtio-gpu claude-d claude winrun vm-check browser
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,18 +18,22 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/web
+HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe
+# Graphical (GUI subsystem) programs.
+MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
+# A GUI program with resources (strings, data, dialog templates).
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: all iso test-isos disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -39,11 +43,26 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-initrd: userland $(WIN_FIXTURES)
+# What the installer and the updater copy to a disk, besides the initrd
+# itself: the kernel (without debug information), the Limine files and
+# the version.
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server
+
+# The update server built into the image (ADR-0018), such as
+# https://updates.example.org/stable; empty: none (installed systems then
+# check only if /system/foddios/server names one).
+UPDATE_URL ?=
+
+initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
 	mkdir -p build/initrd
 	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
-	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES))
+	llvm-objcopy --strip-debug $(KERNEL) build/initrd/foddios-kernel
+	cp $(LIMINE)/share/limine/limine-bios.sys $(LIMINE)/share/limine/BOOTX64.EFI build/initrd/
+	tools/mkbootcode.sh build/initrd >/dev/null
+	tools/version.sh > build/initrd/version
+	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
+	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
 WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
 
@@ -54,7 +73,26 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+
+$(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lgdi32 -luser32
+
+build/win/dialogs.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/win/fixtures/mingw/dialogs/dialogs.rc userland/win/fixtures/mingw/dialogs/dialogs.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs-res.o -o $@ -lgdi32 -luser32
+
+build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/menus/menus.rc -O coff -o build/win/menus-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/menus/menus.c build/win/menus-res.o -o $@ -lgdi32 -luser32
+
+build/win/xnote.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lgdi32 -luser32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -106,13 +144,21 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/smaptest.iso smaptest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/usertest.iso usertest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
+
+# A processor model with the supervisor protections (SMEP, SMAP, UMIP),
+# which the default qemu64 model lacks.
+PROTECTED_CPU := qemu64,+smep,+smap,+umip
 
 QEMU_DEVICE_ARGS := -drive file=$(DISK),if=none,format=raw,id=disk0 \
                   -device virtio-blk-pci,drive=disk0,disable-legacy=off \
@@ -148,6 +194,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # make another folder and delete it with the Delete key and the dialog.
 # Last, maximize the window with its button (at 983,81) and put it back
 # with a double click on the title bar.
+# Inside Progetti, nota.txt is copied and pasted (as "nota (2).txt"), the
+# copy is cut and pasted again at the top of the disk.
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
@@ -157,7 +205,9 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
   move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
   n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
+  ctrl-c until:files:_copied wait:0.3 ctrl-v until:files:_pasted wait:0.5 ctrl-x until:files:_cut wait:0.3 \
   move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
+  ctrl-v until:files:_moved wait:0.5 \
   end ret until:files:_viewing wait:1 \
   move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
   esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
@@ -174,11 +224,16 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # web, then a second one (three turns go to the API). Then the agent: the
 # stand-in lists the disk, makes a folder, writes and moves a file in it
 # and asks to delete it; the test refuses. It turns on full control in
-# Settings (Claude page) and asks again: this time the delete runs
+# Settings (after a look at the Network page, where it turns the answer
+# to pings off and on again, then opens the Firewall page, allows TCP 8080
+# for the local network and UDP 9090 for anyone (after the five default
+# rules) and removes the second; then the Claude page) and asks again: this time the delete runs
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
 # click on Claude's title bar then maximizes the chat.
-# Window positions: Claude at 314,84, Settings at 173,44.
+# The Network page's connection card opens the Connection page (IPv4 and
+# IPv6 in detail) before the ping switch is used.
+# Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
   s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
@@ -188,6 +243,19 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   m e t t i spc i n spc o r d i n e spc l a spc c a r t e l l a ret until:claude:_asking_to_confirm wait:1 \
   dump:build/screen-claude-confirm-$$fw.ppm move:-2000,-2000 move:767,674 press release until:claude:_answer_done wait:0.5 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
+  dump:build/screen-settings-network-$$fw.ppm \
+  move:-2000,-2000 move:773,200 press release until:settings:_page_connection wait:0.5 \
+  dump:build/screen-settings-connection-$$fw.ppm \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
+  move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
+  move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
+  move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
+  move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
+  move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
+  move:-2000,-2000 move:740,225 press release wait:0.3 move:-2000,-2000 move:930,225 press release wait:0.3 \
+  9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
+  move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -199,21 +267,42 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
 # test page over HTTPS, follow its link, scroll the second page with the
-# wheel and go back with the Back button.
+# wheel and go back with the Back button; then open a form page (it sets a
+# cookie), type in its field and press Enter (GET), and press the button of
+# the answer page (POST); the answers name the fields and the cookie.
+# Last, a page with a flex row, a table and a float, checked by colour.
 # The window opens at 25,42: the page starts at 26,132, Back is at 53,106.
 BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1 dump:build/screen-browser-home-$$fw.ppm \
   h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b ret \
   until:browser:_loaded_https://foddios.test:8443/web/_ wait:1 dump:build/screen-browser-$$fw.ppm \
   move:-2000,-2000 move:110,157 press release until:browser:_loaded_https://foddios.test:8443/web/due.html wait:0.5 \
   move:-2000,-2000 move:500,400 wheel:5 until:browser:_scrolled_to wait:0.5 dump:build/screen-browser-due-$$fw.ppm \
-  move:-2000,-2000 move:53,106 press release until:browser:_history_back until:browser:_loaded_https://foddios.test:8443/web/_
+  move:-2000,-2000 move:53,106 press release until:browser:_history_back until:browser:_loaded_https://foddios.test:8443/web/_ \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash f o r m dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/form.html wait:0.5 move:-2000,-2000 move:60,142 press release until:browser:_field \
+  c i a o ret until:browser:_loaded_https://foddios.test:8443/web/echo wait:0.5 dump:build/screen-browser-form-$$fw.ppm \
+  move:-2000,-2000 move:46,142 press release until:browser:_submit_POST until:browser:_loaded_https://foddios.test:8443/web/echo \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash l a y o u t dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/layout.html wait:1 dump:build/screen-browser-layout-$$fw.ppm
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
-# in Files is still there. Then a Windows program from Files: go to System (below the five disk
+# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
-# the window with a key after it ends.
+# the window with a key after it ends. Then a Windows GUI program: the last
+# file of System is xnote.exe (a small editor with a menu bar), opened at
+# 278,191: type a line, save it with Ctrl+S, open the File menu (on the
+# menu bar at 300,238), choose Save As (at 320,337), save a copy named
+# "copia" from the dialog, and quit with File and Exit (at 320,370).
+# The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
+# process, pastes it from the system clipboard at the start of xnote.txt,
+# selects the second line with Shift+End and types over it, then adds "!"
+# at the very end (Ctrl+Home, Ctrl+End) and saves:
+# "Ciao da FoddiOS\r\nfine\r\n!"
+# Last, Claude (already connected) opens with Ctrl+Space and the line is
+# pasted into its message field with Ctrl+V (15 characters, no line break).
+# (its window is placed at 350,251, so its File menu is at 372,298).
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
@@ -221,7 +310,19 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:waits_to_be_closed wait:1 \
-  dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited
+  dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
+  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
+  move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
+  move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
+  ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
+  move:-2000,-2000 move:300,238 press release wait:1 \
+  move:-2000,-2000 move:320,370 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
+  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  ctrl-v shift-end f i n e ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
+  move:-2000,-2000 move:372,298 press release wait:1 \
+  move:-2000,-2000 move:392,430 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
+  wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -239,14 +340,18 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
-  mon:device_del+usbstick until:usb-storage:_disk_removed wait:1 \
+  mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
   mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
+  mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
-# Task Manager and power (no disk, so the first-boot setup runs): open the
+# Task Manager and power (no disk, so the first-boot setup runs; on a
+# processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
@@ -255,6 +360,29 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   move:-2000,-2000 move:600,668 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
+
+# The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
+# would, opens Settings > System > Storage, picks disk 2, prepares it
+# (GPT), makes a partition of half the free space and one of the rest,
+# formats both, then opens Files and both new volumes from its sidebar.
+STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
+  move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
+  move:-2000,-2000 move:650,190 press release until:settings:_storage:_disk_2 wait:0.5 \
+  move:-2000,-2000 move:410,657 press release until:settings:_storage:_new_partition_table wait:0.5 \
+  move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
+  move:-2000,-2000 move:445,657 press release until:settings:_storage:_created_partition_1 wait:0.5 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 \
+  move:-2000,-2000 move:648,657 press release until:settings:_storage:_created_partition_2 wait:0.5 \
+  move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
+  move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/ui-3.ppm \
+  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_1 wait:0.5 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 \
+  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
+  move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
+  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5
 
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
@@ -284,10 +412,10 @@ disk: $(DISK)
 test: iso test-isos $(DISK) $(USB_DISK)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
-	for fw in bios uefi; do \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
-	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
@@ -296,7 +424,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
-	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
+	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" "files: copied 'nota.txt'" "files: pasted 'Progetti/nota.txt' as 'Progetti/nota (2).txt'" "files: cut 'nota (2).txt'" "files: moved 'Progetti/nota (2).txt' as 'nota (2).txt'" \
 	      "display: window 'File' maximized at 1,38 size 1278x713" "display: window 'File' restored at 72,100 size 980x600" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
@@ -304,15 +432,24 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: asking (3 turns, web search on, round 0)" \
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
-	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
+	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
+	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
+	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
+	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
+	      "browser: image https://foddios.test:8443/web/foto.jpg (61x37)" \
+	      "browser: image https://foddios.test:8443/web/anim.gif (33x29)" "3 images, height" \
 	      "title 'Pagina di prova')" "browser: link https://foddios.test:8443/web/due.html" \
 	      "browser: loaded https://foddios.test:8443/web/due.html (status 200" "title 'Pagina due')" \
 	      "browser: scrolled to" "browser: history back" \
+	      "browser: field 'q'" "browser: submit GET https://foddios.test:8443/web/echo?q=ciao&ok=si" \
+	      "title 'Eco GET q=ciao&ok=si foddi=biscotto')" "browser: submit POST https://foddios.test:8443/web/echo (8 bytes)" \
+	      "title 'Eco POST n=42&b=1 foddi=biscotto')" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -321,8 +458,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "hello.exe: Command line: hello.exe" "hello.exe: Relocated table: red, green, blue" "hello.exe: Heap sum: 500500" \
 	      "hello.exe: VirtualAlloc: 1 MiB ok" "hello.exe: GetProcAddress: ok" "hello.exe: Missing DLL reported: error 126" \
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
-	      "winrun: missing.exe: missing USER32.dll!MessageBoxA" "missing.exe: Before the missing function" \
-	      "winrun: missing.exe called USER32.dll!MessageBoxA, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
+	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -364,8 +501,28 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
 	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
 	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
-	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" \
+	      "registry.exe: Text = Ciao, registro!" "registry.exe: values: Number Big Text Wide Bytes List " \
+	      "registry.exe: ProductName = FoddiOS" "registry.exe: child read Shared = 17" \
+	      "registry.exe: All registry checks passed" "winrun: registry.exe exited with code 41" \
+	      "gui.exe: window created, client area 400x300" "gui.exe: title: Finestra di prova" \
+	      "gui.exe: painted and checked the pixels" "gui.exe: three timer ticks" \
+	      "gui.exe: the other thread got 42 from SendMessage" "gui.exe: message loop ended with 43" \
+	      "gui.exe: All window checks passed" "winrun: gui.exe exited with code 43" \
+	      "dialogs.exe: resources: FODDIOS-RCDATA, strings ok" "dialogs.exe: edit control: Roma! (" \
+	      "dialogs.exe: notes: 3 lines" "dialogs.exe: form dialog closed" "dialogs.exe: modal dialog returned 77" \
+	      "winrun: dialogs.exe message box 'Domanda': Salvare le modifiche?" \
+	      "dialogs.exe: All dialog checks passed" "winrun: dialogs.exe exited with code 45" \
+	      "menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus.exe: menu bar height 22" \
+	      "menus.exe: accelerators: 2 commands (1201, 1004)" "menus.exe: All menu checks passed" \
+	      "winrun: menus.exe exited with code 46" \
+	      "lists.exe: scroll bar: 17 wide" "lists.exe: edit: 31 lines" "lists.exe: wrapped into" "lists.exe: list box: 7 items" \
+	      "lists.exe: combo box: 3 items, chose 'Roma'" "lists.exe: All list checks passed" \
+	      "winrun: lists.exe exited with code 47" \
+	      "filedlg.exe: save as: C:\\DlgTest\\dialogo.txt (name at 11, extension at 19)" \
+	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
+	      "winrun: filedlg.exe exited with code 48" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -378,21 +535,36 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=d97757 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
-	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
-	  QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
+	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
-	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" || exit 1; \
+	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" \
+	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
+	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
+	      "shell: winrun exited with code 0" "xnote.exe: saved 24 bytes to C:\\xnote.txt" \
+	      "claude: pasted 15 characters" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 || exit 1; \
+	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
+	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/xnote.txt | grep -q "^fine" || exit 1; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/xnote.txt | tail -c 1)" = "!" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
@@ -404,17 +576,60 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
-	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
-	  cp $(DISK) build/disk-sata-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
+	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
+	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
+	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
-	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" || exit 1; \
+	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
+	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
+	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
+	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
+	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: deleted 'linux.bin'" \
+	      "storaged: ready, 3 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
+	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \
+	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
+	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" \
+	      "storaged: mirror 'MIRROR' created on disks 2 and 3" "storaged: mirror on disks 2 and 3 mounted as /vol2" \
+	      "disk-check: /vol2 holds mirror.txt" "disk-check: mirror in sync" "storaged: member 2 of the mirror taken out (disk 3)" "disk-check: mirror degraded" \
+	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" || exit 1; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
+	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
+	  ! sgdisk -p build/scratch-$$fw.img | grep -q "Beta" || exit 1; \
+	  dd if=build/scratch-$$fw.img of=build/scratch-part1-$$fw.img bs=512 skip=2048 count=262110 status=none; \
+	  fsck.fat -n build/scratch-part1-$$fw.img || exit 1; \
+	  mtype -i build/scratch-part1-$$fw.img ::/alpha.txt | grep -qx "Prima partizione" || exit 1; \
+	  mtype -i build/scratch-part1-$$fw.img ::/via-smb.txt | grep -qx "Scritto sul volume via SMB" || exit 1; \
+	  mtype -i build/scratch-part1-$$fw.img ::/via-nfs.txt | grep -qx "Scritto sul volume via NFS" || exit 1; \
+	  python3 tools/mirror-check.py build/scratch-$$fw.img build/scratch2-$$fw.img build/mirror-$$fw.img || exit 1; \
+	  fsck.fat -n build/mirror-$$fw.img || exit 1; \
+	  mtype -i build/mirror-$$fw.img ::/mirror.txt | grep -qx "Copia su due dischi" || exit 1; \
+	  mtype -i build/mirror-$$fw.img ::/degraded.txt | grep -qx "Scritto con un disco solo" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Windows/leggimi.txt" | grep -q "Scritto via SMB" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img "::/Da Windows/copia.bin" >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Da Linux/leggimi.txt" | grep -q "Scritto via NFS" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/nfs | grep -qx "allow=10.0.2.0/24" || exit 1; \
+	  ! mdir -i build/disk-sata-$$fw.img ::/linux.bin >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "secure=https://10.0.2.15" || exit 1; \
+	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
@@ -425,6 +640,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "usb-storage: ready, 98304 sectors (48 MiB)" "fat: FAT32 volume on the USB disk mounted" \
 	      "fs-check: /usb/usb.txt: Ciao dalla chiavetta USB!" "fs-check: /usb write ok" \
 	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (2 items)" \
+	      "storaged: USB disk connected as disk 2, 48 MiB" "storaged: USB disk removed" "settings: storage: disks changed, 1 disk(s)" \
 	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
 	      "shell: Ctrl+Space, opening Claude" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
@@ -438,32 +654,238 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
+	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
+	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
+	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
+	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" \
+	    QEMU_DISK3=build/failing-ui.img QEMU_DISK3_MODEL="FoddiOS failing" QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(STORAGE_SCRIPT)" \
+	      tools/qemu-test.sh $(ISO) $$fw timeout "settings: page storage" "settings: storage: disk 2" \
+	        "storaged: new GPT on disk 2 (524288 sectors)" "storaged: created partition 1 'Dati' on disk 2: sectors 2048..264157" \
+	        "storaged: created partition 2 'Dati' on disk 2: sectors 264192..524254" \
+	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
+	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
+	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" \
+	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" || exit 1; \
+	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
+	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
+	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
+	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
+	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=e5484d || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=60 QEMU_NET=1 tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
+	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
+	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
+	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \
-	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: done" || exit 1; \
+	      "net-check: https-tls12-ecdsa: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-ecdsa: HTTP 200 with" \
+	      "net-check: https-tls12-rsa: TLS 1.2 handshake ok, certificate valid for www.foddios.test" "net-check: https-tls12-rsa: HTTP 200 with" \
+	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
+	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
+	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
+	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
+	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
+	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
+	    "netd: switch port for 02:fd:00:00:00:01" "netd: switch port for 02:fd:00:00:00:02" \
+	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
+	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" || exit 1; \
+	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
+	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
+	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-nics
 	@echo "==> all boot tests passed"
 
+# Intel network cards (the e1000 driver): the network test over QEMU's
+# 82540EM (VirtualBox's default card is the same family), 82574L and
+# 82576 (igb, as on servers); then a virtio card without MSI-X, which must
+# work through its legacy INTx line (VirtualBox's default chipset has no
+# MSI); last an IPv6-only network (tools/net6peer.py, since the build
+# machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
+# lookup and HTTP over TCP/IPv6.
+test-nics:
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for nic in e1000:bios e1000e:uefi igb:bios; do \
+	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
+	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
+	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	done; \
+	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
+	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
+	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	python3 tools/net6peer.py 47600 47601 & PEER=$$!; trap 'kill $$HELPER $$PEER' EXIT; \
+	for fw in bios uefi; do \
+	  QEMU_NIC=e1000 QEMU_NET=v6peer QEMU_IDLE_TIMEOUT=60 tools/qemu-test.sh build/test/net6test.iso $$fw timeout \
+	    "netd: IPv6 link-local address fe80::5054:ff:fe12:3456" "netd: IPv6 default router fe80::1" \
+	    "netd: IPv6 address 2001:db8:1:0:5054:ff:fe12:3456/64" "netd: IPv6 DNS server 2001:db8:1::1" "netd: IPv6 DNS server 2001:db8:1::53" \
+	    "net-check: ping6 2001:db8:1::1: reply in" "net-check: www.foddios.test has 2001:db8:1::1" \
+	    "net-check: v6: HTTP/1.0 200 OK" "net-check: v6: body: Hello over IPv6!" \
+	    "net-check: v6-big: 100043 bytes received" "net-check: done" || exit 1; \
+	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
+	done
+
+# Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
+# the welcome window's "Install FoddiOS" button and the installer's two
+# pages (Enter on each); then the installed disk must boot without the
+# ISO under BIOS and UEFI, from slot A, with both partitions mounted.
+INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
+
+# Settings > Updates on the installed system: first-run profile, then open
+# the page and check now.
+UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
+  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+
+test-install:
+	mkdir -p build/test
+	cp $(ISO) build/test/install.iso
+	cp $(ISO) build/test/installed.iso
+	cp $(ISO) build/test/updated.iso
+	rm -f build/install.img && truncate -s 2G build/install.img
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/install.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
+	    "installer: partitions: boot 4096..1052671, data 1052672..4194270" "fat-system: FAT32 volume mounted" \
+	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
+	python3 tools/check-screen.py build/screen-installed.ppm has=ec7a32 has=27262b
+	sgdisk -v build/install.img | grep -q "No problems found"
+	dd if=build/install.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none
+	fsck.fat -n build/install-esp.img
+	mtype -i build/install-esp.img ::/boot/limine/limine.conf | grep -q "cmdline: slot=a"
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current a"
+	# The update test: the installed system trusts the test key and the
+	# test server (updatetest), which offers a newer build of the same
+	# system; the first manifest it serves is tampered with.
+	ESP=build/install.img@@2097152; \
+	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
+	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
+	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
+	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
+	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.2.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	cp build/install.img build/install-bios.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.0" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.1" "shell: ready" || exit 1; \
+	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
+	fsck.fat -n build/install-esp.img || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
+	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
+	cp build/install-bios.img build/install-uefi.img; \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
+	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: up to date (0.2.1" "shell: ready" \
+	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.1" || exit 1
+
+# Two disks: the first one belongs to another system (a GPT disk with
+# an EFI system partition, as Windows makes it) and must stay untouched;
+# FoddiOS is installed on the second, chosen in the installer, and finds
+# its partitions there when it boots with both disks attached.
+INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
+
+test-install-disks: $(DISK)
+	mkdir -p build/test
+	cp $(ISO) build/test/install2.iso
+	cp $(ISO) build/test/installed2.iso
+	rm -f build/other.img build/install2.img && truncate -s 128M build/other.img && truncate -s 2G build/install2.img
+	sgdisk -n 1:2048:+100M -t 1:ef00 -c 1:"EFI system partition" build/other.img >/dev/null
+	mformat -i build/other.img@@1M -F -c 1 -T 204800 -v SYSTEM ::
+	echo "another system's boot files" | mcopy -i build/other.img@@1M - ::/bootmgr
+	sha256sum build/other.img > build/other.sha256
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso bios timeout "ahci: also, disk on port" "installer: ready, disk of 262144 sectors (2 disk(s))" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "installer: installing on disk 2" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	sha256sum -c build/other.sha256
+	sgdisk -v build/install2.img | grep -q "No problems found"
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "updated: running 0.2.0" "shell: ready"
+	sha256sum -c build/other.sha256
+	# The same with the second disk on NVMe: two controllers, joined by
+	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
+	# UEFI the firmware itself saves its variables in a file on the first
+	# EFI partition it finds (OVMF without flash), so only the partition
+	# table and the other system's files are compared.
+	rm -f build/install2.img && truncate -s 2G build/install2.img
+	head -c 1M build/other.img | sha256sum > build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr > build/other-bootmgr.txt
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/install2.iso uefi timeout "nvme: ready" "devmgr: 2 disk(s) on 2 disk controllers" \
+	    "installer: chose disk 2 of 2: 4194304 sectors" "fat-system: it is on disk 2 of 2" "installer: done, FoddiOS"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK2_NVME=1 QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/installed2.iso uefi timeout 'Command line: "slot=a"' "nvme: ready" "fat-system: it is on disk 2 of 2" \
+	    "fat: it is on disk 2 of 2" "shell: ready"
+	head -c 1M build/other.img | sha256sum | cmp - build/other-gpt.sha256
+	mtype -i build/other.img@@1M ::/bootmgr | cmp - build/other-bootmgr.txt
+	# The test disk alone, on NVMe with 4 KiB blocks: reads and writes
+	# of 512-byte sectors are translated.
+	cp $(DISK) build/disk-nvme.img
+	QEMU_DISK2=build/disk-nvme.img QEMU_DISK2_NVME=1 QEMU_NVME_BLOCK=4096 QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=60 \
+	  tools/qemu-test.sh $(ISO) bios timeout "nvme: ready, NVMe 1.4, 131072 sectors (64 MiB, 4096-byte blocks)" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
+	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
+	fsck.fat -n build/disk-nvme.img
+
+# A signed release for the update server (docs/RELEASING.md): the files to
+# upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is
+# the file with the release key's private half, kept outside the repository.
+RELEASE_KEY ?=
+release: iso
+	@test -n "$(RELEASE_KEY)" || { echo "make release needs RELEASE_KEY=<private key file>"; exit 1; }
+	@test -n "$(UPDATE_URL)" || echo "note: UPDATE_URL is empty; installed systems will only update if /system/foddios/server names a server"
+	rm -rf build/release && mkdir -p build/release/stable
+	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
+	cp $(ISO) build/release/foddios.iso
+
 lint:
+	@v=$$(cat VERSION); \
+	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
+	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }
 	@for ws in $(WORKSPACES); do \
 	  (cd $$ws && cargo fmt --check && cargo clippy --release -- -D warnings) || exit 1; \
 	done

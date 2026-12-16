@@ -8,11 +8,28 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   "foddios.test", with certificates from tools/tls-test (an ECDSA server
   key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
+- HTTPS on TCP 127.0.0.1:8449: the update server of the update test
+  (ADR-0018): files from build/updates/ under /stable/. The first request
+  for the manifest gets a copy with one changed byte, which FoddiOS must
+  refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
-  TLS_AES_128_GCM_SHA256 (the other servers pick ChaCha20-Poly1305).
+  TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
+  pick ChaCha20-Poly1305 and X25519).
+- HTTPS on TCP 127.0.0.1:8447 and 8448: `openssl s_server` speaking only
+  TLS 1.2: ECDHE-ECDSA-CHACHA20-POLY1305 over X25519 on 8447, and
+  ECDHE-RSA-AES128-GCM-SHA256 over P-256 with PKCS#1 v1.5 signatures
+  (www.foddios.test) on 8448.
+- HTTPS on TCP 127.0.0.1:8451 and 8452: `openssl s_server` offering only
+  the SHA-384 suites: TLS_AES_256_GCM_SHA384 (TLS 1.3) on 8451 and
+  ECDHE-ECDSA-AES256-GCM-SHA384 (TLS 1.2) on 8452.
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
+  TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
+  test forwards those ports into the guest (QEMU_HOSTFWD in
+  tools/qemu-test.sh) as UDP 7777 and TCP 22 and 23, where the firewall
+  must block the first two and let the third through.
 
 Usage: tools/nethelper.py   (runs until killed)
 """
@@ -27,6 +44,8 @@ import socket
 import struct
 import subprocess
 import threading
+import zlib
+import gzip
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
@@ -56,15 +75,60 @@ CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tls-test")
 
 TEST_KEY = "sk-ant-api03-foddios-test"
 
-# Pages for the browser test (ADR-0015): an external style sheet (the
+def test_png():
+    """A 160x40 PNG for the browser test: violet with a teal band on the
+    right half, written chunk by chunk (Adam7 interlaced, RGB, 8 bits)."""
+    w, h = 160, 40
+    def px(x, y):
+        return b"\x0f\x76\x6e" if x >= w // 2 else b"\x7c\x3a\xed"
+    raw = b""
+    for x0, y0, dx, dy in [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+                           (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]:
+        for y in range(y0, h, dy):
+            raw += b"\x00" + b"".join(px(x, y) for x in range(x0, w, dx))
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 1))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def image_fixture(name):
+    """A picture from the host tests of libc/image."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "libc", "image", "tests", "data", name)
+    with open(path, "rb") as f:
+        return f.read()
+
+
+# Pages for the browser test (ADR-0023): an external style sheet (the
 # blue bar and the orange heading prove it applied), a link at the top
-# left, Latin-1 bytes declared by the header, and a long second page.
+# left, a PNG picture drawn twice as large as it is, a JPEG and a GIF,
+# Latin-1 bytes
+# declared by the header, and a long second page. The first page is
+# always sent gzip-compressed (see GZIP), as some servers do.
+GZIP = {"/web/"}
+
+# Forms and cookies (browser test): form.html sets a cookie; its text
+# field sends a GET to echo, whose button sends a POST to echo. The echo
+# page names the method, the fields and the cookie in its title, which
+# the browser logs.
+FORM_PAGE = b"""<!doctype html><title>Modulo</title><body style="margin:0">
+<form action="echo"><input name="q" size="20"> <input type="checkbox" name="ok" value="si" checked>
+<input type="submit" value="Cerca"></form>"""
+
+
+def echo_page(method, data, cookie):
+    import html as h
+    title = f"Eco {method} {data} {cookie}".strip()
+    return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
+            f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
+            f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
 <link rel="stylesheet" href="style.css"></head>
 <body><p class="nav"><a href="due.html">Vai alla pagina due</a></p>
 <div class="main"><h1>Benvenuto nel browser di FoddiOS</h1>
+<p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"> <img src="anim.gif" alt="GIF"></p>
 <p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
 <ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
 <script>document.write("not shown")</script></div></body></html>""".encode()),
@@ -72,6 +136,18 @@ WEB = {
 .nav { margin: 0; padding: 12px 16px; background: #1e3a8a }
 .nav a { color: #ffffff; text-decoration: none }
 .main { padding: 0 16px } h1 { color: #b45309 } @media print { body { display: none } }"""),
+    "/web/logo.png": ("image/png", test_png()),
+    "/web/foto.jpg": ("image/jpeg", image_fixture("jpeg-420-odd.jpg")),
+    "/web/anim.gif": ("image/gif", image_fixture("gif-16colors-interlaced.gif")),
+    # Layout (browser test): a flex row, a table with a fixed column and
+    # a float, as coloured boxes the test finds on the screen.
+    "/web/layout.html": ("text/html; charset=utf-8", b"""<!doctype html><title>Impaginazione</title>
+<body style="margin:0">
+<div style="display:flex"><div style="flex:1;background:#dc2626;padding:30px">A</div>
+<div style="width:200px;background:#16a34a;padding:30px">B</div></div>
+<table style="border-spacing:0;width:100%"><tr><td style="background:#2563eb;padding:30px">cella</td>
+<td style="background:#f59e0b;padding:30px;width:300px">due</td></tr></table>
+<div style="float:right;width:100px;background:#7c3aed;padding:30px">F</div>"""),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
@@ -86,11 +162,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def send_page(self, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(length).decode("utf-8", "replace")
+        if self.path == "/web/echo" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+            self.send_page(echo_page("POST", data, self.headers.get("Cookie", "")))
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
     def do_GET(self):
+        if self.path == "/web/form.html":
+            self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
+                                             ("Set-Cookie", "altro=1; Path=/elsewhere")])
+            return
+        if self.path.startswith("/web/echo"):
+            query = self.path.partition("?")[2]
+            self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
+            return
         if self.path in WEB:
             ctype, body = WEB[self.path]
             self.send_response(200)
             self.send_header("Content-Type", ctype)
+            if self.path in GZIP:
+                body = gzip.compress(body, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
@@ -305,6 +415,35 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+UPDATES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "updates")
+update_requests = {"manifest": 0}
+
+
+class UpdateHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        name = self.path.removeprefix("/stable/")
+        path = os.path.join(UPDATES, name)
+        if "/" in name or name.startswith(".") or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = open(path, "rb").read()
+        if name == "manifest":
+            update_requests["manifest"] += 1
+            if update_requests["manifest"] == 1:
+                data = data.replace(b"size ", b"size 1", 1)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -314,26 +453,53 @@ def https_server(port, kind, handler=Handler):
     server.serve_forever()
 
 
-def aes_server():
-    """HTTPS on 8446 that accepts only TLS_AES_128_GCM_SHA256 (Python's ssl
-    module cannot restrict TLS 1.3 suites, so this one is OpenSSL's own
-    test server; "-www" answers every GET with a status page that names
-    the cipher). The child dies with this helper."""
+def openssl_server(port, kind, args):
+    """HTTPS on `port` from OpenSSL's own test server, for what Python's ssl
+    module cannot set up (TLS 1.3 suites, groups, signature algorithms).
+    "-www" answers every GET with a status page that names the cipher.
+    The child dies with this helper."""
     def die_with_parent():
         ctypes.CDLL("libc.so.6").prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
     subprocess.Popen(
-        ["openssl", "s_server", "-accept", "127.0.0.1:8446", "-tls1_3",
-         "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-www", "-quiet",
-         "-cert", os.path.join(CERTS, "server-ec.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
-         "-key", os.path.join(CERTS, "server-ec.key")],
+        ["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-www", "-quiet",
+         "-cert", os.path.join(CERTS, f"server-{kind}.pem"), "-cert_chain", os.path.join(CERTS, "inter.pem"),
+         "-key", os.path.join(CERTS, f"server-{kind}.key")] + args,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         preexec_fn=die_with_parent)
 
 
-aes_server()
+# 8446: TLS 1.3 with only TLS_AES_128_GCM_SHA256 and the secp256r1 group.
+openssl_server(8446, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-groups", "P-256"])
+# 8447 and 8448: TLS 1.2 only.
+openssl_server(8447, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-CHACHA20-POLY1305", "-groups", "X25519"])
+openssl_server(8448, "rsa", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-groups", "P-256",
+                             "-sigalgs", "RSA+SHA256"])
+# 8451 and 8452: AES-256-GCM with SHA-384, TLS 1.3 and TLS 1.2.
+openssl_server(8451, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"])
+openssl_server(8452, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
+
+
+def firewall_probes():
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    while True:
+        try:
+            udp.sendto(b"anyone there?", ("127.0.0.1", 15077))
+        except OSError:
+            pass
+        for port in (15022, 15023):
+            try:
+                # Nobody forwards the port outside the network boot test.
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

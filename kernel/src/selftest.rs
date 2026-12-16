@@ -34,6 +34,7 @@ const TESTS: &[Test] = &[
     Test { name: "proc::kill_computing_and_waiting", run: tests::process_kill },
     Test { name: "mm::user_memory_reserve", run: tests::user_memory_reserve },
     Test { name: "mm::memory_object_unmap", run: tests::memory_object_unmap },
+    Test { name: "ipc::call_without_receiver_fails", run: tests::ipc_orphaned_callers },
     Test { name: "acpi::s5_package", run: tests::acpi_s5_package },
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
 ];
@@ -122,6 +123,33 @@ mod tests {
         }
         sched::join(other);
         set(0, 0x1f80);
+    }
+
+    /// A call waiting on an endpoint whose last RECV capability goes away
+    /// fails with `PeerGone`, and so does any later call (ADR-0028).
+    pub fn ipc_orphaned_callers() {
+        use crate::cap::{Capability, Object, Rights};
+        use crate::ipc::{Endpoint, IpcError, MESSAGE_WORDS, Message};
+        let message = || Message { label: 1, data: [0; MESSAGE_WORDS], cap: None, badge: 0 };
+        let ep = Arc::new(Endpoint::new());
+        let server = Capability::new(Object::Endpoint(ep.clone(), 0), Rights::ALL);
+        let copy = server.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let caller = {
+            let (ep, failed) = (ep.clone(), failed.clone());
+            sched::spawn("caller", Priority::Normal, move || {
+                let r = ep.call(message());
+                failed.store(r.err() == Some(IpcError::PeerGone), Ordering::SeqCst);
+            })
+        };
+        sched::sleep_ms(30);
+        drop(server);
+        sched::sleep_ms(30);
+        assert!(!failed.load(Ordering::SeqCst), "a RECV capability is still held");
+        drop(copy);
+        sched::join(caller);
+        assert!(failed.load(Ordering::SeqCst), "the waiting call did not fail");
+        assert!(ep.call(message()).err() == Some(IpcError::PeerGone));
     }
 
     pub fn sleep_duration() {

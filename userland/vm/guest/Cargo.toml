@@ -1,0 +1,12 @@
+[package]
+name = "vm-guest"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny guest for FoddiOS virtual machines: virtio-net driver, DHCP client and ping (test guest)"
+publish = false
+
+[[bin]]
+name = "vm-guest"
+path = "src/main.rs"
+test = false
+bench = false

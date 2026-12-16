@@ -62,6 +62,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 48 | `proc_priority` | `system`, `pid`, `priority` (1 low, 2 normal, 3 high) | 0; `ESRCH` for an unknown pid |
 | 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
 | 50 | `proc_terminate` | `process`, `code` | 0; ends the process behind the process capability (needs `WRITE` on it) with exit code `code` (the low 32 bits, sign-extended), as `proc_kill` does; `EINVAL` for the caller's own process |
+| 51 | `irq_line` | `irq_control`, `line` | new IRQ capability for the legacy INTx line of a PCI device whose Interrupt Line register holds ISA IRQ `line` (devices without MSI, as on VirtualBox's PIIX3 chipset). The line is routed level-triggered, active high unless the MADT overrides it; `EBUSY` for reserved ISA lines (0, 1, 2, 8, 12-15) and lines already claimed. `irq_ack` after each interrupt |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -70,7 +71,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | `EBADF` | -9 | Invalid handle, or a handle of the wrong object type |
 | `ENOMEM` | -12 | Out of memory or capability slots |
 | `EEXIST` | -17 | The mapping would overlap existing memory |
-| `EPIPE` | -32 | The server exited before replying |
+| `EPIPE` | -32 | The server exited before replying, or no capability that can receive on the endpoint remains (ADR-0028) |
 | `EFAULT` | -14 | A pointer argument is not mapped user memory |
 | `EINVAL` | -22 | An argument is out of range |
 | `ENOSYS` | -38 | Unknown system call number |

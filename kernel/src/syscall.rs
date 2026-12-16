@@ -68,6 +68,7 @@ pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
 pub const PROC_TERMINATE: u64 = 50;
+pub const IRQ_LINE: u64 = 51;
 
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
@@ -117,10 +118,10 @@ fn copy_from_user(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
         check_user(ptr, len, false)?;
         // SAFETY: every page of the range is mapped and user-accessible in
         // the active address space, and stays so until the copy is done.
-        unsafe {
+        crate::arch::cpu::user_access(|| unsafe {
             core::ptr::copy_nonoverlapping(ptr as *const u8, buffer.as_mut_ptr(), len as usize);
             buffer.set_len(len as usize);
-        }
+        });
         Ok::<(), i64>(())
     })?;
     Ok(buffer)
@@ -152,7 +153,9 @@ pub(crate) fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
         check_user(ptr, bytes.len() as u64, true)?;
         // SAFETY: the range is mapped, user-accessible and writable in the
         // active address space, and stays so until the copy is done.
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len()) };
+        crate::arch::cpu::user_access(|| unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len())
+        });
         Ok(())
     })
 }
@@ -468,14 +471,13 @@ fn proc_spawn(request: u64) -> Result<i64, i64> {
         }
         let mask = (entry >> 32) as u32;
         let rights = if mask == 0 { cap.rights } else { cap.rights.intersect(Rights(mask)) };
-        caps.push(Capability { object: cap.object, rights });
+        caps.push(Capability::new(cap.object, rights));
     }
     let image = crate::initrd::find(name).ok_or(EINVAL)?;
     let args = [req[4], req[5], req[6], req[7]];
     let (_, _, status) =
         crate::proc::spawn_with_status(name, image, caps, args).map_err(|_| ENOMEM)?;
-    install_cap(Capability { object: Object::Process(status), rights: Rights::ALL })
-        .map(|h| h as i64)
+    install_cap(Capability::new(Object::Process(status), Rights::ALL)).map(|h| h as i64)
 }
 
 fn vm_cap(handle: u64) -> Result<Arc<crate::hv::Vm>, i64> {
@@ -503,8 +505,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(ENODEV);
             }
             let vm = hv::Vm::new().ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Vm(Arc::new(vm)), rights: Rights::ALL })
-                .map(|h| h as i64)
+            install_cap(Capability::new(Object::Vm(Arc::new(vm)), Rights::ALL)).map(|h| h as i64)
         }
         VM_MAP => {
             let vm = vm_cap(a0)?;
@@ -527,7 +528,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         VCPU_CREATE => {
             let vm = vm_cap(a0)?;
             let vcpu = hv::Vcpu::new(vm).ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Vcpu(Arc::new(vcpu)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Vcpu(Arc::new(vcpu)), Rights::ALL))
                 .map(|h| h as i64)
         }
         VCPU_RUN => {
@@ -638,8 +639,14 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         MSI_ALLOC => {
             root_cap(a0, |o| matches!(o, Object::IrqControl))?;
             let vector = crate::irq::alloc_msi().ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Msi(vector), rights: Rights::ALL })
-                .map(|h| h as i64)
+            install_cap(Capability::new(Object::Msi(vector), Rights::ALL)).map(|h| h as i64)
+        }
+        IRQ_LINE => {
+            // A PCI device's legacy INTx line, by the ISA IRQ number the
+            // firmware wrote in its Interrupt Line register.
+            root_cap(a0, |o| matches!(o, Object::IrqControl))?;
+            let gsi = crate::irq::claim_pci_line(a1).ok_or(EBUSY)?;
+            install_cap(Capability::new(Object::Irq(gsi), Rights::ALL)).map(|h| h as i64)
         }
         MSI_INFO => {
             // What a device must write to raise this interrupt: the vector
@@ -657,7 +664,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             let obj = MemoryObject::device(phys, size);
-            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Memory(Arc::new(obj)), Rights::ALL))
                 .map(|h| h as i64)
         }
         NOTIFY_TIMER => {
@@ -710,7 +717,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             let rights = cap.rights.intersect(Rights(a1 as u32));
-            install_cap(Capability { object: cap.object, rights }).map(|h| h as i64)
+            install_cap(Capability::new(cap.object, rights)).map(|h| h as i64)
         }
         CAP_MINT => {
             // Copy an unbadged endpoint capability with a badge.
@@ -725,7 +732,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             let rights = cap.rights.intersect(Rights(a1 as u32));
-            install_cap(Capability { object: Object::Endpoint(ep, a2), rights }).map(|h| h as i64)
+            install_cap(Capability::new(Object::Endpoint(ep, a2), rights)).map(|h| h as i64)
         }
         PORTS_NARROW => {
             // Copy an I/O port capability restricted to a sub-range.
@@ -744,12 +751,12 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             let object = Object::IoPorts { base: new_base as u16, count: new_count as u16 };
-            install_cap(Capability { object, rights: cap.rights }).map(|h| h as i64)
+            install_cap(Capability::new(object, cap.rights)).map(|h| h as i64)
         }
-        ENDPOINT_CREATE => install_cap(Capability {
-            object: Object::Endpoint(Arc::new(Endpoint::new()), 0),
-            rights: Rights::ALL,
-        })
+        ENDPOINT_CREATE => install_cap(Capability::new(
+            Object::Endpoint(Arc::new(Endpoint::new()), 0),
+            Rights::ALL,
+        ))
         .map(|h| h as i64),
         IPC_CALL => {
             let (ep, badge) = endpoint(a0, Rights::SEND)?;
@@ -780,10 +787,10 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let msg = read_message(a1)?;
             crate::ipc::reply(a0, msg).map(|_| 0).map_err(|_| EINVAL)
         }
-        NOTIFY_CREATE => install_cap(Capability {
-            object: Object::Notification(Arc::new(Notification::new())),
-            rights: Rights::ALL,
-        })
+        NOTIFY_CREATE => install_cap(Capability::new(
+            Object::Notification(Arc::new(Notification::new())),
+            Rights::ALL,
+        ))
         .map(|h| h as i64),
         NOTIFY_SIGNAL => {
             notification(a0, Rights::SEND)?.signal(a1);
@@ -795,7 +802,7 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let obj =
                 if a1 & 1 != 0 { MemoryObject::new_contiguous(a0) } else { MemoryObject::new(a0) }
                     .ok_or(ENOMEM)?;
-            install_cap(Capability { object: Object::Memory(Arc::new(obj)), rights: Rights::ALL })
+            install_cap(Capability::new(Object::Memory(Arc::new(obj)), Rights::ALL))
                 .map(|h| h as i64)
         }
         MEM_PHYS => {
@@ -940,7 +947,9 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 check_user(a0, 4, false).ok()?;
                 // SAFETY: the word is mapped and user-readable, and
                 // interrupts are disabled (see `futex::wait`).
-                Some(unsafe { (a0 as *const u32).read_volatile() })
+                Some(crate::arch::cpu::user_access(|| unsafe {
+                    (a0 as *const u32).read_volatile()
+                }))
             };
             match crate::futex::wait(pid, a0, a1 as u32, timeout, read) {
                 None => Err(EFAULT),

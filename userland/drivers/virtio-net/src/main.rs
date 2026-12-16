@@ -1,10 +1,13 @@
 //! virtio network card driver, legacy ("transitional") PCI interface
-//! through I/O ports, with MSI-X interrupts set up by `devmgr`. Written
-//! from the virtio specification.
+//! through I/O ports. `devmgr` sets up MSI-X, plain MSI or the legacy INTx
+//! line, whichever the machine offers (VirtualBox's default chipset has no
+//! MSI); the driver also polls (see `DeviceIrq`). Written from the virtio
+//! specification.
 //!
-//! Capabilities: 0 = the device's I/O ports (BAR0), 1 = its MSI-X interrupt,
-//! 2 = the NIC endpoint to serve (receive right), 3 = netd's notification
-//! (send right), signalled with bit 0 when frames arrive.
+//! Capabilities: 0 = the device's I/O ports (BAR0), 1 = the NIC endpoint
+//! to serve (receive right), 2 = netd's notification (send right),
+//! signalled with bit 0 when frames arrive, 3 = the interrupt, if any.
+//! Start arguments: I/O base, size, interrupt kind (`device::IRQ_*`).
 //!
 //! Requests follow the NIC protocol in `libfoddi::net`. Frames received by
 //! the device wait in their receive buffers until netd fetches them.
@@ -14,7 +17,9 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use libfoddi::device::{irq_bind, port_in, port_in16, port_out, port_out16, port_out32};
+use libfoddi::device::{
+    DeviceIrq, IRQ_MSIX, IRQ_NONE, port_in, port_in16, port_out, port_out16, port_out32,
+};
 use libfoddi::fs::Clients;
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::net;
@@ -24,12 +29,15 @@ use libfoddi::syscall::{EINVAL, EIO};
 libfoddi::entry!(main);
 
 const PORTS: Handle = 0;
-const IRQ: Handle = 1;
-const ENDPOINT: Handle = 2;
-const NETD_EVENTS: Handle = 3;
+const ENDPOINT: Handle = 1;
+const NETD_EVENTS: Handle = 2;
+const IRQ: Handle = 3;
+const EV_IRQ: u64 = 1;
+const EV_POLL: u64 = 2;
 
 // Legacy registers (offsets in BAR0). With MSI-X enabled two vector
-// registers follow the common header and the device config moves to 0x18.
+// registers follow the common header and the device config moves from
+// 0x14 to 0x18.
 const REG_DEVICE_FEATURES: u16 = 0x00;
 const REG_GUEST_FEATURES: u16 = 0x04;
 const REG_QUEUE_ADDRESS: u16 = 0x08;
@@ -40,7 +48,8 @@ const REG_STATUS: u16 = 0x12;
 const REG_ISR: u16 = 0x13;
 const REG_CONFIG_VECTOR: u16 = 0x14;
 const REG_QUEUE_VECTOR: u16 = 0x16;
-const REG_MAC: u16 = 0x18;
+const REG_MAC_MSIX: u16 = 0x18;
+const REG_MAC: u16 = 0x14;
 const NO_VECTOR: u16 = 0xffff;
 
 const STATUS_ACKNOWLEDGE: u8 = 1;
@@ -143,24 +152,32 @@ struct Device {
 }
 
 impl Device {
-    fn setup_queue(base: u16, index: u16, dma: *mut u8, phys: u64) -> Result<Queue, i64> {
+    fn setup_queue(
+        base: u16,
+        index: u16,
+        dma: *mut u8,
+        phys: u64,
+        msix: bool,
+    ) -> Result<Queue, i64> {
         port_out16(PORTS, base + REG_QUEUE_SELECT, index)?;
         let size = port_in16(PORTS, base + REG_QUEUE_SIZE)?;
         if size == 0 || size > MAX_QUEUE {
             return Err(EIO);
         }
         // Interrupts for this queue use MSI-X table entry 0.
-        port_out16(PORTS, base + REG_QUEUE_VECTOR, 0)?;
-        if port_in16(PORTS, base + REG_QUEUE_VECTOR)? != 0 {
-            println!("virtio-net: queue {index} refused its MSI-X vector");
-            return Err(EIO);
+        if msix {
+            port_out16(PORTS, base + REG_QUEUE_VECTOR, 0)?;
+            if port_in16(PORTS, base + REG_QUEUE_VECTOR)? != 0 {
+                println!("virtio-net: queue {index} refused its MSI-X vector");
+                return Err(EIO);
+            }
         }
         port_out32(PORTS, base + REG_QUEUE_ADDRESS, (phys / 4096) as u32)?;
         let _ = phys;
         Ok(Queue { index, base: dma, size, avail_idx: 0, used_idx: 0 })
     }
 
-    fn init(base: u16) -> Result<Device, i64> {
+    fn init(base: u16, msix: bool) -> Result<Device, i64> {
         let mem = ipc::mem_create_dma(DMA_SIZE as u64)?;
         ipc::mem_map(mem, DMA_ADDR)?;
         let dma_phys = ipc::mem_phys(mem, 0)?;
@@ -171,13 +188,15 @@ impl Device {
         port_out(PORTS, base + REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER)?;
         let features = libfoddi::device::port_in32(PORTS, base + REG_DEVICE_FEATURES)?;
         port_out32(PORTS, base + REG_GUEST_FEATURES, features & FEATURE_MAC)?;
-        port_out16(PORTS, base + REG_CONFIG_VECTOR, NO_VECTOR)?;
+        if msix {
+            port_out16(PORTS, base + REG_CONFIG_VECTOR, NO_VECTOR)?;
+        }
 
         // SAFETY: both queue regions lie inside the DMA object.
         let (rx_base, tx_base) = unsafe { (dma.add(RX_QUEUE_OFF), dma.add(TX_QUEUE_OFF)) };
-        let setup =
-            Self::setup_queue(base, 0, rx_base, dma_phys + RX_QUEUE_OFF as u64).and_then(|rx| {
-                let tx = Self::setup_queue(base, 1, tx_base, dma_phys + TX_QUEUE_OFF as u64)?;
+        let setup = Self::setup_queue(base, 0, rx_base, dma_phys + RX_QUEUE_OFF as u64, msix)
+            .and_then(|rx| {
+                let tx = Self::setup_queue(base, 1, tx_base, dma_phys + TX_QUEUE_OFF as u64, msix)?;
                 Ok((rx, tx))
             });
         let (rx, tx) = match setup {
@@ -188,8 +207,9 @@ impl Device {
             }
         };
         let mut mac = [0u8; 6];
+        let mac_at = if msix { REG_MAC_MSIX } else { REG_MAC };
         for (i, b) in mac.iter_mut().enumerate() {
-            *b = port_in(PORTS, base + REG_MAC + i as u16)?;
+            *b = port_in(PORTS, base + mac_at + i as u16)?;
         }
         let mut dev = Device {
             base,
@@ -297,8 +317,10 @@ impl Device {
 }
 
 fn main() -> i32 {
-    let base = libfoddi::start_args()[0] as u16;
-    let mut dev = match Device::init(base) {
+    let args = libfoddi::start_args();
+    let base = args[0] as u16;
+    let mut irq = DeviceIrq::new("virtio-net", (args[2] != IRQ_NONE).then_some(IRQ), args[2]);
+    let mut dev = match Device::init(base, args[2] == IRQ_MSIX) {
         Ok(d) => d,
         Err(e) => {
             println!("virtio-net: initialisation failed: error {e}");
@@ -310,20 +332,33 @@ fn main() -> i32 {
         "virtio-net: ready, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
-    // Interrupts arrive as notifications on our own endpoint.
+    // Interrupts and poll timers arrive as notifications on our endpoint.
     let events = ipc::notify_create().expect("virtio-net: notification");
-    if irq_bind(IRQ, events, 1).is_err() || ipc::notify_bind(ENDPOINT, events).is_err() {
-        println!("virtio-net: cannot bind the interrupt");
+    if ipc::notify_bind(ENDPOINT, events).is_err() {
+        println!("virtio-net: cannot bind the notification");
         return 1;
     }
+    if args[2] != IRQ_NONE && !irq.bind(events, EV_IRQ) {
+        println!("virtio-net: cannot bind the interrupt, polling");
+    }
+    let _ = ipc::notify_after(events, EV_POLL, irq.poll_ms());
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
     loop {
         let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == NOTIFICATION {
-            // Reading the ISR acknowledges the interrupt on the device.
-            let _ = port_in(PORTS, dev.base + REG_ISR);
+            let bits = msg.data[0];
+            if bits & EV_IRQ != 0 {
+                // Reading the ISR acknowledges the interrupt on the device
+                // (and lowers an INTx line); bit 0 means a queue was used.
+                let isr = port_in(PORTS, dev.base + REG_ISR).unwrap_or(0);
+                // With MSI-X the ISR stays 0: the message itself was ours.
+                irq.serviced(isr & 1 != 0 || args[2] == IRQ_MSIX);
+            }
+            if bits & EV_POLL != 0 {
+                let _ = ipc::notify_after(events, EV_POLL, irq.poll_ms());
+            }
             dev.reclaim_tx();
             if dev.collect_rx() || dev.ready_len > 0 {
                 let _ = ipc::notify_signal(NETD_EVENTS, 1);

@@ -2,13 +2,19 @@
 //! specification. It reads and writes the disk through a block driver and
 //! serves the FS protocol of `libfoddi::fs`; vfs mounts it as `/disk`.
 //!
-//! The volume is either the whole disk or the first MBR partition. Short
+//! The volume is the whole disk, the first MBR partition, or on a GPT
+//! disk the partition picked by start argument 0: 0 the data partition
+//! ("FoddiOS data", served as `/disk`), 1 the EFI system partition
+//! (bootloader and system slots, served as `/system`). Short
 //! (8.3) and long (VFAT) names are supported; lookups ignore case. Files
 //! and directories can be created, written, shortened, renamed, moved and
 //! removed; every change is written to the disk at once.
 //!
 //! Capabilities: 0 = the fat endpoint (receive), 1 = the block endpoint.
-//! Start argument 0 = 1 for a removable disk (USB, mounted as `/usb`).
+//! Start argument 0: 0 the data volume (`/disk`), 1 the boot partition
+//! of an installed system (`/system`), 2 a removable disk (USB, `/usb`),
+//! 3 a partition chosen by `storaged` (arguments 1 and 2: the disk from 1
+//! and the partition's first sector).
 
 #![no_std]
 #![no_main]
@@ -22,7 +28,7 @@ use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENODEV, ENOMEM, ENOTDIR};
-use volume::{Disk, Volume};
+use volume::{Disk, Volume, Which};
 
 libfoddi::entry!(main);
 
@@ -110,6 +116,15 @@ fn serve_no_volume() {
 /// Set once the block driver took our buffer.
 static BLOCK_ATTACHED: AtomicBool = AtomicBool::new(false);
 
+/// The name in log lines: "fat" for the data volume (as before
+/// partitions) and the USB disk, "fat-system" for the boot partition.
+fn name(which: Which) -> &'static str {
+    match which {
+        Which::Data => "fat",
+        Which::Boot => "fat-system",
+    }
+}
+
 /// Shares a buffer with the block driver.
 fn attach_block() -> Result<&'static mut [u8], i64> {
     let mem = ipc::mem_create(BUF_SIZE as u64)?;
@@ -123,20 +138,55 @@ fn attach_block() -> Result<&'static mut [u8], i64> {
     Ok(unsafe { core::slice::from_raw_parts_mut(BLK_BUF_ADDR as *mut u8, BUF_SIZE) })
 }
 
-/// Mounts the volume on the disk. A removable disk is asked for its size
-/// first: after a disk change its driver refuses reads until then.
-fn mount(buf: &'static mut [u8], removable: bool) -> Result<Volume, i64> {
-    if removable {
-        let mut msg = Message::new(fs::BLK_INFO);
-        ipc::call(BLOCK, &mut msg)?;
-        fs::check(&msg)?;
-    }
-    Volume::mount(Disk { buf, start: 0, block: BLOCK })
+/// Mounts the removable disk's volume. It is asked for its size first:
+/// after a disk change its driver refuses reads until then.
+fn mount_removable(buf: &'static mut [u8]) -> Result<Volume, i64> {
+    let mut msg = Message::new(fs::BLK_INFO);
+    ipc::call(BLOCK, &mut msg)?;
+    fs::check(&msg)?;
+    Volume::mount(Disk { buf, start: 0, block: BLOCK }, Which::Data, false)
 }
 
-fn report_mount(v: &Volume, removable: bool) {
+/// Finds and mounts the volume on a fixed disk. `only_disk` names one disk
+/// (its number from 1: the installer's); otherwise every disk is tried,
+/// first for the partitions the installer makes, then for any FAT32
+/// volume. Returns the volume, its disk's index and the number of disks.
+fn mount_fixed(which: Which, only_disk: u64) -> Result<(Volume, usize, usize), i64> {
+    attach_block()?;
+    let disks = fs::disk_info(BLOCK)?.disks;
+    let range = if only_disk != 0 { only_disk as usize - 1..only_disk as usize } else { 0..disks };
+    let mut last = Err(ENODEV);
+    for ours in [true, false] {
+        for index in range.clone() {
+            fs::disk_select(BLOCK, index)?;
+            // The volume of an earlier attempt is gone.
+            match Volume::mount(Disk { buf: block_buf(), start: 0, block: BLOCK }, which, ours) {
+                Ok(v) => return Ok((v, index, disks)),
+                Err(e) => last = Err(e),
+            }
+        }
+    }
+    last
+}
+
+/// Mounts the FAT32 volume at sector `first` of disk `disk` (from 1).
+fn mount_partition(disk: u64, first: u64) -> Result<(Volume, usize, usize), i64> {
+    attach_block()?;
+    let disks = fs::disk_info(BLOCK)?.disks;
+    let index = (disk as usize).checked_sub(1).filter(|&i| i < disks).ok_or(EINVAL)?;
+    fs::disk_select(BLOCK, index)?;
+    let v = Volume::mount_at(Disk { buf: block_buf(), start: first, block: BLOCK })?;
+    Ok((v, index, disks))
+}
+
+fn report_mount(v: &Volume, which: Which, removable: bool) {
     let what = if removable { "FAT32 volume on the USB disk" } else { "FAT32 volume" };
-    println!("fat: {what} mounted, {} clusters of {} bytes", v.cluster_count, v.cluster_bytes());
+    println!(
+        "{}: {what} mounted, {} clusters of {} bytes",
+        name(which),
+        v.cluster_count,
+        v.cluster_bytes()
+    );
 }
 
 fn block_buf() -> &'static mut [u8] {
@@ -145,22 +195,35 @@ fn block_buf() -> &'static mut [u8] {
 }
 
 fn main() -> i32 {
-    // Start argument 0 = 1: a removable disk (USB). Its volume may come
-    // and go: without one, requests answer "no device" and the server
-    // tries to mount again (at most once a second); when the disk goes
-    // away, open files are forgotten.
-    let removable = libfoddi::start_args()[0] == 1;
-    let mounted = match attach_block() {
-        Ok(buf) => mount(buf, removable),
-        Err(e) => Err(e),
+    // Start argument 0: 0 the data volume, 1 the boot partition of an
+    // installed system, 2 a removable disk (USB). A removable disk's
+    // volume may come and go: without one, requests answer "no device" and
+    // the server tries to mount again (at most once a second); when the
+    // disk goes away, open files are forgotten. Start argument 1: see
+    // `mount_fixed`.
+    // Role 3: the partition `storaged` names, on disk `only_disk` (from 1),
+    // first sector in start argument 2.
+    let [role, only_disk, first, _] = libfoddi::start_args();
+    let removable = role == 2;
+    let which = if role == 1 { Which::Boot } else { Which::Data };
+    let mounted = if removable {
+        attach_block().and_then(|buf| mount_removable(buf).map(|v| (v, 0, 1)))
+    } else if role == 3 {
+        mount_partition(only_disk, first)
+    } else {
+        mount_fixed(which, only_disk)
     };
-    let mut vol = match mounted {
-        Ok(v) => Some(v),
+    let (mut vol, disk_index, disks) = match mounted {
+        Ok((v, i, n)) => (Some(v), i, n),
         // A removable disk may come later, if a driver serves it.
-        Err(_) if removable && BLOCK_ATTACHED.load(Relaxed) => None,
+        Err(_) if removable && BLOCK_ATTACHED.load(Relaxed) => (None, 0, 1),
         Err(e) => {
-            if !removable {
-                println!("fat: no FAT32 volume on the disk: error {e}");
+            if role == 3 {
+                println!(
+                    "fat-volume: no FAT32 volume at sector {first} of disk {only_disk}: error {e}"
+                );
+            } else if !removable {
+                println!("{}: no FAT32 volume on the disk: error {e}", name(which));
             }
             // Stay and answer: exiting would leave clients waiting on a
             // dead endpoint (and init would restart us for nothing).
@@ -168,8 +231,19 @@ fn main() -> i32 {
             return 1;
         }
     };
-    if let Some(v) = &vol {
-        report_mount(v, removable);
+    if let (Some(v), 3) = (&vol, role) {
+        println!(
+            "fat-volume: FAT32 volume on disk {} at sector {} mounted, {} clusters of {} bytes",
+            disk_index + 1,
+            v.start(),
+            v.cluster_count,
+            v.cluster_bytes()
+        );
+    } else if let Some(v) = &vol {
+        report_mount(v, which, removable);
+        if disks > 1 {
+            println!("{}: it is on disk {} of {disks}", name(which), disk_index + 1);
+        }
     }
     let mut last_try = libfoddi::syscall::uptime_ms();
 
@@ -189,8 +263,8 @@ fn main() -> i32 {
             let buf = clients.buffer(badge).ok_or(EINVAL)?;
             if vol.is_none() && removable && libfoddi::syscall::uptime_ms() - last_try >= 1000 {
                 last_try = libfoddi::syscall::uptime_ms();
-                if let Ok(v) = mount(block_buf(), true) {
-                    report_mount(&v, true);
+                if let Ok(v) = mount_removable(block_buf()) {
+                    report_mount(&v, which, true);
                     vol = Some(v);
                 }
             }
@@ -276,6 +350,20 @@ fn main() -> i32 {
                 fs::FS_REMOVE => {
                     let slot = dir::remove(vol, arg(buf, msg.data[0])?)?;
                     open.update(slot, None);
+                    Ok(())
+                }
+                fs::FS_STATFS => {
+                    let unit = vol.cluster_bytes() as u64;
+                    reply.data[1] = vol.free_clusters()? as u64 * unit;
+                    reply.data[0] = vol.cluster_count as u64 * unit;
+                    if !removable {
+                        reply.data[2] = disk_index as u64 + 1;
+                        reply.data[3] = vol.start();
+                    }
+                    let mut label = [0u8; 16];
+                    label[..11].copy_from_slice(&vol.label);
+                    reply.data[4] = u64::from_le_bytes(label[..8].try_into().unwrap());
+                    reply.data[5] = u64::from_le_bytes(label[8..].try_into().unwrap());
                     Ok(())
                 }
                 _ => Err(EINVAL),

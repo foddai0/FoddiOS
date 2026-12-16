@@ -66,7 +66,7 @@ extern "C" fn kmain() -> ! {
     let cmdline = boot::cmdline();
     let has_flag = |flag: &str| cmdline.split_whitespace().any(|w| w == flag);
     TEST_MODE.store(
-        ["selftest", "panictest", "divtest", "pftest", "stacktest", "usertest"]
+        ["selftest", "panictest", "divtest", "pftest", "stacktest", "smaptest", "usertest"]
             .iter()
             .any(|f| has_flag(f)),
         Ordering::Relaxed,
@@ -96,10 +96,11 @@ extern "C" fn kmain() -> ! {
         mem.free_frames,
         mm::heap::mapped_bytes() / 1024
     ));
-    let apic_hz = arch::interrupts::start_timer(has_flag("nopit"));
+    let apic_hz = arch::interrupts::start_timer(has_flag("nopit"), has_flag("x2apic"));
     log::ok(format_args!(
-        "Local APIC {} timer at {} Hz (bus {} MHz), calibrated from {}",
+        "Local APIC {}{} timer at {} Hz (bus {} MHz), calibrated from {}",
         arch::apic::id(),
+        if arch::apic::x2apic() { " (x2APIC mode)" } else { "" },
         arch::interrupts::TICK_HZ,
         apic_hz / 1_000_000,
         arch::apic::calibration_source()
@@ -134,6 +135,17 @@ extern "C" fn kmain() -> ! {
         // SAFETY: deliberately invalid; the page-fault handler panics.
         let _ = unsafe { core::ptr::read_volatile(0xffff_e000_dead_0000 as *const u64) };
     }
+    if has_flag("smaptest") {
+        // Read a user page from the kernel: with SMAP on this must fault.
+        const VIRT: u64 = 0x4000_0000;
+        let phys = mm::frame::alloc_zeroed().expect("smaptest: no memory");
+        let flags = mm::paging::Flags::PRESENT.union(mm::paging::Flags::USER);
+        mm::paging::map(VIRT, phys, flags).expect("smaptest: cannot map");
+        // SAFETY: deliberately touches user memory; the page-fault handler
+        // panics when SMAP works.
+        let _ = unsafe { core::ptr::read_volatile(VIRT as *const u64) };
+        panic!("SMAP test: the kernel could read a user page");
+    }
     if has_flag("stacktest") {
         // Unbounded recursion in a thread must hit the stack guard page.
         let t = sched::spawn("overflow", sched::Priority::Normal, || {
@@ -162,6 +174,20 @@ extern "C" fn kmain() -> ! {
         core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }
+    ));
+    let p = arch::cpu::protections();
+    let on: alloc::vec::Vec<&str> = [(p.smep, "SMEP"), (p.smap, "SMAP"), (p.umip, "UMIP")]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect();
+    log::ok(format_args!(
+        "Kernel protections: {}",
+        if on.is_empty() {
+            alloc::string::String::from("none (not supported by this processor)")
+        } else {
+            on.join(", ")
+        }
     ));
     match power::init() {
         Some(f) => log::ok(format_args!(
@@ -194,7 +220,24 @@ extern "C" fn kmain() -> ! {
     if has_flag("vmtest") {
         run_vm_test();
     }
-    start_init(has_flag("crashtest"), has_flag("nettest"));
+    // Installed systems boot with "slot=a" or "slot=b" (the system copy
+    // they run from); the ISO has neither.
+    let slot = match cmdline.split_whitespace().find_map(|w| w.strip_prefix("slot=")) {
+        Some("a") => 1,
+        Some("b") => 2,
+        _ => 0,
+    };
+    // "updatetest": the boot tests' update server and key. "textmode":
+    // no desktop, the log stays on the screen (the hardware report for
+    // machines where the desktop cannot be used yet).
+    start_init(
+        has_flag("crashtest"),
+        has_flag("nettest"),
+        slot | (has_flag("updatetest") as u64) << 2
+            | (has_flag("textmode") as u64) << 3
+            | (has_flag("vmnettest") as u64) << 4
+            | (has_flag("net6test") as u64) << 5,
+    );
 
     kprintln!();
     kprintln!("FoddiOS M17: kernel boot complete.");
@@ -210,11 +253,15 @@ extern "C" fn kmain() -> ! {
 /// 3 PCI configuration ports, 4 all I/O ports (for `devmgr` to hand out
 /// device ranges), 5 the initrd (read-only memory), 6 MSI allocation,
 /// 7 device memory (MMIO) creation, 8 mouse IRQ, 9 system control (process
-/// list, ending processes, priorities, power). Start arguments: framebuffer width, height,
+/// list, ending processes, priorities, power), 10 the right to create
+/// virtual machines (ADR-0015). Start arguments: framebuffer width, height,
 /// pitch and colour shifts, or zeros without a framebuffer. Bit 63 of the
 /// last argument asks init to run the driver crash test, bit 62 the local
-/// network test.
-fn start_init(crash_test: bool, net_test: bool) {
+/// network test; bits 60-61 give the system slot (0 live from the ISO,
+/// 1 slot A, 2 slot B of an installed system), bit 59 the update test,
+/// bit 58 text mode, bit 57 the virtual machine network test, bit 56 the
+/// IPv6-only network test.
+fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
 
@@ -231,25 +278,42 @@ fn start_init(crash_test: bool, net_test: bool) {
     let (mouse_gsi, mouse_flags) = arch::ioapic::isa_to_gsi(12);
     arch::ioapic::route(mouse_gsi, mouse_flags, arch::apic::id());
     let caps = alloc::vec![
-        Capability { object: framebuffer, rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0x60, count: 5 }, rights: Rights::ALL },
-        Capability { object: Object::Irq(gsi), rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0xcf8, count: 8 }, rights: Rights::ALL },
-        Capability { object: Object::IoPorts { base: 0, count: 0xffff }, rights: Rights::ALL },
-        Capability { object: initrd_memory(), rights: Rights::READ.union(Rights::GRANT) },
-        Capability { object: Object::IrqControl, rights: Rights::ALL },
-        Capability { object: Object::DeviceMemory, rights: Rights::ALL },
-        Capability { object: Object::Irq(mouse_gsi), rights: Rights::ALL },
-        Capability { object: Object::System, rights: Rights::ALL },
+        Capability::new(framebuffer, Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0x60, count: 5 }, Rights::ALL),
+        Capability::new(Object::Irq(gsi), Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0xcf8, count: 8 }, Rights::ALL),
+        Capability::new(Object::IoPorts { base: 0, count: 0xffff }, Rights::ALL),
+        Capability::new(initrd_memory(), Rights::READ.union(Rights::GRANT)),
+        Capability::new(Object::IrqControl, Rights::ALL),
+        Capability::new(Object::DeviceMemory, Rights::ALL),
+        Capability::new(Object::Irq(mouse_gsi), Rights::ALL),
+        Capability::new(Object::System, Rights::ALL),
+        Capability::new(Object::Hypervisor, Rights::ALL),
     ];
-    let mut args = fb.map_or([0; 4], |fb| [fb.width, fb.height, fb.pitch, fb.shifts]);
+    let text_mode = slot_flags >> 3 & 1 != 0;
+    // In text mode init is told there is no screen: the kernel keeps it.
+    let mut args = match fb {
+        Some(fb) if !text_mode => [fb.width, fb.height, fb.pitch, fb.shifts],
+        _ => [0; 4],
+    };
     if crash_test {
         args[3] |= 1 << 63;
     }
     if net_test {
         args[3] |= 1 << 62;
     }
+    // Slot in bits 60-61, the update test flag (bit 2 of slot_flags) in
+    // 59, text mode (bit 3) in 58, the VM network test (bit 4) in 57, the
+    // IPv6-only network test (bit 5) in 56.
+    args[3] |= (slot_flags & 3) << 60
+        | (slot_flags >> 2 & 1) << 59
+        | (slot_flags >> 3 & 1) << 58
+        | (slot_flags >> 4 & 1) << 57
+        | (slot_flags >> 5 & 1) << 56;
     match proc::spawn_from_initrd_with("init", caps, args) {
+        Ok((pid, _)) if text_mode => {
+            log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));
+        }
         Ok((pid, _)) => {
             log::ok(format_args!("Started init (pid {pid}); handing the screen over to userspace"));
             console::hand_off();
@@ -296,8 +360,8 @@ fn run_ipc_test() {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
     let ep = Arc::new(ipc::Endpoint::new());
-    let server_cap = Capability { object: Object::Endpoint(ep.clone(), 0), rights: Rights::RECV };
-    let client_cap = Capability { object: Object::Endpoint(ep, 0), rights: Rights::SEND };
+    let server_cap = Capability::new(Object::Endpoint(ep.clone(), 0), Rights::RECV);
+    let client_cap = Capability::new(Object::Endpoint(ep, 0), Rights::SEND);
     let server = proc::spawn_from_initrd_with("ipc-server", alloc::vec![server_cap], [0; 4])
         .expect("ipc-server");
     let client = proc::spawn_from_initrd_with("ipc-client", alloc::vec![client_cap], [0; 4])
@@ -312,7 +376,7 @@ fn run_ipc_test() {
 /// create virtual machines.
 fn run_vm_test() {
     use cap::{Capability, Object, Rights};
-    let hv_cap = Capability { object: Object::Hypervisor, rights: Rights::ALL };
+    let hv_cap = Capability::new(Object::Hypervisor, Rights::ALL);
     let (_, tid) =
         proc::spawn_from_initrd_with("vm-check", alloc::vec![hv_cap], [0; 4]).expect("vm-check");
     sched::join(tid);

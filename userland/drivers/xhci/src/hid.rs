@@ -63,17 +63,25 @@ fn translate(usage: u8, mods: u8, caps: bool) -> Option<u32> {
             c
         }
         84..=99 => KEYPAD[(usage - 84) as usize],
-        59 => return Some(key::F2),
-        74 => return Some(key::HOME),
-        75 => return Some(key::PAGE_UP),
-        76 => return Some(key::DELETE),
-        77 => return Some(key::END),
-        78 => return Some(key::PAGE_DOWN),
-        79 => return Some(key::RIGHT),
-        80 => return Some(key::LEFT),
-        81 => return Some(key::DOWN),
-        82 => return Some(key::UP),
-        _ => return None,
+        _ => {
+            let nav = match usage {
+                59 => key::F2,
+                74 => key::HOME,
+                75 => key::PAGE_UP,
+                76 => key::DELETE,
+                77 => key::END,
+                78 => key::PAGE_DOWN,
+                79 => key::RIGHT,
+                80 => key::LEFT,
+                81 => key::DOWN,
+                82 => key::UP,
+                _ => return None,
+            };
+            // Navigation keys carry the modifiers (Shift selects, Ctrl
+            // moves by words or to the ends).
+            let mods = (if shift { key::SHIFT } else { 0 }) | if ctrl { key::CTRL } else { 0 };
+            return Some(nav | mods);
+        }
     };
     Some(match c {
         b'\t' if shift => key::TAB | key::SHIFT,
@@ -164,7 +172,8 @@ impl Usb {
         // The wheel counts up when turned away from the user; the display
         // protocol counts towards the user.
         let dz = if r.len() >= 4 { -(r[3] as i8 as i64) } else { 0 };
-        send(self.display, INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64]);
+        let now = libfoddi::syscall::uptime_ms();
+        send(self.display, INPUT_MOUSE, &[dx as u64, dy as u64, buttons, dz as u64, now]);
     }
 
     /// Repeats a held key when it is time. Returns how long until the next

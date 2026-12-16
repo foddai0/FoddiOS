@@ -48,6 +48,44 @@ impl Disk {
     }
 }
 
+/// Which volume of a partitioned disk to serve.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// User files: `/disk`.
+    Data,
+    /// The boot partition (bootloader, system slots): `/system`.
+    Boot,
+}
+
+/// Names of the partitions written by the installer.
+pub const DATA_NAME: &str = "FoddiOS data";
+pub const BOOT_NAME: &str = "FoddiOS boot";
+
+/// Finds the partition for `which` in the disk's GPT; returns its first
+/// sector. Only partitions the installer made count when `ours` is set
+/// (always for the boot partition: another system's EFI partition is
+/// never ours to use).
+fn gpt_partition(disk: &mut Disk, which: Which, ours: bool) -> Result<u64, i64> {
+    let mut header = [0u8; SECTOR];
+    header.copy_from_slice(disk.read(1, 1)?);
+    let info = foddi_part::parse_header(&header).map_err(|_| EIO)?;
+    let bytes = info.entries_bytes();
+    if bytes > BUF_SIZE {
+        return Err(EIO);
+    }
+    let entries = disk.read(info.entries_lba, info.entries_sectors() as usize)?;
+    // The size only bounds the usable area; any value past it will do.
+    let gpt = foddi_part::Gpt::parse(u64::MAX, &header, entries).map_err(|_| EIO)?;
+    let entry = match which {
+        Which::Boot => gpt.find_name(BOOT_NAME),
+        Which::Data if ours => gpt.find_name(DATA_NAME),
+        Which::Data => {
+            gpt.find_name(DATA_NAME).or_else(|| gpt.find_kind(foddi_part::Guid::BASIC_DATA))
+        }
+    };
+    entry.map(|e| e.first_lba).ok_or(EIO)
+}
+
 pub struct Volume {
     disk: Disk,
     pub sectors_per_cluster: u32,
@@ -64,6 +102,10 @@ pub struct Volume {
     free_hint: u32,
     /// The FSInfo counters were marked unknown (done before the first change).
     fsinfo_cleared: bool,
+    /// Free clusters, counted on first request and kept up to date.
+    free: Option<u32>,
+    /// The volume label of the boot sector (space padded).
+    pub label: [u8; 11],
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -85,10 +127,42 @@ fn is_fat32(b: &[u8]) -> bool {
 }
 
 impl Volume {
-    pub fn mount(mut disk: Disk) -> Result<Volume, i64> {
+    /// Mounts the volume `which` of the disk: on a GPT disk the FoddiOS
+    /// data partition (or, unless `ours` is set, the first basic data
+    /// partition) for `Which::Data`, the FoddiOS boot partition for
+    /// `Which::Boot`; on other disks the whole disk or the first MBR
+    /// partition, data only and not with `ours`.
+    pub fn mount(disk: Disk, which: Which, ours: bool) -> Result<Volume, i64> {
+        Volume::mount_inner(disk, which, ours, false)
+    }
+
+    /// Mounts the FAT32 volume that starts at `disk.start` (a partition
+    /// chosen by `storaged`), without looking at partition tables.
+    pub fn mount_at(disk: Disk) -> Result<Volume, i64> {
+        Volume::mount_inner(disk, Which::Data, false, true)
+    }
+
+    /// The volume's first sector on its disk.
+    pub fn start(&self) -> u64 {
+        self.disk.start
+    }
+
+    fn mount_inner(mut disk: Disk, which: Which, ours: bool, exact: bool) -> Result<Volume, i64> {
         let mut boot = [0u8; SECTOR];
         boot.copy_from_slice(disk.read(0, 1)?);
-        if !is_fat32(&boot) {
+        if exact {
+            if !is_fat32(&boot) {
+                return Err(EIO);
+            }
+        } else if foddi_part::is_protective_mbr(&boot) {
+            disk.start = gpt_partition(&mut disk, which, ours)?;
+            boot.copy_from_slice(disk.read(0, 1)?);
+            if !is_fat32(&boot) {
+                return Err(EIO);
+            }
+        } else if which == Which::Boot || ours {
+            return Err(EIO);
+        } else if !is_fat32(&boot) {
             // Maybe a partitioned disk: try the first MBR partition.
             let lba = le32(&boot, 0x1be + 8) as u64;
             if boot[510] != 0x55 || boot[511] != 0xaa || lba == 0 {
@@ -124,7 +198,36 @@ impl Volume {
             fat_cache: None,
             free_hint: 2,
             fsinfo_cleared: false,
+            free: None,
+            label: boot[0x47..0x52].try_into().unwrap(),
         })
+    }
+
+    /// Free clusters. The first call counts them in the table, reading
+    /// many sectors at a time; later changes keep the count current.
+    pub fn free_clusters(&mut self) -> Result<u32, i64> {
+        if let Some(f) = self.free {
+            return Ok(f);
+        }
+        let per_sector = SECTOR as u32 / 4;
+        let end = self.cluster_count + 2;
+        let sectors = end.div_ceil(per_sector);
+        let chunk = (self.disk.buf.len() / SECTOR) as u32;
+        let mut free = 0;
+        let mut s = 0;
+        while s < sectors {
+            let n = chunk.min(sectors - s);
+            let data = self.disk.read((self.fat_start + s) as u64, n as usize)?;
+            for (i, e) in data.chunks_exact(4).enumerate() {
+                let cluster = s * per_sector + i as u32;
+                if cluster >= 2 && cluster < end && le32(e, 0) & 0x0fff_ffff == 0 {
+                    free += 1;
+                }
+            }
+            s += n;
+        }
+        self.free = Some(free);
+        Ok(free)
     }
 
     pub fn cluster_bytes(&self) -> usize {
@@ -167,6 +270,13 @@ impl Volume {
         let (_, data) = self.fat_cache.as_mut().unwrap();
         let old = le32(data, at);
         let new = (old & 0xf000_0000) | (value & 0x0fff_ffff);
+        if let Some(free) = self.free.as_mut() {
+            match (old & 0x0fff_ffff == 0, value & 0x0fff_ffff == 0) {
+                (true, false) => *free = free.saturating_sub(1),
+                (false, true) => *free += 1,
+                _ => {}
+            }
+        }
         data[at..at + 4].copy_from_slice(&new.to_le_bytes());
         let copy = *data;
         for i in 0..self.fats {

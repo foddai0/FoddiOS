@@ -1,6 +1,7 @@
 //! Files: a file explorer laid out like desktop explorers. A toolbar with
 //! back, forward, up and the address (a breadcrumb), a command bar (new
-//! folder, new text file, rename, delete), a navigation pane with the
+//! folder, new text file, rename, delete, cut, copy, paste), a navigation
+//! pane with the
 //! disks and the disk's top folders, a details list (name, date modified,
 //! type, size) and a status bar. Text files open in a viewer window.
 //!
@@ -11,7 +12,9 @@
 //! Start arguments: as for the welcome app (language in argument 0).
 //!
 //! Mouse: click selects, double click opens, the wheel scrolls. Keys:
-//! arrows, Enter opens, Backspace goes up, F2 renames, Delete deletes.
+//! arrows, Enter opens, Backspace goes up, F2 renames, Delete deletes,
+//! Ctrl+X / Ctrl+C / Ctrl+V cut, copy and paste files and folders (also
+//! between the disk, USB drives and other volumes).
 
 #![no_std]
 #![no_main]
@@ -43,6 +46,8 @@ const VFS: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
 const USB_BUF: u64 = 0x1200_0000;
+/// Buffers of the volumes of other disks, 16 MiB apart.
+const VOL_BUF: u64 = 0x1300_0000;
 const SHELL: Handle = 2;
 /// Pages that carry program paths to the shell, one per launch.
 const RUN_PAGES: u64 = 0x3000_0000;
@@ -83,6 +88,19 @@ enum Place {
     System,
     /// The USB disk (a stick or an external disk), when one is plugged in.
     Usb,
+    /// A volume of another disk (`/volN`, ADR-0024): index into
+    /// `Explorer::vols`.
+    Vol(u8),
+}
+
+/// Volumes of other disks shown at most.
+const MAX_VOLS: usize = 4;
+
+/// A volume of another disk: its mount, its name in vfs and its label.
+struct Vol {
+    mount: Mount,
+    name: Text<8>,
+    label: Text<24>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,14 +109,47 @@ enum Command {
     NewFile,
     Rename,
     Delete,
+    Cut,
+    Copy,
+    Paste,
 }
 
-const COMMANDS: [(Command, Icon, &str); 4] = [
+const COMMANDS: [(Command, Icon, &str); 7] = [
     (Command::NewFolder, icons::FOLDER_PLUS, "files.cmd.new_folder"),
     (Command::NewFile, icons::FILE_PLUS, "files.cmd.new_file"),
     (Command::Rename, icons::PENCIL, "files.cmd.rename"),
     (Command::Delete, icons::TRASH_2, "files.cmd.delete"),
+    (Command::Cut, icons::SCISSORS, "files.cmd.cut"),
+    (Command::Copy, icons::COPY, "files.cmd.copy"),
+    (Command::Paste, icons::CLIPBOARD_PASTE, "files.cmd.paste"),
 ];
+/// Commands from this index on are icon buttons (their name shows in the
+/// status bar on hover).
+const FIRST_ICON_COMMAND: usize = 4;
+
+/// A mount moved out of the explorer while it is the source of a copy.
+enum Taken {
+    Mount(Mount),
+    Vol(Vol),
+}
+
+impl Taken {
+    fn mount(&mut self) -> &mut Mount {
+        match self {
+            Taken::Mount(m) => m,
+            Taken::Vol(v) => &mut v.mount,
+        }
+    }
+}
+
+/// A file or folder cut or copied, waiting to be pasted.
+#[derive(Clone, Copy)]
+struct Clip {
+    place: Place,
+    path: Path,
+    /// Moved on paste (cut) rather than copied.
+    cut: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
@@ -225,7 +276,7 @@ impl Edit {
     }
 
     fn key(&mut self, code: u32) {
-        match code {
+        match key::plain(code) {
             key::BACKSPACE => {
                 if !self.drop_selection() && self.caret > 0 {
                     self.cut(self.prev(), self.caret);
@@ -269,6 +320,8 @@ struct Explorer<'a> {
     disk: Option<Mount>,
     boot: Option<Mount>,
     usb: Option<Mount>,
+    vols: [Option<Vol>; MAX_VOLS],
+    vol_count: usize,
     here: Location,
     count: usize,
     top_dirs: [Entry; MAX_TOP],
@@ -283,6 +336,9 @@ struct Explorer<'a> {
     /// Entry waiting for the delete confirmation.
     confirm: Option<usize>,
     status: Text<160>,
+    /// The status line reports a result, not an error.
+    status_ok: bool,
+    clip: Option<Clip>,
     /// Row and time of the last click, for double clicks.
     last_click: Option<(usize, u32)>,
     viewer: Viewer,
@@ -361,6 +417,7 @@ impl Explorer<'_> {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
             Place::Usb => self.usb.as_mut(),
+            Place::Vol(i) => self.vols.get_mut(i as usize)?.as_mut().map(|v| &mut v.mount),
         }
     }
 
@@ -372,16 +429,22 @@ impl Explorer<'_> {
         self.here.place != Place::System
     }
 
-    fn place_name(&self, place: Place) -> &'static str {
+    fn place_name(&self, place: Place) -> &str {
         match place {
             Place::Disk => tr(self.lang, "files.place.disk"),
             Place::System => tr(self.lang, "files.place.system"),
             Place::Usb => tr(self.lang, "files.place.usb"),
+            Place::Vol(i) => match self.vols.get(i as usize).and_then(|v| v.as_ref()) {
+                Some(v) if !v.label.as_str().is_empty() => v.label.as_str(),
+                Some(v) => v.name.as_str(),
+                None => "?",
+            },
         }
     }
 
     fn set_status(&mut self, key: &'static str, err: i64) {
         self.status = Text::new();
+        self.status_ok = false;
         let _ = self.status.write_str(tr(self.lang, key));
         if err != 0 {
             let reason = match err {
@@ -502,6 +565,9 @@ impl Explorer<'_> {
             Place::Disk => self.disk.as_mut(),
             Place::System => self.boot.as_mut(),
             Place::Usb => self.usb.as_mut(),
+            Place::Vol(i) => {
+                self.vols.get_mut(i as usize).and_then(|v| v.as_mut()).map(|v| &mut v.mount)
+            }
         }) else {
             return;
         };
@@ -518,6 +584,7 @@ impl Explorer<'_> {
             Place::Disk => "disk",
             Place::System => "boot",
             Place::Usb => "usb",
+            Place::Vol(i) => self.vols[i as usize].as_ref().map_or("", |v| v.name.as_str()),
         };
         if write!(full, "/{mount}/{path}").is_err() || self.runs >= MAX_RUNS {
             return self.set_status("files.err.run", syscall::ENOMEM);
@@ -563,7 +630,7 @@ impl Explorer<'_> {
             (tr(self.lang, "files.new_file"), ".txt")
         };
         let dir = self.here.path;
-        let Some(m) = self.disk.as_mut() else { return };
+        let Some(m) = self.here_mount() else { return };
         let mut name = [0u8; 96];
         let created = fsutil::unique_name(m, &dir, base, ext, &mut name)
             .and_then(|p| m.create(p.as_str(), folder).map(|f| (p, f)));
@@ -602,7 +669,7 @@ impl Explorer<'_> {
             self.set_status("files.err.rename", syscall::ENAMETOOLONG);
             return;
         };
-        let Some(m) = self.disk.as_mut() else { return };
+        let Some(m) = self.here_mount() else { return };
         match m.rename(from.as_str(), to.as_str()) {
             Ok(()) => {
                 println!("files: renamed '{old}' to '{new}'");
@@ -626,7 +693,7 @@ impl Explorer<'_> {
         let Some(i) = self.confirm.take() else { return };
         let e = entries()[i];
         let Ok(path) = self.here.path.join(e.name()) else { return };
-        let Some(m) = self.disk.as_mut() else { return };
+        let Some(m) = self.here_mount() else { return };
         match fsutil::remove_tree(m, &path) {
             Ok(()) => {
                 println!("files: deleted '{}'", e.name());
@@ -650,13 +717,151 @@ impl Explorer<'_> {
             Command::NewFile => self.new_item(false),
             Command::Rename => self.start_edit(),
             Command::Delete => self.ask_delete(),
+            Command::Cut => self.clip(true),
+            Command::Copy => self.clip(false),
+            Command::Paste => self.paste(),
         }
     }
 
     fn command_enabled(&self, c: Command) -> bool {
         match c {
             Command::NewFolder | Command::NewFile => self.writable(),
-            Command::Rename | Command::Delete => self.writable() && self.selected.is_some(),
+            Command::Rename | Command::Delete | Command::Cut => {
+                self.writable() && self.selected.is_some()
+            }
+            Command::Copy => self.selected.is_some(),
+            Command::Paste => self.writable() && self.clip.is_some(),
+        }
+    }
+
+    /// Cut (`cut`) or copy the selected entry: Paste moves or copies it.
+    fn clip(&mut self, cut: bool) {
+        let Some(i) = self.selected else { return };
+        if cut && !self.writable() {
+            return self.set_status("files.err.move", EROFS);
+        }
+        let e = entries()[i];
+        let Ok(path) = self.here.path.join(e.name()) else { return };
+        self.clip = Some(Clip { place: self.here.place, path, cut });
+        let verb = if cut { "cut" } else { "copied" };
+        println!("files: {verb} '{}'", e.name());
+        self.status = Text::new();
+        let key = if cut { "files.done.cut" } else { "files.done.copied" };
+        let _ = write!(self.status, "{} '{}'", tr(self.lang, key), e.name());
+        self.status_ok = true;
+    }
+
+    /// Pastes what was cut or copied into the current folder. A copy into
+    /// the folder it came from gets a "name (2)" style name.
+    fn paste(&mut self) {
+        let Some(clip) = self.clip else { return };
+        if !self.writable() {
+            return self.set_status("files.err.paste", EROFS);
+        }
+        self.commit_edit();
+        let dir = self.here.path;
+        let same_mount = clip.place == self.here.place;
+        let name = clip.path.name();
+        if same_mount && fsutil::within(&dir, &clip.path) {
+            // Into itself (or a folder inside it).
+            return self.set_status("files.err.paste", syscall::EINVAL);
+        }
+        if clip.cut && same_mount && clip.path.parent().as_str() == dir.as_str() {
+            // Moved to where it already is.
+            self.clip = None;
+            return;
+        }
+        let (base, ext) = match name.rfind('.') {
+            Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+            _ => (name, ""),
+        };
+        let mut buf = [0u8; 96];
+        let Some(m) = self.here_mount() else { return };
+        let to = match fsutil::unique_name(m, &dir, base, ext, &mut buf) {
+            Ok(p) => p,
+            Err(e) => return self.set_status("files.err.paste", e),
+        };
+        let result = if clip.cut && same_mount {
+            m.rename(clip.path.as_str(), to.as_str()).map(|()| 0)
+        } else {
+            self.transfer(&clip, &to)
+        };
+        match result {
+            Ok(bytes) => {
+                let verb = if clip.cut { "moved" } else { "pasted" };
+                println!(
+                    "files: {verb} '{}' as '{}' ({bytes} bytes)",
+                    clip.path.as_str(),
+                    to.as_str()
+                );
+                if clip.cut {
+                    self.clip = None;
+                }
+                let _ = self.reload();
+                self.select_name(to.name());
+                self.status = Text::new();
+                self.status_ok = true;
+                let key = if clip.cut { "files.done.moved" } else { "files.done.pasted" };
+                let _ = write!(self.status, "{} '{}'", tr(self.lang, key), to.name());
+            }
+            Err(e) => {
+                let _ = self.reload();
+                self.set_status("files.err.paste", e);
+            }
+        }
+    }
+
+    /// Copies `clip` to `to` in the current place; a cut is removed from
+    /// where it was once the copy is complete.
+    fn transfer(&mut self, clip: &Clip, to: &Path) -> Result<u64, i64> {
+        let here = self.here.place;
+        if clip.place == here {
+            let m = self.here_mount().ok_or(syscall::ENODEV)?;
+            let r = fsutil::copy_tree(m, &clip.path, None, to);
+            if r.is_err() {
+                // Leave no half copy behind.
+                let _ = fsutil::remove_tree(m, to);
+            }
+            return r;
+        }
+        // Between two mounts: take the source out for the copy.
+        let mut src = self.take_mount(clip.place).ok_or(syscall::ENODEV)?;
+        let r = match self.mount(here) {
+            Some(dst) => {
+                let r = fsutil::copy_tree(src.mount(), &clip.path, Some(&mut *dst), to);
+                if r.is_err() {
+                    let _ = fsutil::remove_tree(dst, to);
+                }
+                r
+            }
+            None => Err(syscall::ENODEV),
+        };
+        let r = match r {
+            Ok(n) if clip.cut => fsutil::remove_tree(src.mount(), &clip.path).map(|()| n),
+            r => r,
+        };
+        self.put_mount(clip.place, src);
+        r
+    }
+
+    /// Moves the mount of `place` out of the explorer for a copy between
+    /// two mounts (see `put_mount`).
+    fn take_mount(&mut self, place: Place) -> Option<Taken> {
+        Some(match place {
+            Place::Disk => Taken::Mount(self.disk.take()?),
+            Place::System => Taken::Mount(self.boot.take()?),
+            Place::Usb => Taken::Mount(self.usb.take()?),
+            Place::Vol(i) => Taken::Vol(self.vols.get_mut(i as usize)?.take()?),
+        })
+    }
+
+    fn put_mount(&mut self, place: Place, t: Taken) {
+        match (place, t) {
+            (Place::Disk, Taken::Mount(m)) => self.disk = Some(m),
+            (Place::System, Taken::Mount(m)) => self.boot = Some(m),
+            (Place::Usb, Taken::Mount(m)) => self.usb = Some(m),
+            (Place::Vol(i), Taken::Vol(v)) => self.vols[i as usize] = Some(v),
+            _ => {}
         }
     }
 
@@ -689,9 +894,14 @@ impl Explorer<'_> {
     fn command_rects(&self) -> [Rect; COMMANDS.len()] {
         let mut x = 12;
         core::array::from_fn(|i| {
-            let w = self.f.regular14.width(tr(self.lang, COMMANDS[i].2)) + 46;
+            let w = if i >= FIRST_ICON_COMMAND {
+                36
+            } else {
+                self.f.regular14.width(tr(self.lang, COMMANDS[i].2)) + 46
+            };
             let r = Rect::new(x, CMD_Y + 6, w, CMD_H - 12);
-            x += w + 6 + if i == 1 { 14 } else { 0 };
+            let gap = i == 1 || i + 1 == FIRST_ICON_COMMAND;
+            x += w + 6 + if gap { 14 } else { 0 };
             r
         })
     }
@@ -702,7 +912,12 @@ impl Explorer<'_> {
 
     /// Number of navigation pane rows.
     fn side_rows(&self) -> usize {
-        self.top_count + 3
+        self.top_count + self.vol_count + 3
+    }
+
+    /// The sidebar row of volume `i`.
+    fn vol_row(&self, i: usize) -> usize {
+        1 + self.top_count + i
     }
 
     fn row_rect(&self, i: usize) -> Option<Rect> {
@@ -838,9 +1053,13 @@ impl Explorer<'_> {
                 Command::NewFile => Color::hex(0x8fb4ff),
                 Command::Rename => color::FOREGROUND,
                 Command::Delete => Color::hex(0xff7b7f),
+                Command::Cut | Command::Copy | Command::Paste => color::FOREGROUND,
             };
             let tint = if enabled { tint } else { color::TILE_DISABLED };
             icon::draw(c, *glyph, tile.x + 1, tile.y + 1, 18, tint);
+            if i >= FIRST_ICON_COMMAND {
+                continue;
+            }
             let text = if enabled { color::FOREGROUND } else { color::MUTED };
             self.f.regular14.draw_centered_v(
                 c,
@@ -850,7 +1069,7 @@ impl Explorer<'_> {
                 tr(self.lang, label),
                 text,
             );
-            if i == 1 {
+            if i == 1 || i + 1 == FIRST_ICON_COMMAND {
                 c.fill_rect(Rect::new(r.right() + 9, r.y + 6, 1, r.h - 12), color::SEPARATOR);
             }
         }
@@ -894,6 +1113,7 @@ impl Explorer<'_> {
         let current = match self.here.place {
             Place::System => Some(self.side_rows() - 2),
             Place::Usb => Some(self.side_rows() - 1),
+            Place::Vol(v) => Some(self.vol_row(v as usize)),
             Place::Disk if self.here.path.is_root() => Some(0),
             Place::Disk => {
                 let first = self.here.path.parts().next().unwrap_or("");
@@ -919,6 +1139,9 @@ impl Explorer<'_> {
             } else if i == self.side_rows() - 1 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, false);
                 (self.place_name(Place::Usb), 0)
+            } else if i > self.top_count {
+                Self::drive_icon(c, r.x + 12, r.y + 6, false);
+                (self.place_name(Place::Vol((i - 1 - self.top_count) as u8)), 0)
             } else {
                 let e = &self.top_dirs[i - 1];
                 Self::icon(c, r.x + 30, r.y + 6, e);
@@ -1059,7 +1282,16 @@ impl Explorer<'_> {
         c.fill_rect(Rect::new(LIST_X, y, self.w - LIST_X, 1), color::SEPARATOR);
         let f = self.f;
         let mut text = Text::<160>::new();
-        if !self.status.as_str().is_empty() {
+        let hint = match self.hover {
+            Some(Target::Cmd(cmd)) => COMMANDS[FIRST_ICON_COMMAND..]
+                .iter()
+                .find(|(c, _, _)| *c == cmd)
+                .map(|(_, _, label)| tr(self.lang, label)),
+            _ => None,
+        };
+        if let Some(label) = hint {
+            let _ = text.write_str(label);
+        } else if !self.status.as_str().is_empty() {
             let _ = text.write_str(self.status.as_str());
         } else {
             let key = if self.count == 1 { "files.status.one" } else { "files.status.many" };
@@ -1077,7 +1309,11 @@ impl Explorer<'_> {
                 let _ = write!(text, "    {}", tr(self.lang, "files.status.readonly"));
             }
         }
-        let col = if self.status.as_str().is_empty() { color::MUTED } else { color::WARNING };
+        let col = if hint.is_some() || self.status.as_str().is_empty() || self.status_ok {
+            color::MUTED
+        } else {
+            color::WARNING
+        };
         f.regular14.draw_centered_v(c, LIST_X + 16, y, STATUS_H, text.as_str(), col);
     }
 
@@ -1140,6 +1376,11 @@ impl Explorer<'_> {
                     Location { place: Place::System, path: Path::root() }
                 } else if i == self.side_rows() - 1 {
                     Location { place: Place::Usb, path: Path::root() }
+                } else if i > self.top_count {
+                    Location {
+                        place: Place::Vol((i - 1 - self.top_count) as u8),
+                        path: Path::root(),
+                    }
                 } else {
                     let Ok(path) = Path::root().join(self.top_dirs[i - 1].name()) else { return };
                     Location { place: Place::Disk, path }
@@ -1166,7 +1407,29 @@ impl Explorer<'_> {
     }
 
     fn key(&mut self, d: &mut Display, code: u32) {
-        if self.edit.is_some() {
+        if let Some(edit) = self.edit.as_mut() {
+            if code == key::CTRL | 'v' as u32 {
+                // Paste: the clipboard's text, without line breaks.
+                let mut buf = [0u8; 256];
+                if let Ok((len, _)) = d.clipboard(&mut buf) {
+                    let n = len.min(buf.len());
+                    let text = match core::str::from_utf8(&buf[..n]) {
+                        Ok(t) => t,
+                        Err(e) => core::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or(""),
+                    };
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        edit.insert(c);
+                    }
+                }
+                return;
+            }
+            if code == key::CTRL | 'c' as u32 {
+                // Copy: the selected part of the name, or all of it.
+                let text = edit.text();
+                let part = if edit.selected > 0 { &text[..edit.selected] } else { text };
+                let _ = d.set_clipboard(part.as_bytes());
+                return;
+            }
             self.key_edit(code);
             return;
         }
@@ -1186,7 +1449,7 @@ impl Explorer<'_> {
                 Some(s) => (s as isize + by).clamp(0, last as isize) as usize,
             })
         };
-        match code {
+        match key::plain(code) {
             key::DOWN => self.selected = move_to(self.selected, 1),
             key::UP => self.selected = move_to(self.selected, -1),
             key::PAGE_DOWN => self.selected = move_to(self.selected, self.rows() as isize),
@@ -1205,6 +1468,21 @@ impl Explorer<'_> {
                 }
             }
             key::F2 => self.start_edit(),
+            _ if code == key::CTRL | 'x' as u32 => {
+                if self.command_enabled(Command::Cut) {
+                    self.clip(true);
+                }
+            }
+            _ if code == key::CTRL | 'c' as u32 => {
+                if self.command_enabled(Command::Copy) {
+                    self.clip(false);
+                }
+            }
+            _ if code == key::CTRL | 'v' as u32 => {
+                if self.command_enabled(Command::Paste) {
+                    self.paste();
+                }
+            }
             _ => return,
         }
         self.reveal();
@@ -1280,6 +1558,24 @@ fn main() -> i32 {
     }
     let boot = Mount::connect(VFS, "boot", BOOT_BUF).ok();
     let usb = Mount::connect(VFS, "usb", USB_BUF).ok();
+    // Volumes of other disks (storaged mounts them as /volN).
+    let mut vols: [Option<Vol>; MAX_VOLS] = [const { None }; MAX_VOLS];
+    let mut vol_count = 0;
+    let _ = libfoddi::fs::list_mounts(VFS, |name| {
+        if vol_count == MAX_VOLS || !name.starts_with("vol") {
+            return;
+        }
+        let buf = VOL_BUF + vol_count as u64 * 0x100_0000;
+        let Ok(mut mount) = Mount::connect(VFS, name, buf) else { return };
+        let mut raw = [0u8; 16];
+        let mut label = Text::new();
+        let _ = label.write_str(mount.label(&mut raw).unwrap_or(""));
+        let mut n = Text::new();
+        let _ = n.write_str(name);
+        println!("files: volume /{name} '{}'", label.as_str());
+        vols[vol_count] = Some(Vol { mount, name: n, label });
+        vol_count += 1;
+    });
     let place = if disk.is_ok() { Place::Disk } else { Place::System };
     let Ok(mut win) = d.create(
         W,
@@ -1297,6 +1593,8 @@ fn main() -> i32 {
         disk: disk.ok(),
         boot,
         usb,
+        vols,
+        vol_count,
         here: Location { place, path: Path::root() },
         count: 0,
         top_dirs: [Entry::EMPTY; MAX_TOP],
@@ -1310,6 +1608,8 @@ fn main() -> i32 {
         edit: None,
         confirm: None,
         status: Text::new(),
+        status_ok: false,
+        clip: None,
         last_click: None,
         viewer: Viewer::new(lang),
         runs: 0,

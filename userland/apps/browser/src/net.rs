@@ -1,5 +1,6 @@
 //! Fetching pages: DNS through netd, a TCP connection, TLS 1.3 for
-//! `https`, an HTTP/1.1 GET, and redirects.
+//! `https`, an HTTP/1.1 GET or POST, cookies, redirects, and
+//! gzip-compressed bodies.
 //!
 //! Hosts under `.test` (a name reserved for testing, RFC 6761) are looked
 //! up with the boot test's DNS helper and trusted only with the test root
@@ -12,6 +13,7 @@ use alloc::vec::Vec;
 use foddi_tls::http::{self, Stream};
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::{Error, x509};
+use foddi_web::cookie::Jar;
 use foddi_web::url::Url;
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
@@ -22,6 +24,8 @@ const NETD: Handle = 1;
 const NET_BUF: u64 = 0x1000_0000;
 /// Largest body read; the rest of a page is cut.
 pub const MAX_BODY: usize = 3 << 20;
+/// Largest body after gzip decompression.
+const MAX_UNPACKED: usize = 8 << 20;
 const MAX_REDIRECTS: usize = 8;
 
 static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
@@ -39,7 +43,7 @@ pub enum FetchError {
     Connect(i64),
     /// The TLS handshake or a record failed.
     Tls(Error),
-    /// The response is not valid HTTP.
+    /// The response is not valid HTTP, or its compression is broken.
     Protocol,
     TooManyRedirects,
 }
@@ -108,39 +112,61 @@ fn is_test_host(host: &str) -> bool {
 
 fn connect(url: &Url) -> Result<Tcp, FetchError> {
     let n = net()?;
-    if n.config().ok().flatten().is_none() {
+    if !n.status().is_ok_and(|s| s.online()) {
         return Err(FetchError::NoNetwork);
     }
     let dns = is_test_host(&url.host).then_some((Ipv4::new(10, 0, 2, 2), 5353));
-    let ip = n.resolve(&url.host, dns).map_err(|_| FetchError::NotFound)?;
-    let socket = n.tcp_connect(ip, url.port).map_err(FetchError::Connect)?;
+    // Every address of the name, IPv6 first when the network has it.
+    let addrs = n.resolve_all(&url.host, dns).map_err(|_| FetchError::NotFound)?;
+    let (socket, _) = n.connect_any(&addrs, url.port).map_err(FetchError::Connect)?;
     Ok(Tcp { socket })
+}
+
+/// What to ask for.
+pub struct Request<'a> {
+    /// "GET" or "POST".
+    pub method: &'a str,
+    /// The body of a POST.
+    pub body: &'a [u8],
+    pub content_type: Option<&'a str>,
+    pub accept: &'a str,
+}
+
+impl Request<'_> {
+    pub fn get(accept: &str) -> Request<'_> {
+        Request { method: "GET", body: &[], content_type: None, accept }
+    }
+}
+
+fn now() -> i64 {
+    (syscall::time_now_ms() / 1000) as i64
 }
 
 /// One request, no redirects. Returns the response and its head.
 fn get_once(
     url: &Url,
+    req: &Request,
+    cookie: Option<&str>,
     body: &mut [u8],
     head: &mut [u8],
 ) -> Result<(http::Response, usize), FetchError> {
-    let headers: [(&str, &str); 3] = [
-        ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5"),
+    let mut headers: Vec<(&str, &str)> = vec![
+        ("Accept", req.accept),
         ("Accept-Language", "en,it;q=0.8"),
-        ("Accept-Encoding", "identity"),
+        ("Accept-Encoding", "gzip"),
     ];
+    if let Some(c) = cookie {
+        headers.push(("Cookie", c));
+    }
+    if let Some(t) = req.content_type {
+        headers.push(("Content-Type", t));
+    }
     let host = url.host_port();
     let tcp = connect(url)?;
     if !url.is_https() {
         let mut tcp = tcp;
         return http::request_with_head(
-            &mut tcp,
-            "GET",
-            &host,
-            &url.path,
-            &headers,
-            &[],
-            body,
-            head,
+            &mut tcp, req.method, &host, &url.path, &headers, req.body, body, head,
         )
         .map_err(|e| match e {
             Error::Io(code) => FetchError::Connect(code),
@@ -159,8 +185,9 @@ fn get_once(
     // this borrow is dropped before this function returns.
     let bufs = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
     let mut tls = Client::connect(tcp, bufs, &cfg).map_err(FetchError::Tls)?;
-    let result =
-        http::request_with_head(&mut tls, "GET", &host, &url.path, &headers, &[], body, head);
+    let result = http::request_with_head(
+        &mut tls, req.method, &host, &url.path, &headers, req.body, body, head,
+    );
     tls.close();
     result.map_err(|e| match e {
         Error::Protocol => FetchError::Protocol,
@@ -168,17 +195,34 @@ fn get_once(
     })
 }
 
-/// Fetches `url`, following redirects.
-pub fn fetch(url: &Url) -> Result<Fetched, FetchError> {
+/// What a page asks for.
+pub const ACCEPT_PAGE: &str =
+    "text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5";
+/// What a picture asks for: the formats the browser can show.
+pub const ACCEPT_IMAGE: &str = "image/png,image/jpeg,image/gif;q=0.9";
+
+/// Fetches `url`, following redirects, sending the cookies of `jar` and
+/// keeping the ones the server sets. Bodies the server compressed with
+/// gzip are unpacked. A POST that is redirected with 301, 302 or 303
+/// becomes a GET, as browsers do.
+pub fn fetch(url: &Url, req: &Request, jar: &mut Jar) -> Result<Fetched, FetchError> {
     let mut url = url.clone();
+    let mut req = Request { ..*req };
     let mut body = vec![0u8; MAX_BODY];
     let mut head = vec![0u8; 16 * 1024];
     for _ in 0..MAX_REDIRECTS {
-        let (resp, head_len) = get_once(&url, &mut body, &mut head)?;
+        let cookie = jar.header(&url, now());
+        let (resp, head_len) = get_once(&url, &req, cookie.as_deref(), &mut body, &mut head)?;
         let head = &head[..head_len];
+        for c in http::headers(head, "set-cookie") {
+            jar.set(&url, c, now());
+        }
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
             && let Some(next) = http::header(head, "location").and_then(|l| url.join(l))
         {
+            if resp.status <= 303 {
+                req = Request { method: "GET", body: &[], content_type: None, accept: req.accept };
+            }
             let fragment = url.fragment.take();
             url = next;
             if url.fragment.is_none() {
@@ -190,14 +234,23 @@ pub fn fetch(url: &Url) -> Result<Fetched, FetchError> {
         let mime = ctype.split(';').next().unwrap_or("").trim().to_string();
         let charset = foddi_web::text::charset_in(&ctype);
         body.truncate(resp.body_len);
-        return Ok(Fetched {
-            url,
-            status: resp.status,
-            mime,
-            charset,
-            body,
-            truncated: resp.truncated,
-        });
+        let mut truncated = resp.truncated;
+        let packed = http::header(head, "content-encoding")
+            .is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip"));
+        if packed {
+            use foddi_image::inflate::{self, Error as Inflate};
+            let mut unpacked = Vec::new();
+            match inflate::gzip_into(&body, &mut unpacked, MAX_UNPACKED) {
+                Ok(()) => {}
+                // A body cut short, by the server or by the size limits,
+                // still gives the part that arrived.
+                Err(Inflate::Truncated) if truncated => {}
+                Err(Inflate::TooBig) => truncated = true,
+                Err(_) => return Err(FetchError::Protocol),
+            }
+            body = unpacked;
+        }
+        return Ok(Fetched { url, status: resp.status, mime, charset, body, truncated });
     }
     Err(FetchError::TooManyRedirects)
 }

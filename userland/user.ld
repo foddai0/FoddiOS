@@ -19,6 +19,8 @@ SECTIONS
 
     . = ALIGN(4096);
     .data : { *(.data .data.*) } :data
+    /* Before .bss, so that .bss stays out of the file. */
+    .got : { *(.got .got.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
     /DISCARD/ : { *(.eh_frame*) *(.note .note.*) *(.comment) }

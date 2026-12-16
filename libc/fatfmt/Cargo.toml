@@ -1,0 +1,8 @@
+[package]
+name = "foddi-fatfmt"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS FAT32 formatter (Microsoft FAT specification), without a heap"
+publish = false
+
+[dependencies]

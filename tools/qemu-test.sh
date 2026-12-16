@@ -5,8 +5,11 @@
 #   failure, e.g. an expected panic), "timeout" (kernel kept running) or
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_NET=1 adds a virtio network card; QEMU_DISK attaches a raw disk image as virtio-blk, or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
+#   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
+#   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
+#   log path in $SERIAL_LOG) that must exit 0.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
 #   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
 set -uo pipefail
@@ -19,9 +22,19 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 # early once the expected lines are all in the log.
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
-QEMU_ARGS=(-M q35 -m 256M -cdrom "$ISO" -boot d -cpu "${QEMU_CPU:-qemu64}"
+QEMU_ARGS=(-M q35 -m 256M -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+    # An installed system on the second disk (which gets the boot index).
+    :
+elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
+    # An installed system: no CD, boot from the disk (the ISO path still
+    # names the log).
+    QEMU_ARGS+=(-boot c)
+else
+    QEMU_ARGS+=(-cdrom "$ISO" -boot d)
+fi
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
     # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
@@ -36,9 +49,49 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
         QEMU_ARGS+=(-device virtio-blk-pci,drive=disk0,disable-legacy=off)
     fi
 fi
+if [[ -n "${QEMU_DISK2:-}" ]]; then
+    # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
+    # boots from it.
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on}")
+    if [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
+        # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
+        DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
+    else
+        # QEMU_DISK2_MODEL sets the model name the disk reports.
+        DEV2=(-device "ide-hd,drive=disk1,bus=ide.3${QEMU_DISK2_MODEL:+,model=$QEMU_DISK2_MODEL}")
+    fi
+    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+        DEV2[1]+=",bootindex=0"
+    fi
+    QEMU_ARGS+=("${DEV2[@]}")
+fi
+if [[ -n "${QEMU_DISK3:-}" ]]; then
+    # A third SATA disk; QEMU_DISK3_MODEL sets its model name.
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on}")
+    QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}")
+fi
 if [[ -n "${QEMU_NET:-}" ]]; then
-    # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3.
-    QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3;
+    # IPv6 prefix fec0::/64 by router advertisements.
+    NETDEV="user,id=net0"
+    IFS=',' read -ra FWDS <<< "${QEMU_HOSTFWD:-}"
+    for fwd in "${FWDS[@]}"; do NETDEV+=",hostfwd=$fwd"; done
+    # QEMU_NET=v6peer joins a link with tools/net6peer.py (started by the
+    # caller, listening on UDP 127.0.0.1:47600) instead: an IPv6-only
+    # network.
+    if [[ "$QEMU_NET" == v6peer ]]; then
+        NETDEV="socket,id=net0,udp=127.0.0.1:47600,localaddr=127.0.0.1:47601"
+    fi
+    # QEMU_NIC picks another card model (e1000, e1000e, igb), or
+    # virtio-intx: a virtio card without MSI-X (its legacy INTx line, as on
+    # VirtualBox's default chipset).
+    if [[ "${QEMU_NIC:-}" == virtio-intx ]]; then
+        QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off,vectors=0)
+    elif [[ -n "${QEMU_NIC:-}" ]]; then
+        QEMU_ARGS+=(-netdev "$NETDEV" -device "$QEMU_NIC,netdev=net0")
+    else
+        QEMU_ARGS+=(-netdev "$NETDEV" -device virtio-net-pci,netdev=net0,disable-legacy=off)
+    fi
 else
     QEMU_ARGS+=(-nic none)
 fi
@@ -88,6 +141,13 @@ if [[ -n "${QEMU_KEYS:-}" ]]; then
     KEYS_PID=$!
 fi
 
+HOST_PID=""
+if [[ -n "${QEMU_HOST_CHECK:-}" ]]; then
+    rm -f "$LOG"
+    SERIAL_LOG="$LOG" bash -c "$QEMU_HOST_CHECK" > "$LOG.host" 2>&1 &
+    HOST_PID=$!
+fi
+
 timeout "$TIMEOUT" qemu-system-x86_64 "${QEMU_ARGS[@]}" &
 QEMU_PID=$!
 EARLY=""
@@ -97,6 +157,9 @@ if [[ "$EXPECT" == "timeout" ]]; then
     while kill -0 "$QEMU_PID" 2>/dev/null; do
         sleep 1
         if [[ -n "$KEYS_PID" ]] && kill -0 "$KEYS_PID" 2>/dev/null; then
+            continue
+        fi
+        if [[ -n "$HOST_PID" ]] && kill -0 "$HOST_PID" 2>/dev/null; then
             continue
         fi
         all=1
@@ -115,6 +178,12 @@ wait "$QEMU_PID"
 STATUS=$?
 [[ -n "$EARLY" ]] && STATUS=124
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
+HOST_STATUS=0
+if [[ -n "$HOST_PID" ]]; then
+    kill "$HOST_PID" 2>/dev/null
+    wait "$HOST_PID"
+    HOST_STATUS=$?
+fi
 for pid in "${SCREEN_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
 
 case "$EXPECT" in
@@ -127,6 +196,13 @@ esac
 
 OK=1
 [[ $STATUS -eq $WANT ]] || OK=0
+if [[ $HOST_STATUS -ne 0 ]]; then
+    echo "host check failed (status $HOST_STATUS):"
+    cat "$LOG.host"
+    OK=0
+elif [[ -n "$HOST_PID" ]]; then
+    sed 's/^/    /' "$LOG.host"
+fi
 for text in "$@"; do
     grep -qF -- "$text" "$LOG" || { echo "missing: $text"; OK=0; }
 done

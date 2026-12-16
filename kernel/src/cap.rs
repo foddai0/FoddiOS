@@ -79,6 +79,41 @@ pub enum Object {
 pub struct Capability {
     pub object: Object,
     pub rights: Rights,
+    /// Counts this capability on its endpoint while it can receive.
+    _recv: Option<RecvGuard>,
+}
+
+impl Capability {
+    pub fn new(object: Object, rights: Rights) -> Capability {
+        let recv = match &object {
+            Object::Endpoint(ep, _) if rights.contains(Rights::RECV) => Some(RecvGuard::new(ep)),
+            _ => None,
+        };
+        Capability { object, rights, _recv: recv }
+    }
+}
+
+/// Keeps an endpoint's count of RECV capabilities: one per guard, so the
+/// endpoint knows when nobody can answer its callers any more.
+pub struct RecvGuard(Arc<Endpoint>);
+
+impl RecvGuard {
+    fn new(ep: &Arc<Endpoint>) -> RecvGuard {
+        ep.recv_cap_added();
+        RecvGuard(ep.clone())
+    }
+}
+
+impl Clone for RecvGuard {
+    fn clone(&self) -> RecvGuard {
+        RecvGuard::new(&self.0)
+    }
+}
+
+impl Drop for RecvGuard {
+    fn drop(&mut self) {
+        self.0.recv_cap_dropped();
+    }
 }
 
 /// Index of a capability in a process's table.

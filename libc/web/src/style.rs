@@ -12,14 +12,19 @@ use alloc::vec::Vec;
 /// the rendering section of the HTML standard (values rounded).
 pub const USER_AGENT_CSS: &str = "
 html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, blockquote, pre, form,
-fieldset, legend, table, caption, thead, tbody, tfoot, tr, section, article, header, footer, nav,
+fieldset, legend, section, article, header, footer, nav,
 aside, main, figure, figcaption, address, center, hr, details, summary, hgroup, menu, dir,
 listing, plaintext, xmp, search { display: block }
 head, script, style, title, meta, link, base, template, svg, math, noembed, iframe, object,
 embed, video, audio, canvas, datalist, area, map, param, source, track, dialog, option,
 optgroup, rp, [hidden], input[type=hidden] { display: none }
 li { display: list-item }
-td, th { display: table-cell; padding: 1px 6px }
+table { display: table; border-spacing: 2px }
+caption { display: table-caption; text-align: center }
+thead, tbody, tfoot { display: table-row-group }
+tr { display: table-row }
+col, colgroup { display: none }
+td, th { display: table-cell; padding: 1px 6px; vertical-align: middle }
 body { margin: 8px }
 p, dl, ul, ol, blockquote, pre, figure, listing, xmp, plaintext { margin: 1em 0 }
 blockquote, figure { margin: 1em 40px }
@@ -52,8 +57,79 @@ pub enum Display {
     Block,
     Inline,
     ListItem,
-    /// Laid out as an inline box set apart from its neighbours.
+    /// A table cell: a box in its row's grid, or an inline box set apart
+    /// from its neighbours outside a table.
     TableCell,
+    /// A grid of rows and cells with automatic column widths.
+    Table,
+    TableRow,
+    /// `thead`, `tbody`, `tfoot`: their rows belong to the table.
+    TableRowGroup,
+    TableCaption,
+    /// A flex container (CSS Flexible Box Layout, single- or multi-line).
+    Flex,
+}
+
+/// `float`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+/// `justify-content`: where the free space of a flex line goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// Cross-axis placement: `align-items` in a flex line, `vertical-align`
+/// in a table cell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cross {
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+
+/// The flex container properties.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FlexBox {
+    pub column: bool,
+    pub wrap: bool,
+    pub justify: Justify,
+    pub align: Cross,
+    /// Gap between lines (rows) and between items (columns), pixels.
+    pub gap: [i32; 2],
+}
+
+/// The flex item properties: grow and shrink factors in hundredths.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FlexItem {
+    pub grow: i32,
+    pub shrink: i32,
+    pub basis: Option<Width>,
+}
+
+impl FlexBox {
+    pub const INITIAL: FlexBox = FlexBox {
+        column: false,
+        wrap: false,
+        justify: Justify::Start,
+        align: Cross::Stretch,
+        gap: [0, 0],
+    };
+}
+
+impl FlexItem {
+    pub const INITIAL: FlexItem = FlexItem { grow: 0, shrink: 100, basis: None };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +206,13 @@ pub struct Style {
     pub border_color: u32,
     pub width: Option<Width>,
     pub max_width: Option<Width>,
+    pub float: Float,
+    pub flex: FlexBox,
+    pub item: FlexItem,
+    /// `vertical-align` of a table cell.
+    pub valign: Cross,
+    /// `border-spacing` of a table, pixels.
+    pub spacing: i32,
 }
 
 impl Style {
@@ -154,6 +237,11 @@ impl Style {
             border_color: 0,
             width: None,
             max_width: None,
+            float: Float::None,
+            flex: FlexBox::INITIAL,
+            item: FlexItem::INITIAL,
+            valign: Cross::Start,
+            spacing: 0,
         }
     }
 
@@ -169,6 +257,10 @@ impl Style {
             border_color: self.color,
             width: None,
             max_width: None,
+            float: Float::None,
+            flex: FlexBox::INITIAL,
+            item: FlexItem::INITIAL,
+            valign: Cross::Start,
             ..self.clone()
         }
     }
@@ -361,6 +453,49 @@ fn parse_width(v: &str, font: i32) -> Option<Option<Width>> {
     parse_length(v, font).map(|px| Some(Width::Px(px)))
 }
 
+/// An alignment keyword on the cross axis (flex lines, table cells).
+fn cross(v: &str) -> Option<Cross> {
+    Some(match v.trim() {
+        "stretch" | "normal" => Cross::Stretch,
+        "flex-start" | "start" | "self-start" | "baseline" | "top" | "text-top" => Cross::Start,
+        "center" | "middle" => Cross::Center,
+        "flex-end" | "end" | "self-end" | "bottom" | "text-bottom" => Cross::End,
+        _ => return None,
+    })
+}
+
+/// A flex factor in hundredths.
+fn factor(v: &str) -> Option<i32> {
+    let f = v.trim().parse::<f32>().ok()?;
+    (f >= 0.0).then(|| (f * 100.0).min(1_000_000.0) as i32)
+}
+
+/// The `flex` shorthand: `none`, `auto`, or grow, shrink and basis.
+fn flex_shorthand(v: &str, font: i32) -> Option<FlexItem> {
+    match v.trim() {
+        "none" => return Some(FlexItem { grow: 0, shrink: 0, basis: None }),
+        "auto" => return Some(FlexItem { grow: 100, shrink: 100, basis: None }),
+        "initial" => return Some(FlexItem::INITIAL),
+        _ => {}
+    }
+    // A single number means `<grow> 1 0%`.
+    let mut item = FlexItem { grow: 0, shrink: 100, basis: Some(Width::Percent(0)) };
+    let mut numbers = 0;
+    for w in words(v) {
+        if let Some(n) = factor(w) {
+            if numbers == 0 {
+                item.grow = n;
+            } else {
+                item.shrink = n;
+            }
+            numbers += 1;
+        } else {
+            item.basis = parse_width(w, font)?;
+        }
+    }
+    Some(item)
+}
+
 fn font_size(v: &str, parent: i32) -> Option<i32> {
     let v = v.trim().to_ascii_lowercase();
     let size = match v.as_str() {
@@ -478,6 +613,14 @@ fn apply(s: &mut Style, parent: &Style, d: &Decl) {
                 | "contents" => Display::Inline,
                 "list-item" => Display::ListItem,
                 "table-cell" => Display::TableCell,
+                "table" => Display::Table,
+                "table-row" => Display::TableRow,
+                "table-row-group" | "table-header-group" | "table-footer-group" => {
+                    Display::TableRowGroup
+                }
+                "table-caption" => Display::TableCaption,
+                "table-column" | "table-column-group" => Display::None,
+                "flex" => Display::Flex,
                 _ => Display::Block,
             }
         }
@@ -585,6 +728,66 @@ fn apply(s: &mut Style, parent: &Style, d: &Decl) {
         "width" => {
             if let Some(w) = parse_width(v, f) {
                 s.width = w;
+            }
+        }
+        "float" => {
+            s.float = match lower.as_str() {
+                "left" | "inline-start" => Float::Left,
+                "right" | "inline-end" => Float::Right,
+                _ => Float::None,
+            }
+        }
+        "flex-direction" => s.flex.column = lower.starts_with("column"),
+        "flex-wrap" => s.flex.wrap = lower.starts_with("wrap"),
+        "flex-flow" => {
+            for w in words(&lower) {
+                match w {
+                    "row" | "row-reverse" => s.flex.column = false,
+                    "column" | "column-reverse" => s.flex.column = true,
+                    "wrap" | "wrap-reverse" => s.flex.wrap = true,
+                    "nowrap" => s.flex.wrap = false,
+                    _ => {}
+                }
+            }
+        }
+        "justify-content" => {
+            s.flex.justify = match lower.trim_start_matches("safe ").trim() {
+                "center" => Justify::Center,
+                "flex-end" | "end" | "right" => Justify::End,
+                "space-between" => Justify::SpaceBetween,
+                "space-around" => Justify::SpaceAround,
+                "space-evenly" => Justify::SpaceEvenly,
+                _ => Justify::Start,
+            }
+        }
+        "align-items" => s.flex.align = cross(&lower).unwrap_or(Cross::Stretch),
+        "vertical-align" => s.valign = cross(&lower).unwrap_or(Cross::Start),
+        "gap" | "grid-gap" => {
+            let w = words(v);
+            let g: Vec<i32> = w.iter().filter_map(|x| parse_length(x, f)).collect();
+            match g.len() {
+                1 => s.flex.gap = [g[0].max(0); 2],
+                2 => s.flex.gap = [g[0].max(0), g[1].max(0)],
+                _ => {}
+            }
+        }
+        "row-gap" => s.flex.gap[0] = parse_length(v, f).unwrap_or(0).max(0),
+        "column-gap" => s.flex.gap[1] = parse_length(v, f).unwrap_or(0).max(0),
+        "flex-grow" => s.item.grow = factor(&lower).unwrap_or(0),
+        "flex-shrink" => s.item.shrink = factor(&lower).unwrap_or(100),
+        "flex-basis" => {
+            if let Some(b) = parse_width(&lower, f) {
+                s.item.basis = b;
+            }
+        }
+        "flex" => {
+            if let Some(item) = flex_shorthand(&lower, f) {
+                s.item = item;
+            }
+        }
+        "border-spacing" => {
+            if let Some(px) = words(v).first().and_then(|x| parse_length(x, f)) {
+                s.spacing = px.clamp(0, 100);
             }
         }
         "max-width" => {
@@ -816,6 +1019,31 @@ fn presentational(e: &crate::html::Element) -> Vec<Decl> {
                 _ => "48px",
             };
             add("font-size", px);
+        }
+    }
+    if let Some(a) = e.attr("align").map(str::to_ascii_lowercase) {
+        match (e.name.as_str(), a.as_str()) {
+            ("table", "center") => add("margin", "0 auto"),
+            ("table" | "img", "left" | "right") => add("float", &a),
+            _ => {}
+        }
+    }
+    if let Some(v) = e.attr("valign")
+        && matches!(e.name.as_str(), "td" | "th")
+    {
+        add("vertical-align", v);
+    }
+    if e.attr("nowrap").is_some() && matches!(e.name.as_str(), "td" | "th") {
+        add("white-space", "nowrap");
+    }
+    if e.name == "table" {
+        if let Some(v) = e.attr("cellspacing").and_then(|v| v.trim().parse::<i32>().ok()) {
+            add("border-spacing", &alloc::format!("{v}px"));
+        }
+        if let Some(v) = e.attr("border").and_then(|v| v.trim().parse::<i32>().ok())
+            && v > 0
+        {
+            add("border", &alloc::format!("{v}px solid #808080"));
         }
     }
     if let Some(w) = e.attr("width")

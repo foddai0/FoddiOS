@@ -1,0 +1,9 @@
+[package]
+name = "r8169"
+version = "0.1.0"
+edition = "2024"
+description = "Realtek RTL8169/8168/8111 gigabit Ethernet driver"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

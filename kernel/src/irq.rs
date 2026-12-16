@@ -32,6 +32,41 @@ pub fn bind(gsi: u32, notification: Arc<Notification>, bits: u64) -> bool {
     true
 }
 
+/// ISA IRQs a PCI device may not claim: the timer, the keyboard, the
+/// cascade, the real-time clock, the mouse, the FPU and the IDE channels.
+const RESERVED_ISA: [u64; 8] = [0, 1, 2, 8, 12, 13, 14, 15];
+/// Lines handed out for PCI INTx so far.
+static PCI_LINES: SpinLock<u64> = SpinLock::new(0);
+
+/// Routes the line a PCI device's INTx pin reaches, given the ISA IRQ the
+/// firmware wrote in the device's Interrupt Line register, and returns its
+/// GSI. The line is level-triggered; its polarity comes from the MADT
+/// override when there is one, otherwise it is active high: the virtual
+/// I/O APICs of VirtualBox and QEMU (TCG) ignore polarity, and QEMU's ACPI
+/// tables describe these lines as active high for KVM. On a real chipset
+/// where this guess is wrong, the driver notices interrupts that are not
+/// its own and falls back to polling. `None` for reserved or already
+/// claimed lines.
+pub fn claim_pci_line(irq: u64) -> Option<u32> {
+    if irq >= 16 || RESERVED_ISA.contains(&irq) {
+        return None;
+    }
+    let mut claimed = PCI_LINES.lock();
+    if *claimed & 1 << irq != 0 {
+        return None;
+    }
+    let (gsi, flags) = ioapic::isa_to_gsi(irq as u8);
+    if gsi >= MAX_GSI || BINDINGS.lock()[gsi as usize].is_some() {
+        return None;
+    }
+    // MPS INTI flags: polarity in bits 0-1 (3 = low), trigger in bits 2-3
+    // (3 = level). Without an override: level, active high.
+    let polarity = if flags & 0b11 == 0 { 0b01 } else { flags & 0b11 };
+    ioapic::route(gsi, 0b11 << 2 | polarity, crate::arch::apic::id());
+    *claimed |= 1 << irq;
+    Some(gsi)
+}
+
 /// Re-enables `gsi` after the driver has serviced the device.
 pub fn ack(gsi: u32) {
     if gsi < MAX_GSI {

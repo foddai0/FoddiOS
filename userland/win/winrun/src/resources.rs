@@ -1,0 +1,154 @@
+//! Resources of loaded images (the `.rsrc` section), from the PE format
+//! specification: a three-level directory (type, name, language) leading
+//! to data entries. Read straight from the mapped image, so a resource's
+//! address is where the program finds its bytes.
+
+use alloc::string::String;
+
+/// A resource type or name: a number or a string (compared without regard
+/// to case, as resource compilers store names in upper case).
+pub enum Id {
+    Num(u16),
+    Name(String),
+}
+
+impl Id {
+    /// A name as programs pass it: `MAKEINTRESOURCE(n)` (below 0x10000), a
+    /// string, or "#123" meaning the number 123.
+    pub fn from_arg(p: u64, unicode: bool) -> Id {
+        if p < 0x1_0000 {
+            return Id::Num(p as u16);
+        }
+        let s = crate::user::read_text(p, unicode);
+        match s.strip_prefix('#').and_then(|n| n.parse::<u16>().ok()) {
+            Some(n) => Id::Num(n),
+            None => Id::Name(s),
+        }
+    }
+}
+
+pub const RT_DIALOG: u16 = 5;
+pub const RT_STRING: u16 = 6;
+
+fn rd16(a: u64) -> u16 {
+    // SAFETY: inside the mapped resource section, whose bounds the callers
+    // check against the directory size.
+    unsafe { (a as *const u16).read_unaligned() }
+}
+
+fn rd32(a: u64) -> u32 {
+    // SAFETY: as for `rd16`.
+    unsafe { (a as *const u32).read_unaligned() }
+}
+
+/// The module a handle names: 0 is the program itself.
+pub fn module_base(handle: u64) -> Option<u64> {
+    if handle == 0 {
+        return Some(crate::process::get().image_base);
+    }
+    let p = crate::process::get();
+    if handle == p.image_base {
+        return Some(handle);
+    }
+    crate::modules::by_handle(handle).map(|m| m.base)
+}
+
+/// The resource directory of the image at `base`: its address and size.
+fn directory(base: u64) -> Option<(u64, u32)> {
+    let pe = base + rd32(base + 0x3c) as u64;
+    if rd32(pe) != 0x4550 {
+        return None;
+    }
+    let opt = pe + 24;
+    // PE32+ only (magic 0x20b): data directories at offset 112.
+    if rd16(opt) != 0x20b || rd32(opt + 108) < 3 {
+        return None;
+    }
+    let (rva, size) = (rd32(opt + 112 + 16), rd32(opt + 112 + 20));
+    (rva != 0 && size != 0).then(|| (base + rva as u64, size))
+}
+
+/// The entry of the directory at `dir` (an offset in the section) that
+/// matches `id`, or the first one for `None`. Returns its target offset
+/// and whether it is a subdirectory.
+fn entry(root: u64, size: u32, dir: u32, id: Option<&Id>) -> Option<(u32, bool)> {
+    if dir as u64 + 16 > size as u64 {
+        return None;
+    }
+    let d = root + dir as u64;
+    let count = rd16(d + 12) as u32 + rd16(d + 14) as u32;
+    for i in 0..count {
+        let e = d + 16 + i as u64 * 8;
+        if e + 8 > root + size as u64 {
+            return None;
+        }
+        let (name, target) = (rd32(e), rd32(e + 4));
+        let matches = match id {
+            None => true,
+            Some(Id::Num(n)) => name & 0x8000_0000 == 0 && name == *n as u32,
+            Some(Id::Name(s)) => {
+                name & 0x8000_0000 != 0 && {
+                    let at = root + (name & 0x7fff_ffff) as u64;
+                    let len = rd16(at) as usize;
+                    // SAFETY: the counted UTF-16 name in the section.
+                    let units = unsafe { core::slice::from_raw_parts((at + 2) as *const u16, len) };
+                    let found = crate::api::utf16_to_string(units);
+                    found.eq_ignore_ascii_case(s)
+                }
+            }
+        };
+        if matches {
+            return Some((target & 0x7fff_ffff, target & 0x8000_0000 != 0));
+        }
+    }
+    None
+}
+
+/// `FindResource`: the address of the resource's data entry (the
+/// `HRSRC`), in any language when `lang` is `None`.
+pub fn find(module: u64, kind: &Id, name: &Id, lang: Option<u16>) -> Option<u64> {
+    let base = module_base(module)?;
+    let (root, size) = directory(base)?;
+    let (types, sub) = entry(root, size, 0, Some(kind))?;
+    if !sub {
+        return None;
+    }
+    let (names, sub) = entry(root, size, types, Some(name))?;
+    if !sub {
+        return None;
+    }
+    let lang_id = lang.map(Id::Num);
+    let (data, sub) =
+        entry(root, size, names, lang_id.as_ref()).or_else(|| entry(root, size, names, None))?;
+    if sub || data as u64 + 16 > size as u64 {
+        return None;
+    }
+    Some(root + data as u64)
+}
+
+/// The bytes of a resource (`LoadResource` + `LockResource`), given its
+/// data entry, and their size.
+pub fn data(hrsrc: u64, module: u64) -> Option<(u64, u32)> {
+    let base = module_base(module)?;
+    Some((base + rd32(hrsrc) as u64, rd32(hrsrc + 4)))
+}
+
+/// The resource holding string `id`: strings come in blocks of 16, each a
+/// counted UTF-16 string. Returns the string's address and length.
+pub fn string(module: u64, id: u32) -> Option<(u64, usize)> {
+    let block = Id::Num(((id >> 4) + 1) as u16);
+    let hrsrc = find(module, &Id::Num(RT_STRING), &block, None)?;
+    let (mut at, size) = data(hrsrc, module)?;
+    let end = at + size as u64;
+    for _ in 0..(id & 15) {
+        if at + 2 > end {
+            return None;
+        }
+        at += 2 + rd16(at) as u64 * 2;
+    }
+    if at + 2 > end {
+        return None;
+    }
+    let len = rd16(at) as usize;
+    (len > 0).then_some((at + 2, len))
+}

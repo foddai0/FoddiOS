@@ -1,8 +1,10 @@
 name: CI
 
+# Only by hand (Actions tab, "Run workflow"): the project's free GitHub
+# plan has no Actions minutes to spare, so the merge gate is the local run
+# of `make lint` and `make test` (see CONTRIBUTING.md).
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   build-and-test:
@@ -14,8 +16,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm nasm mtools dosfstools xorriso qemu-system-x86 ovmf python3-cryptography zbar-tools openssl \
-            gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32
+            clang lld llvm nasm mtools dosfstools xorriso qemu-system-x86 ovmf python3-cryptography zbar-tools gdisk openssl \
+            gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 smbclient libnfs-utils
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
         run: rustup show

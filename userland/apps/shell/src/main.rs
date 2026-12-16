@@ -7,10 +7,15 @@
 //! shell's own endpoint (RECV): claude-d calls it to open apps and bring
 //! windows to the front for Claude, 5 = a capability to call the shell's
 //! endpoint with the apps badge (SEND and GRANT, passed on to Files, which
-//! asks the shell to run Windows programs), 6 = system control (power off
-//! and restart from the Start menu; passed on to the Task Manager), 7 = netd's endpoint without a
-//! badge (SEND and GRANT): the shell mints a new badge from it for each
-//! start of the browser.
+//! asks the shell to run Windows programs), 6 = the block endpoint (SEND
+//! and GRANT, passed on to the installer), 7 = system control (power off
+//! and restart from the Start menu; passed on to the Task Manager and the
+//! installer), 8 = the update service's endpoint (SEND and GRANT, passed on
+//! to Settings and About), 9 = netd's endpoint without a badge (SEND and
+//! GRANT): the shell mints a new badge from it for each start of the
+//! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
+//! notification card, passed on to Settings. Start argument 0: the system slot (0 when running live from
+//! the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -23,6 +28,7 @@
 
 mod desktop;
 mod lock;
+mod notice;
 mod profile;
 mod setup;
 
@@ -44,14 +50,27 @@ pub const CLAUDE_SETTINGS: ipc::Handle = 3;
 pub const SHELL_EP: ipc::Handle = 4;
 /// The shell's endpoint with the apps badge, passed on to Files.
 pub const SHELL_APPS: ipc::Handle = 5;
+/// The block endpoint, for the installer.
+pub const BLOCK: ipc::Handle = 6;
 /// System control: power off, restart, and the Task Manager's process list.
-pub const SYSTEM: ipc::Handle = 6;
+pub const SYSTEM: ipc::Handle = 7;
+/// The update service's endpoint, passed on to Settings.
+pub const UPDATES: ipc::Handle = 8;
 /// netd's endpoint, unbadged: the shell mints a badge for each browser.
-pub const NET: ipc::Handle = 7;
+pub const NET: ipc::Handle = 9;
+/// Disk management (`storaged`), passed on to Settings.
+pub const STORAGE: ipc::Handle = 10;
+
+/// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
+pub fn live() -> bool {
+    libfoddi::start_args()[0] == 0
+}
 
 /// Notification bits (bit 0 is display events).
 pub const TIMER_CARET: u64 = 1 << 1;
 pub const TIMER_CLOCK: u64 = 1 << 2;
+/// storaged signals it when the disk alerts change.
+pub const TIMER_DISKS: u64 = 1 << 3;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 
