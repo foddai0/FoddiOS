@@ -194,6 +194,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # make another folder and delete it with the Delete key and the dialog.
 # Last, maximize the window with its button (at 983,81) and put it back
 # with a double click on the title bar.
+# Inside Progetti, nota.txt is copied and pasted (as "nota (2).txt"), the
+# copy is cut and pasted again at the top of the disk.
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
@@ -203,7 +205,9 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
   move:-2000,-2000 move:306,173 press release until:files:_created_file wait:0.3 \
   n o t a ret until:to_'nota.txt' wait:0.5 dump:build/screen-files-$$fw.ppm \
+  ctrl-c until:files:_copied wait:0.3 ctrl-v until:files:_pasted wait:0.5 ctrl-x until:files:_cut wait:0.3 \
   move:-2000,-2000 move:100,126 press release until:files:_open_Disk:/_ wait:0.5 \
+  ctrl-v until:files:_moved wait:0.5 \
   end ret until:files:_viewing wait:1 \
   move:-2000,-2000 move:596,420 wheel:5 until:viewer_at_line_16 wait:0.5 dump:build/screen-viewer-$$fw.ppm \
   esc until:viewer_closed wait:0.5 move:-2000,-2000 move:536,540 press release wait:0.3 \
@@ -420,7 +424,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
-	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" \
+	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" "files: copied 'nota.txt'" "files: pasted 'Progetti/nota.txt' as 'Progetti/nota (2).txt'" "files: cut 'nota (2).txt'" "files: moved 'Progetti/nota (2).txt' as 'nota (2).txt'" \
 	      "display: window 'File' maximized at 1,38 size 1278x713" "display: window 'File' restored at 72,100 size 980x600" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
@@ -545,6 +549,8 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
+	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
+	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
@@ -739,7 +745,7 @@ test-nics:
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
 	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
 	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
-	python3 tools/net6peer.py & PEER=$$!; trap 'kill $$HELPER $$PEER' EXIT; \
+	python3 tools/net6peer.py 47600 47601 & PEER=$$!; trap 'kill $$HELPER $$PEER' EXIT; \
 	for fw in bios uefi; do \
 	  QEMU_NIC=e1000 QEMU_NET=v6peer QEMU_IDLE_TIMEOUT=60 tools/qemu-test.sh build/test/net6test.iso $$fw timeout \
 	    "netd: IPv6 link-local address fe80::5054:ff:fe12:3456" "netd: IPv6 default router fe80::1" \
