@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased] — 0.2.0-dev
 
 ### Added
+- Networking: IPv6 (SLAAC, router and neighbour discovery, DHCPv6, ICMPv6
+  echo, TCP and DNS over IPv6), AAAA lookups, DHCPv4 lease renewal, and
+  network cards without MSI (VirtualBox's default chipset) through their
+  INTx line or polling (ADR-0029). Settings shows the connection in detail.
 - Browser: tables with automatic column widths, flexbox rows and columns,
   and floats side by side.
 - TLS: AES-256-GCM with SHA-384 (TLS 1.3 and TLS 1.2).

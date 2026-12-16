@@ -1,5 +1,7 @@
 //! `netd`: the network stack. Written from the RFCs (Ethernet II, ARP 826,
-//! IPv4 791, ICMP 792, UDP 768, DHCP 2131/2132, DNS 1035, TCP 793/9293).
+//! IPv4 791, ICMP 792, UDP 768, DHCP 2131/2132, DNS 1035/3596, TCP
+//! 793/9293, IPv6 8200, ICMPv6 4443, neighbour discovery 4861, SLAAC 4862,
+//! MLDv2 3810, RDNSS 8106, DHCPv6 8415).
 //!
 //! It talks to the network card driver through the NIC protocol and serves
 //! programs through the protocol in `libfoddi::net`. One thread: a single
@@ -16,20 +18,29 @@
 //! ADR-0021): answers to what this computer sent are recognised here,
 //! anything else is dropped unless an allow rule names its port.
 //!
-//! Limits: one interface, IPv4 only, in-order receive (out-of-order segments are dropped and
-//! retransmitted by the peer), fixed retransmission timeout with backoff.
+//! IPv4 comes from DHCP (with renewal), IPv6 from router advertisements
+//! (SLAAC) and DHCPv6; the firewall's rules apply to IPv4, and IPv6 lets
+//! in only answers to this computer (see `ipv6.rs`).
+//!
+//! Limits: one interface, in-order receive (out-of-order segments are
+//! dropped and retransmitted by the peer), no IP fragmentation, fixed
+//! retransmission timeout with backoff.
 
 #![no_std]
 #![no_main]
 
+mod dhcp6;
+mod dns;
+mod ipv6;
 mod switch;
 mod tcp;
 mod wire;
 
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
+use ipv6::Fmt6;
 use libfoddi::fs::{BUF_SIZE, Clients, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
-use libfoddi::net::{self as proto, ENETDOWN, ETIMEDOUT};
+use libfoddi::net::{self as proto, ENETDOWN, ENETUNREACH, ETIMEDOUT};
 use libfoddi::println;
 use libfoddi::syscall::{EINVAL, ENODEV, ENOENT, ENOMEM, EPERM, random, uptime_ms};
 use wire::*;
@@ -57,21 +68,21 @@ const TICK_MS: u64 = 100;
 const NIC_BUF_ADDR: u64 = 0x1000_0000;
 const CLIENTS_BASE: u64 = 0x4000_0000;
 
-const ETH_HEADER: usize = 14;
+pub const ETH_HEADER: usize = 14;
 const IP_HEADER: usize = 20;
 const MTU: usize = 1500;
 const BROADCAST_MAC: [u8; 6] = [0xff; 6];
 const BROADCAST_IP: u32 = 0xffff_ffff;
 
 const PROTO_ICMP: u8 = 1;
-const PROTO_TCP: u8 = 6;
-const PROTO_UDP: u8 = 17;
+pub const PROTO_TCP: u8 = 6;
+pub const PROTO_UDP: u8 = 17;
+pub const PROTO_ICMP6: u8 = 58;
+/// Identifier of our ICMP echo requests (both families).
+const ECHO_ID: u16 = 0x4644;
 
 const DHCP_CLIENT_PORT: u16 = 68;
 const DHCP_SERVER_PORT: u16 = 67;
-/// Local ports of DNS questions: a random one in the dynamic range each.
-const DNS_PORT_BASE: u16 = 49152;
-const DNS_PORT_COUNT: u16 = 16384;
 /// Lines on the system log about blocked packets, per second at most.
 const FW_LINES_PER_SECOND: u32 = 5;
 
@@ -92,17 +103,20 @@ fn reply_err(p: Pending, code: i64) {
     let _ = ipc::reply(p.token, &Message::new(code as u64));
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// DHCPv4 client states (RFC 2131 section 4.4).
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum DhcpState {
     Discovering,
     Requesting,
     Bound,
+    Renewing,
+    Rebinding,
 }
 
 #[derive(Clone, Copy)]
 struct Ping {
     pending: Pending,
-    to: u32,
+    to: Addr,
     seq: u16,
     sent_at: u64,
     deadline: u64,
@@ -118,19 +132,13 @@ struct Wait {
     deadline: u64,
 }
 
-#[derive(Clone, Copy)]
-struct DnsQuery {
-    pending: Pending,
-    id: u16,
-    server: u32,
-    port: u16,
-    /// The local port the question leaves from; the answer must come
-    /// back to it.
-    local_port: u16,
-    name: [u8; 254],
-    name_len: usize,
-    next_send: u64,
-    tries: u32,
+/// An address from a message: two words, the first eight bytes in
+/// `hi` (big endian).
+fn addr_from_words(hi: u64, lo: u64) -> Addr {
+    let mut a = [0u8; 16];
+    a[..8].copy_from_slice(&hi.to_be_bytes());
+    a[8..].copy_from_slice(&lo.to_be_bytes());
+    a
 }
 
 pub struct Stack {
@@ -139,19 +147,29 @@ pub struct Stack {
     pub ip: u32,
     mask: u32,
     gateway: u32,
-    dns: u32,
+    /// DNS servers from DHCPv4 (0 = none).
+    dns4: [u32; 3],
     dhcp: DhcpState,
     dhcp_xid: u32,
     dhcp_server: u32,
     dhcp_offer: u32,
     dhcp_next_send: u64,
+    dhcp_interval: u64,
+    dhcp_tries: u32,
+    lease_start: u64,
+    /// Lease length, renewal (T1) and rebinding (T2) times, in seconds.
+    lease: u32,
+    t1: u32,
+    t2: u32,
     arp: [(u32, [u8; 6]); 16],
     arp_next: usize,
     ip_id: u16,
     pings: [Option<Ping>; 8],
     ping_seq: u16,
-    queries: [Option<DnsQuery>; 8],
-    fw: Firewall,
+    dns: dns::Resolver,
+    pub v6: ipv6::State,
+    dhcp6: dhcp6::Client,
+    pub fw: Firewall,
     /// The disk, for the firewall's rules; `None` without one.
     disk: Option<Mount>,
     /// Rate limit of the firewall's lines on the system log.
@@ -195,7 +213,7 @@ impl Stack {
 
     /// Sends the frame in the NIC buffer from the local stack: through the
     /// switch to virtual machines and, unless it is only for them, the wire.
-    fn send_frame(&mut self, len: usize) {
+    pub fn send_frame(&mut self, len: usize) {
         if self.sw.has_ports() && !self.sw.forward(&self.nic[..len], None, false, self.mac).wire {
             return;
         }
@@ -209,7 +227,7 @@ impl Stack {
         let _ = ipc::call(NIC, &mut msg);
     }
 
-    fn eth_header(&mut self, dst: [u8; 6], ethertype: u16) {
+    pub fn eth_header(&mut self, dst: [u8; 6], ethertype: u16) {
         self.nic[0..6].copy_from_slice(&dst);
         self.nic[6..12].copy_from_slice(&self.mac);
         put16(self.nic, 12, ethertype);
@@ -257,6 +275,41 @@ impl Stack {
         true
     }
 
+    /// Sends a transport packet (UDP or TCP) to `dst` of either family,
+    /// filling in the checksum at `csum_at`.
+    pub fn send_l4(&mut self, dst: &Addr, proto: u8, payload: &mut [u8], csum_at: usize) -> bool {
+        match as_v4(dst) {
+            Some(v4) => {
+                put16(payload, csum_at, 0);
+                let c = finish(sum(pseudo(self.ip, v4, proto, payload.len()), payload));
+                put16(payload, csum_at, if c == 0 && proto == PROTO_UDP { 0xffff } else { c });
+                self.send_ip(v4, proto, payload)
+            }
+            None => self.send_ip6(dst, proto, payload, Some(csum_at)),
+        }
+    }
+
+    /// Payload room of one packet to `dst` after the IP header.
+    pub fn mtu_for(&self, dst: &Addr) -> usize {
+        match as_v4(dst) {
+            Some(_) => MTU - IP_HEADER,
+            None => self.v6.mtu - ipv6::IP6_HEADER,
+        }
+    }
+
+    /// True if a packet to `dst` has an address to come from and a route.
+    pub fn reachable(&self, dst: &Addr) -> bool {
+        match as_v4(dst) {
+            Some(_) => self.ip != 0 && self.has_v4_lease(),
+            None => self.v6.reachable(dst),
+        }
+    }
+
+    fn has_v4_lease(&self) -> bool {
+        matches!(self.dhcp, DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding)
+    }
+
+    /// IPv4 UDP datagram from our address (or 0.0.0.0 while DHCP runs).
     fn send_udp(&mut self, dst: u32, src_port: u16, dst_port: u16, data: &[u8]) -> bool {
         let mut p = [0u8; MTU];
         let len = 8 + data.len();
@@ -272,37 +325,93 @@ impl Stack {
         self.send_ip(dst, PROTO_UDP, &p[..len])
     }
 
+    /// UDP datagram to `dst` of either family.
+    pub fn send_udp_to(&mut self, dst: &Addr, src_port: u16, dst_port: u16, data: &[u8]) -> bool {
+        let mut p = [0u8; MTU];
+        let len = 8 + data.len();
+        if len > self.mtu_for(dst) {
+            return false;
+        }
+        put16(&mut p, 0, src_port);
+        put16(&mut p, 2, dst_port);
+        put16(&mut p, 4, len as u16);
+        p[8..len].copy_from_slice(data);
+        self.send_l4(dst, PROTO_UDP, &mut p[..len], 6)
+    }
+
     // ------------------------------------------------------------- DHCP
 
     fn dhcp_send(&mut self, kind: u8) {
-        let mut d = [0u8; 300];
+        let renewing = matches!(self.dhcp, DhcpState::Renewing | DhcpState::Rebinding);
+        let mut d = [0u8; 320];
         d[0] = 1; // BOOTREQUEST
         d[1] = 1; // Ethernet
         d[2] = 6;
         put32(&mut d, 4, self.dhcp_xid);
-        put16(&mut d, 10, 0x8000); // ask for broadcast replies: we have no address yet
+        let secs = ((uptime_ms().saturating_sub(self.lease_start)) / 1000).min(0xffff);
+        put16(&mut d, 8, if renewing { 0 } else { secs as u16 });
+        if renewing {
+            put32(&mut d, 12, self.ip); // ciaddr
+        } else {
+            put16(&mut d, 10, 0x8000); // broadcast replies: we have no address yet
+        }
         d[28..34].copy_from_slice(&self.mac);
         put32(&mut d, 236, 0x6382_5363);
         let mut o = 240;
-        let mut opt = |d: &mut [u8; 300], code: u8, value: &[u8]| {
+        let mut opt = |d: &mut [u8; 320], code: u8, value: &[u8]| {
             d[o] = code;
             d[o + 1] = value.len() as u8;
             d[o + 2..o + 2 + value.len()].copy_from_slice(value);
             o += 2 + value.len();
         };
         opt(&mut d, 53, &[kind]);
-        opt(&mut d, 55, &[1, 3, 6]); // ask for netmask, router, DNS
-        if kind == 3 {
+        let mut id = [1u8; 7];
+        id[1..].copy_from_slice(&self.mac);
+        opt(&mut d, 61, &id); // client identifier: hardware type + MAC
+        opt(&mut d, 57, &1500u16.to_be_bytes());
+        opt(&mut d, 12, b"foddios");
+        // Netmask, router, DNS, domain name, lease, T1, T2.
+        opt(&mut d, 55, &[1, 3, 6, 15, 51, 58, 59]);
+        if kind == 3 && !renewing {
             opt(&mut d, 50, &self.dhcp_offer.to_be_bytes());
             opt(&mut d, 54, &self.dhcp_server.to_be_bytes());
         }
         d[o] = 255;
         let len = o + 1;
-        let saved = self.ip;
+        if self.dhcp == DhcpState::Renewing {
+            // Unicast to the server that gave us the lease.
+            let server = self.dhcp_server;
+            self.send_udp(server, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, &d[..len]);
+        } else {
+            let saved = self.ip;
+            if !renewing {
+                self.ip = 0;
+            }
+            self.send_udp(BROADCAST_IP, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, &d[..len]);
+            self.ip = saved;
+        }
+        self.dhcp_tries += 1;
+        let now = uptime_ms();
+        self.dhcp_next_send = now + self.dhcp_interval;
+        self.dhcp_interval = (self.dhcp_interval * 2).min(32_000);
+    }
+
+    /// Starts over from DHCPDISCOVER (after a NAK or an expired lease).
+    fn dhcp_restart(&mut self) {
+        if self.ip != 0 {
+            println!("netd: IPv4 address {} given up", proto::Ipv4(self.ip));
+        }
         self.ip = 0;
-        self.send_udp(BROADCAST_IP, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, &d[..len]);
-        self.ip = saved;
-        self.dhcp_next_send = uptime_ms() + 2000;
+        self.mask = 0;
+        self.gateway = 0;
+        self.dns4 = [0; 3];
+        self.fw.set_address(0, 0);
+        self.dhcp = DhcpState::Discovering;
+        self.dhcp_xid = self.dhcp_xid.wrapping_add(0x1_0000);
+        self.dhcp_interval = 2000;
+        self.dhcp_tries = 0;
+        self.lease_start = uptime_ms();
+        self.dhcp_send(1);
     }
 
     fn dhcp_input(&mut self, d: &[u8]) {
@@ -310,8 +419,13 @@ impl Stack {
         {
             return;
         }
+        if d[28..34] != self.mac {
+            return;
+        }
         let yiaddr = be32(d, 16);
-        let (mut kind, mut mask, mut router, mut dns, mut server) = (0, 0, 0, 0, 0);
+        let (mut kind, mut mask, mut router, mut server) = (0, 0, 0, 0);
+        let mut dns = [0u32; 3];
+        let (mut lease, mut t1, mut t2) = (u32::MAX, 0, 0);
         let mut o = 240;
         while o + 1 < d.len() && d[o] != 255 {
             if d[o] == 0 {
@@ -324,7 +438,14 @@ impl Stack {
                 (53, 1) => kind = v[0],
                 (1, 4) => mask = be32(v, 0),
                 (3, l) if l >= 4 => router = be32(v, 0),
-                (6, l) if l >= 4 => dns = be32(v, 0),
+                (6, l) if l >= 4 => {
+                    for (k, s) in dns.iter_mut().enumerate().take(l / 4) {
+                        *s = be32(v, 4 * k);
+                    }
+                }
+                (51, 4) => lease = be32(v, 0),
+                (58, 4) => t1 = be32(v, 0),
+                (59, 4) => t2 = be32(v, 0),
                 (54, 4) => server = be32(v, 0),
                 _ => {}
             }
@@ -335,28 +456,76 @@ impl Stack {
                 self.dhcp_offer = yiaddr;
                 self.dhcp_server = server;
                 self.dhcp = DhcpState::Requesting;
+                self.dhcp_interval = 2000;
+                self.dhcp_tries = 0;
                 self.dhcp_send(3);
             }
-            (DhcpState::Requesting, 5) => {
+            (DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding, 5) => {
+                let fresh = self.dhcp == DhcpState::Requesting || yiaddr != self.ip;
                 self.ip = yiaddr;
                 self.mask = mask;
                 self.gateway = router;
-                self.dns = dns;
+                self.dns4 = dns;
+                if server != 0 {
+                    self.dhcp_server = server;
+                }
+                // RFC 2131 4.4.5: T1 defaults to half the lease, T2 to 7/8.
+                self.lease = lease;
+                self.t1 = if t1 == 0 { lease / 2 } else { t1 };
+                self.t2 = if t2 == 0 { (lease as u64 * 7 / 8) as u32 } else { t2 };
+                self.lease_start = uptime_ms();
                 self.dhcp = DhcpState::Bound;
+                self.dhcp_tries = 0;
                 self.fw.set_address(yiaddr, mask);
-                println!(
-                    "netd: DHCP lease {}, netmask {}, gateway {}, DNS {}",
-                    proto::Ipv4(self.ip),
-                    proto::Ipv4(mask),
-                    proto::Ipv4(router),
-                    proto::Ipv4(dns)
-                );
-                // Learn the gateway's address early.
-                self.arp_request(router);
+                if fresh {
+                    println!(
+                        "netd: DHCP lease {}, netmask {}, gateway {}, DNS {}",
+                        proto::Ipv4(self.ip),
+                        proto::Ipv4(mask),
+                        proto::Ipv4(router),
+                        proto::Ipv4(dns[0])
+                    );
+                    // Learn the gateway's address early.
+                    if router != 0 {
+                        self.arp_request(router);
+                    }
+                } else {
+                    println!("netd: DHCP lease of {} renewed", proto::Ipv4(self.ip));
+                }
             }
-            (DhcpState::Requesting, 6) => {
-                self.dhcp = DhcpState::Discovering;
-                self.dhcp_send(1);
+            (DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding, 6) => {
+                self.dhcp_restart();
+            }
+            _ => {}
+        }
+    }
+
+    fn dhcp_tick(&mut self, now: u64) {
+        let since = now.saturating_sub(self.lease_start) / 1000;
+        match self.dhcp {
+            DhcpState::Discovering if now >= self.dhcp_next_send => self.dhcp_send(1),
+            DhcpState::Requesting if now >= self.dhcp_next_send => {
+                if self.dhcp_tries >= 4 {
+                    self.dhcp_restart();
+                } else {
+                    self.dhcp_send(3);
+                }
+            }
+            DhcpState::Bound if self.lease != u32::MAX && since >= self.t1 as u64 => {
+                self.dhcp = DhcpState::Renewing;
+                self.dhcp_interval = 10_000;
+                self.dhcp_send(3);
+            }
+            DhcpState::Renewing | DhcpState::Rebinding if since >= self.lease as u64 => {
+                self.dhcp_restart();
+            }
+            DhcpState::Renewing if since >= self.t2 as u64 => {
+                self.dhcp = DhcpState::Rebinding;
+                self.dhcp_interval = 10_000;
+                self.dhcp_send(3);
+            }
+            DhcpState::Renewing | DhcpState::Rebinding if now >= self.dhcp_next_send => {
+                self.dhcp_send(3);
             }
             _ => {}
         }
@@ -366,16 +535,40 @@ impl Stack {
 
     fn send_echo(&mut self, p: &mut Ping) -> bool {
         let mut m = [0u8; 40];
-        m[0] = 8; // echo request
-        put16(&mut m, 4, 0x4644);
+        m[0] = if as_v4(&p.to).is_some() { 8 } else { 128 };
+        put16(&mut m, 4, ECHO_ID);
         put16(&mut m, 6, p.seq);
         for (i, b) in m[8..].iter_mut().enumerate() {
             *b = b'a' + (i % 26) as u8;
         }
-        let c = checksum(&m);
-        put16(&mut m, 2, c);
         p.sent_at = uptime_ms();
-        self.send_ip(p.to, PROTO_ICMP, &m)
+        match as_v4(&p.to) {
+            Some(v4) => {
+                let c = checksum(&m);
+                put16(&mut m, 2, c);
+                self.send_ip(v4, PROTO_ICMP, &m)
+            }
+            None => {
+                let to = p.to;
+                self.send_ip6(&to, PROTO_ICMP6, &mut m, Some(2))
+            }
+        }
+    }
+
+    /// An echo reply from `src`: completes the matching ping.
+    pub fn echo_reply(&mut self, src: &Addr, ident: u16, seq: u16) {
+        if ident != ECHO_ID {
+            return;
+        }
+        for slot in self.pings.iter_mut() {
+            if let Some(p) = slot
+                && p.seq == seq
+                && p.to == *src
+            {
+                reply_ok(p.pending, &[uptime_ms() - p.sent_at]);
+                *slot = None;
+            }
+        }
     }
 
     fn icmp_input(&mut self, src: u32, dst: u32, m: &[u8]) {
@@ -383,18 +576,7 @@ impl Stack {
             return;
         }
         match m[0] {
-            0 if be16(m, 4) == 0x4644 => {
-                let seq = be16(m, 6);
-                for slot in self.pings.iter_mut() {
-                    if let Some(p) = slot
-                        && p.seq == seq
-                        && p.to == src
-                    {
-                        reply_ok(p.pending, &[uptime_ms() - p.sent_at]);
-                        *slot = None;
-                    }
-                }
-            }
+            0 => self.echo_reply(&v4_mapped(src), be16(m, 4), be16(m, 6)),
             8 => {
                 // Answer echo requests when the firewall's ping policy
                 // allows the sender.
@@ -412,82 +594,6 @@ impl Stack {
             }
             _ => {}
         }
-    }
-
-    // -------------------------------------------------------------- DNS
-
-    fn dns_send(&mut self, q: &mut DnsQuery) {
-        let mut d = [0u8; 300];
-        put16(&mut d, 0, q.id);
-        put16(&mut d, 2, 0x0100); // recursion desired
-        put16(&mut d, 4, 1);
-        let mut o = 12;
-        for label in q.name[..q.name_len].split(|&c| c == b'.').filter(|l| !l.is_empty()) {
-            let l = label.len().min(63);
-            d[o] = l as u8;
-            d[o + 1..o + 1 + l].copy_from_slice(&label[..l]);
-            o += 1 + l;
-        }
-        d[o] = 0;
-        put16(&mut d, o + 1, 1); // type A
-        put16(&mut d, o + 3, 1); // class IN
-        let len = o + 5;
-        q.tries += 1;
-        q.next_send = uptime_ms() + 1000;
-        self.send_udp(q.server, q.local_port, q.port, &d[..len]);
-    }
-
-    /// The question a datagram from `src:src_port` to `dst_port` answers:
-    /// only the server that was asked may answer, on the port the
-    /// question left from.
-    fn dns_query(&self, src: u32, src_port: u16, dst_port: u16) -> Option<usize> {
-        self.queries.iter().position(|q| {
-            q.is_some_and(|q| q.server == src && q.port == src_port && q.local_port == dst_port)
-        })
-    }
-
-    fn dns_input(&mut self, slot: usize, d: &[u8]) {
-        // An answer with another id is not ours: keep waiting.
-        if d.len() < 12 || self.queries[slot].is_none_or(|q| q.id != be16(d, 0)) {
-            return;
-        }
-        let Some(q) = self.queries[slot].take() else { return };
-        let flags = be16(d, 2);
-        let answers = be16(d, 6);
-        if flags & 0x8000 == 0 || flags & 0xf != 0 {
-            reply_err(q.pending, ENOENT);
-            return;
-        }
-        // Skip the question, then look for an A record among the answers.
-        let skip_name = |mut o: usize| -> Option<usize> {
-            loop {
-                let l = *d.get(o)? as usize;
-                if l == 0 {
-                    return Some(o + 1);
-                }
-                if l & 0xc0 == 0xc0 {
-                    return Some(o + 2);
-                }
-                o += 1 + l;
-            }
-        };
-        let mut o = match skip_name(12) {
-            Some(o) => o + 4,
-            None => return reply_err(q.pending, EINVAL),
-        };
-        for _ in 0..answers {
-            let Some(n) = skip_name(o) else { break };
-            if n + 10 > d.len() {
-                break;
-            }
-            let (kind, rdlen) = (be16(d, n), be16(d, n + 8) as usize);
-            if kind == 1 && rdlen == 4 && n + 14 <= d.len() {
-                reply_ok(q.pending, &[be32(d, n + 10) as u64]);
-                return;
-            }
-            o = n + 10 + rdlen;
-        }
-        reply_err(q.pending, ENOENT);
     }
 
     // -------------------------------------------------------------- input
@@ -544,12 +650,25 @@ impl Stack {
             }
             return;
         }
-        if let Some(slot) = self.dns_query(src, src_port, dst_port) {
-            return self.dns_input(slot, data);
+        if let Some((slot, k)) = self.dns_match(&v4_mapped(src), src_port, dst_port) {
+            return self.dns_input(slot, k, data);
         }
         // Anything else is unasked. No program receives datagrams yet,
         // so an allowed one still has nowhere to go.
         self.admit(Proto::Udp, src, src_port, dst_port, dst);
+    }
+
+    /// An IPv6 datagram (checksum checked): only answers to our DHCPv6 and
+    /// DNS questions are taken; nothing else listens on IPv6.
+    pub fn udp_input6(&mut self, src: &Addr, u: &[u8]) {
+        let (src_port, dst_port) = (be16(u, 0), be16(u, 2));
+        let len = (be16(u, 4) as usize).clamp(8, u.len());
+        let data = &u[8..len];
+        if dst_port == dhcp6::CLIENT_PORT && src_port == 547 {
+            self.dhcp6_input(data);
+        } else if let Some((slot, k)) = self.dns_match(src, src_port, dst_port) {
+            self.dns_input(slot, k, data);
+        }
     }
 
     /// TCP: segments of our connections pass; a connection request (SYN)
@@ -560,16 +679,20 @@ impl Stack {
             return;
         }
         let (src_port, dst_port, flags) = (be16(seg, 0), be16(seg, 2), seg[13]);
-        if !tcp::owns(self, src, src_port, dst_port) {
+        if finish(sum(pseudo(src, dst, PROTO_TCP, seg.len()), seg)) != 0 {
+            return;
+        }
+        let from = v4_mapped(src);
+        if !tcp::owns(self, &from, src_port, dst_port) {
             let syn_only = flags & 0x17 == 0x02; // SYN without ACK, RST or FIN
-            if !syn_only || finish(sum(pseudo(src, dst, PROTO_TCP, seg.len()), seg)) != 0 {
+            if !syn_only {
                 return;
             }
             if dst != self.ip || !self.admit(Proto::Tcp, src, src_port, dst_port, dst) {
                 return;
             }
         }
-        tcp::input(self, src, dst, seg);
+        tcp::input(self, &from, seg);
     }
 
     fn frame_input(&mut self, f: &[u8]) {
@@ -623,6 +746,7 @@ impl Stack {
                     _ => {}
                 }
             }
+            0x86dd => self.ip6_input(p),
             _ => {}
         }
     }
@@ -648,9 +772,7 @@ impl Stack {
     /// or for an answer, TCP retransmissions.
     fn tick(&mut self) {
         let now = uptime_ms();
-        if self.dhcp != DhcpState::Bound && now >= self.dhcp_next_send {
-            self.dhcp_send(if self.dhcp == DhcpState::Discovering { 1 } else { 3 });
-        }
+        self.dhcp_tick(now);
         for i in 0..self.pings.len() {
             let Some(mut p) = self.pings[i] else { continue };
             if now >= p.deadline {
@@ -663,18 +785,8 @@ impl Stack {
             }
             self.pings[i] = Some(p);
         }
-        for i in 0..self.queries.len() {
-            let Some(mut q) = self.queries[i] else { continue };
-            if now >= q.next_send {
-                if q.tries >= 4 {
-                    reply_err(q.pending, ETIMEDOUT);
-                    self.queries[i] = None;
-                    continue;
-                }
-                self.dns_send(&mut q);
-            }
-            self.queries[i] = Some(q);
-        }
+        self.dns_tick(now);
+        self.ipv6_tick(now);
         tcp::tick(self, now);
         self.check_waits(now);
     }
@@ -815,6 +927,81 @@ impl Stack {
 
     // ------------------------------------------------------------ clients
 
+    /// Fills `out` with the `NET_STATUS` record (see `docs/abi/net.md`).
+    fn status(&self, out: &mut [u8]) -> usize {
+        let b = &mut out[..proto::STATUS_SIZE];
+        b.fill(0);
+        b[0] = 1;
+        b[1] = self.dhcp as u8;
+        b[2..8].copy_from_slice(&self.mac);
+        if self.has_v4_lease() {
+            put32(b, 8, self.ip);
+            put32(b, 12, self.mask);
+            put32(b, 16, self.gateway);
+            let left = if self.lease == u32::MAX {
+                u32::MAX
+            } else {
+                let since = (uptime_ms().saturating_sub(self.lease_start) / 1000) as u32;
+                self.lease.saturating_sub(since)
+            };
+            b[20..24].copy_from_slice(&left.to_le_bytes());
+        }
+        let v6 = &self.v6;
+        b[26] = u8::from(v6.router.is_some())
+            | u8::from(v6.managed) << 1
+            | u8::from(v6.other) << 2
+            | u8::from(v6.ll_valid()) << 3;
+        b[27] = self.dhcp6.phase as u8;
+        b[28..30].copy_from_slice(&(v6.mtu as u16).to_le_bytes());
+        put_addr(b, 32, &v6.link_local);
+        if let Some(r) = v6.router {
+            put_addr(b, 48, &r.0);
+        }
+        let mut n = 0;
+        for g in v6.globals.iter().flatten().filter(|g| g.tentative_until == 0) {
+            let at = 64 + 20 * n;
+            put_addr(b, at, &g.addr);
+            b[at + 16] = g.prefix_len;
+            b[at + 17] = g.origin;
+            n += 1;
+        }
+        b[25] = n as u8;
+        let mut servers = [UNSPECIFIED; 6];
+        let count = self.dns_servers(&mut servers);
+        for (k, s) in servers[..count].iter().enumerate() {
+            put_addr(b, 144 + 16 * k, s);
+        }
+        b[24] = count as u8;
+        proto::STATUS_SIZE
+    }
+
+    fn ping(&mut self, pending: Pending, to: Addr) {
+        if !self.reachable(&to) {
+            return reply_err(pending, ENETUNREACH);
+        }
+        let Some(slot) = self.pings.iter().position(Option::is_none) else {
+            return reply_err(pending, ENOMEM);
+        };
+        self.ping_seq = self.ping_seq.wrapping_add(1);
+        let mut p = Ping {
+            pending,
+            to,
+            seq: self.ping_seq,
+            sent_at: 0,
+            deadline: uptime_ms() + 3000,
+            sent: false,
+        };
+        p.sent = self.send_echo(&mut p);
+        self.pings[slot] = Some(p);
+    }
+
+    fn connect(&mut self, pending: Pending, to: Addr, port: u16, timeout: u64) {
+        if !self.reachable(&to) {
+            return reply_err(pending, ENETUNREACH);
+        }
+        tcp::connect(self, pending, to, port, timeout)
+    }
+
     fn request(&mut self, clients: &mut Clients, msg: &Message, pending: Pending) {
         let badge = pending.badge;
         if msg.label == proto::NET_ATTACH {
@@ -880,67 +1067,45 @@ impl Stack {
             _ => {}
         }
         if msg.label == proto::NET_INFO {
-            let bound = self.dhcp == DhcpState::Bound;
-            let v = if bound {
-                [self.ip as u64, self.mask as u64, self.gateway as u64, self.dns as u64]
+            let v = if self.has_v4_lease() {
+                [self.ip as u64, self.mask as u64, self.gateway as u64, self.dns4[0] as u64]
             } else {
                 [0; 4]
             };
             return reply_ok(pending, &v);
         }
+        if msg.label == proto::NET_STATUS {
+            let n = self.status(buf);
+            return reply_ok(pending, &[n as u64]);
+        }
         if (proto::FW_STATUS..=proto::FW_SET_PING).contains(&msg.label) {
             return self.firewall_request(msg, pending, buf);
         }
-        if self.dhcp != DhcpState::Bound {
+        // IPv4 (DHCP) or IPv6 (a global address) must be up.
+        if !self.has_v4_lease() && self.v6.global().is_none() {
             return reply_err(pending, ENETDOWN);
         }
+        let d = &msg.data;
         match msg.label {
-            proto::NET_RESOLVE => {
-                let len = msg.data[0] as usize;
-                let Some(slot) = self.queries.iter().position(Option::is_none) else {
-                    return reply_err(pending, ENOMEM);
-                };
-                if len == 0 || len > 253 || len > buf.len() {
+            proto::NET_RESOLVE | proto::NET_RESOLVE_ALL => {
+                let len = d[0] as usize;
+                if len > 253 || len > buf.len() {
                     return reply_err(pending, EINVAL);
                 }
-                // A random id and a random local port (RFC 5452): an
-                // answer is only believed when both match, so they must
-                // not be guessable.
-                let mut r = [0u8; 4];
-                random(&mut r);
-                let mut q = DnsQuery {
-                    pending,
-                    id: u16::from_le_bytes([r[0], r[1]]),
-                    server: if msg.data[1] != 0 { msg.data[1] as u32 } else { self.dns },
-                    port: if msg.data[2] != 0 { msg.data[2] as u16 } else { 53 },
-                    local_port: DNS_PORT_BASE + u16::from_le_bytes([r[2], r[3]]) % DNS_PORT_COUNT,
-                    name: [0; 254],
-                    name_len: len,
-                    next_send: 0,
-                    tries: 0,
-                };
-                q.name[..len].copy_from_slice(&buf[..len]);
-                self.dns_send(&mut q);
-                self.queries[slot] = Some(q);
+                let mut name = [0u8; 253];
+                name[..len].copy_from_slice(&buf[..len]);
+                let server = (d[1] != 0).then(|| {
+                    let port = if d[2] != 0 { d[2] as u16 } else { 53 };
+                    (v4_mapped(d[1] as u32), port)
+                });
+                let legacy = msg.label == proto::NET_RESOLVE;
+                self.resolve(pending, &name[..len], server, legacy, buf)
             }
-            proto::NET_PING => {
-                let Some(slot) = self.pings.iter().position(Option::is_none) else {
-                    return reply_err(pending, ENOMEM);
-                };
-                self.ping_seq = self.ping_seq.wrapping_add(1);
-                let mut p = Ping {
-                    pending,
-                    to: msg.data[0] as u32,
-                    seq: self.ping_seq,
-                    sent_at: 0,
-                    deadline: uptime_ms() + 3000,
-                    sent: false,
-                };
-                p.sent = self.send_echo(&mut p);
-                self.pings[slot] = Some(p);
-            }
-            proto::TCP_CONNECT => {
-                tcp::connect(self, pending, msg.data[0] as u32, msg.data[1] as u16)
+            proto::NET_PING => self.ping(pending, v4_mapped(d[0] as u32)),
+            proto::NET_PING6 => self.ping(pending, addr_from_words(d[0], d[1])),
+            proto::TCP_CONNECT => self.connect(pending, v4_mapped(d[0] as u32), d[1] as u16, d[2]),
+            proto::TCP_CONNECT6 => {
+                self.connect(pending, addr_from_words(d[0], d[1]), d[2] as u16, d[3])
             }
             proto::TCP_SEND => {
                 let n = (msg.data[1] as usize).min(buf.len());
@@ -1017,6 +1182,8 @@ fn main() -> i32 {
     for (i, b) in mac.iter_mut().enumerate() {
         *b = (mac_bits >> (8 * i)) as u8;
     }
+    let mut seed = [0u8; 4];
+    random(&mut seed);
     // SAFETY: mapped above, writable, BUF_SIZE bytes, used only by the stack.
     let nic = unsafe { core::slice::from_raw_parts_mut(NIC_BUF_ADDR as *mut u8, BUF_SIZE) };
     // SAFETY: single-threaded; the stack lives in a static because it is
@@ -1029,18 +1196,26 @@ fn main() -> i32 {
             ip: 0,
             mask: 0,
             gateway: 0,
-            dns: 0,
+            dns4: [0; 3],
             dhcp: DhcpState::Discovering,
-            dhcp_xid: 0x464f_0000 | (uptime_ms() as u32 & 0xffff),
+            dhcp_xid: u32::from_le_bytes(seed),
             dhcp_server: 0,
             dhcp_offer: 0,
             dhcp_next_send: 0,
+            dhcp_interval: 2000,
+            dhcp_tries: 0,
+            lease_start: uptime_ms(),
+            lease: u32::MAX,
+            t1: 0,
+            t2: 0,
             arp: [(0, [0; 6]); 16],
             arp_next: 0,
             ip_id: 0,
             pings: [None; 8],
             ping_seq: 0,
-            queries: [None; 8],
+            dns: dns::Resolver::new(),
+            v6: ipv6::State::new(mac),
+            dhcp6: dhcp6::Client::new(),
             fw: Firewall::new(),
             disk: None,
             fw_line_second: 0,
@@ -1059,7 +1234,9 @@ fn main() -> i32 {
     // The saved rules apply before the computer has an address.
     stack.firewall_load();
     println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
+    println!("netd: IPv6 link-local {} (being checked)", Fmt6(&stack.v6.link_local));
     stack.dhcp_send(1);
+    stack.ipv6_start();
     let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);
     // Frames may have arrived before the bind.
     stack.drain();

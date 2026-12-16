@@ -17,6 +17,8 @@ const BUF: usize = 16 * 1024;
 const MSS: usize = 1460;
 /// The segment size a peer may send when it does not say (RFC 9293 3.7.1).
 const DEFAULT_MSS: usize = 536;
+/// Default limit for an unanswered connection attempt.
+const CONNECT_MS: u64 = 30_000;
 const HEADER: usize = 20;
 const RTO_START: u64 = 500;
 const RTO_MAX: u64 = 8000;
@@ -56,7 +58,10 @@ struct Socket {
     state: State,
     owner: u64,
     local_port: u16,
-    remote_ip: u32,
+    /// The peer, IPv4 as a mapped address.
+    remote_ip: Addr,
+    /// When an unanswered connection attempt gives up.
+    connect_deadline: u64,
     remote_port: u16,
     /// For a connection made by a listener: the listener's index, until
     /// the client accepts it.
@@ -74,12 +79,8 @@ struct Socket {
     snd_nxt: u32,
     snd_wnd: u32,
     rcv_nxt: u32,
-    /// Unacknowledged and unsent data; `tx[0]` has sequence `tx_seq`.
-    tx: [u8; BUF],
     tx_len: usize,
     tx_seq: u32,
-    /// Received data not yet read by the client (a ring).
-    rx: [u8; BUF],
     rx_start: usize,
     rx_len: usize,
     fin_received: bool,
@@ -101,7 +102,8 @@ impl Socket {
             state: State::Closed,
             owner: 0,
             local_port: 0,
-            remote_ip: 0,
+            remote_ip: UNSPECIFIED,
+            connect_deadline: 0,
             remote_port: 0,
             listener: None,
             server_side: false,
@@ -111,10 +113,8 @@ impl Socket {
             snd_nxt: 0,
             snd_wnd: 0,
             rcv_nxt: 0,
-            tx: [0; BUF],
             tx_len: 0,
             tx_seq: 0,
-            rx: [0; BUF],
             rx_start: 0,
             rx_len: 0,
             fin_received: false,
@@ -134,7 +134,8 @@ impl Socket {
         self.state = State::Closed;
         self.owner = 0;
         self.local_port = 0;
-        self.remote_ip = 0;
+        self.remote_ip = UNSPECIFIED;
+        self.connect_deadline = 0;
         self.remote_port = 0;
         self.listener = None;
         self.server_side = false;
@@ -192,6 +193,23 @@ impl Sockets {
 }
 
 /// An initial sequence number: random, as RFC 6528 asks.
+/// The sockets' send and receive buffers (`tx_len` bytes from `tx_seq`;
+/// a ring of `rx_len` bytes from `rx_start`): zero-filled statics, so
+/// they take no room in the program file.
+static mut TX: [[u8; BUF]; MAX_SOCKETS] = [[0; BUF]; MAX_SOCKETS];
+static mut RX: [[u8; BUF]; MAX_SOCKETS] = [[0; BUF]; MAX_SOCKETS];
+
+fn tx(i: usize) -> &'static mut [u8; BUF] {
+    // SAFETY: netd is single-threaded and each use of a buffer ends before
+    // the next call, so no two references to one buffer are alive at once.
+    unsafe { &mut (*core::ptr::addr_of_mut!(TX))[i] }
+}
+
+fn rx(i: usize) -> &'static mut [u8; BUF] {
+    // SAFETY: as in `tx`.
+    unsafe { &mut (*core::ptr::addr_of_mut!(RX))[i] }
+}
+
 fn new_iss() -> u32 {
     let mut b = [0u8; 4];
     libfoddi::syscall::random(&mut b);
@@ -211,14 +229,19 @@ fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data
     p[13] = flags;
     put16(&mut p, 14, s.window());
     if flags & SYN != 0 {
-        p[20..24].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8]);
+        let ours = path_mss(st, &s.remote_ip);
+        p[20..24].copy_from_slice(&[2, 4, (ours >> 8) as u8, ours as u8]);
     }
-    p[header..header + data_len].copy_from_slice(&s.tx[data_from..data_from + data_len]);
+    p[header..header + data_len].copy_from_slice(&tx(i)[data_from..data_from + data_len]);
     let len = header + data_len;
-    let c = finish(sum(pseudo(st.ip, s.remote_ip, PROTO_TCP, len), &p[..len]));
-    put16(&mut p, 16, c);
     let dst = s.remote_ip;
-    st.send_ip(dst, PROTO_TCP, &p[..len]);
+    st.send_l4(&dst, PROTO_TCP, &mut p[..len], 16);
+}
+
+/// The largest segment the path to `dst` carries (IPv6 headers are 20
+/// bytes longer than IPv4's).
+fn path_mss(st: &Stack, dst: &Addr) -> usize {
+    (st.mtu_for(dst) - HEADER).min(MSS)
 }
 
 fn send_ack(st: &mut Stack, i: usize) {
@@ -228,7 +251,7 @@ fn send_ack(st: &mut Stack, i: usize) {
 
 /// Answers a segment that belongs to no connection with a reset
 /// (RFC 9293 3.10.7.1).
-fn send_reset(st: &mut Stack, src: u32, seg: &[u8], data_len: usize) {
+fn send_reset(st: &mut Stack, src: &Addr, seg: &[u8], data_len: usize) {
     let (sport, dport) = (be16(seg, 0), be16(seg, 2));
     let (seq, ack, flags) = (be32(seg, 4), be32(seg, 8), seg[13]);
     let mut p = [0u8; HEADER];
@@ -243,9 +266,7 @@ fn send_reset(st: &mut Stack, src: u32, seg: &[u8], data_len: usize) {
         p[13] = RST | ACK;
     }
     p[12] = 5 << 4;
-    let c = finish(sum(pseudo(st.ip, src, PROTO_TCP, HEADER), &p));
-    put16(&mut p, 16, c);
-    st.send_ip(src, PROTO_TCP, &p);
+    st.send_l4(src, PROTO_TCP, &mut p, 16);
 }
 
 /// Sends what the window allows: SYN, new data, FIN.
@@ -328,19 +349,19 @@ fn deliver(st: &mut Stack, i: usize) {
         return;
     }
     s.waiting = None;
-    let n = take(s, w.buf, w.buf_len.min(w.max));
+    let n = take(s, i, w.buf, w.buf_len.min(w.max));
     reply_ok(w.pending, &[n as u64]);
     window_update(st, i, n);
 }
 
 /// Copies up to `max` received bytes of `s` to `buf`; returns the count.
-fn take(s: &mut Socket, buf: *mut u8, max: usize) -> usize {
+fn take(s: &mut Socket, i: usize, buf: *mut u8, max: usize) -> usize {
     let n = s.rx_len.min(max);
     // SAFETY: `buf` is the client's shared buffer, mapped for the life of
     // netd, and `max` is within its length.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n) };
     for (k, b) in out.iter_mut().enumerate() {
-        *b = s.rx[(s.rx_start + k) % BUF];
+        *b = rx(i)[(s.rx_start + k) % BUF];
     }
     s.rx_start = (s.rx_start + n) % BUF;
     s.rx_len -= n;
@@ -362,12 +383,12 @@ fn window_update(st: &mut Stack, i: usize, n: usize) {
 
 /// True when a segment between these ports belongs to a connection this
 /// computer has (not a listening socket): the firewall lets those through.
-pub fn owns(st: &Stack, src: u32, sport: u16, dport: u16) -> bool {
+pub fn owns(st: &Stack, src: &Addr, sport: u16, dport: u16) -> bool {
     st.tcp.list.iter().any(|s| {
         !matches!(s.state, State::Closed | State::Listen)
             && s.local_port == dport
             && s.remote_port == sport
-            && s.remote_ip == src
+            && s.remote_ip == *src
     })
 }
 
@@ -394,7 +415,7 @@ fn mss_option(seg: &[u8], header: usize) -> Option<usize> {
 }
 
 /// A SYN for listening socket `l`: starts a connection (SYN-RECEIVED).
-fn passive_open(st: &mut Stack, l: usize, src: u32, seg: &[u8], header: usize) {
+fn passive_open(st: &mut Stack, l: usize, src: &Addr, seg: &[u8], header: usize) {
     let backlog = st.tcp.list.iter().filter(|s| s.listener == Some(l)).count();
     if backlog >= MAX_BACKLOG {
         // The peer retries its SYN later.
@@ -408,10 +429,12 @@ fn passive_open(st: &mut Stack, l: usize, src: u32, seg: &[u8], header: usize) {
     s.state = State::SynReceived;
     s.owner = owner;
     s.local_port = port;
-    s.remote_ip = src;
+    s.remote_ip = *src;
     s.remote_port = be16(seg, 0);
     s.listener = Some(l);
-    s.mss = mss_option(seg, header).unwrap_or(DEFAULT_MSS).clamp(64, MSS);
+    let path = path_mss(st, src);
+    let s = &mut st.tcp.list[i];
+    s.mss = mss_option(seg, header).unwrap_or(DEFAULT_MSS).clamp(64, path);
     s.iss = iss;
     s.snd_una = iss;
     s.snd_nxt = iss;
@@ -438,14 +461,13 @@ fn accept_into(st: &mut Stack, i: usize, p: Pending) {
     let s = &mut st.tcp.list[i];
     s.listener = None;
     s.server_side = true;
-    reply_ok(p, &[i as u64, s.remote_ip as u64, s.remote_port as u64]);
+    let ip = as_v4(&s.remote_ip).unwrap_or(0);
+    reply_ok(p, &[i as u64, ip as u64, s.remote_port as u64]);
 }
 
-pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
+/// A segment from `src` whose checksum the caller has checked.
+pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
     if seg.len() < HEADER {
-        return;
-    }
-    if finish(sum(pseudo(src, dst, PROTO_TCP, seg.len()), seg)) != 0 {
         return;
     }
     let (sport, dport) = (be16(seg, 0), be16(seg, 2));
@@ -458,7 +480,7 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
         !matches!(s.state, State::Closed | State::Listen)
             && s.local_port == dport
             && s.remote_port == sport
-            && s.remote_ip == src
+            && s.remote_ip == *src
     });
     let Some(i) = found else {
         if flags & RST != 0 {
@@ -483,13 +505,14 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
     }
     match st.tcp.list[i].state {
         State::SynSent => {
+            let path = path_mss(st, src);
             let s = &mut st.tcp.list[i];
             if flags & (SYN | ACK) == SYN | ACK && ack == s.iss.wrapping_add(1) {
                 s.rcv_nxt = seq.wrapping_add(1);
                 s.snd_una = ack;
                 s.snd_wnd = window;
                 s.tx_seq = ack;
-                s.mss = mss_option(seg, off).unwrap_or(DEFAULT_MSS).clamp(64, MSS);
+                s.mss = mss_option(seg, off).unwrap_or(DEFAULT_MSS).clamp(64, path);
                 s.state = State::Established;
                 s.retransmit_at = 0;
                 s.retries = 0;
@@ -533,7 +556,7 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
         let s = &mut st.tcp.list[i];
         if seq_lt(s.snd_una, ack) && seq_le(ack, s.snd_nxt) {
             let data_acked = (ack.wrapping_sub(s.tx_seq) as usize).min(s.tx_len);
-            s.tx.copy_within(data_acked..s.tx_len, 0);
+            tx(i).copy_within(data_acked..s.tx_len, 0);
             s.tx_len -= data_acked;
             s.tx_seq = s.tx_seq.wrapping_add(data_acked as u32);
             s.snd_una = ack;
@@ -563,7 +586,7 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
         if seq == s.rcv_nxt && !s.fin_received {
             let n = data.len().min(BUF - s.rx_len);
             for (k, &b) in data[..n].iter().enumerate() {
-                s.rx[(s.rx_start + s.rx_len + k) % BUF] = b;
+                rx(i)[(s.rx_start + s.rx_len + k) % BUF] = b;
             }
             s.rx_len += n;
             s.rcv_nxt = s.rcv_nxt.wrapping_add(n as u32);
@@ -597,6 +620,10 @@ pub fn input(st: &mut Stack, src: u32, dst: u32, seg: &[u8]) {
 pub fn tick(st: &mut Stack, now: u64) {
     for i in 0..MAX_SOCKETS {
         let s = &mut st.tcp.list[i];
+        if s.state == State::SynSent && now >= s.connect_deadline {
+            release(st, i, ETIMEDOUT);
+            continue;
+        }
         if matches!(s.state, State::Closed | State::Listen)
             || s.retransmit_at == 0
             || now < s.retransmit_at
@@ -626,11 +653,13 @@ pub fn tick(st: &mut Stack, now: u64) {
     }
 }
 
-pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
+/// Opens a connection to `ip` (either family); `timeout` (ms, 0 = 30 s)
+/// limits the wait for an answer, so a client can try another address.
+pub fn connect(st: &mut Stack, pending: Pending, ip: Addr, port: u16, timeout: u64) {
     let Some(i) = st.tcp.list.iter().position(|s| !s.in_use()) else {
         return reply_err(pending, ENOMEM);
     };
-    if ip == 0 || port == 0 {
+    if ip == UNSPECIFIED || port == 0 {
         return reply_err(pending, EINVAL);
     }
     // An unpredictable local port and initial sequence number (RFC 6056,
@@ -651,6 +680,7 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: u32, port: u16) {
     s.local_port = local_port;
     s.remote_ip = ip;
     s.remote_port = port;
+    s.connect_deadline = now + if timeout == 0 { CONNECT_MS } else { timeout.min(CONNECT_MS) };
     s.iss = iss;
     s.snd_una = iss;
     s.snd_nxt = iss;
@@ -713,7 +743,7 @@ pub fn send(st: &mut Stack, pending: Pending, id: u64, data: &[u8]) {
         return reply_err(pending, EPIPE);
     }
     let n = data.len().min(BUF - s.tx_len);
-    s.tx[s.tx_len..s.tx_len + n].copy_from_slice(&data[..n]);
+    tx(i)[s.tx_len..s.tx_len + n].copy_from_slice(&data[..n]);
     s.tx_len += n;
     reply_ok(pending, &[n as u64]);
     output(st, i, libfoddi::syscall::uptime_ms());

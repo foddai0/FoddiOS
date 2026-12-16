@@ -121,11 +121,31 @@ pub struct FirewallStatus {
     pub rules: usize,
 }
 
+/// netd: resolve the name in the buffer to all its addresses (A and AAAA
+/// records). Request as `NET_RESOLVE`. Reply: `data[0]` the number of
+/// addresses written to the buffer (16 bytes each, IPv4 as
+/// `::ffff:a.b.c.d`), in the order to try them; `data[1]` how many are
+/// IPv6.
+pub const NET_RESOLVE_ALL: u64 = 12;
+/// netd: open a TCP connection to the IPv6 address in `data[0]` (first 8
+/// bytes, big endian) and `data[1]`, port `data[2]`; `data[3]` limits the
+/// wait in ms (0 = 30 s). `TCP_CONNECT` takes the same limit in `data[2]`.
+pub const TCP_CONNECT6: u64 = 13;
+/// netd: ICMPv6 echo to the address in `data[0]`, `data[1]`.
+pub const NET_PING6: u64 = 14;
+/// netd: the full configuration of both families, written to the buffer
+/// as described in `docs/abi/net.md`. Reply: `data[0]` its length.
+pub const NET_STATUS: u64 = 15;
+/// Length of the `NET_STATUS` record.
+pub const STATUS_SIZE: usize = 240;
+
 /// Error codes specific to networking (negative, like the others).
 pub const ETIMEDOUT: i64 = -110;
 pub const ECONNREFUSED: i64 = -111;
 pub const ENETDOWN: i64 = -100;
 pub const EHOSTUNREACH: i64 = -113;
+/// No address or route for that family.
+pub const ENETUNREACH: i64 = -101;
 
 /// An IPv4 address in host byte order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -145,6 +165,290 @@ impl core::fmt::Display for Ipv4 {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         let [a, b, c, d] = self.octets();
         write!(f, "{a}.{b}.{c}.{d}")
+    }
+}
+
+/// An IPv6 address (bytes in network order).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Ipv6(pub [u8; 16]);
+
+impl Ipv6 {
+    pub fn segments(&self) -> [u16; 8] {
+        let mut s = [0u16; 8];
+        for (i, v) in s.iter_mut().enumerate() {
+            *v = u16::from_be_bytes([self.0[2 * i], self.0[2 * i + 1]]);
+        }
+        s
+    }
+
+    /// The IPv4 address of an IPv4-mapped address (`::ffff:a.b.c.d`).
+    pub fn to_v4(&self) -> Option<Ipv4> {
+        let a = &self.0;
+        (a[..10] == [0; 10] && a[10] == 0xff && a[11] == 0xff)
+            .then(|| Ipv4(u32::from_be_bytes([a[12], a[13], a[14], a[15]])))
+    }
+
+    pub fn from_v4(ip: Ipv4) -> Ipv6 {
+        let mut a = [0u8; 16];
+        a[10] = 0xff;
+        a[11] = 0xff;
+        a[12..].copy_from_slice(&ip.0.to_be_bytes());
+        Ipv6(a)
+    }
+
+    pub fn is_unspecified(&self) -> bool {
+        self.0 == [0; 16]
+    }
+
+    fn words(&self) -> (u64, u64) {
+        let mut hi = [0u8; 8];
+        let mut lo = [0u8; 8];
+        hi.copy_from_slice(&self.0[..8]);
+        lo.copy_from_slice(&self.0[8..]);
+        (u64::from_be_bytes(hi), u64::from_be_bytes(lo))
+    }
+}
+
+impl core::fmt::Display for Ipv6 {
+    /// RFC 5952: lower case, no leading zeros, the longest run of two or
+    /// more zero groups (the first if tied) shortened to `::`.
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if let Some(v4) = self.to_v4() {
+            return write!(f, "::ffff:{v4}");
+        }
+        let s = self.segments();
+        let (mut best, mut best_len, mut i) = (8, 0, 0);
+        while i < 8 {
+            if s[i] == 0 {
+                let start = i;
+                while i < 8 && s[i] == 0 {
+                    i += 1;
+                }
+                if i - start > best_len && i - start >= 2 {
+                    best = start;
+                    best_len = i - start;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        let mut k = 0;
+        while k < 8 {
+            if k == best {
+                f.write_str("::")?;
+                k += best_len;
+                continue;
+            }
+            if k != 0 && k != best + best_len {
+                f.write_str(":")?;
+            }
+            write!(f, "{:x}", s[k])?;
+            k += 1;
+        }
+        Ok(())
+    }
+}
+
+/// An address of either family.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IpAddr {
+    V4(Ipv4),
+    V6(Ipv6),
+}
+
+impl IpAddr {
+    /// From the 16-byte form netd uses (IPv4 mapped).
+    pub fn from_bytes(b: &[u8]) -> IpAddr {
+        let mut a = [0u8; 16];
+        a.copy_from_slice(&b[..16]);
+        let v6 = Ipv6(a);
+        match v6.to_v4() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        }
+    }
+
+    /// Parses `a.b.c.d` or an IPv6 address (optionally in brackets).
+    pub fn parse(text: &str) -> Option<IpAddr> {
+        let t = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(text);
+        if let Some(v4) = parse_v4(t) {
+            return Some(IpAddr::V4(v4));
+        }
+        parse_v6(t).map(IpAddr::V6)
+    }
+}
+
+impl core::fmt::Display for IpAddr {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self {
+            IpAddr::V4(a) => a.fmt(f),
+            IpAddr::V6(a) => a.fmt(f),
+        }
+    }
+}
+
+fn parse_v4(t: &str) -> Option<Ipv4> {
+    let mut v = 0u32;
+    let mut parts = 0;
+    for p in t.split('.') {
+        if p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = p.parse().ok()?;
+        if n > 255 {
+            return None;
+        }
+        v = v << 8 | n;
+        parts += 1;
+    }
+    (parts == 4).then_some(Ipv4(v))
+}
+
+fn parse_v6(t: &str) -> Option<Ipv6> {
+    // Up to eight groups around at most one "::"; the last 32 bits may be
+    // written as an IPv4 address.
+    let (head, tail) = match t.find("::") {
+        Some(i) => (&t[..i], Some(&t[i + 2..])),
+        None => (t, None),
+    };
+    let mut groups = [0u16; 8];
+    let fill = |part: &str, out: &mut [u16; 8], at: &mut usize| -> Option<()> {
+        if part.is_empty() {
+            return Some(());
+        }
+        for g in part.split(':') {
+            if g.contains('.') {
+                let v4 = parse_v4(g)?;
+                if *at + 2 > 8 {
+                    return None;
+                }
+                out[*at] = (v4.0 >> 16) as u16;
+                out[*at + 1] = v4.0 as u16;
+                *at += 2;
+                continue;
+            }
+            if g.is_empty() || g.len() > 4 || *at >= 8 {
+                return None;
+            }
+            out[*at] = u16::from_str_radix(g, 16).ok()?;
+            *at += 1;
+        }
+        Some(())
+    };
+    let mut first = [0u16; 8];
+    let mut n1 = 0;
+    fill(head, &mut first, &mut n1)?;
+    let mut second = [0u16; 8];
+    let mut n2 = 0;
+    if let Some(tail) = tail {
+        if tail.contains("::") {
+            return None;
+        }
+        fill(tail, &mut second, &mut n2)?;
+        if n1 + n2 > 7 {
+            return None;
+        }
+    } else if n1 != 8 {
+        return None;
+    }
+    groups[..n1].copy_from_slice(&first[..n1]);
+    groups[8 - n2..].copy_from_slice(&second[..n2]);
+    let mut a = [0u8; 16];
+    for (i, g) in groups.iter().enumerate() {
+        a[2 * i..2 * i + 2].copy_from_slice(&g.to_be_bytes());
+    }
+    Some(Ipv6(a))
+}
+
+/// An IPv6 address of the interface.
+#[derive(Clone, Copy, Debug)]
+pub struct Ipv6Address {
+    pub address: Ipv6,
+    pub prefix_len: u8,
+    /// From stateless autoconfiguration (true) or DHCPv6 (false).
+    pub slaac: bool,
+}
+
+/// Everything netd knows about the interface (`NET_STATUS`).
+#[derive(Clone, Copy, Debug)]
+pub struct Status {
+    pub mac: [u8; 6],
+    /// DHCPv4: 0 discovering, 1 requesting, 2 bound, 3 renewing,
+    /// 4 rebinding.
+    pub dhcp_state: u8,
+    /// `None` without an IPv4 lease.
+    pub ipv4: Option<Config>,
+    /// Seconds left on the lease (`u32::MAX` = infinite).
+    pub lease_left: u32,
+    pub link_local: Option<Ipv6>,
+    pub router6: Option<Ipv6>,
+    pub ipv6: [Option<Ipv6Address>; 4],
+    pub dhcp6_state: u8,
+    pub mtu6: u16,
+    pub dns: [Option<IpAddr>; 6],
+}
+
+impl Status {
+    /// True once either family has an address that reaches beyond the
+    /// link (an IPv4 lease, or a global IPv6 address and a router).
+    pub fn online(&self) -> bool {
+        self.ipv4.is_some() || (self.ipv6[0].is_some() && self.router6.is_some())
+    }
+
+    fn parse(b: &[u8]) -> Status {
+        let v4 = |at: usize| Ipv4(u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]));
+        let v6 = |at: usize| {
+            let mut a = [0u8; 16];
+            a.copy_from_slice(&b[at..at + 16]);
+            Ipv6(a)
+        };
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&b[2..8]);
+        let address = v4(8);
+        let mut ipv6 = [None; 4];
+        for (k, slot) in ipv6.iter_mut().enumerate().take((b[25] as usize).min(4)) {
+            let at = 64 + 20 * k;
+            *slot = Some(Ipv6Address { address: v6(at), prefix_len: b[at + 16], slaac: b[at + 17] == 1 });
+        }
+        let mut dns = [None; 6];
+        for (k, slot) in dns.iter_mut().enumerate().take((b[24] as usize).min(6)) {
+            *slot = Some(IpAddr::from_bytes(&b[144 + 16 * k..]));
+        }
+        let flags = b[26];
+        Status {
+            mac,
+            dhcp_state: b[1],
+            ipv4: (address.0 != 0).then(|| Config {
+                address,
+                netmask: v4(12),
+                gateway: v4(16),
+                dns: dns
+                    .iter()
+                    .flatten()
+                    .find_map(|d| if let IpAddr::V4(a) = d { Some(*a) } else { None })
+                    .unwrap_or_default(),
+            }),
+            lease_left: u32::from_le_bytes([b[20], b[21], b[22], b[23]]),
+            link_local: (flags & 8 != 0).then(|| v6(32)),
+            router6: (flags & 1 != 0).then(|| v6(48)),
+            ipv6,
+            dhcp6_state: b[27],
+            mtu6: u16::from_le_bytes([b[28], b[29]]),
+            dns,
+        }
+    }
+}
+
+/// Addresses a name resolved to, in the order to try them.
+#[derive(Clone, Copy, Debug)]
+pub struct Addresses {
+    pub list: [IpAddr; 16],
+    pub len: usize,
+}
+
+impl Addresses {
+    pub fn as_slice(&self) -> &[IpAddr] {
+        &self.list[..self.len]
     }
 }
 
@@ -213,6 +517,115 @@ impl Net {
         }
         call(self.server, &mut msg)?;
         Ok(Ipv4(msg.data[0] as u32))
+    }
+
+    /// Everything about the interface, both families.
+    pub fn status(&mut self) -> Result<Status, i64> {
+        let mut msg = Message::new(NET_STATUS);
+        call(self.server, &mut msg)?;
+        Ok(Status::parse(&self.buf[..STATUS_SIZE]))
+    }
+
+    /// Resolves `name` to all its addresses (IPv6 and IPv4), in the order
+    /// to try them. A literal address is returned as it is.
+    pub fn resolve_all(
+        &mut self,
+        name: &str,
+        server: Option<(Ipv4, u16)>,
+    ) -> Result<Addresses, i64> {
+        let mut out = Addresses { list: [IpAddr::V4(Ipv4(0)); 16], len: 0 };
+        if let Some(a) = IpAddr::parse(name) {
+            out.list[0] = a;
+            out.len = 1;
+            return Ok(out);
+        }
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes.len() > 253 {
+            return Err(EINVAL);
+        }
+        self.buf[..bytes.len()].copy_from_slice(bytes);
+        let mut msg = Message::new(NET_RESOLVE_ALL);
+        msg.data[0] = bytes.len() as u64;
+        if let Some((ip, port)) = server {
+            msg.data[1] = ip.0 as u64;
+            msg.data[2] = port as u64;
+        }
+        call(self.server, &mut msg)?;
+        out.len = (msg.data[0] as usize).min(16);
+        for k in 0..out.len {
+            out.list[k] = IpAddr::from_bytes(&self.buf[16 * k..]);
+        }
+        Ok(out)
+    }
+
+    /// Opens a TCP connection to an address of either family; `timeout_ms`
+    /// limits the wait for the peer (0 = netd's default, 30 s).
+    pub fn tcp_connect_addr(&mut self, to: IpAddr, port: u16, timeout_ms: u64) -> Result<u64, i64> {
+        let mut msg = match to {
+            IpAddr::V4(v4) => {
+                let mut m = Message::new(TCP_CONNECT);
+                m.data[0] = v4.0 as u64;
+                m.data[1] = port as u64;
+                m.data[2] = timeout_ms;
+                m
+            }
+            IpAddr::V6(v6) => {
+                let mut m = Message::new(TCP_CONNECT6);
+                (m.data[0], m.data[1]) = v6.words();
+                m.data[2] = port as u64;
+                m.data[3] = timeout_ms;
+                m
+            }
+        };
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0])
+    }
+
+    /// Resolves `host` and connects to the first address that answers:
+    /// IPv6 first when the network has it, each attempt but the last
+    /// limited to a few seconds (a simple form of RFC 8305 "Happy
+    /// Eyeballs"). `dns` overrides the DNS server. Returns the socket and
+    /// the address it reached.
+    pub fn connect_host(
+        &mut self,
+        host: &str,
+        port: u16,
+        dns: Option<(Ipv4, u16)>,
+    ) -> Result<(u64, IpAddr), i64> {
+        let addrs = self.resolve_all(host, dns)?;
+        self.connect_any(&addrs, port)
+    }
+
+    /// Connects to the first of `addrs` that answers (see `connect_host`).
+    pub fn connect_any(&mut self, addrs: &Addresses, port: u16) -> Result<(u64, IpAddr), i64> {
+        let list = addrs.as_slice();
+        let mut last = crate::syscall::ENOENT;
+        for (k, a) in list.iter().enumerate() {
+            let timeout = if k + 1 < list.len() { 4000 } else { 0 };
+            match self.tcp_connect_addr(*a, port, timeout) {
+                Ok(s) => return Ok((s, *a)),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Sends an ICMP or ICMPv6 echo; returns the round trip in ms.
+    pub fn ping_addr(&mut self, to: IpAddr) -> Result<u64, i64> {
+        let mut msg = match to {
+            IpAddr::V4(v4) => {
+                let mut m = Message::new(NET_PING);
+                m.data[0] = v4.0 as u64;
+                m
+            }
+            IpAddr::V6(v6) => {
+                let mut m = Message::new(NET_PING6);
+                (m.data[0], m.data[1]) = v6.words();
+                m
+            }
+        };
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0])
     }
 
     /// Sends an ICMP echo and returns the round trip time in milliseconds.

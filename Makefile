@@ -149,6 +149,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/ipctest.iso ipctest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -226,6 +227,8 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # without asking. Last, asked to open something, the stand-in opens
 # About, lists the windows and brings Claude's back to the front. A double
 # click on Claude's title bar then maximizes the chat.
+# The Network page's connection card opens the Connection page (IPv4 and
+# IPv6 in detail) before the ping switch is used.
 # Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
@@ -238,6 +241,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   dump:build/screen-settings-network-$$fw.ppm \
+  move:-2000,-2000 move:773,200 press release until:settings:_page_connection wait:0.5 \
+  dump:build/screen-settings-connection-$$fw.ppm \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
@@ -423,7 +429,7 @@ test: iso test-isos $(DISK) $(USB_DISK)
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
-	      "settings: firewall on, " "settings: page network" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
+	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
@@ -716,7 +722,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 # 82540EM (VirtualBox's default card is the same family), 82574L and
 # 82576 (igb, as on servers); then a virtio card without MSI-X, which must
 # work through its legacy INTx line (VirtualBox's default chipset has no
-# MSI).
+# MSI); last an IPv6-only network (tools/net6peer.py, since the build
+# machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
+# lookup and HTTP over TCP/IPv6.
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
@@ -730,7 +738,17 @@ test-nics:
 	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
 	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
-	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1
+	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	python3 tools/net6peer.py & PEER=$$!; trap 'kill $$HELPER $$PEER' EXIT; \
+	for fw in bios uefi; do \
+	  QEMU_NIC=e1000 QEMU_NET=v6peer QEMU_IDLE_TIMEOUT=60 tools/qemu-test.sh build/test/net6test.iso $$fw timeout \
+	    "netd: IPv6 link-local address fe80::5054:ff:fe12:3456" "netd: IPv6 default router fe80::1" \
+	    "netd: IPv6 address 2001:db8:1:0:5054:ff:fe12:3456/64" "netd: IPv6 DNS server 2001:db8:1::1" "netd: IPv6 DNS server 2001:db8:1::53" \
+	    "net-check: ping6 2001:db8:1::1: reply in" "net-check: www.foddios.test has 2001:db8:1::1" \
+	    "net-check: v6: HTTP/1.0 200 OK" "net-check: v6: body: Hello over IPv6!" \
+	    "net-check: v6-big: 100043 bytes received" "net-check: done" || exit 1; \
+	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
+	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
 # the welcome window's "Install FoddiOS" button and the installer's two

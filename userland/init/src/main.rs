@@ -113,7 +113,8 @@ fn main() -> i32 {
     // demos, so the kernel's log on the screen is a short hardware report.
     let text_mode = shifts >> 58 & 1 != 0;
     let vm_net_test = shifts >> 57 & 1 != 0;
-    let shifts = shifts & !(0x7f << 57);
+    let net6_test = shifts >> 56 & 1 != 0;
+    let shifts = shifts & !(0xff << 56);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -538,7 +539,7 @@ fn main() -> i32 {
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
-            [u64::from(net_test), 0, 0, 0],
+            [if net6_test { 2 } else { u64::from(net_test) }, 0, 0, 0],
             false,
         ),
         // The web administration panel (port 80); ends when there is no

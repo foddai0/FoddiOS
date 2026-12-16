@@ -11,7 +11,13 @@
 //! knocking on UDP 7777 and TCP 22 and 23 (forwarded by QEMU), and the
 //! firewall must block the first two and let the third through its rule.
 //! Without it, the check tries the real internet
-//! (example.com) and only reports what happens.
+//! (example.com) and only reports what happens. Both report the IPv6
+//! configuration.
+//!
+//! Start argument 0 = 2 is the IPv6-only check against `tools/net6peer.py`
+//! (a router, DHCPv6 and DNS server and web server on one simulated link):
+//! SLAAC, DNS servers from the router and DHCPv6, ping, AAAA lookup and
+//! pages over TCP/IPv6.
 
 #![no_std]
 #![no_main]
@@ -20,7 +26,7 @@ use foddi_tls::http;
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::x509;
 use libfoddi::ipc::Handle;
-use libfoddi::net::{Blocked, Ipv4, Net, Proto, Rule, Scope};
+use libfoddi::net::{Blocked, IpAddr, Ipv4, Net, Proto, Rule, Scope, Status};
 use libfoddi::println;
 use libfoddi::syscall::{self, EPERM, sleep_ms};
 
@@ -129,6 +135,11 @@ fn firewall_check(net: &mut Net, admin: &mut Net) -> Result<(), &'static str> {
 fn http_get(net: &mut Net, ip: Ipv4, port: u16, host: &str, label: &str) -> Result<(), i64> {
     let sock = net.tcp_connect(ip, port)?;
     println!("net-check: {label}: connected to {ip}:{port}");
+    http_on(net, sock, host, label)
+}
+
+/// Sends a GET on the connected `sock` and prints the answer.
+fn http_on(net: &mut Net, sock: u64, host: &str, label: &str) -> Result<(), i64> {
     let mut request = [0u8; 128];
     let mut n = 0;
     for part in ["GET / HTTP/1.0\r\nHost: ", host, "\r\nUser-Agent: FoddiOS\r\n\r\n"] {
@@ -305,8 +316,96 @@ fn echo_server(net: &mut Net) -> Result<u32, i64> {
     Ok(served)
 }
 
+/// Waits up to `seconds` for a global IPv6 address and prints the IPv6
+/// configuration.
+fn report_ipv6(net: &mut Net, seconds: u32) -> Option<Status> {
+    for _ in 0..seconds * 10 {
+        if let Ok(st) = net.status()
+            && st.ipv6[0].is_some()
+            && st.router6.is_some()
+        {
+            if let Some(ll) = st.link_local {
+                println!("net-check: IPv6 link-local {ll}");
+            }
+            for a in st.ipv6.iter().flatten() {
+                let how = if a.slaac { "SLAAC" } else { "DHCPv6" };
+                println!("net-check: IPv6 address {}/{} ({how})", a.address, a.prefix_len);
+            }
+            if let Some(r) = st.router6 {
+                println!("net-check: IPv6 router {r}");
+            }
+            for d in st.dns.iter().flatten() {
+                println!("net-check: DNS server {d}");
+            }
+            return Some(st);
+        }
+        sleep_ms(100);
+    }
+    println!("net-check: no IPv6 address");
+    None
+}
+
+/// The IPv6-only network of `tools/net6peer.py`.
+fn ipv6_only(net: &mut Net) -> i32 {
+    let Some(_) = report_ipv6(net, 15) else { return 1 };
+    // DHCPv6 (information request) adds a second DNS server.
+    for _ in 0..50 {
+        if net.status().is_ok_and(|s| s.dns.iter().flatten().count() >= 2) {
+            break;
+        }
+        sleep_ms(100);
+    }
+    if let Ok(st) = net.status() {
+        for d in st.dns.iter().flatten() {
+            println!("net-check: v6 DNS {d}");
+        }
+    }
+    let peer = IpAddr::parse("2001:db8:1::1").unwrap();
+    match net.ping_addr(peer) {
+        Ok(ms) => println!("net-check: ping6 {peer}: reply in {ms} ms"),
+        Err(e) => println!("net-check: ping6 {peer}: error {e}"),
+    }
+    match net.resolve_all("www.foddios.test", None) {
+        Ok(list) => {
+            for a in list.as_slice() {
+                println!("net-check: www.foddios.test has {a}");
+            }
+        }
+        Err(e) => println!("net-check: cannot resolve www.foddios.test: error {e}"),
+    }
+    match net.connect_host("www.foddios.test", 80, None) {
+        Ok((sock, at)) => {
+            println!("net-check: v6: connected to [{at}]:80");
+            if let Err(e) = http_on(net, sock, "www.foddios.test", "v6") {
+                println!("net-check: v6: HTTP failed: error {e}");
+            }
+        }
+        Err(e) => println!("net-check: v6: cannot connect: error {e}"),
+    }
+    // A big page: many segments, windows and acknowledgements over IPv6.
+    match net.connect_host("www.foddios.test", 80, None) {
+        Ok((sock, _)) => {
+            let mut total = 0;
+            let mut buf = [0u8; 4096];
+            let _ = net.tcp_send(sock, b"GET /big HTTP/1.0\r\n\r\n");
+            while let Ok(n) = net.tcp_recv(sock, &mut buf) {
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
+            net.tcp_close(sock);
+            println!("net-check: v6-big: {total} bytes received");
+        }
+        Err(e) => println!("net-check: v6-big: cannot connect: error {e}"),
+    }
+    println!("net-check: done");
+    0
+}
+
 fn main() -> i32 {
-    let local = libfoddi::start_args()[0] == 1;
+    let mode = libfoddi::start_args()[0];
+    let local = mode == 1;
     let mut net = match Net::connect(NETD, 0x1000_0000) {
         Ok(n) => n,
         Err(e) => {
@@ -314,6 +413,9 @@ fn main() -> i32 {
             return 1;
         }
     };
+    if mode == 2 {
+        return ipv6_only(&mut net);
+    }
     let mut config = None;
     for _ in 0..100 {
         if let Ok(Some(c)) = net.config() {
@@ -332,6 +434,15 @@ fn main() -> i32 {
         match net.ping(config.gateway) {
             Ok(ms) => println!("net-check: ping {}: reply in {ms} ms", config.gateway),
             Err(e) => println!("net-check: ping {}: error {e}", config.gateway),
+        }
+    }
+
+    // QEMU's user network advertises fec0::/64 and answers pings itself.
+    if report_ipv6(&mut net, 5).is_some() {
+        let host6 = IpAddr::parse("fec0::2").unwrap();
+        match net.ping_addr(host6) {
+            Ok(ms) => println!("net-check: ping6 {host6}: reply in {ms} ms"),
+            Err(e) => println!("net-check: ping6 {host6}: error {e}"),
         }
     }
 
