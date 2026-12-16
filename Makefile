@@ -714,7 +714,9 @@ test: iso test-isos $(DISK) $(USB_DISK)
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
 # 82540EM (VirtualBox's default card is the same family), 82574L and
-# 82576 (igb, as on servers).
+# 82576 (igb, as on servers); then a virtio card without MSI-X, which must
+# work through its legacy INTx line (VirtualBox's default chipset has no
+# MSI).
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
@@ -723,7 +725,12 @@ test-nics:
 	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
-	done
+	done; \
+	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
+	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
+	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
+	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
 # the welcome window's "Install FoddiOS" button and the installer's two
