@@ -14,7 +14,7 @@ fn root() -> std::path::PathBuf {
 }
 
 fn test_key_matches_file() -> bool {
-    let text = fs::read_to_string(root().join("tools/keys/test-update.pub")).unwrap();
+    let text = fs::read_to_string(root().join("build/test-keys/test-update.pub")).unwrap();
     hex32(text.trim()) == TEST_KEY
 }
 
@@ -43,7 +43,7 @@ fn release(dir: &std::path::Path) -> Option<(Vec<u8>, Vec<u8>)> {
     let out = Command::new("python3")
         .arg(root().join("tools/release.py"))
         .arg(dir.join("in.tar"))
-        .arg(root().join("tools/keys/test-update.key"))
+        .arg(root().join("build/test-keys/test-update.key"))
         .arg(dir.join("out"))
         .args(["--build", "200", "--name", "0.19.1"])
         .output()

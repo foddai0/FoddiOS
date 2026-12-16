@@ -5,8 +5,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2.
 - HTTP on TCP 127.0.0.1:8080: serves a short page.
 - HTTPS on TCP 127.0.0.1:8443 and 8444: the same page over TLS 1.3 for
-  "foddios.test", with certificates from tools/tls-test (an ECDSA server
-  key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
+  "foddios.test", with certificates from build/test-keys (made by
+  tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8449: the update server of the update test
   (ADR-0018): files from build/updates/ under /stable/. The first request
@@ -70,7 +70,7 @@ def dns_server():
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
 BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
-CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tls-test")
+CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
 
 TEST_KEY = "sk-ant-api03-foddios-test"

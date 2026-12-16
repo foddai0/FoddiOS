@@ -8,8 +8,8 @@ Writes <out-dir>/initrd-<build>.tar and <out-dir>/manifest. The version
 comes from the initrd's `version` member; --build and --name replace it
 (the boot test uses them to make a newer copy of the same system). The
 key file holds the Ed25519 private key as 64 hex digits; the release key
-is never committed (tools/keys has only the test key and the public
-halves). Upload both files to <base>/stable/ on the update server.
+is never committed (tools/keys has only its public half; the test key
+is made by tools/mktestkeys.sh in build/test-keys). Upload both files to <base>/stable/ on the update server.
 """
 import argparse
 import hashlib

@@ -59,7 +59,7 @@ fn start_helper() -> Option<Helper> {
     None
 }
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
 
 fn get(
     port: u16,

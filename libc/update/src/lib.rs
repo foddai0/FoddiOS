@@ -27,10 +27,10 @@ use foddi_slots::Version;
 pub const RELEASE_KEY: [u8; 32] =
     hex32("dea05de30056052cafad5a990d75acc6122784961c2337736e2478bc1a1ad36a");
 
-/// The key of `tools/keys/test-update.key`, trusted only by systems
-/// booted with `updatetest` on the kernel command line (the boot tests).
-pub const TEST_KEY: [u8; 32] =
-    hex32("f06f36e18128bb4ed4b7de5ec7d4d5dd3b2e360da951256642df53c40f5908fe");
+/// The test update key, made on each build machine by
+/// `tools/mktestkeys.sh` (never committed), trusted only by systems booted
+/// with `updatetest` on the kernel command line (the boot tests).
+pub const TEST_KEY: [u8; 32] = hex32(include_str!("../../../build/test-keys/test-update.pub"));
 
 const fn hex_digit(c: u8) -> u8 {
     match c {

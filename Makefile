@@ -33,14 +33,22 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
 kernel:
 	cd kernel && cargo build --release
 
-userland:
+# The keys and certificates the tests use, made fresh on each machine
+# (ADR-0030); the userland and the host tests build them in.
+TEST_KEYS := build/test-keys/test-update.pub
+$(TEST_KEYS): tools/mktestkeys.sh
+	rm -rf build/test-keys
+	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
+test-keys: $(TEST_KEYS)
+
+userland: $(TEST_KEYS)
 	cd userland && cargo build --release
 
 # What the installer and the updater copy to a disk, besides the initrd
@@ -409,7 +417,7 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK)
+test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
@@ -771,7 +779,7 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
 
-test-install:
+test-install: $(TEST_KEYS)
 	mkdir -p build/test
 	cp $(ISO) build/test/install.iso
 	cp $(ISO) build/test/installed.iso
@@ -795,16 +803,16 @@ test-install:
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
 	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
-	tools/release.py $(INITRD) tools/keys/test-update.key build/updates --check-key tools/keys/test-update.pub --name 0.2.1 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.0" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
-	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
-	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \
-	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.1" "shell: ready" || exit 1; \
+	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.2" "shell: ready" || exit 1; \
 	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	fsck.fat -n build/install-esp.img || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
@@ -813,8 +821,8 @@ test-install:
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: up to date (0.2.1" "shell: ready" \
-	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.1" || exit 1
+	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
+	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.2" || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;
@@ -841,7 +849,7 @@ test-install-disks: $(DISK)
 	sgdisk -v build/install2.img | grep -q "No problems found"
 	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
-	    "fat: it is on disk 2 of 2" "updated: running 0.2.0" "shell: ready"
+	    "fat: it is on disk 2 of 2" "updated: running 0.2.1" "shell: ready"
 	sha256sum -c build/other.sha256
 	# The same with the second disk on NVMe: two controllers, joined by
 	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
@@ -882,7 +890,7 @@ release: iso
 	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
 	cp $(ISO) build/release/foddios.iso
 
-lint:
+lint: $(TEST_KEYS)
 	@v=$$(cat VERSION); \
 	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
 	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }
