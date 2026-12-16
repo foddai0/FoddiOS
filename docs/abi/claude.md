@@ -59,7 +59,7 @@ with `EAGAIN`. `claude-d` blocks while it waits for the network.
 The key is saved in `/disk/FoddiOS/claude-key`. When
 `/disk/claude-test-server` exists, `claude-d` talks to the stand-in
 API of `tools/nethelper.py` (`foddios.test`, port 8445, DNS on the QEMU
-host) and trusts the test root of `tools/tls-test`; the boot tests put that
+host) and trusts the test root made by `tools/mktestkeys.sh`; the boot tests put that
 file on their copy of the disk. The stand-in accepts only the key
 `sk-ant-api03-foddios-test`.
 

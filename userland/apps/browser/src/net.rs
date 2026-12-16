@@ -4,7 +4,7 @@
 //!
 //! Hosts under `.test` (a name reserved for testing, RFC 6761) are looked
 //! up with the boot test's DNS helper and trusted only with the test root
-//! of `tools/tls-test`; every other host uses the DHCP DNS server and the
+//! made by `tools/mktestkeys.sh`; every other host uses the DHCP DNS server and the
 //! bundled roots.
 
 use alloc::string::{String, ToString};
@@ -28,7 +28,7 @@ pub const MAX_BODY: usize = 3 << 20;
 const MAX_UNPACKED: usize = 8 << 20;
 const MAX_REDIRECTS: usize = 8;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
+static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();

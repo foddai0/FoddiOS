@@ -1,14 +1,22 @@
 #!/bin/sh
-# Makes the certificates of the local TLS test server (tools/nethelper.py):
-# a test root (ECDSA P-384), an intermediate (RSA 2048, signed with
-# ECDSA-SHA384) and two server certificates for "foddios.test", one with
-# an ECDSA P-256 key and one with an RSA 2048 key, both signed by the
-# intermediate with RSA-SHA256. The keys are for tests only and are
-# committed on purpose. Valid until 2036.
+# Makes the keys the tests use, fresh on every machine (ADR-0030): no key
+# of any kind is kept in the repository.
 #
-# Usage: tools/tls-test/mkcerts.sh   (rewrites the files next to it)
+# - The certificates of the local TLS test server (tools/nethelper.py): a
+#   test root (ECDSA P-384), an intermediate (RSA 2048, signed with
+#   ECDSA-SHA384) and two server certificates for "foddios.test", one with
+#   an ECDSA P-256 key and one with an RSA 2048 key, both signed by the
+#   intermediate with RSA-SHA256. Valid for ten years. The images built
+#   here trust this root only for "foddios.test" in the boot tests.
+# - The Ed25519 test update key (test-update.key, 64 hex digits of the
+#   private key; test-update.pub, 64 hex digits of the public key, no
+#   newline), trusted only with `updatetest` on the kernel command line.
+#
+# Usage: tools/mktestkeys.sh <out-dir>   (the Makefile uses build/test-keys)
 set -eu
-cd "$(dirname "$0")"
+OUT="$1"
+mkdir -p "$OUT"
+cd "$OUT"
 DAYS=3650
 cat > ext.cnf <<'CNF'
 [ca]
@@ -42,3 +50,9 @@ for kind in ec rsa; do
 done
 openssl x509 -in root.pem -outform DER -out root.der
 rm -f *.csr *.srl ext.cnf
+# Ed25519: the raw keys are the last 32 bytes of the DER encodings.
+openssl genpkey -algorithm ed25519 -outform DER -out test-update.der
+openssl pkey -inform DER -in test-update.der -pubout -outform DER -out test-update.pub.der
+python3 -c 'import sys; print(open(sys.argv[1], "rb").read()[-32:].hex())' test-update.der > test-update.key
+python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], "rb").read()[-32:].hex())' test-update.pub.der > test-update.pub
+rm -f test-update.der test-update.pub.der

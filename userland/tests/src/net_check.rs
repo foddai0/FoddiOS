@@ -7,7 +7,7 @@
 //! DNS on 10.0.2.2:5353, HTTP on 10.0.2.2:8080 and HTTPS on 8443 (ECDSA
 //! certificate), 8444 (RSA) and 8446 (AES-128-GCM and P-256 only), 8447 and 8448 (TLS 1.2 only),
 //! 8451 and 8452 (AES-256-GCM), trusting
-//! the test root of `tools/tls-test`; then the firewall checks: the helper keeps
+//! the test root made by `tools/mktestkeys.sh`; then the firewall checks: the helper keeps
 //! knocking on UDP 7777 and TCP 22 and 23 (forwarded by QEMU), and the
 //! firewall must block the first two and let the third through its rule.
 //! Without it, the check tries the real internet
@@ -186,7 +186,7 @@ impl Transport for Tcp<'_> {
     }
 }
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
 
 static mut TLS_BUFFERS: Buffers = Buffers::new();
 static mut BODY: [u8; 128 * 1024] = [0; 128 * 1024];
