@@ -8,7 +8,7 @@
 
 /// The FoddiOS version (semantic versioning; the `VERSION` file at the top
 /// of the repository, checked by `make lint`).
-pub const VERSION: &str = "0.2.0-dev";
+pub const VERSION: &str = "0.2.0";
 
 pub mod claude;
 pub mod device;

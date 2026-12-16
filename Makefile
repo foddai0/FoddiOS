@@ -800,7 +800,7 @@ test-install:
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.0-dev" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.0" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.1" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.1" \
@@ -841,7 +841,7 @@ test-install-disks: $(DISK)
 	sgdisk -v build/install2.img | grep -q "No problems found"
 	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
-	    "fat: it is on disk 2 of 2" "updated: running 0.2.0-dev" "shell: ready"
+	    "fat: it is on disk 2 of 2" "updated: running 0.2.0" "shell: ready"
 	sha256sum -c build/other.sha256
 	# The same with the second disk on NVMe: two controllers, joined by
 	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under
