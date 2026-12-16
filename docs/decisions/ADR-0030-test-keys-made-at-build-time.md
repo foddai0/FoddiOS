@@ -1,0 +1,33 @@
+# ADR-0030: Test keys are made at build time
+
+## Context
+
+Before the repository goes public, Valerio asked that it hold no key of any
+kind, test keys included. The tests used private keys committed on purpose:
+the TLS certificates of the local test server (`tools/tls-test`, a test root,
+an intermediate and two server keys) and the Ed25519 test update key
+(`tools/keys/test-update.key`). They opened nothing real, but secret scanners
+flag them and they look like leaked keys.
+
+## Decision
+
+- `tools/mktestkeys.sh <dir>` makes all of them with `openssl`: the same
+  certificate chain as before and an Ed25519 key pair. The Makefile runs it
+  once into `build/test-keys` (target `test-keys`), before anything that
+  builds them in: the userland, `make lint`, the host tests and the boot tests.
+- Programs that trust the test root (`net-check`, `claude-d`, `updated`, the
+  browser, the TLS and Claude host tests) include `build/test-keys/root.der`.
+  `foddi_update::TEST_KEY` is read from `build/test-keys/test-update.pub`
+  at compile time. `tools/nethelper.py` serves the certificates from there.
+- The keys never leave the build machine. The only key file left in the
+  repository is `tools/keys/release-update.pub`, a public key.
+- The history was rewritten once to drop the old key files from every commit.
+
+## Consequences
+
+- Each build machine has its own test root and test update key. An image
+  built on one machine trusts that machine's test root and test key; both
+  are still used only for `foddios.test` and with `updatetest` on the
+  kernel command line, as before.
+- `make distclean` (or removing `build/`) makes new keys at the next build.
+- Building needs `openssl`, which the tests already needed.

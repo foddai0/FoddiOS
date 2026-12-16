@@ -32,7 +32,7 @@ impl Drop for Helper {
     }
 }
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../tools/tls-test/root.der");
+static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
 
 fn connect(bufs: &mut Buffers) -> Client<'_, Tcp> {
     let tcp = TcpStream::connect("127.0.0.1:8445").unwrap();

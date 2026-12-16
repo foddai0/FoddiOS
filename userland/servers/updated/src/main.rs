@@ -56,7 +56,7 @@ const BOOT_BUF: u64 = 0x1100_0000;
 const NET_BUF: u64 = 0x1200_0000;
 
 const SERVER_PATH: &str = "/foddios/server";
-static TEST_ROOT: &[u8] = include_bytes!("../../../../tools/tls-test/root.der");
+static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 /// Delays, in milliseconds: (confirm a trial boot, check again, retry
 /// after an error).
