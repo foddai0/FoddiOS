@@ -34,7 +34,7 @@ Read `CLAUDE.md` (working rules), `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md
 
 - Open pull requests against **`develop`**. `main` only receives release merges from `develop`,
   tagged `vX.Y.Z`.
-- The version lives in `VERSION` (now `0.2.0`), mirrored in `kernel/Cargo.toml` and
+- The version lives in `VERSION` (now `0.2.1`), mirrored in `kernel/Cargo.toml` and
   `libfoddi::VERSION`; `make lint` checks they agree.
 - Add a line for your change under "Unreleased" in `CHANGELOG.md`.
 

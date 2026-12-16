@@ -8,6 +8,8 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-16
+
 ### Changed
 - No keys in the repository: the TLS test certificates and the test update
   key are made on each machine by `tools/mktestkeys.sh` into
