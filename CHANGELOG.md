@@ -6,9 +6,13 @@ All notable changes to FoddiOS are recorded here, following
 Work in progress is listed under "Unreleased" on the `develop` branch; a
 release moves it under its version when `develop` is merged into `main`.
 
-## [Unreleased] — 0.2.0-dev
+## [Unreleased]
+
+## [0.2.0] — 2026-12-16
 
 ### Added
+- Open source release preparation: a short README with screenshots and a
+  no-warranty disclaimer, the MIT `LICENSE`, and contributing guidelines.
 - Networking: IPv6 (SLAAC, router and neighbour discovery, DHCPv6, ICMPv6
   echo, TCP and DNS over IPv6), AAAA lookups, DHCPv4 lease renewal, and
   network cards without MSI (VirtualBox's default chipset) through their
