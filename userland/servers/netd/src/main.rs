@@ -32,6 +32,7 @@
 mod dhcp6;
 mod dns;
 mod ipv6;
+mod lan;
 mod switch;
 mod tcp;
 mod wire;
@@ -179,6 +180,8 @@ pub struct Stack {
     pub tcp: &'static mut tcp::Sockets,
     /// The virtual switch for virtual machines' network cards.
     sw: &'static mut switch::Switch,
+    /// The home network map (A5).
+    pub lan: lan::Lan,
 }
 
 impl Stack {
@@ -233,7 +236,7 @@ impl Stack {
         put16(self.nic, 12, ethertype);
     }
 
-    fn arp_request(&mut self, target: u32) {
+    pub fn arp_request(&mut self, target: u32) {
         self.eth_header(BROADCAST_MAC, 0x0806);
         let mac = self.mac;
         let ip = self.ip;
@@ -305,7 +308,7 @@ impl Stack {
         }
     }
 
-    fn has_v4_lease(&self) -> bool {
+    pub fn has_v4_lease(&self) -> bool {
         matches!(self.dhcp, DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding)
     }
 
@@ -720,6 +723,9 @@ impl Stack {
                 // not from what others announce to the whole network.
                 if self.ip != 0 && target_ip == self.ip {
                     self.learn(sender_ip, sender);
+                    if be16(p, 6) == 2 {
+                        self.lan_seen(sender_ip, sender);
+                    }
                 }
                 if be16(p, 6) == 1 && target_ip == self.ip && self.ip != 0 {
                     self.eth_header(sender, 0x0806);
@@ -797,6 +803,7 @@ impl Stack {
         self.dns_tick(now);
         self.ipv6_tick(now);
         tcp::tick(self, now);
+        self.lan_tick(now);
         self.check_waits(now);
     }
 
@@ -1083,6 +1090,10 @@ impl Stack {
             };
             return reply_ok(pending, &v);
         }
+        if msg.label == proto::NET_DEVICES {
+            let n = self.lan_records(buf);
+            return reply_ok(pending, &[n as u64, self.lan.consent as u64]);
+        }
         if msg.label == proto::NET_STATUS {
             let n = self.status(buf);
             return reply_ok(pending, &[n as u64]);
@@ -1234,6 +1245,7 @@ fn main() -> i32 {
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
             // SAFETY: the only reference to SWITCH, held by the stack.
             sw: &mut *core::ptr::addr_of_mut!(SWITCH),
+            lan: lan::Lan::new(),
         })
     };
     if ipc::notify_bind(ENDPOINT, EVENTS).is_err() {

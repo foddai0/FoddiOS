@@ -136,6 +136,10 @@ pub const NET_PING6: u64 = 14;
 /// netd: the full configuration of both families, written to the buffer
 /// as described in `docs/abi/net.md`. Reply: `data[0]` its length.
 pub const NET_STATUS: u64 = 15;
+/// netd: the devices of the home network map (A5), written to the buffer
+/// as `foddi_lan` records of 16 bytes (address, MAC, seconds since seen).
+/// Reply: `data[0]` how many, `data[1]` 1 when the user allowed discovery.
+pub const NET_DEVICES: u64 = 19;
 /// Length of the `NET_STATUS` record.
 pub const STATUS_SIZE: usize = 240;
 

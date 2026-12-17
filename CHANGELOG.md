@@ -41,6 +41,10 @@ release moves it under its version when `develop` is merged into `main`.
   (`fattura.pdf.exe`) and scripts in downloads folders are reported.
 - Claude's new `security_status` tool reads the Security Center's report:
   findings, quarantine, the firewall's open ports and recent port scans.
+- Home network map, step 1 (A5, ADR-0036): with the user's consent
+  (`FoddiOS/network-discovery`), netd asks every address of its own private
+  network who is there (ARP) every 10 minutes and remembers the devices with
+  their maker; programs read them with `NET_DEVICES`.
 - Windows programs: the 30-day Windows compatibility program
   (`docs/WINDOWS_COMPAT_PLAN.md`, ADR-0040). Day 1: a real console screen
   buffer with text attributes, the console cell functions of kernel32

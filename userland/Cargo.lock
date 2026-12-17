@@ -143,6 +143,10 @@ name = "foddi-json"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-lan"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-locale"
 version = "0.1.0"
 
@@ -250,6 +254,7 @@ dependencies = [
 name = "netd"
 version = "0.1.0"
 dependencies = [
+ "foddi-lan",
  "foddi-netfilter",
  "libfoddi",
 ]
