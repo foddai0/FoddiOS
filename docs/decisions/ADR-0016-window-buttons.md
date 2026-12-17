@@ -22,3 +22,11 @@ Windows had one round close button at the left of the title bar. Valerio asked f
 - Between the redraw and the answer the server may briefly compose the reused memory with the old row length (only if something else forces a redraw of that area in between).
 - Settings keeps its fixed layout at the top left of a maximized window; Claude's and Files' layouts follow the window.
 - `mem_unmap` stays on the list of open problems, now also for resized windows.
+
+## Update (2026-12-17): resizing by the edges
+Backlog item UI2. Free resizing reuses the maximize protocol instead of adding a new one: while the user drags an edge or a corner of a `FLAG_RESIZABLE` window, the server sends `Resize` with the size the pointer asks for and moves the window when the program answers with `SURFACE_RESIZE`. Choices:
+- **One request at a time.** The server keeps the latest wanted rectangle and sends it only once the previous request was answered. A slow program is not flooded with sizes it will never show, and the window follows as fast as the program draws.
+- **The fixed edges stay put.** The answer is placed against the edges that did not move, so a program that answers with another size (its minimum) does not make the window jump. The server remembers the largest such answer as the window's minimum and stops asking for less; its own floor is 160 x 80.
+- **Grab area outside the frame.** The 1 px border is too thin to hit, so a band of 6 px around the frame (inside the shadow) also grabs, plus 16 px along each edge near a corner for the corner. The topmost window wins, like on other desktops. The top edge is grabbed only above the title bar, so the caption buttons keep their whole height.
+- **Pointer shapes.** The server now has several pointer pictures with a hot spot each (arrow and four double arrows) and shows the double arrow over a grab area and during the drag.
+- Maximized windows cannot be resized by their edges (as they cannot be dragged).
