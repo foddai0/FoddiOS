@@ -884,6 +884,18 @@ pub fn create(c: Create) -> u64 {
     put(&mut cs, 72, &c.ex_style.to_le_bytes());
     let csp = cs.as_ptr() as u64;
     let unicode = cls_unicode(c.class);
+    // As on Windows, a sizable or captioned top-level window first gets
+    // `WM_GETMINMAXINFO`, and its size stays within the tracking sizes.
+    if parent == 0 && c.style & (ws::THICKFRAME | ws::CAPTION) != 0 {
+        let m = crate::winpos::min_max(handle);
+        let (min, max) = (m.min_track, m.max_track);
+        if let Some(r) = window(handle).map(|w| w.rect) {
+            let size = (r.w.clamp(min.0, max.0.max(min.0)), r.h.clamp(min.1, max.1.max(min.1)));
+            if size != (r.w, r.h) {
+                apply_rect(handle, None, Some(size));
+            }
+        }
+    }
     if deliver(handle, wm::NCCREATE, 0, csp, unicode) == 0 {
         destroy(handle);
         return 0;

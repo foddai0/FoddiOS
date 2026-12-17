@@ -192,6 +192,10 @@ release moves it under its version when `develop` is merged into `main`.
   and UXTHEME basics.
 
 ### Fixed
+- The registry's lock between Windows programs never locked when its
+  mutex was the first named object (id 0 was taken for "none"), and the
+  named-object server let only 32 processes hold one object; with more
+  Windows programs at boot, registry writes were lost.
 - The boot test's check that `mem_unmap` gives memory back measures the
   test program's own memory instead of the system's free memory, which
   dozens of Windows test programs change at the same time.

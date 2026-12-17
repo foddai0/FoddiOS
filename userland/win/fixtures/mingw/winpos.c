@@ -32,7 +32,8 @@ static int force_x = -1;
 
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (h == main_window) {
+    /* main_window is still 0 while CreateWindow runs for it. */
+    if (h == main_window || !main_window) {
         switch (msg) {
         case WM_GETMINMAXINFO: {
             MINMAXINFO *m = (MINMAXINFO *)lp;

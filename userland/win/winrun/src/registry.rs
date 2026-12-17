@@ -270,7 +270,8 @@ fn write(hive: Hive, root: &Key) {
 
 // ---- Taking turns between processes ---------------------------------------------
 
-/// The winobj mutex of the registry (0: not opened yet, or no winobj).
+/// The winobj mutex of the registry, plus one (0: not opened yet, or no
+/// winobj). Object ids start at 0, so the id itself cannot be the mark.
 static LOCK_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// How deep this process is inside `hive_lock` (calls nest).
 static LOCK_DEPTH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -279,21 +280,23 @@ static LOCK_DEPTH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32
 /// the winrun lock, so one thread of the process at a time gets here and
 /// a depth count makes nested calls cheap.
 pub struct Turn {
-    id: u64,
+    /// The mutex's id, or `None` without winobj.
+    id: Option<u64>,
 }
 
 pub fn hive_lock() -> Turn {
     use core::sync::atomic::Ordering::Relaxed;
     if LOCK_DEPTH.fetch_add(1, Relaxed) > 0 {
-        return Turn { id: LOCK_ID.load(Relaxed) };
+        return Turn { id: LOCK_ID.load(Relaxed).checked_sub(1) };
     }
-    let mut id = LOCK_ID.load(Relaxed);
-    if id == 0 {
+    let mut id = LOCK_ID.load(Relaxed).checked_sub(1);
+    if id.is_none() {
         id = crate::named::create(libfoddi::winobj::KIND_MUTEX, "FoddiOS registry", [0; 3], None)
-            .map_or(0, |f| f.id);
-        LOCK_ID.store(id, Relaxed);
+            .ok()
+            .map(|f| f.id);
+        LOCK_ID.store(id.map_or(0, |i| i + 1), Relaxed);
     }
-    if id != 0 {
+    if let Some(id) = id {
         let me = crate::threads::current_id();
         // Wait for the other process's change (a few milliseconds).
         let mut pause = 1;
@@ -316,8 +319,10 @@ pub fn hive_lock() -> Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         use core::sync::atomic::Ordering::Relaxed;
-        if LOCK_DEPTH.fetch_sub(1, Relaxed) == 1 && self.id != 0 {
-            crate::named::release_mutex(self.id, crate::threads::current_id());
+        if LOCK_DEPTH.fetch_sub(1, Relaxed) == 1
+            && let Some(id) = self.id
+        {
+            crate::named::release_mutex(id, crate::threads::current_id());
         }
     }
 }
