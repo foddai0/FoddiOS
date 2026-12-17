@@ -25,7 +25,10 @@ FoddiOS looks for it in this order:
 Without either, installed systems do not check for updates (Settings >
 Updates says "No update server is set"). FoddiOS follows up to five HTTPS
 redirects for each file, so the address may point at a server that
-redirects to where the files are stored.
+redirects to where the files are stored. Each check is a plain HTTPS GET
+with the User-Agent `FoddiOS` and no identifier of the machine; the hosts on
+the way see its IP address (see Privacy in README.md). Writing `off` to
+`/system/foddios/server` stops all update checks on that machine.
 
 ## Making a release
 

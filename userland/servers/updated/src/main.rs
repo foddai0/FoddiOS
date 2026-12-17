@@ -660,14 +660,22 @@ fn installed(
             None
         }
     };
-    let server = read_text::<256>(&mut sys, SERVER_PATH)
-        .ok()
-        .and_then(|b| Server::parse(b.as_str()))
-        .or(built_in);
+    let configured = read_text::<256>(&mut sys, SERVER_PATH).ok();
+    // `off` in /system/foddios/server turns every check off (ADR-0051).
+    let off = configured.as_ref().is_some_and(|b| b.as_str().trim() == "off");
+    let server = if off {
+        println!("updated: updates turned off in /system{SERVER_PATH}");
+        None
+    } else {
+        configured.and_then(|b| Server::parse(b.as_str())).or(built_in)
+    };
     // The boot tests reach their server through the test DNS server and
     // trust the test root, whatever address is configured.
-    let server =
-        if test { Some(server.map_or_else(Server::test, Server::for_test)) } else { server };
+    let server = if test && !off {
+        Some(server.map_or_else(Server::test, Server::for_test))
+    } else {
+        server
+    };
     match &server {
         Some(s) => {
             println!("updated: update server {}:{}{}", s.host.as_str(), s.port, s.path.as_str());
