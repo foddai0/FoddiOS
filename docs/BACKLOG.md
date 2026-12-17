@@ -32,7 +32,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|
 | UI1 | **Windows-style window buttons**: minimize, maximize/restore and close as square glyph buttons at the top right of every title bar (close turns red on hover), replacing the round coloured dots; double click on the title bar maximizes; maximized windows fill the work area above the taskbar; restore from the taskbar. Same buttons in winrun's console window | The desktop test minimizes a window and restores it from the taskbar, maximizes and restores it, and closes it with the X; screenshots checked | S | todo |
-| UI2 | **Resizing windows** from edges and corners, minimum size per window, a `Resized` event for apps; Files, Settings, Claude and the browser relayout | The test drags a corner of Files and the list shows more rows | M | done (branch `ui2-window-resize`; Settings still keeps its fixed layout) |
+| UI2 | **Resizing windows** from edges and corners, minimum size per window, a `Resized` event for apps; Files, Settings, Claude and the browser relayout | The test drags a corner of Files and the list shows more rows | M | done (PR #67; Settings still keeps its fixed layout) |
 | NET1 | **Network cards on real hardware**: interrupt-driven e1000/e1000e/igb (the polled driver comes with M19), Realtek RTL8111/8168, then RTL8139 and PCnet for old VMs | `make test-nics` gets DHCP, ping and HTTPS on each QEMU model | M | todo |
 | NET2 | **TCP that holds up on the real internet**: retransmission with RTO, window scaling, out-of-order queue, MSS clamping, keep-alive, clean close in every state; several connections per client without leaks | A 20 MB download through a lossy link (`tc netem` or the nethelper loss option) arrives byte for byte | M | todo |
 | NET3 | **Listening sockets** in netd (`listen`, `accept`), needed by the firewall, the server panel and file sharing | A host client connects to a FoddiOS echo server in `net-check` | S | done (PR #30) |
@@ -67,7 +67,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 |----|------|-----------|------|-------|
 | D1 | M19 installer and updates: merge PR #32, publish releases to Valerio's update server (he is setting up the domain) | An installed system updates from the real server | M | doing (PR #32; release URL waits on Valerio) |
 | D2 | Clipboard (copy/paste between text fields and apps), then drag and drop in Files | The test pastes the API key into the Claude field | S | todo |
-| D3 | Italian keyboard layout and layout switch in the taskbar | Typing `è` and `@` with the Italian layout in the test | S | todo |
+| D3 | Italian keyboard layout and layout switch in the taskbar | Typing `è` and `@` with the Italian layout in the test | S | done (branch `d3-italian-keyboard`, ADR-0041) |
 | D4 | M29 Terminal and shell (`ls`, `cat`, `ps`, `kill`, `ping`, natural-language commands through Claude); replaces the boot demos | The test lists a folder and pings the gateway from the terminal | M | todo |
 | D5 | Display server crash recovery; `ipc_call` timeouts; desktop log saved for the next boot (from `docs/AUDIT-2026-12.md` in PR #33) | Killing the display server in a test brings the desktop back | M | todo |
 | D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |

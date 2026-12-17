@@ -66,6 +66,7 @@ name = "display"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-keymap",
  "libfoddi",
 ]
 
@@ -141,6 +142,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-json"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-keymap"
 version = "0.1.0"
 
 [[package]]
@@ -240,6 +245,7 @@ dependencies = [
 name = "libfoddi"
 version = "0.1.0"
 dependencies = [
+ "foddi-keymap",
  "foddi-netfilter",
 ]
 
@@ -279,6 +285,7 @@ dependencies = [
 name = "ps2"
 version = "0.1.0"
 dependencies = [
+ "foddi-keymap",
  "libfoddi",
 ]
 
@@ -315,6 +322,7 @@ name = "shell"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-keymap",
  "foddi-locale",
  "libfoddi",
 ]
@@ -440,5 +448,6 @@ dependencies = [
 name = "xhci"
 version = "0.1.0"
 dependencies = [
+ "foddi-keymap",
  "libfoddi",
 ]

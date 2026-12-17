@@ -151,7 +151,8 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 25 | `CLIPBOARD_SET` | `cap` = memory holding the text, `data[0]` its length in bytes (≤ 4 MiB; 0 without `cap` empties the clipboard) | `data[0]` new sequence number |
 | 26 | `CLIPBOARD_GET` | `cap` (optional) = memory to copy the text into, as much as fits | `data[0]` text length in bytes, `data[1]` sequence number |
 | 27 | `APPEARANCE_SET` | `data[0]` appearance code (shell and system clients) | – (every client gets `AppearanceChanged`) |
-| 32 | `INPUT_KEY` | `data[0]` key code | – |
+| 28 | `KEYBOARD_LAYOUT` | `data[0]` layout (0 US English, 1 Italian; `u64::MAX` only asks). Setting needs a system client | `data[0]` the layout in use |
+| 32 | `INPUT_KEY` | `data[0]` key position (a usage of the HID keyboard page), `data[1]` modifiers (bit 0 Shift, 1 Ctrl, 2 AltGr, 3 Caps Lock) | – (the server applies the keyboard layout, ADR-0041) |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from

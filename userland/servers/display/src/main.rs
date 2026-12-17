@@ -28,6 +28,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::theme::{self, Appearance};
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
+use foddi_keymap::Layout;
 use libfoddi::display::*;
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
@@ -297,6 +298,8 @@ struct Server {
     clip: Option<(Handle, u64, u64)>,
     clip_len: u64,
     clip_seq: u64,
+    /// The keyboard layout that turns key positions into key codes.
+    layout: Layout,
     /// The appearance code every program draws with (ADR-0031).
     appearance: u32,
 }
@@ -1484,7 +1487,23 @@ impl Server {
             GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
                 self.gpu = Some(msg.cap as Handle);
             }
-            INPUT_KEY if badge == BADGE_INPUT => self.key(msg.data[0] as u32),
+            INPUT_KEY if badge == BADGE_INPUT => {
+                let code =
+                    foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
+                if let Some(code) = code {
+                    self.key(code);
+                }
+            }
+            KEYBOARD_LAYOUT => {
+                if msg.data[0] != u64::MAX {
+                    if !system {
+                        return Err(EPERM);
+                    }
+                    self.layout = Layout::from_index(msg.data[0]).ok_or(EINVAL)?;
+                    println!("display: keyboard layout {}", self.layout.code());
+                }
+                reply.data[0] = self.layout.index();
+            }
             INPUT_MOUSE if badge == BADGE_INPUT => {
                 // When the driver read the event; drivers that do not say
                 // get the time it arrives here.
@@ -1718,6 +1737,7 @@ fn main() -> i32 {
         clip: None,
         clip_len: 0,
         clip_seq: 0,
+        layout: Layout::Us,
         appearance: Appearance::DEFAULT.code(),
     };
     s.compose(s.bounds());

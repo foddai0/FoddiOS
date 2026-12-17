@@ -4,15 +4,17 @@
 //! (mouse), 3 = display server endpoint (SEND, input badge).
 //! Start argument 0: 1 = crash on purpose (supervision test).
 //!
-//! Keyboard: scancode set 1, US layout for now (layouts come with the
-//! setup's keyboard choice). Mouse: standard 3-byte packets. Both are
-//! forwarded to the display server as `INPUT_KEY` / `INPUT_MOUSE`.
+//! Keyboard: scancode set 1, turned into key positions (HID usages) with
+//! the modifiers held; the display server applies the keyboard layout.
+//! Mouse: standard 3-byte packets. Both are forwarded to the display
+//! server as `INPUT_KEY` / `INPUT_MOUSE`.
 
 #![no_std]
 #![no_main]
 
+use foddi_keymap::{mods, set1, set1_usage};
 use libfoddi::device::{irq_ack, irq_bind, port_in, port_out};
-use libfoddi::display::{INPUT_KEY, INPUT_MOUSE, key};
+use libfoddi::display::{INPUT_KEY, INPUT_MOUSE};
 use libfoddi::ipc::{self, Message};
 use libfoddi::println;
 
@@ -30,18 +32,6 @@ const COMMAND: u16 = 0x64;
 const OUTPUT_FULL: u8 = 1 << 0;
 const INPUT_FULL: u8 = 1 << 1;
 const FROM_MOUSE: u8 = 1 << 5;
-
-/// Scancode set 1 to ASCII, US layout, without and with Shift.
-const NORMAL: &[u8; 58] =
-    b"\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
-const SHIFTED: &[u8; 58] =
-    b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
-
-const LEFT_SHIFT: u8 = 0x2a;
-const RIGHT_SHIFT: u8 = 0x36;
-const CAPS_LOCK: u8 = 0x3a;
-/// Left Ctrl; right Ctrl is the same code after an 0xe0 prefix.
-const CTRL: u8 = 0x1d;
 
 fn status() -> u8 {
     port_in(PORTS, STATUS).unwrap_or(0)
@@ -109,81 +99,58 @@ fn drain() {
 }
 
 struct Keyboard {
-    shift: bool,
+    shift_left: bool,
+    shift_right: bool,
     caps: bool,
-    ctrl: bool,
+    ctrl_left: bool,
+    ctrl_right: bool,
+    altgr: bool,
     extended: bool,
 }
 
 impl Keyboard {
-    /// The modifier bits navigation keys carry (Shift selects, Ctrl moves
-    /// by words or to the ends).
-    fn mods(&self) -> u32 {
-        (if self.shift { key::SHIFT } else { 0 }) | if self.ctrl { key::CTRL } else { 0 }
+    /// The modifier bits held now ([`mods`]).
+    fn mods(&self) -> u8 {
+        let mut m = 0;
+        if self.shift_left || self.shift_right {
+            m |= mods::SHIFT;
+        }
+        if self.ctrl_left || self.ctrl_right {
+            m |= mods::CTRL;
+        }
+        if self.altgr {
+            m |= mods::ALTGR;
+        }
+        if self.caps {
+            m |= mods::CAPS;
+        }
+        m
     }
 
-    /// Turns a scancode byte into a key code, if it completes a key press.
-    fn byte(&mut self, code: u8) -> Option<u32> {
+    /// Turns a scancode byte into a key position and the modifiers held,
+    /// if it completes a key press.
+    fn byte(&mut self, code: u8) -> Option<(u8, u8)> {
         if code == 0xe0 {
             self.extended = true;
             return None;
         }
         let released = code & 0x80 != 0;
         let k = code & 0x7f;
-        if core::mem::take(&mut self.extended) {
-            if k == CTRL {
-                self.ctrl = !released;
-                return None;
-            }
-            if released {
-                return None;
-            }
-            let nav = match k {
-                0x48 => key::UP,
-                0x50 => key::DOWN,
-                0x4b => key::LEFT,
-                0x4d => key::RIGHT,
-                0x47 => key::HOME,
-                0x4f => key::END,
-                0x53 => key::DELETE,
-                0x49 => key::PAGE_UP,
-                0x51 => key::PAGE_DOWN,
-                0x1c => return Some(key::ENTER), // keypad Enter
-                // Also the fake Shift codes some keyboards send around
-                // navigation keys: they must not change the Shift state.
-                _ => return None,
-            };
-            return Some(nav | self.mods());
+        let extended = core::mem::take(&mut self.extended);
+        match (k, extended) {
+            (set1::LEFT_SHIFT, false) => self.shift_left = !released,
+            (set1::RIGHT_SHIFT, false) => self.shift_right = !released,
+            // Some keyboards send fake Shift codes around navigation keys
+            // after a prefix: they must not change the Shift state.
+            (set1::LEFT_SHIFT | set1::RIGHT_SHIFT, true) => {}
+            (set1::CTRL, false) => self.ctrl_left = !released,
+            (set1::CTRL, true) => self.ctrl_right = !released,
+            (set1::ALT, true) => self.altgr = !released,
+            (set1::CAPS_LOCK, false) if !released => self.caps = !self.caps,
+            _ if released => {}
+            _ => return set1_usage(k, extended).map(|u| (u, self.mods())),
         }
-        match k {
-            LEFT_SHIFT | RIGHT_SHIFT => {
-                self.shift = !released;
-                None
-            }
-            CTRL => {
-                self.ctrl = !released;
-                None
-            }
-            CAPS_LOCK if !released => {
-                self.caps = !self.caps;
-                None
-            }
-            _ if released => None,
-            0x3c => Some(key::F2 | self.mods()),
-            k if (k as usize) < NORMAL.len() => {
-                let mut c = if self.shift { SHIFTED[k as usize] } else { NORMAL[k as usize] };
-                if self.caps && c.is_ascii_alphabetic() {
-                    c ^= 0x20;
-                }
-                match c {
-                    0 => None,
-                    b'\t' if self.shift => Some(key::TAB | key::SHIFT),
-                    c if self.ctrl && c >= b' ' => Some(c.to_ascii_lowercase() as u32 | key::CTRL),
-                    c => Some(c as u32),
-                }
-            }
-            _ => None,
-        }
+        None
     }
 }
 
@@ -255,7 +222,15 @@ fn main() -> i32 {
         let _ = unsafe { core::ptr::read_volatile(core::ptr::null::<u8>()) };
     }
 
-    let mut kbd = Keyboard { shift: false, caps: false, ctrl: false, extended: false };
+    let mut kbd = Keyboard {
+        shift_left: false,
+        shift_right: false,
+        caps: false,
+        ctrl_left: false,
+        ctrl_right: false,
+        altgr: false,
+        extended: false,
+    };
     let mut ms = Mouse { packet: [0; 4], len: 0, size: if wheel { 4 } else { 3 } };
     // Motion read but not sent yet: consecutive packets with the same
     // buttons are merged, so a slow display server never falls behind.
@@ -301,9 +276,9 @@ fn main() -> i32 {
                         }
                     }
                 }
-            } else if let Some(k) = kbd.byte(b) {
+            } else if let Some((usage, mods)) = kbd.byte(b) {
                 flush(&mut pending);
-                send(INPUT_KEY, &[k as u64]);
+                send(INPUT_KEY, &[usage as u64, mods as u64]);
             }
         }
     }

@@ -74,6 +74,11 @@ release moves it under its version when `develop` is merged into `main`.
   `setjmp`/`longjmp` with unwinding through C++ destructors, the exception
   state of the C++ library (`__current_exception`, `__uncaught_exceptions`,
   `_set_se_translator`) and the interlocked singly linked lists.
+- Keyboard: the Italian layout (`è à ò ù ì`, AltGr for `@ # [ ] { } €`)
+  next to US English. The `ENG` / `ITA` indicator next to the clock
+  switches the layout with a click and the choice is kept on the disk
+  (ADR-0041, backlog item D3). Keyboard drivers now report key positions
+  and the display server applies the layout.
 
 - Desktop: windows that can be maximized can also be resized by dragging
   their edges and corners, with double-arrow pointers over them; programs
