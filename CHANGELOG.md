@@ -30,6 +30,10 @@ release moves it under its version when `develop` is merged into `main`.
   request frees a client's slot and closes its files, and winrun sends it
   when a program ends.
 
+### Changed
+- `CLAUDE.md` keeps only the technical rules for contributors; personal
+  working preferences moved out of the repository.
+
 ## [0.2.1] — 2026-12-16
 
 ### Changed
