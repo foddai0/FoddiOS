@@ -886,7 +886,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
 	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
-	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" || exit 1; \
+	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
+	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
+	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
@@ -907,7 +909,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      move:-2000,-2000 move:918,618 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
-	      move:-2000,-2000 move:918,214 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
+	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
