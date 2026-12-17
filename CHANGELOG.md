@@ -169,6 +169,11 @@ release moves it under its version when `develop` is merged into `main`.
   the list view (all four views, columns, callbacks, sorting, selection,
   owner data, check boxes, custom draw), the tree view, the tab control
   and the header control.
+- Windows programs, day 13: window management: `SetWindowPos` and its
+  messages, tracking sizes, minimizing, maximizing and restoring, window
+  placement, deferred positions, the z order of child and top-level
+  windows, windows under a point, the monitor, DPI awareness, DWMAPI
+  and UXTHEME basics.
 
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,

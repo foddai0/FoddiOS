@@ -270,6 +270,8 @@ fn main() -> i32 {
     let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
     const VIEWS_EXE: &[u8] = b"/boot/views.exe";
     let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
+    const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
+    let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -700,6 +702,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
             [VIEWS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Window positions, states, z order, monitors, DPI and DWM.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
+            [WINPOS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

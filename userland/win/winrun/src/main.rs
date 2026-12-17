@@ -50,6 +50,7 @@ mod sync;
 mod threads;
 mod user;
 mod window;
+mod winpos;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -110,6 +110,11 @@ build/win/comctl.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DI
 build/win/views.exe: userland/win/fixtures/mingw/views.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Window positions, states, z order, monitors, DPI and DWM.
+build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -ldwmapi -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -654,8 +659,21 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
 	      "views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
 	      "views.exe: tab 1 picked by mouse after a veto" \
-	      "views.exe: All list and tree checks passed" "winrun: views.exe exited with code 63" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "views.exe: All list and tree checks passed" "winrun: views.exe exited with code 63" \
+	      "winpos.exe: size kept within 200x150 and 640x480 by WM_GETMINMAXINFO" \
+	      "winpos.exe: WM_WINDOWPOSCHANGING moved the window to x 77, WM_MOVE at the client corner" \
+	      "winpos.exe: minimized and restored, normal rectangle kept" \
+	      "winpos.exe: maximized within the work area and the tracking size, minimized, restored twice" \
+	      "winpos.exe: SetWindowPlacement moved the window to 30,80" \
+	      "winpos.exe: child order A B C, then C after A" \
+	      "winpos.exe: top-level order: HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST, HWND_BOTTOM" \
+	      "winpos.exe: two children moved together by DeferWindowPos" \
+	      "winpos.exe: the child under a point found" \
+	      "winpos.exe: one monitor, its work area matches SPI_GETWORKAREA" \
+	      "winpos.exe: 96 DPI, per-monitor aware v2" \
+	      "winpos.exe: DWM composition on, frame bounds match the window rectangle" \
+	      "winpos.exe: All window position checks passed" "winrun: winpos.exe exited with code 64" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

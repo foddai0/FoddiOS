@@ -11,6 +11,7 @@ pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
 pub mod ctime;
+pub mod dwm;
 pub mod cxx;
 pub mod envapi;
 pub mod fileapi;
@@ -35,6 +36,7 @@ pub mod timeapi;
 pub mod ucrt;
 pub mod user32;
 pub mod version;
+pub mod winposapi;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -65,7 +67,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
-    Dll { name: "user32.dll", lookup: user32::lookup },
+    Dll { name: "user32.dll", lookup: user32_lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
@@ -75,6 +77,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "oleaut32.dll", lookup: oleaut32::lookup },
     Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
     Dll { name: "version.dll", lookup: version::dll::lookup },
+    Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
+    Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
+    Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
@@ -88,6 +93,10 @@ fn ole32_lookup(name: &[u8]) -> Option<usize> {
 }
 
 /// SHELL32.dll: command lines and the known folders.
+fn user32_lookup(name: &[u8]) -> Option<usize> {
+    user32::lookup(name).or_else(|| winposapi::lookup(name))
+}
+
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
     shell32::lookup(name).or_else(|| folders::lookup(name))
 }
@@ -264,7 +273,8 @@ const MODULE_BASE: u64 = 0x7900_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
 /// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
-/// "api-ms-win-crt-*" to ucrtbase and "vcruntime140_1" to vcruntime140.
+/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-shcore-*" to shcore,
+/// the ntuser sets to user32 and "vcruntime140_1" to vcruntime140.
 pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = [0u8; 64];
     if name.len() > lower.len() {
@@ -280,6 +290,10 @@ pub fn find(name: &[u8]) -> Option<usize> {
         lower = b"ucrtbase.dll";
     } else if lower.starts_with(b"vcruntime140") {
         lower = b"vcruntime140.dll";
+    } else if lower.starts_with(b"api-ms-win-shcore-") {
+        lower = b"shcore.dll";
+    } else if lower.starts_with(b"ext-ms-win-ntuser-") || lower.starts_with(b"api-ms-win-ntuser-") {
+        lower = b"user32.dll";
     }
     DLLS.iter().position(|d| {
         let full = d.name.as_bytes();
