@@ -32,6 +32,9 @@ release moves it under its version when `develop` is merged into `main`.
   Settings > Health; each incident, the health report and recent warnings go
   to Claude (at most 12 a day) and the explanation is kept in
   `FoddiOS/reports/<date>.txt`.
+- Security Center, step 1 (A4, ADR-0035): the firewall recognises port scans
+  (10 or more ports from one sender within 10 s) and netd reports each one as
+  a warning in the journal.
 
 ## [0.2.1] — 2026-12-16
 

@@ -515,8 +515,22 @@ def firewall_probes():
         time.sleep(0.5)
 
 
+def port_scan():
+    # A slow sweep of 12 ports (forwarded only in the network boot test):
+    # netd must report it as a port scan (A4, ADR-0035).
+    while True:
+        for port in range(15101, 15113):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+            time.sleep(0.5)
+        time.sleep(4)
+
+
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
+threading.Thread(target=port_scan, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()

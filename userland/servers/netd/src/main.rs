@@ -608,6 +608,15 @@ impl Stack {
         let packet = Packet { proto, src, src_port, dst_port, broadcast };
         let (verdict, new) = self.fw.inbound(now, &packet);
         let Verdict::Drop(reason) = verdict else { return true };
+        if let Some(scan) = self.fw.take_scan() {
+            // A sign of intrusion (A4): eventd keeps the warning.
+            println!(
+                "netd: warning: port scan from {}: {} or more ports tried in {} s, all blocked",
+                proto::Ipv4(scan.src),
+                scan.ports,
+                scan.over_ms.div_ceil(1000).max(1)
+            );
+        }
         // One line per new sender and port, and only a few per second: a
         // port scan must not flood the log.
         if new {
