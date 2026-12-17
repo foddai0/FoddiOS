@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
+  `https://github.com/foddai0/foddios/releases/latest/download` by default,
+  and the updater follows HTTPS redirects. The plan for bundled apps that
+  update on their own is in ADR-0052.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

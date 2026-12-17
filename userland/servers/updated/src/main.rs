@@ -148,16 +148,91 @@ impl Drop for Tcp {
     }
 }
 
-/// Starts a GET of `<server path>/<name>` and hands the body, piece by
-/// piece, to `sink`. Returns the number of bytes.
+/// Where one request goes: `https://host[:port]<path>`, the path with
+/// its query (the download addresses GitHub redirects to are long).
+struct Target {
+    host: Buf<128>,
+    port: u16,
+    path: Buf<2048>,
+}
+
+impl Target {
+    /// Parses an absolute `https://` address.
+    fn parse(url: &str) -> Option<Target> {
+        let rest = url.trim().strip_prefix("https://")?;
+        let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(cut);
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (authority, 443),
+        };
+        if host.is_empty() || host.contains('@') {
+            return None;
+        }
+        let mut t = Target { host: Buf::default(), port, path: Buf::default() };
+        t.host.write_str(host).ok()?;
+        if !path.starts_with('/') {
+            t.path.write_str("/").ok()?;
+        }
+        t.path.write_str(path).ok()?;
+        Some(t)
+    }
+
+    /// The target of a redirect: an absolute `https://` address, or a path
+    /// on the same server. Plain `http://` is refused.
+    fn redirect(&self, location: &str) -> Option<Target> {
+        let location = location.trim();
+        if location.starts_with("https://") {
+            return Target::parse(location);
+        }
+        if !location.starts_with('/') || location.starts_with("//") {
+            return None;
+        }
+        let mut t = Target { host: Buf::default(), port: self.port, path: Buf::default() };
+        t.host.write_str(self.host.as_str()).ok()?;
+        t.path.write_str(location).ok()?;
+        Some(t)
+    }
+}
+
+/// Redirects followed per request (GitHub's `releases/latest/download`
+/// takes two: to the newest release, then to the file's storage).
+const MAX_REDIRECTS: usize = 5;
+
+/// Starts a GET of `<server path>/<name>`, following redirects, and hands
+/// the body, piece by piece, to `sink`. Returns the number of bytes.
 fn fetch(
     server: &Server,
     name: &str,
     mut sink: impl FnMut(&[u8]) -> Result<(), i64>,
 ) -> Result<u64, i64> {
-    let host = server.host.as_str();
+    let mut target = Target { host: Buf::default(), port: server.port, path: Buf::default() };
+    target.host.write_str(server.host.as_str()).map_err(|_| EINVAL)?;
+    write!(target.path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
+    let mut redirects = 0;
+    loop {
+        if let Some(n) = get(server, &mut target, &mut sink)? {
+            return Ok(n);
+        }
+        redirects += 1;
+        if redirects > MAX_REDIRECTS {
+            println!("updated: too many redirects for {name}");
+            return Err(EIO);
+        }
+    }
+}
+
+/// One GET of `target`: the body goes to `sink` and its length comes
+/// back, or, on a redirect, `target` becomes its destination and `None`
+/// comes back.
+fn get(
+    server: &Server,
+    target: &mut Target,
+    sink: &mut impl FnMut(&[u8]) -> Result<(), i64>,
+) -> Result<Option<u64>, i64> {
+    let host = target.host.as_str();
     let ip = net()?.resolve(host, server.dns)?;
-    let socket = net()?.tcp_connect(ip, server.port)?;
+    let socket = net()?.tcp_connect(ip, target.port)?;
     let cfg = Config {
         host,
         now: (syscall::time_now_ms() / 1000) as i64,
@@ -177,29 +252,37 @@ fn fetch(
         println!("updated: cannot connect to {host}: {e}");
         EIO
     })?;
-    let mut path = Buf::<256>::default();
-    write!(path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
-    *stream = Streaming::start(
-        &mut tls,
-        "GET",
-        host,
-        path.as_str(),
-        &[("User-Agent", "FoddiOS-updated")],
-        &[],
-    )
-    .map_err(|e| {
-        println!("updated: request for {} failed: {e}", path.as_str());
+    let path = target.path.as_str();
+    // The log names the file, not the (long, signed) query of a download.
+    let shown = path.split('?').next().unwrap_or(path);
+    *stream = Streaming::start(&mut tls, "GET", host, path, &[], &[]).map_err(|e| {
+        println!("updated: request for {shown} failed: {e}");
         EIO
     })?;
+    if matches!(stream.status, 301 | 302 | 303 | 307 | 308) {
+        let next = stream.header("location").and_then(|l| target.redirect(l));
+        tls.close();
+        return match next {
+            Some(t) => {
+                println!("updated: {host}{shown} redirects to {}", t.host.as_str());
+                *target = t;
+                Ok(None)
+            }
+            None => {
+                println!("updated: {host}{shown} gave an unusable redirect");
+                Err(EIO)
+            }
+        };
+    }
     if stream.status != 200 {
-        println!("updated: {} answered HTTP {}", path.as_str(), stream.status);
+        println!("updated: {host}{shown} answered HTTP {}", stream.status);
         tls.close();
         return Err(if stream.status == 404 { ENOENT } else { EIO });
     }
     let mut total = 0u64;
     loop {
         let n = stream.read(&mut tls, chunk).map_err(|e| {
-            println!("updated: download of {} failed: {e}", path.as_str());
+            println!("updated: download of {shown} failed: {e}");
             EIO
         })?;
         if n == 0 {
@@ -209,7 +292,7 @@ fn fetch(
         total += n as u64;
     }
     tls.close();
-    Ok(total)
+    Ok(Some(total))
 }
 
 /// Opens `path` empty (creating it if needed).

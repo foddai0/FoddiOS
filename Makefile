@@ -56,10 +56,10 @@ userland: $(TEST_KEYS)
 # the version.
 SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt
 
-# The update server built into the image (ADR-0018), such as
-# https://updates.example.org/stable; empty: none (installed systems then
-# check only if /system/foddios/server names one).
-UPDATE_URL ?=
+# The update server built into the image (ADR-0018, ADR-0051): by default
+# the newest GitHub Release of the project; empty: none (installed systems
+# then check only if /system/foddios/server names one).
+UPDATE_URL ?= https://github.com/foddai0/foddios/releases/latest/download
 
 initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
@@ -1029,13 +1029,13 @@ test-install: $(TEST_KEYS)
 	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
-	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
+	  echo https://foddios.test:8449/releases/latest/download | mcopy -o -i $$ESP - ::/foddios/server
 	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \

@@ -16,12 +16,16 @@ FoddiOS looks for it in this order:
 
 1. `/system/foddios/server` on the installed system (the boot partition),
    to point one machine somewhere else;
-2. `/boot/update-server`, built into the image with `make UPDATE_URL=...`.
-   Every update carries it, so it can be changed by publishing an update
-   built with a new address.
+2. `/boot/update-server`, built into the image. By default (ADR-0051) it is
+   `https://github.com/foddai0/foddios/releases/latest/download`, the
+   newest GitHub Release; `make UPDATE_URL=...` builds another one in, and
+   `make UPDATE_URL=` none. Every update carries it, so it can be changed
+   by publishing an update built with a new address.
 
 Without either, installed systems do not check for updates (Settings >
-Updates says "No update server is set").
+Updates says "No update server is set"). FoddiOS follows up to five HTTPS
+redirects for each file, so the address may point at a server that
+redirects to where the files are stored.
 
 ## Making a release
 
@@ -48,6 +52,15 @@ Updates says "No update server is set").
    be deleted once the new manifest is up.
 4. `build/release/foddios.iso` is the matching installation image, with the
    same built-in address.
+
+### On GitHub Releases (the default address)
+
+Attach `build/release/stable/manifest` and `build/release/stable/initrd-<build>.tar`
+as assets of the GitHub Release `vX.Y.Z`, next to the ISO, and publish it as
+a normal release, not a pre-release: GitHub's `releases/latest` skips
+pre-releases and drafts, so those never reach installed machines. Upload
+both files before publishing the release, so the manifest and its package
+appear together.
 
 ### On Vercel
 
