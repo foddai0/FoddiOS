@@ -1,6 +1,7 @@
 //! CREATE, CLOSE, READ, WRITE, QUERY_DIRECTORY, QUERY_INFO and SET_INFO
 //! on the `Disk` share, backed by the `disk` mount of vfs.
 
+use crate::shares::Root;
 use crate::shares::{IPC, Shares};
 use crate::{
     CLOSE, Conn, Header, MAX_IO, Open, QUERY_DIRECTORY, QUERY_INFO, READ, Reply, SET_INFO, Server,
@@ -126,13 +127,15 @@ pub fn create(
     let Some(path) = mount_path(name, &mut pb) else {
         return r.error(status::OBJECT_NAME_INVALID);
     };
-    let Some(share) = c.trees.iter().flatten().find(|t| t.0 == h.tree_id).map(|t| t.1) else {
+    let Some((share, writable)) =
+        c.trees.iter().flatten().find(|t| t.0 == h.tree_id).map(|t| (t.1, t.2))
+    else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     if share == IPC {
         return open_pipe(c, h, path, r, last_file);
     }
-    let Some(disk) = server.shares.mount(share) else {
+    let Some(mut disk) = server.shares.mount(share) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     // The system folder is on the Disk share only.
@@ -141,6 +144,24 @@ pub fn create(
     }
     if disposition > 5 {
         return r.error(status::INVALID_PARAMETER);
+    }
+    // A read-only share opens existing files for reading only.
+    const WRITE_ACCESS: u32 = 0x0000_0002 // FILE_WRITE_DATA
+        | 0x0000_0004 // FILE_APPEND_DATA
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+    let desired = le::u32(body, 24);
+    if !writable
+        && (desired & WRITE_ACCESS != 0
+            || options & DELETE_ON_CLOSE != 0
+            || !matches!(disposition, OPEN | OPEN_IF))
+    {
+        return r.error(status::ACCESS_DENIED);
     }
     let Some(slot) = c.opens.iter().position(|o| o.is_none()) else {
         return r.error(status::INSUFFICIENT_RESOURCES);
@@ -175,6 +196,9 @@ pub fn create(
             if disposition == OPEN || disposition == OVERWRITE {
                 return r.error(status::OBJECT_NAME_NOT_FOUND);
             }
+            if !writable {
+                return r.error(status::ACCESS_DENIED);
+            }
             match disk.create(path, options & DIRECTORY_FILE != 0) {
                 Ok(f) => (f, 2),
                 Err(e) => return r.error(fs_status(e)),
@@ -186,7 +210,7 @@ pub fn create(
         file.size = 0;
     }
     if options & DELETE_ON_CLOSE != 0
-        && (path.is_empty() || (file.is_dir && dir_has_entries(disk, &file)))
+        && (path.is_empty() || (file.is_dir && dir_has_entries(&mut disk, &file)))
     {
         disk.close(file);
         return r.error(if path.is_empty() {
@@ -262,22 +286,26 @@ pub fn with_file(
         return pipe_op(&server.shares, c, slot, h, body, r);
     }
     let share = c.opens[slot].map_or(IPC, |o| o.share);
-    let Some(disk) = server.shares.mount(share) else {
+    let writable = c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.2);
+    if !writable && matches!(h.command, WRITE | SET_INFO) {
+        return r.error(status::ACCESS_DENIED);
+    }
+    let Some(mut disk) = server.shares.mount(share) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     if h.command == CLOSE {
         if let Some(open) = c.opens[slot].take() {
-            close(disk, open, body, r);
+            close(&mut disk, open, body, r);
         }
         return;
     }
     let Some(open) = c.opens[slot].as_mut() else { return };
     match h.command {
-        READ => read(disk, open, body, r),
-        WRITE => write(disk, open, body, r),
-        QUERY_DIRECTORY => query_directory(disk, open, body, r),
-        QUERY_INFO => query_info(disk, open, body, r),
-        _ => set_info(disk, open, body, r),
+        READ => read(&mut disk, open, body, r),
+        WRITE => write(&mut disk, open, body, r),
+        QUERY_DIRECTORY => query_directory(&mut disk, open, body, r),
+        QUERY_INFO => query_info(&mut disk, open, body, r),
+        _ => set_info(&mut disk, open, body, r),
     }
 }
 
@@ -337,7 +365,8 @@ fn pipe_op(shares: &Shares, c: &mut Conn, slot: usize, h: &Header, body: &[u8], 
             let Some(data) = body.get(off..off + len) else {
                 return r.error(status::INVALID_PARAMETER);
             };
-            c.pipe_len = pipe::transact(shares, data, &mut c.pipe_out);
+            let who = c.session.who;
+            c.pipe_len = pipe::transact(shares, &who, data, &mut c.pipe_out);
             let b = r.body();
             b[..17].fill(0);
             le::put16(b, 0, 17);
@@ -404,7 +433,7 @@ pub fn transceive(
         return r.error(status::INVALID_PARAMETER);
     };
     let mut tmp = [0u8; 2048];
-    let n = pipe::transact(shares, input, &mut tmp).min(max_out);
+    let n = pipe::transact(shares, &c.session.who, input, &mut tmp).min(max_out);
     let b = r.body();
     b[..48].fill(0);
     le::put16(b, 0, 49);
@@ -418,7 +447,7 @@ pub fn transceive(
     r.len = 48 + n.max(1);
 }
 
-fn close(disk: &mut Mount, open: Open, body: &[u8], r: &mut Reply) {
+fn close(disk: &mut Root, open: Open, body: &[u8], r: &mut Reply) {
     disk.close(open.file);
     r.len = 60;
     let b = r.body();
@@ -807,7 +836,7 @@ fn query_info(disk: &mut Mount, open: &Open, body: &[u8], r: &mut Reply) {
     info_reply(r, max, n, fixed);
 }
 
-fn set_info(disk: &mut Mount, open: &mut Open, body: &[u8], r: &mut Reply) {
+fn set_info(disk: &mut Root, open: &mut Open, body: &[u8], r: &mut Reply) {
     if body.len() < 32 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -862,7 +891,7 @@ fn set_info(disk: &mut Mount, open: &mut Open, body: &[u8], r: &mut Reply) {
     }
 }
 
-fn rename(disk: &mut Mount, open: &mut Open, data: &[u8], r: &mut Reply) {
+fn rename(disk: &mut Root, open: &mut Open, data: &[u8], r: &mut Reply) {
     if data.len() < 20 || open.path_len == 0 {
         return r.error(status::INVALID_PARAMETER);
     }

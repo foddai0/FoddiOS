@@ -369,6 +369,7 @@ dependencies = [
 name = "smbd"
 version = "0.1.0"
 dependencies = [
+ "foddi-accounts",
  "foddi-crypto",
  "foddi-smb",
  "libfoddi",
