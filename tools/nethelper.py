@@ -350,6 +350,13 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             index = 2
         answer = (f"Ciao! Questa è la risposta di prova al messaggio {turns}: \"{question}\". "
                   "Le risposte arrivano a pezzi, come dal vero Claude.")
+        if "diagnosis service" in str(request.get("system", "")):
+            # A3 diagnosis (ADR-0034): one question, no tools, with the
+            # incident, the health report and the journal's warnings.
+            ok = (turns == 1 and not tools and "Incident found by the health monitor" in question
+                  and "FoddiOS health report" in question and "Recent warnings and errors" in question)
+            answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
+                      "a leak; ending it was right." if ok else "Diagnosis request malformed.")
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,

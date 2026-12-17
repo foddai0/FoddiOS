@@ -79,19 +79,25 @@ fn text_path(s: &str) -> Path {
 }
 
 /// The health monitor's endpoint (A2).
-const HEALTHD: Handle = 4;
+pub const HEALTHD: Handle = 4;
 /// Where its report buffer is mapped.
 const HEALTH_BUF: u64 = 0x3000_0000;
 static mut HEALTH: Option<&'static mut [u8]> = None;
 
-/// Copies healthd's report into `out` (attaching a buffer the first time).
-fn system_health(out: &mut Out) -> Result<(), i64> {
-    // SAFETY: one thread; HEALTH is only used here.
+/// The buffer shared with healthd (attached the first time).
+pub fn health_buffer() -> Result<&'static [u8], i64> {
+    // SAFETY: one thread; HEALTH is only used here, and callers read the
+    // buffer between calls to healthd only.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
     if slot.is_none() {
         *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
     }
-    let buf = slot.as_ref().ok_or(EIO)?;
+    slot.as_deref().ok_or(EIO)
+}
+
+/// Copies healthd's report into `out` (attaching a buffer the first time).
+pub fn system_health(out: &mut Out) -> Result<(), i64> {
+    let buf = health_buffer()?;
     let n = libfoddi::health::report(HEALTHD).map_err(|_| EIO)?;
     let _ = out.write_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
     Ok(())
@@ -104,7 +110,12 @@ const EVENTS_TAIL: usize = 24 * 1024;
 
 /// Writes the lines of the event journal at `min` severity or above (and
 /// containing `contains`, if not empty), newest last, as many as fit.
-fn system_events(disk: &mut Mount, min: &str, contains: &str, out: &mut Out) -> Result<(), i64> {
+pub fn system_events(
+    disk: &mut Mount,
+    min: &str,
+    contains: &str,
+    out: &mut Out,
+) -> Result<(), i64> {
     let min = foddi_events::Severity::from_name(min).unwrap_or(foddi_events::Severity::Notice);
     let f = match disk.open(EVENTS_PATH) {
         Ok(f) => f,

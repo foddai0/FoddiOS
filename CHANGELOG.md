@@ -28,6 +28,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Under "Ask" a card on the desktop offers "End program" or "Ignore"; Settings >
   System > Health shows the processor, memory and disk and sets the rules
   (it replaces the "Power" placeholder row).
+- Claude explains incidents (A3 step 3, ADR-0034): an opt-in switch in
+  Settings > Health; each incident, the health report and recent warnings go
+  to Claude (at most 12 a day) and the explanation is kept in
+  `FoddiOS/reports/<date>.txt`.
 
 ## [0.2.1] — 2026-12-16
 

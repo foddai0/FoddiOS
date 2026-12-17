@@ -46,6 +46,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-claude",
  "foddi-events",
+ "foddi-health",
  "foddi-json",
  "foddi-locale",
  "foddi-tls",

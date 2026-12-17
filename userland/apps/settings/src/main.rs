@@ -254,6 +254,8 @@ enum Target {
     Storage(storage::Action),
     /// The Health page: family, mode (0 off, 1 ask, 2 auto).
     HealthRule(usize, usize),
+    /// The Health page's switch for Claude's diagnosis of incidents.
+    HealthDiagnose,
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -1753,6 +1755,7 @@ impl Settings<'_> {
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
+            Target::HealthDiagnose => self.health_diagnose_click(),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),

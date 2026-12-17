@@ -1,6 +1,8 @@
 //! The Health page (System > Health, A2/A3, ADR-0033): what the health
 //! monitor sees now, and the repair rules. Each family of incidents has
 //! Off / Ask / Automatic; a choice is sent to `healthd`, which saves it.
+//! A switch below lets Claude explain each incident in the day's report
+//! (ADR-0034, off by default).
 
 use crate::{CONTENT_W, CONTENT_X, Settings, Target};
 use core::fmt::Write;
@@ -46,6 +48,11 @@ impl Page {
 
 pub fn rule_rect(i: usize) -> Rect {
     Rect::new(CONTENT_X, RULES_Y + 44 + i as i32 * RULE_H, CONTENT_W, RULE_H - 8)
+}
+
+/// The row of the diagnosis switch, below the rules.
+pub fn diagnose_rect() -> Rect {
+    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 72)
 }
 
 pub fn seg_rect(i: usize) -> Rect {
@@ -123,6 +130,17 @@ impl Settings<'_> {
             let selected = modes[i].min(2) as usize;
             ui::segmented(c, &f.medium14, seg_rect(i), labels, selected, hover);
         }
+        let r = diagnose_rect();
+        Self::card(c, r, State::Normal);
+        self.toggle_row(
+            c,
+            r,
+            "settings.health.diagnose",
+            "settings.health.diagnose_desc",
+            modes[health::DIAGNOSE] == 1,
+            Target::HealthDiagnose,
+            true,
+        );
     }
 
     pub fn health_target(&self, x: i32, y: i32) -> Option<Target> {
@@ -133,7 +151,7 @@ impl Settings<'_> {
                 return Some(Target::HealthRule(i, k));
             }
         }
-        None
+        diagnose_rect().contains(x, y).then_some(Target::HealthDiagnose)
     }
 
     pub fn health_click(&mut self, family: usize, mode: usize) {
@@ -146,6 +164,21 @@ impl Settings<'_> {
                 println!("settings: health rule {}={name}", FAMILIES[family].0);
             }
             Err(e) => println!("settings: cannot set the health rule: error {e}"),
+        }
+    }
+}
+
+impl Settings<'_> {
+    pub fn health_diagnose_click(&mut self) {
+        let Some(mut modes) = self.health.modes else { return };
+        let on = modes[health::DIAGNOSE] != 1;
+        modes[health::DIAGNOSE] = u64::from(on);
+        match health::set_rules(HEALTH, modes) {
+            Ok(()) => {
+                self.health.modes = Some(modes);
+                println!("settings: health diagnosis {}", if on { "on" } else { "off" });
+            }
+            Err(e) => println!("settings: cannot set the health diagnosis: error {e}"),
         }
     }
 }

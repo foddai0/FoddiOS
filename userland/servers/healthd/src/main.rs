@@ -11,6 +11,12 @@
 //! Claude (`system_health` tool, through `claude-d`) and Settings ask it
 //! for a report or the numbers of the moment (`libfoddi::health`).
 //!
+//! When the user's rules say `diagnose=on` (ADR-0034), each incident that
+//! starts is kept for Claude: healthd signals claude-d, which takes it
+//! with `HEALTH_NEXT_DIAGNOSIS` and writes Claude's explanation into the
+//! day's report. healthd never calls claude-d, so the two cannot wait on
+//! each other.
+//!
 //! Capabilities: 0 = system control, 1 = vfs (SEND), 2 = its endpoint
 //! (RECV).
 
@@ -19,7 +25,9 @@
 
 use core::fmt::{self, Write};
 
-use foddi_health::{FAMILIES, Incident, Limits, Mode, Monitor, Proc, Repair, Rules, Sample};
+use foddi_health::{
+    FAMILIES, Incident, Limits, Mode, Monitor, Proc, Repair, Rules, Sample, protected,
+};
 use foddi_locale::time;
 use libfoddi::fs::Mount;
 use libfoddi::health::*;
@@ -48,6 +56,16 @@ const RECENT: usize = 8;
 const MIB: u64 = 1 << 20;
 /// Repairs waiting for the user at once.
 const MAX_PROPOSALS: usize = 4;
+/// Incidents waiting for Claude's diagnosis at once.
+const MAX_DIAGNOSES: usize = 4;
+
+/// An incident kept for Claude: its description, what was done about it.
+#[derive(Clone, Copy)]
+struct Diagnosis {
+    text: [u8; 400],
+    len: usize,
+    family: u64,
+}
 
 struct Recent {
     line: [u8; 160],
@@ -73,6 +91,9 @@ struct State {
     next_id: u64,
     /// The desktop's notification and bits, signalled when proposals change.
     watcher: Option<(Handle, u64)>,
+    diagnoses: [Option<Diagnosis>; MAX_DIAGNOSES],
+    /// claude-d's notification and bits, signalled when one waits.
+    diagnosis_watcher: Option<(Handle, u64)>,
 }
 
 static mut STATE: State = State {
@@ -98,7 +119,17 @@ static mut STATE: State = State {
     proposals: [None; MAX_PROPOSALS],
     next_id: 1,
     watcher: None,
+    diagnoses: [None; MAX_DIAGNOSES],
+    diagnosis_watcher: None,
 };
+
+/// The rules as one line, for the log: ` memory-growth=ask ... diagnose=off`.
+fn rules_line(rules: &Rules, out: &mut Out) {
+    for (f, m) in FAMILIES.iter().zip(rules.modes) {
+        let _ = write!(out, " {f}={}", m.name());
+    }
+    let _ = write!(out, " diagnose={}", if rules.diagnose { "on" } else { "off" });
+}
 
 fn mode_code(m: Mode) -> u64 {
     match m {
@@ -200,31 +231,45 @@ impl State {
             self.rules = rules;
             let mut text = [0u8; 160];
             let mut out = Out { buf: &mut text, len: 0 };
-            for (f, m) in foddi_health::FAMILIES.iter().zip(rules.modes) {
-                let _ = write!(out, " {f}={}", m.name());
-            }
+            rules_line(&rules, &mut out);
             let n = out.len;
             println!("healthd: repair rules:{}", core::str::from_utf8(&text[..n]).unwrap_or(""));
         }
     }
 
-    /// Applies the user's rules to an incident that started.
-    fn repair(&mut self, i: &Incident) {
-        let Some((repair, now)) = foddi_health::decide(&self.rules, i) else { return };
+    /// Applies the user's rules to an incident that started; says what
+    /// was done in `action` (for Claude's diagnosis).
+    fn repair(&mut self, i: &Incident, action: &mut Out) {
+        let Some((repair, now)) = foddi_health::decide(&self.rules, i) else {
+            let _ = match self.rules.mode(i.family()) {
+                Mode::Off => write!(action, "none: the user turned repairs off for this kind"),
+                _ => write!(action, "none: FoddiOS has no automatic repair for this kind"),
+            };
+            return;
+        };
         let mode = self.rules.mode(i.family()).name();
         match repair {
             Repair::End { pid } if now => match system::kill(SYSTEM, pid) {
-                Ok(()) => println!(
-                    "healthd: repair: ended {} (pid {pid}) after the {} incident (rule {}={mode})",
-                    i.name(),
-                    i.family(),
-                    i.family()
-                ),
+                Ok(()) => {
+                    println!(
+                        "healthd: repair: ended {} (pid {pid}) after the {} incident (rule {}={mode})",
+                        i.name(),
+                        i.family(),
+                        i.family()
+                    );
+                    let _ = write!(action, "the program was ended automatically (user's rule)");
+                }
                 Err(e) => {
-                    println!("healthd: error: cannot end {} (pid {pid}): error {e}", i.name())
+                    println!("healthd: error: cannot end {} (pid {pid}): error {e}", i.name());
+                    let _ = write!(action, "ending the program failed with error {e}");
                 }
             },
             Repair::End { pid } => {
+                let _ = if protected(i.name()) && mode == "auto" {
+                    write!(action, "a system service: ending it was proposed to the user, not done")
+                } else {
+                    write!(action, "ending the program was proposed to the user")
+                };
                 println!(
                     "healthd: notice: proposal: end {} (pid {pid}) after the {} incident (rule {}={mode})",
                     i.name(),
@@ -276,8 +321,37 @@ impl State {
 
     fn incident(&mut self, i: &Incident) {
         println!("healthd: {i}");
-        self.repair(i);
+        let mut action = [0u8; 120];
+        let mut a = Out { buf: &mut action, len: 0 };
+        if i.started {
+            self.repair(i, &mut a);
+        }
+        let action_len = a.len;
         let t = time::local(syscall::time_now_ms());
+        if i.started && self.rules.diagnose {
+            let mut d = Diagnosis { text: [0; 400], len: 0, family: 0 };
+            d.family = FAMILIES.iter().position(|f| *f == i.family()).unwrap_or(0) as u64;
+            let mut out = Out { buf: &mut d.text, len: 0 };
+            let _ = write!(
+                out,
+                "{i}\nseen at {:02}:{:02}:{:02} local time\naction taken: {}",
+                t.hour,
+                t.minute,
+                t.second,
+                core::str::from_utf8(&action[..action_len]).unwrap_or("")
+            );
+            d.len = out.len;
+            match self.diagnoses.iter_mut().find(|d| d.is_none()) {
+                Some(slot) => {
+                    *slot = Some(d);
+                    println!("healthd: the {} incident waits for Claude's diagnosis", i.family());
+                    if let Some((n, bits)) = self.diagnosis_watcher {
+                        let _ = ipc::notify_signal(n, bits);
+                    }
+                }
+                None => println!("healthd: too many incidents wait for a diagnosis, one left out"),
+            }
+        }
         let mut r = Recent { line: [0; 160], len: 0, at: (t.hour, t.minute, t.second) };
         let mut out = Out { buf: &mut r.line, len: 0 };
         let _ = write!(out, "{i}");
@@ -428,12 +502,44 @@ impl State {
                 for (w, m) in reply.data.iter_mut().zip(self.rules.modes) {
                     *w = mode_code(m);
                 }
+                reply.data[DIAGNOSE] = u64::from(self.rules.diagnose);
+            }
+            HEALTH_WATCH_DIAGNOSIS if msg.cap != NO_CAP => {
+                if badge != BADGE_CLAUDE {
+                    return Err(EPERM);
+                }
+                if let Some((old, _)) = self.diagnosis_watcher.take() {
+                    let _ = ipc::cap_close(old);
+                }
+                self.diagnosis_watcher = Some((msg.cap as Handle, msg.data[0]));
+                if self.diagnoses.iter().any(|d| d.is_some()) {
+                    let _ = ipc::notify_signal(msg.cap as Handle, msg.data[0]);
+                }
+            }
+            HEALTH_NEXT_DIAGNOSIS => {
+                if badge != BADGE_CLAUDE {
+                    return Err(EPERM);
+                }
+                let c = self
+                    .clients
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
+                    .ok_or(ENOENT)?;
+                if let Some(d) = self.diagnoses[0].take() {
+                    self.diagnoses.rotate_left(1);
+                    if let Some((_, buf)) = self.clients[c].as_mut() {
+                        buf[..d.len].copy_from_slice(&d.text[..d.len]);
+                    }
+                    reply.data[0] = d.len as u64;
+                    reply.data[1] = d.family;
+                }
             }
             HEALTH_SET_RULES => {
                 if badge != BADGE_SETTINGS {
                     return Err(EPERM);
                 }
                 let mut rules = self.rules;
+                rules.diagnose = msg.data[DIAGNOSE] == 1;
                 for (m, &w) in rules.modes.iter_mut().zip(&msg.data) {
                     *m = match w {
                         0 => Mode::Off,
@@ -445,9 +551,7 @@ impl State {
                 self.save_rules()?;
                 let mut text = [0u8; 160];
                 let mut out = Out { buf: &mut text, len: 0 };
-                for (f, m) in FAMILIES.iter().zip(rules.modes) {
-                    let _ = write!(out, " {f}={}", m.name());
-                }
+                rules_line(&rules, &mut out);
                 let n = out.len;
                 println!(
                     "healthd: repair rules set:{}",

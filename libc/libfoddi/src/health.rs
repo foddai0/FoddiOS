@@ -26,10 +26,21 @@ pub const HEALTH_PROPOSAL: u64 = 5;
 /// Answers proposal `data[0]`: `data[1]` = 1 to repair, 0 to leave it.
 pub const HEALTH_DECIDE: u64 = 6;
 /// The repair rules, `data[i]` = 0 off, 1 ask, 2 auto for the families of
-/// `foddi_health::FAMILIES`.
+/// `foddi_health::FAMILIES`, and `data[DIAGNOSE]` = 1 when Claude explains
+/// incidents.
 pub const HEALTH_RULES: u64 = 7;
 /// Sets the rules (same layout) and saves them (Settings' badge only).
 pub const HEALTH_SET_RULES: u64 = 8;
+/// Signals `data[0]` bits on the notification `cap` whenever an incident
+/// waits for Claude's diagnosis (claude-d's badge only, ADR-0034).
+pub const HEALTH_WATCH_DIAGNOSIS: u64 = 9;
+/// Takes the oldest incident waiting for a diagnosis: its description
+/// goes into the attached buffer. Reply: `data[0]` its length, 0 when
+/// none waits; `data[1]` the family (index into `FAMILIES`).
+pub const HEALTH_NEXT_DIAGNOSIS: u64 = 10;
+
+/// The word of [`HEALTH_RULES`] that holds the diagnosis switch.
+pub const DIAGNOSE: usize = 4;
 
 /// A repair that waits for the user: end process `pid` (named `name`)
 /// after an incident of family `family` (an index into
@@ -182,6 +193,26 @@ pub fn rules(healthd: Handle) -> Result<[u64; 6], i64> {
     ipc::call(healthd, &mut msg)?;
     check(&msg)?;
     Ok(msg.data)
+}
+
+/// Signals `bits` on `notification` when an incident waits for a diagnosis.
+pub fn watch_diagnosis(healthd: Handle, notification: Handle, bits: u64) -> Result<(), i64> {
+    let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+    let mut msg = Message::new(HEALTH_WATCH_DIAGNOSIS);
+    msg.cap = send as u64;
+    msg.data[0] = bits;
+    let r = ipc::call(healthd, &mut msg).and_then(|_| check(&msg));
+    let _ = ipc::cap_close(send);
+    r
+}
+
+/// Takes the next incident to diagnose into the attached buffer: its
+/// length (0 when none waits) and its family.
+pub fn next_diagnosis(healthd: Handle) -> Result<(usize, u64), i64> {
+    let mut msg = Message::new(HEALTH_NEXT_DIAGNOSIS);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok(((msg.data[0] as usize).min(REPORT_SIZE), msg.data[1]))
 }
 
 pub fn set_rules(healthd: Handle, modes: [u64; 6]) -> Result<(), i64> {

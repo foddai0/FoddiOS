@@ -712,26 +712,38 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
-	  printf 'memory-growth=auto\ncpu-hog=ask\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
-	  QEMU_DISK=build/disk-health-$$fw.img QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask" \
+	  printf 'memory-growth=auto\ncpu-hog=ask\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
+	  printf 'sk-ant-api03-foddios-test' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
+	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
 	    "healthd: notice: incident over: memory-growth: leak" || exit 1; \
 	  ! grep -q "leak: holding 64 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
+	  report=$$(mdir -b -i build/disk-health-$$fw.img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Claude's diagnosis:" || { echo "FAIL: no diagnosis in the day's report"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (stand-in): the program kept taking memory" || { echo "FAIL: the diagnosis request was malformed"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
 	  cp $(DISK) build/disk-health-$$fw.img; \
 	  QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
-	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:1 dump:build/screen-health-page-$$fw.ppm" \
+	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:0.5 \
+	      move:-2000,-2000 move:998,599 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
 	      "settings: page health" "settings: health rule memory-growth=auto" \
-	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask" || exit 1; \
+	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=off" \
+	      "settings: health diagnosis on" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \

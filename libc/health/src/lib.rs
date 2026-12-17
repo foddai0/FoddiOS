@@ -505,16 +505,20 @@ impl Mode {
 /// shows them.
 pub const FAMILIES: [&str; 4] = ["memory-growth", "cpu-hog", "low-memory", "low-disk"];
 
-/// The user's repair rules, one mode per family. Saved as lines
-/// `family=mode` in `FoddiOS/repair-rules`.
+/// The user's repair rules, one mode per family, and whether Claude is
+/// asked to explain incidents. Saved as lines `family=mode` and
+/// `diagnose=on|off` in `FoddiOS/repair-rules`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rules {
     pub modes: [Mode; FAMILIES.len()],
+    /// Send each incident to Claude for a diagnosis (ADR-0034). Off by
+    /// default: it sends system data to the API and uses the user's key.
+    pub diagnose: bool,
 }
 
 impl Rules {
-    /// Everything asks first.
-    pub const DEFAULT: Rules = Rules { modes: [Mode::Ask; FAMILIES.len()] };
+    /// Everything asks first; no diagnosis.
+    pub const DEFAULT: Rules = Rules { modes: [Mode::Ask; FAMILIES.len()], diagnose: false };
 
     /// Reads the saved rules; unknown lines are ignored, missing families
     /// keep the default.
@@ -522,6 +526,14 @@ impl Rules {
         let mut r = Rules::DEFAULT;
         for line in text.lines() {
             let Some((family, mode)) = line.split_once('=') else { continue };
+            if family.trim() == "diagnose" {
+                match mode.trim() {
+                    "on" => r.diagnose = true,
+                    "off" => r.diagnose = false,
+                    _ => {}
+                }
+                continue;
+            }
             if let (Some(i), Some(m)) =
                 (FAMILIES.iter().position(|f| *f == family.trim()), Mode::parse(mode))
             {
@@ -540,7 +552,7 @@ impl Rules {
         for (f, m) in FAMILIES.iter().zip(self.modes) {
             writeln!(out, "{f}={}", m.name())?;
         }
-        Ok(())
+        writeln!(out, "diagnose={}", if self.diagnose { "on" } else { "off" })
     }
 }
 
@@ -623,8 +635,14 @@ mod rule_tests {
         assert_eq!(r.mode("low-disk"), Mode::Ask);
         let mut s = String::new();
         r.write(&mut s).unwrap();
-        assert_eq!(s, "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\n");
+        assert_eq!(
+            s,
+            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\ndiagnose=off\n"
+        );
         assert_eq!(Rules::parse(&s), r);
+        assert!(!r.diagnose);
+        assert!(Rules::parse("diagnose = on\n").diagnose);
+        assert!(!Rules::parse("diagnose=maybe\n").diagnose);
     }
 
     #[test]
