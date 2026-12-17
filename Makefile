@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
+HOST_CRATES := libc/locale libc/keymap libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -306,8 +306,10 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
 # process, pastes it from the system clipboard at the start of xnote.txt,
 # selects the second line with Shift+End and types over it, then adds "!"
-# at the very end (Ctrl+Home, Ctrl+End) and saves:
-# "Ciao da FoddiOS\r\nfine\r\n!"
+# at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
+# keyboard layout is switched to Italian on the taskbar (at 1150,776), so
+# "fine" is followed by "è@" (the [ key, and AltGr with the ; key):
+# "Ciao da FoddiOS\r\nfineè@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
 # (its window is placed at 350,251, so its File menu is at 372,298).
@@ -327,8 +329,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
   move:-2000,-2000 move:300,238 press release wait:1 \
   move:-2000,-2000 move:320,370 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
-  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
-  ctrl-v shift-end f i n e ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
+  wait:1 move:-2000,-2000 move:1150,776 press release until:shell:_keyboard_layout_it wait:0.5 \
+  move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   move:-2000,-2000 move:372,298 press release wait:1 \
   move:-2000,-2000 move:392,430 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted
@@ -568,13 +571,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
-	      "shell: winrun exited with code 0" "xnote.exe: saved 24 bytes to C:\\xnote.txt" \
+	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 24 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | grep -q "^fine" || exit 1; \
 	  test "$$(mtype -i build/disk-$$fw.img ::/xnote.txt | tail -c 1)" = "!" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineè@'.encode() in d or 'fineè@'.encode('cp1252') in d else 1)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/keyboard | grep -qx it || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \

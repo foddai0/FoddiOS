@@ -100,7 +100,7 @@ fn main() -> i32 {
             (lang, name)
         }
     };
-    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name) {
+    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name, disk) {
         Ok(d) => d,
         Err(e) => {
             println!("shell: cannot create the desktop: error {e}");

@@ -144,7 +144,10 @@ lock.other = Torna all'orologio
 lock.date.sep =
 menu.lock = Blocca
 taskbar.start = Start
-taskbar.lang = ITA
+taskbar.layout.us = ENG
+taskbar.layout.it = ITA
+taskbar.layout.us.tip = Tastiera: inglese (USA)
+taskbar.layout.it.tip = Tastiera: italiano
 
 # File (esplora file)
 files.place.disk = Disco locale

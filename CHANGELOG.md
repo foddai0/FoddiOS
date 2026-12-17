@@ -23,6 +23,11 @@ release moves it under its version when `develop` is merged into `main`.
   line input modes with or without echo, Ctrl+C handlers
   (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
   `_kbhit` and friends of the C runtimes.
+- Keyboard: the Italian layout (`è à ò ù ì`, AltGr for `@ # [ ] { } €`)
+  next to US English. The `ENG` / `ITA` indicator next to the clock
+  switches the layout with a click and the choice is kept on the disk
+  (ADR-0041, backlog item D3). Keyboard drivers now report key positions
+  and the display server applies the layout.
 
 ### Fixed
 - Filesystem servers ran out of client slots after 32 programs had used
