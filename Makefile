@@ -1170,16 +1170,15 @@ release-iso: iso
 
 # Boots the release ISO (BIOS and UEFI) with a copy of the test disk: the
 # desktop must start, no boot check may run, the disk must be left as it
-# was (no test files), with remote administration off (ADR-0051)
-# nothing may listen on the network, and automatic time starts off.
+# was (no test files), and with remote administration off (ADR-0051)
+# nothing may listen on the network.
 test-release: release-iso $(DISK)
 	@for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-release-$$fw.img; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-release-$$fw.img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh $(RELEASE_ISO) $$fw timeout "init: starting system services (release image)" \
 	      "init: all services running" "fat: FAT32 volume mounted" "shell: ready" \
-	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" \
-	      "timed: ready, time zone Europe/Rome, time set by hand" || exit 1; \
+	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" || exit 1; \
 	  log=build/release/$$(basename $(RELEASE_ISO) .iso)-$$fw.log; \
 	  ! grep -E "init: started (fs-check|disk-check|sys-check|winrun|net-check) " $$log || { echo "FAIL: a boot check ran in the release image"; exit 1; }; \
 	  ! mdir -i build/disk-release-$$fw.img ::/WinTest >/dev/null 2>&1 || { echo "FAIL: the release image wrote test files"; exit 1; }; \

@@ -8,20 +8,13 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-18
-
-The first release published on GitHub Releases with a downloadable ISO.
-
 ### Added
 - Release image (ADR-0050): `make release-iso` builds
   `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
   file attached to each GitHub release. It starts none of the boot checks
   (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
   `net-check`), so it leaves the user's disk as it was; `make
-  test-release` boots it in BIOS and UEFI and checks that. On a fresh
-  disk it also leaves automatic time off until the user turns it on, as
-  the plain pool.ntp.org names may not be a product's default (BACKLOG
-  LEG4).
+  test-release` boots it in BIOS and UEFI and checks that.
 - Remote administration and sharing switch on Settings > System
   (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
   off on a fresh disk, so a new machine listens on nothing; a change takes

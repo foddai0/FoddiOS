@@ -41,14 +41,14 @@ themes, built on design tokens and checked for WCAG AA contrast.
 
 ## Download
 
-Every release has a ready-to-boot ISO, with its version in the file name and
+From 1.0.0 every release has a ready-to-boot ISO, with its version in the file name and
 its SHA-256 sum next to it:
 **[latest release](https://github.com/foddai0/foddios/releases/latest)** ·
 [all releases](https://github.com/foddai0/foddios/releases).
 
 ```sh
-sha256sum -c foddios-1.0.0-x86_64.iso.sha256
-qemu-system-x86_64 -M q35 -m 1G -cdrom foddios-1.0.0-x86_64.iso
+sha256sum -c foddios-X.Y.Z-x86_64.iso.sha256
+qemu-system-x86_64 -M q35 -m 1G -cdrom foddios-X.Y.Z-x86_64.iso
 ```
 
 In VirtualBox: a new VM of type "Other/Unknown (64-bit)" with 1 GB of memory
@@ -79,10 +79,10 @@ open an issue, suggest an idea or send a pull request. See
 
 ## Privacy
 
-FoddiOS has no telemetry. It asks an internet time server for the time only
-after you turn on automatic time in Settings > Date & time (pool.ntp.org
-unless you pick another, about once an hour; like any connection, this shows
-the server your IP address). When you
+FoddiOS has no telemetry. By itself it only asks an internet time server for
+the time (pool.ntp.org by default, about once an hour; like any connection,
+this shows the server your IP address); you can pick another server or turn
+it off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).

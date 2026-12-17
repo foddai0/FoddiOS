@@ -17,9 +17,7 @@ and wrong for somebody's computer.
   `FODDIOS_RELEASE` set; `init` then starts none of the boot checks
   (`fs-check`, `disk-check`, `sys-check`, the boot-time `winrun` programs,
   `net-check`) and prints `init: starting system services (release image)`.
-  On a fresh disk `timed` also starts with automatic time off (the NTP
-  Pool asks products not to default to the plain pool.ntp.org names; the
-  vendor zone is BACKLOG LEG4). Everything else (drivers, servers,
+  Everything else (drivers, servers,
   desktop, apps, the installer) is the same code the tests boot. The flag lives in the initrd, so a system
   installed from the release ISO, and its updates built the same way, stay
   release builds.

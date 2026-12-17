@@ -19,10 +19,7 @@
 //! zone=Europe/Rome
 //! ```
 //!
-//! Without the file: automatic, `pool.ntp.org`, Europe/Rome; in a release
-//! image (ADR-0050) automatic time starts off until the user turns it on,
-//! because the plain pool.ntp.org names may not be a product's default
-//! (ADR-0045, BACKLOG LEG4). Settings
+//! Without the file: automatic, `pool.ntp.org`, Europe/Rome. Settings
 //! reads the status and changes these through `libfoddi::timesvc`; each
 //! change is saved.
 //!
@@ -59,9 +56,6 @@ const CONF: &str = "FoddiOS/time.conf";
 /// A placeholder until FoddiOS has an NTP Pool vendor zone (ADR-0045,
 /// BACKLOG LEG4).
 const DEFAULT_SERVER: &str = "pool.ntp.org";
-/// Whether a fresh disk gets automatic time: not in release images until
-/// FoddiOS has its vendor zone (BACKLOG LEG4).
-const AUTO_BY_DEFAULT: bool = option_env!("FODDIOS_RELEASE").is_none();
 
 /// Timer bit of the endpoint's notification.
 const TICK: u64 = 1;
@@ -102,7 +96,7 @@ impl Config {
     fn default() -> Config {
         let mut server = Text::new();
         let _ = server.write_str(DEFAULT_SERVER);
-        Config { auto: AUTO_BY_DEFAULT, server, zone: Zone::from_id(0) }
+        Config { auto: true, server, zone: Zone::from_id(0) }
     }
 
     fn parse(text: &str) -> Config {
@@ -453,7 +447,7 @@ fn main() -> i32 {
         net: None,
         status: Status {
             state: State::Waiting,
-            auto: AUTO_BY_DEFAULT,
+            auto: true,
             zone: 0,
             synced_ms: 0,
             offset_ms: 0,
