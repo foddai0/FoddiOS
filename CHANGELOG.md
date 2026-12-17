@@ -147,6 +147,9 @@ release moves it under its version when `develop` is merged into `main`.
   string comparison and case mapping, the code pages 1252, 437 and 850,
   and `setlocale`/`localeconv` in the C runtimes.
 
+- Task Manager: letters typed in quick succession select the first
+  process whose name starts with all of them, as in Windows lists.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
