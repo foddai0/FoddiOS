@@ -20,7 +20,7 @@ exports! {
     DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
     GetTimeZoneInformation, GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
     GlobalUnlock, LocalAlloc, LocalFree, LocalLock, LocalReAlloc, LocalSize, LocalUnlock,
-    GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+    GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
     GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
@@ -30,7 +30,7 @@ exports! {
     IsDBCSLeadByte, IsDBCSLeadByteEx, IsDebuggerPresent,
     IsProcessorFeaturePresent, LoadLibraryA, LoadLibraryExA,
     LoadLibraryExW, LoadLibraryW, MultiByteToWideChar, OutputDebugStringA, OutputDebugStringW,
-    QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP, SetConsoleMode,
+    QueryPerformanceCounter, QueryPerformanceFrequency, SetConsoleCP,
     SetConsoleOutputCP, SetLastError, SetStdHandle, Sleep, TlsAlloc, TlsFree,
     TlsGetValue, TlsSetValue, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery, WideCharToMultiByte,
     WriteConsoleA, WriteConsoleW, lstrlenA, lstrlenW, ReadConsoleA, ReadConsoleW,
@@ -221,24 +221,6 @@ extern "win64" fn WriteConsoleW(
     }
     store(written, count);
     TRUE
-}
-
-extern "win64" fn GetConsoleMode(handle: u64, mode: *mut u32) -> BOOL {
-    match handle {
-        // ENABLE_PROCESSED_INPUT | LINE_INPUT | ECHO_INPUT
-        STDIN => store(mode, 0x7),
-        // ENABLE_PROCESSED_OUTPUT | WRAP_AT_EOL_OUTPUT
-        STDOUT | STDERR => store(mode, 0x3),
-        _ => return fail(error::INVALID_HANDLE, FALSE),
-    }
-    TRUE
-}
-
-extern "win64" fn SetConsoleMode(handle: u64, _mode: u32) -> BOOL {
-    match handle {
-        STDIN | STDOUT | STDERR => TRUE,
-        _ => fail(error::INVALID_HANDLE, FALSE),
-    }
 }
 
 /// The console works in UTF-8 (code page 65001).

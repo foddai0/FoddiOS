@@ -1,9 +1,9 @@
 //! The console window: what a Windows console program shows when it is
 //! started from the desktop.
 //!
-//! A grid of 80 x 25 character cells drawn with a monospaced font. Output
-//! scrolls up at the bottom; standard input reads lines typed into the
-//! window (with echo and backspace, like the Windows console's line input
+//! The cells of the console's screen buffer (`screen.rs`, 80 x 25) drawn
+//! with a monospaced font in the 16 console colours; standard input reads
+//! lines typed into the window (with echo and backspace, like the Windows console's line input
 //! mode). Closing the window ends the program, as on Windows. When the
 //! program ends by itself the window stays open with its exit code until
 //! the user closes it or presses a key.
@@ -26,8 +26,13 @@ use libfoddi::display::{
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 
-pub const COLS: usize = 80;
-pub const ROWS: usize = 25;
+use crate::screen::{
+    COLS, COMMON_LVB_REVERSE_VIDEO, COMMON_LVB_UNDERSCORE, Cell, DEFAULT_ATTR, DEFAULT_OUTPUT_MODE,
+    PALETTE, ROWS, Screen,
+};
+
+/// The attribute of winrun's own notes in the window (dark grey).
+const NOTE_ATTR: u16 = 0x08;
 const PAD: i32 = 12;
 const LINE_H: i32 = 20;
 const BACKGROUND: Color = Color::hex(0x141317);
@@ -37,14 +42,6 @@ pub const CONTROL_C_EXIT: u32 = 0xc000_013a;
 
 static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Cell {
-    c: char,
-    note: bool,
-}
-
-const BLANK: Cell = Cell { c: ' ', note: false };
-
 pub struct Window {
     d: Display,
     s: Surface,
@@ -53,15 +50,8 @@ pub struct Window {
     advance: i32,
     width: i32,
     height: i32,
-    cells: Vec<Cell>,
-    cx: usize,
-    cy: usize,
-    /// Rows to present: first and one past the last.
-    dirty: Option<(usize, usize)>,
-    utf8: [u8; 4],
-    utf8_len: usize,
-    cursor: bool,
-    note: bool,
+    /// The cursor is shown while the program reads typed input.
+    reading: bool,
     lang: Lang,
     /// The program name, for the log.
     name: String,
@@ -69,20 +59,22 @@ pub struct Window {
 
 struct Global(UnsafeCell<Option<Window>>);
 
-// SAFETY: winrun has a single thread.
+// SAFETY: winrun code runs under the winrun lock (see `threads`), one
+// thread at a time.
 unsafe impl Sync for Global {}
 
 static WINDOW: Global = Global(UnsafeCell::new(None));
 
 /// The console window, if the program has one.
 pub fn get() -> Option<&'static mut Window> {
-    // SAFETY: single-threaded; callers do not keep the reference across
-    // calls that could take it again.
+    // SAFETY: under the winrun lock; callers do not keep the reference
+    // across calls that could take it again.
     unsafe { (*WINDOW.0.get()).as_mut() }
 }
 
-/// Opens the console window on the display behind `cap`, titled `title`.
-pub fn open(cap: Handle, lang: Lang, title: &str) -> Result<(), i64> {
+/// Opens the console window on the display behind `cap`, titled `title`,
+/// showing `screen`.
+pub fn open(cap: Handle, lang: Lang, title: &str, screen: &mut Screen) -> Result<(), i64> {
     let mut d = Display::connect(cap)?;
     foddi_gfx::theme::apply(d.appearance);
     let font = Font::parse(MONO);
@@ -91,31 +83,33 @@ pub fn open(cap: Handle, lang: Lang, title: &str) -> Result<(), i64> {
     let height = 2 * PAD + ROWS as i32 * LINE_H;
     let s =
         d.create(width, height, PLACE_AUTO, PLACE_AUTO, LAYER_NORMAL | FLAG_DECORATED, title)?;
-    let mut w = Window {
-        d,
-        s,
-        font,
-        advance,
-        width,
-        height,
-        cells: alloc::vec![BLANK; COLS * ROWS],
-        cx: 0,
-        cy: 0,
-        dirty: None,
-        utf8: [0; 4],
-        utf8_len: 0,
-        cursor: false,
-        note: false,
-        lang,
-        name: title.into(),
-    };
-    w.draw_rows(0, ROWS);
+    let mut w =
+        Window { d, s, font, advance, width, height, reading: false, lang, name: title.into() };
+    screen.mark_all();
+    w.draw(screen);
     let _ = w.d.present_all(&w.s);
     let _ = w.d.show(&w.s, true);
-    // SAFETY: single-threaded, and nothing borrows the window yet.
+    // SAFETY: under the winrun lock, and nothing borrows the window yet.
     unsafe { *WINDOW.0.get() = Some(w) };
     println!("winrun: console window open ({COLS}x{ROWS})");
     Ok(())
+}
+
+/// The colour of console colour `index` in this window: the window's own
+/// background, text and note colours for black, grey and dark grey, the
+/// Windows console's colours for the others.
+fn colour(index: u16) -> Color {
+    match index & 0xf {
+        0 => BACKGROUND,
+        7 => TEXT,
+        8 => NOTE,
+        i => Color::hex(PALETTE[i as usize]),
+    }
+}
+
+/// The left edge of column `col`, for a cell advance in 1/64 pixel.
+fn col_x(advance: i32, col: usize) -> i32 {
+    PAD + (col as i32 * advance + 32) / 64
 }
 
 impl Window {
@@ -123,7 +117,9 @@ impl Window {
         Rect::new(0, PAD + row as i32 * LINE_H, self.width, LINE_H)
     }
 
-    fn draw_rows(&mut self, first: usize, end: usize) {
+    /// Draws the rows of `screen` that changed and returns their area.
+    fn draw(&mut self, screen: &mut Screen) -> Option<Rect> {
+        let (first, end) = screen.take_dirty()?;
         let (w, h) = (self.width, self.height);
         let mut c = Canvas::new(self.s.pixels(), w, h, w as usize);
         if first == 0 {
@@ -137,114 +133,52 @@ impl Window {
             let y = PAD + row as i32 * LINE_H;
             c.fill_rect(Rect::new(0, y, w, LINE_H), BACKGROUND);
             for col in 0..COLS {
-                let cell = self.cells[row * COLS + col];
+                let cell = screen.cell(col, row);
+                let (mut fg, mut bg) = (cell.attr & 0xf, cell.attr >> 4 & 0xf);
+                if cell.attr & COMMON_LVB_REVERSE_VIDEO != 0 {
+                    core::mem::swap(&mut fg, &mut bg);
+                }
+                let x = col_x(self.advance, col);
+                let cw = col_x(self.advance, col + 1) - x;
+                if bg != 0 {
+                    c.fill_rect(Rect::new(x, y, cw, LINE_H), colour(bg));
+                }
+                if cell.attr & COMMON_LVB_UNDERSCORE != 0 {
+                    c.fill_rect(Rect::new(x, y + LINE_H - 3, cw, 1), colour(fg));
+                }
                 if cell.c == ' ' {
                     continue;
                 }
-                let x = PAD + (col as i32 * self.advance + 32) / 64;
                 let mut buf = [0u8; 4];
-                let colour = if cell.note { color::muted() } else { color::foreground() };
-                self.font.draw(&mut c, x, y + baseline, cell.c.encode_utf8(&mut buf), colour);
+                self.font.draw(&mut c, x, y + baseline, cell.c.encode_utf8(&mut buf), colour(fg));
             }
-            if self.cursor && row == self.cy && self.cx < COLS {
-                let x = PAD + (self.cx as i32 * self.advance + 32) / 64;
+            if self.reading && screen.cursor_visible && row == screen.cy {
+                let x = col_x(self.advance, screen.cx);
                 let cw = (self.advance + 63) / 64;
                 c.fill_rect(Rect::new(x, y + LINE_H - 4, cw, 2), color::primary());
             }
         }
-    }
-
-    fn mark(&mut self, row: usize) {
-        self.dirty = Some(match self.dirty {
-            Some((a, b)) => (a.min(row), b.max(row + 1)),
-            None => (row, row + 1),
-        });
-    }
-
-    /// Draws and presents the rows that changed.
-    fn present(&mut self) {
-        let Some((first, end)) = self.dirty.take() else { return };
-        self.draw_rows(first, end);
         let r = self.row_rect(first).union(&self.row_rect(end - 1));
-        let r = if first == 0 { r.union(&Rect::new(0, 0, self.width, PAD)) } else { r };
-        let _ = self.d.present(&self.s, r.x, r.y, r.w, r.h);
+        Some(if first == 0 { r.union(&Rect::new(0, 0, self.width, PAD)) } else { r })
     }
 
-    fn scroll(&mut self) {
-        self.cells.copy_within(COLS.., 0);
-        self.cells[(ROWS - 1) * COLS..].fill(BLANK);
-        self.dirty = Some((0, ROWS));
-    }
-
-    fn newline(&mut self) {
-        self.cx = 0;
-        if self.cy + 1 == ROWS {
-            self.scroll();
-        } else {
-            self.cy += 1;
-        }
-    }
-
-    fn put(&mut self, c: char) {
-        match c {
-            '\n' => {
-                self.mark(self.cy);
-                self.newline();
-            }
-            '\r' => self.cx = 0,
-            '\t' => {
-                let next = (self.cx / 8 + 1) * 8;
-                while self.cx < next.min(COLS) {
-                    self.put(' ');
-                }
-            }
-            '\u{8}' => self.cx = self.cx.saturating_sub(1),
-            '\u{7}' => {}
-            c => {
-                if self.cx == COLS {
-                    self.newline();
-                }
-                let c = if c.is_control() { '?' } else { c };
-                self.cells[self.cy * COLS + self.cx] = Cell { c, note: self.note };
-                self.mark(self.cy);
-                self.cx += 1;
-            }
-        }
-        self.mark(self.cy);
-    }
-
-    /// Shows bytes in the console code page (UTF-8; a byte that is not
-    /// part of valid UTF-8 is shown as Latin-1).
-    pub fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            if self.utf8_len == 0 && b < 0x80 {
-                self.put(b as char);
-                continue;
-            }
-            self.utf8[self.utf8_len] = b;
-            self.utf8_len += 1;
-            match core::str::from_utf8(&self.utf8[..self.utf8_len]) {
-                Ok(s) => {
-                    let c = s.chars().next().unwrap_or('?');
-                    self.utf8_len = 0;
-                    self.put(c);
-                }
-                Err(e) if e.error_len().is_none() && self.utf8_len < 4 => {}
-                Err(_) => {
-                    let pending = self.utf8;
-                    let n = core::mem::take(&mut self.utf8_len);
-                    for &b in &pending[..n] {
-                        self.put(char::from(b));
-                    }
-                }
-            }
-        }
-        self.present();
+    /// Draws and presents what changed in `screen`, then handles events
+    /// that arrived while the program runs (closing the window ends it).
+    pub fn show(&mut self, screen: &mut Screen) {
+        self.present(screen);
         self.pump();
     }
 
-    /// Handles events that arrived while the program runs: closing the
-    /// window ends it.
+    fn present(&mut self, screen: &mut Screen) {
+        if let Some(r) = self.draw(screen) {
+            let _ = self.d.present(&self.s, r.x, r.y, r.w, r.h);
+        }
+        if core::mem::take(&mut screen.title_changed) {
+            let title = String::from_utf16_lossy(screen.title());
+            let _ = self.d.set_title(&self.s, &title);
+        }
+    }
+
     fn pump(&mut self) {
         while let Some(e) = self.d.next_event() {
             if e.is(EventKind::Close) {
@@ -253,11 +187,12 @@ impl Window {
         }
     }
 
-    /// Reads a line typed by the user, with echo, ending with "\r\n" like
-    /// the Windows console. `None` means end of input (Ctrl+Z, then Enter).
-    pub fn read_line(&mut self) -> Option<Vec<u8>> {
+    /// Reads a line typed by the user, with echo into `screen`, ending
+    /// with "\r\n" like the Windows console. `None` means end of input
+    /// (Ctrl+Z, then Enter).
+    pub fn read_line(&mut self, screen: &mut Screen) -> Option<Vec<u8>> {
         let mut line: Vec<char> = Vec::new();
-        self.set_cursor(true);
+        self.set_reading(screen, true);
         loop {
             // Other threads of the program run while this one waits for a
             // key (see `threads`).
@@ -272,9 +207,10 @@ impl Window {
                 }
                 match e.code {
                     key::ENTER => {
-                        self.set_cursor(false);
-                        self.put('\n');
-                        self.present();
+                        self.set_reading(screen, false);
+                        screen.put('\r');
+                        screen.put('\n');
+                        self.present(screen);
                         if line.first() == Some(&'\u{1a}') {
                             return None;
                         }
@@ -290,17 +226,18 @@ impl Window {
                         if let Some(c) = line.pop() {
                             let width = if c == '\u{1a}' { 2 } else { 1 };
                             for _ in 0..width {
-                                self.erase_back();
+                                erase_back(screen);
                             }
                         }
                     }
                     code if code == key::CTRL | 'c' as u32 => {
-                        self.write(b"^C\n");
+                        screen.write(b"^C\r\n");
+                        self.present(screen);
                         self.closed();
                     }
                     code if code == key::CTRL | 'z' as u32 => {
                         line.push('\u{1a}');
-                        self.write(b"^Z");
+                        screen.write(b"^Z");
                     }
                     code => {
                         let Some(c) = char::from_u32(code) else { continue };
@@ -308,32 +245,18 @@ impl Window {
                             continue;
                         }
                         line.push(c);
-                        self.put(c);
+                        screen.put(c);
                     }
                 }
-                self.present();
+                self.present(screen);
             }
         }
     }
 
-    /// Erases the character before the cursor (line editing).
-    fn erase_back(&mut self) {
-        if self.cx == 0 {
-            if self.cy == 0 {
-                return;
-            }
-            self.cy -= 1;
-            self.cx = COLS;
-        }
-        self.cx -= 1;
-        self.cells[self.cy * COLS + self.cx] = BLANK;
-        self.mark(self.cy);
-    }
-
-    fn set_cursor(&mut self, on: bool) {
-        self.cursor = on;
-        self.mark(self.cy);
-        self.present();
+    fn set_reading(&mut self, screen: &mut Screen, on: bool) {
+        self.reading = on;
+        screen.mark_cursor();
+        self.present(screen);
     }
 
     /// The user closed the window (or pressed Ctrl+C): the program ends at
@@ -347,15 +270,17 @@ impl Window {
 
     /// The program ended by itself: shows its exit code and waits until
     /// the user closes the window or presses a key.
-    pub fn ended(&mut self, code: u32) {
+    pub fn ended(&mut self, screen: &mut Screen, code: u32) {
         let mut text = Text::<96>::new();
         let _ = write!(text, "[{} {code}]", tr(self.lang, "winrun.ended"));
-        if self.cx > 0 {
-            self.put('\n');
+        screen.output_mode = DEFAULT_OUTPUT_MODE;
+        if screen.cx > 0 {
+            screen.put('\n');
         }
-        self.note = true;
-        self.write(text.as_str().as_bytes());
-        self.note = false;
+        screen.attr = NOTE_ATTR;
+        screen.write(text.as_str().as_bytes());
+        screen.attr = DEFAULT_ATTR;
+        self.present(screen);
         println!("winrun: console window waits to be closed");
         loop {
             let Ok(_) = self.d.wait() else { return };
@@ -367,4 +292,14 @@ impl Window {
             }
         }
     }
+}
+
+/// Erases the character before the cursor (line editing).
+fn erase_back(screen: &mut Screen) {
+    if screen.cx == 0 && screen.cy == 0 {
+        return;
+    }
+    screen.back();
+    let attr = screen.attr;
+    screen.set_cell(screen.cx, screen.cy, Cell { c: ' ', attr });
 }
