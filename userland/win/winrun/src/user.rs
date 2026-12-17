@@ -703,6 +703,7 @@ fn display() -> Option<&'static mut Display> {
         }
         match Display::connect(crate::DISPLAY) {
             Ok(d) => {
+                foddi_gfx::theme::apply(d.appearance);
                 s.display_thread = threads::current_id();
                 // The display thread's queue waits on the display's
                 // notification: events and posted messages wake it.

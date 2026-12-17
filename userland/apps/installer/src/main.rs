@@ -131,9 +131,9 @@ impl Ui<'_> {
     }
 
     fn header(&self, c: &mut Canvas, glyph: Icon, tint: Color, title: &str) {
-        c.fill_round_rect(Rect::new(PAD, PAD, 44, 44), 12, color::NAV_FILL);
+        c.fill_round_rect(Rect::new(PAD, PAD, 44, 44), 12, color::nav_fill());
         icon::draw(c, glyph, PAD + 10, PAD + 10, 24, tint);
-        self.f.medium20.draw(c, PAD + 60, PAD + 29, title, color::FOREGROUND);
+        self.f.medium20.draw(c, PAD + 60, PAD + 29, title, color::foreground());
     }
 
     fn text(&self, c: &mut Canvas, y: i32, key: &'static str, col: Color) -> i32 {
@@ -151,45 +151,51 @@ impl Ui<'_> {
     /// deep inside the installation, where stack is short).
     fn progress(&self, c: &mut Canvas) {
         let r = Self::progress_rect();
-        c.fill_rect(r, color::SURFACE);
-        self.f.regular14.draw(c, PAD, r.y + 16, tr(self.lang, self.step.key()), color::FOREGROUND);
+        c.fill_rect(r, color::surface());
+        self.f.regular14.draw(
+            c,
+            PAD,
+            r.y + 16,
+            tr(self.lang, self.step.key()),
+            color::foreground(),
+        );
         let track = Rect::new(PAD, r.y + 40, W - 2 * PAD, 8);
-        c.fill_round_rect(track, 4, color::NAV_FILL);
+        c.fill_round_rect(track, 4, color::nav_fill());
         let w = (track.w * self.permille.min(1000) as i32 / 1000).max(8);
-        c.fill_round_rect(Rect::new(track.x, track.y, w, 8), 4, color::PRIMARY);
+        c.fill_round_rect(Rect::new(track.x, track.y, w, 8), 4, color::primary());
         let mut pct = Text::<8>::new();
         let _ = write!(pct, "{}%", self.permille / 10);
-        self.f.regular14.draw(c, PAD, r.y + 80, pct.as_str(), color::MUTED);
+        self.f.regular14.draw(c, PAD, r.y + 80, pct.as_str(), color::muted());
     }
 
     fn draw(&self, win: &mut Surface, pressed: Option<usize>) {
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-        c.fill_rect(Rect::new(0, 0, W, H), color::SURFACE);
+        c.fill_rect(Rect::new(0, 0, W, H), color::surface());
         let l = self.lang;
         let body = PAD + 44 + 36;
         match self.page {
             Page::Start => {
-                self.header(&mut c, icons::HARD_DRIVE, color::PRIMARY, tr(l, "installer.title"));
+                self.header(&mut c, icons::HARD_DRIVE, color::primary(), tr(l, "installer.title"));
                 if self.sectors == 0 {
-                    self.text(&mut c, body, "installer.no_disk", color::MUTED);
+                    self.text(&mut c, body, "installer.no_disk", color::muted());
                 } else {
-                    self.text(&mut c, body, "installer.intro", color::MUTED);
+                    self.text(&mut c, body, "installer.intro", color::muted());
                     let card = self.disk_card();
-                    c.fill_round_rect(card, 10, color::NAV_FILL);
+                    c.fill_round_rect(card, 10, color::nav_fill());
                     icon::draw(
                         &mut c,
                         icons::HARD_DRIVE,
                         card.x + 16,
                         card.y + 16,
                         24,
-                        color::FOREGROUND,
+                        color::foreground(),
                     );
                     self.f.medium14.draw(
                         &mut c,
                         card.x + 56,
                         card.y + 24,
                         self.disk_label.as_str(),
-                        color::FOREGROUND,
+                        color::foreground(),
                     );
                     let mut sz = Text::<96>::new();
                     let _ = sz.write_str(size_text(self.sectors).as_str());
@@ -206,24 +212,24 @@ impl Ui<'_> {
                         card.x + 56,
                         card.y + 44,
                         sz.as_str(),
-                        color::MUTED,
+                        color::muted(),
                     );
                     let key = if self.can_install() {
                         "installer.warning"
                     } else {
                         "installer.too_small"
                     };
-                    self.text(&mut c, card.y + card.h + 28, key, color::DANGER);
+                    self.text(&mut c, card.y + card.h + 28, key, color::danger());
                 }
             }
             Page::Confirm => {
                 self.header(
                     &mut c,
                     icons::CIRCLE_ALERT,
-                    color::DANGER,
+                    color::danger(),
                     tr(l, "installer.confirm.title"),
                 );
-                let y = self.text(&mut c, body, "installer.confirm.text", color::FOREGROUND) + 8;
+                let y = self.text(&mut c, body, "installer.confirm.text", color::foreground()) + 8;
                 let mut t = Text::<64>::new();
                 let _ = write!(
                     t,
@@ -231,38 +237,38 @@ impl Ui<'_> {
                     self.disk_label.as_str(),
                     size_text(self.sectors).as_str()
                 );
-                self.f.medium14.draw(&mut c, PAD, y + 18, t.as_str(), color::FOREGROUND);
+                self.f.medium14.draw(&mut c, PAD, y + 18, t.as_str(), color::foreground());
             }
             Page::Working => {
                 self.header(
                     &mut c,
                     icons::DOWNLOAD,
-                    color::PRIMARY,
+                    color::primary(),
                     tr(l, "installer.working.title"),
                 );
-                self.text(&mut c, body + 110, "installer.working.text", color::MUTED);
+                self.text(&mut c, body + 110, "installer.working.text", color::muted());
                 self.progress(&mut c);
             }
             Page::Done => {
                 self.header(
                     &mut c,
                     icons::CIRCLE_CHECK,
-                    color::SUCCESS,
+                    color::success(),
                     tr(l, "installer.done.title"),
                 );
-                self.text(&mut c, body, "installer.done.text", color::MUTED);
+                self.text(&mut c, body, "installer.done.text", color::muted());
             }
             Page::Failed(code) => {
                 self.header(
                     &mut c,
                     icons::CIRCLE_ALERT,
-                    color::DANGER,
+                    color::danger(),
                     tr(l, "installer.failed.title"),
                 );
-                let y = self.text(&mut c, body, "installer.failed.text", color::MUTED);
+                let y = self.text(&mut c, body, "installer.failed.text", color::muted());
                 let mut t = Text::<64>::new();
                 let _ = write!(t, "{} \u{2022} {code}", tr(l, self.step.key()));
-                self.f.regular14.draw(&mut c, PAD, y + 24, t.as_str(), color::FOREGROUND);
+                self.f.regular14.draw(&mut c, PAD, y + 24, t.as_str(), color::foreground());
             }
         }
         for (i, r) in self.button_rects().iter().enumerate() {
@@ -281,6 +287,7 @@ impl Ui<'_> {
 fn main() -> i32 {
     let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let mut disk = match install::Disk::open(BLOCK) {
         Ok(disk) => Some(disk),
@@ -332,6 +339,11 @@ fn main() -> i32 {
             if e.is(EventKind::Close) && ui.page != Page::Working {
                 println!("installer: closed");
                 return 0;
+            }
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                redraw = true;
+                continue;
             }
             let rects = ui.button_rects();
             let over = (!e.is(EventKind::Leave))
