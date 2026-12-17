@@ -26,6 +26,8 @@ directed and tested by me.
 | **Claude working on the disk** | **Web browser** |
 | ![Claude agent](docs/screenshots/claude-agent.png) | ![Browser](docs/screenshots/browser.png) |
 
+The screenshots show the Maestrale theme in dark mode.
+
 ### Themes
 
 Settings > Appearance switches between light and dark mode and three colour
