@@ -154,6 +154,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
   stays visible to them.
+- With the new services and Windows test programs starting together at
+  boot, a filesystem server could run out of its 32 client slots and
+  refuse a client; servers now take 64.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it

@@ -567,7 +567,10 @@ pub struct Clients {
     used: usize,
 }
 
-pub const MAX_CLIENTS: usize = 32;
+/// Enough for every service and the Windows test programs that start
+/// together at boot (each buffer window is 16 MiB, so servers keep 1 GiB
+/// of address space above `base` free for them).
+pub const MAX_CLIENTS: usize = 64;
 /// The badge of a free client slot (badges are minted below it).
 const FREE: u64 = u64::MAX;
 const WINDOW: u64 = 16 << 20;
