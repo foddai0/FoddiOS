@@ -36,6 +36,7 @@ members = [
     "servers/timed",
     "apps/claude",
     "win/winrun",
+    "win/winobj",
     "servers/webadmin",
     "servers/smbd",
     "servers/nfsd",

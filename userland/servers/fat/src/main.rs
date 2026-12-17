@@ -28,7 +28,7 @@ use dir::{Node, Slot};
 use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
-use libfoddi::syscall::{EBADF, EINVAL, EISDIR, ENODEV, ENOMEM, ENOTDIR};
+use libfoddi::syscall::{EAGAIN, EBADF, EBUSY, EINVAL, EISDIR, ENODEV, ENOENT, ENOMEM, ENOTDIR};
 use volume::{Disk, Volume, Which};
 
 libfoddi::entry!(main);
@@ -41,6 +41,16 @@ const CLIENTS_BASE: u64 = 0x4000_0000;
 /// Cluster scratch space (a cluster is at most 64 KiB).
 static mut CLUSTER: [u8; BUF_SIZE] = [0; BUF_SIZE];
 
+/// The open files: kept out of the 64 KiB stack, which the volume code
+/// needs for itself.
+static mut OPEN_FILES: Open = Open::new();
+
+fn open_files() -> &'static mut Open {
+    // SAFETY: the server is single-threaded and `main` takes the only
+    // reference, once.
+    unsafe { &mut *core::ptr::addr_of_mut!(OPEN_FILES) }
+}
+
 pub fn cluster_buf() -> &'static mut [u8; BUF_SIZE] {
     // SAFETY: the server is single-threaded and every user of the buffer
     // finishes with it before the next one starts.
@@ -49,10 +59,133 @@ pub fn cluster_buf() -> &'static mut [u8; BUF_SIZE] {
 
 const MAX_OPEN: usize = 64;
 
-/// Open files: (client badge, node).
-struct Open([Option<(u64, Node)>; MAX_OPEN]);
+const MAX_LOCKS: usize = 64;
+
+/// A byte-range lock: the open file holding it, first byte, length,
+/// exclusive (else shared).
+#[derive(Clone, Copy)]
+struct Lock {
+    id: usize,
+    start: u64,
+    len: u64,
+    exclusive: bool,
+}
+
+impl Lock {
+    fn overlaps(&self, start: u64, len: u64) -> bool {
+        len > 0
+            && self.len > 0
+            && start < self.start.saturating_add(self.len)
+            && self.start < start.saturating_add(len)
+    }
+}
+
+/// Open files: (client badge, node), with their sharing claims (what the
+/// open does, what it lets others do; see `fs::FS_SHARE`) and the
+/// byte-range locks they hold.
+struct Open(
+    [Option<(u64, Node)>; MAX_OPEN],
+    [Option<(u64, u64)>; MAX_OPEN],
+    [Option<Lock>; MAX_LOCKS],
+);
 
 impl Open {
+    const fn new() -> Open {
+        Open([None; MAX_OPEN], [None; MAX_OPEN], [None; MAX_LOCKS])
+    }
+
+    /// Forgets every open file (a removable disk went away).
+    fn clear(&mut self) {
+        self.0 = [None; MAX_OPEN];
+        self.1 = [None; MAX_OPEN];
+        self.2 = [None; MAX_LOCKS];
+    }
+
+    /// Forgets open file `id`: its claim and its locks go too.
+    fn close(&mut self, id: usize) {
+        self.0[id] = None;
+        self.1[id] = None;
+        for l in self.2.iter_mut() {
+            if l.is_some_and(|l| l.id == id) {
+                *l = None;
+            }
+        }
+    }
+
+    /// The other open files of the same file as `id`.
+    fn same_file(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        let entry = self.0[id].and_then(|(_, n)| n.entry);
+        (0..MAX_OPEN).filter(move |&i| {
+            i != id && entry.is_some() && self.0[i].is_some_and(|(_, n)| n.entry == entry)
+        })
+    }
+
+    /// Claims `id` for sharing modes: refused when it does what another
+    /// claiming open of the file does not allow, or the other way round.
+    fn share(&mut self, id: usize, access: u64, share: u64) -> Result<(), i64> {
+        for other in self.same_file(id) {
+            let Some((a, s)) = self.1[other] else { continue };
+            if access & !s & 7 != 0 || a & !share & 7 != 0 {
+                return Err(EBUSY);
+            }
+        }
+        self.1[id] = Some((access, share));
+        Ok(())
+    }
+
+    /// Whether the file at `slot` may be removed or renamed: every claim
+    /// on it allows deleting.
+    fn deletable(&self, slot: Slot) -> bool {
+        (0..MAX_OPEN).all(|i| {
+            !self.0[i].is_some_and(|(_, n)| n.entry == Some(slot))
+                || self.1[i].is_none_or(|(_, share)| share & fs::SHARE_DELETE != 0)
+        })
+    }
+
+    fn lock(&mut self, id: usize, start: u64, len: u64, flags: u64) -> Result<(), i64> {
+        if flags & fs::LOCK_UNLOCK != 0 {
+            let at = self
+                .2
+                .iter()
+                .position(|l| l.is_some_and(|l| l.id == id && l.start == start && l.len == len));
+            return match at {
+                Some(i) => {
+                    self.2[i] = None;
+                    Ok(())
+                }
+                None => Err(ENOENT),
+            };
+        }
+        let exclusive = flags & fs::LOCK_EXCLUSIVE != 0;
+        let others = alloc_free::Ids::of(self.same_file(id));
+        for l in self.2.iter().flatten() {
+            // An exclusive lock overlaps no other lock of the file; shared
+            // locks may overlap each other.
+            if (l.id == id || others.has(l.id))
+                && l.overlaps(start, len)
+                && (exclusive || l.exclusive)
+            {
+                return Err(EAGAIN);
+            }
+        }
+        let slot = self.2.iter().position(Option::is_none).ok_or(ENOMEM)?;
+        self.2[slot] = Some(Lock { id, start, len, exclusive });
+        Ok(())
+    }
+
+    /// Whether open `id` may read (`write` false) or write the range: no
+    /// other open holds an exclusive lock over it, and for writing nobody
+    /// holds a shared one.
+    fn may_access(&self, id: usize, start: u64, len: u64, write: bool) -> bool {
+        let others = alloc_free::Ids::of(self.same_file(id));
+        self.2.iter().flatten().all(|l| {
+            !l.overlaps(start, len)
+                || (l.id == id && (l.exclusive || !write))
+                || (l.id != id && !others.has(l.id))
+                || (!l.exclusive && !write)
+        })
+    }
+
     /// The open file `id` of the client with `badge`.
     fn get(&self, badge: u64, id: u64) -> Result<Node, i64> {
         match self.0.get(id as usize) {
@@ -64,6 +197,7 @@ impl Open {
     fn add(&mut self, badge: u64, node: Node) -> Result<u64, i64> {
         let id = self.0.iter().position(Option::is_none).ok_or(ENOMEM)?;
         self.0[id] = Some((badge, node));
+        self.1[id] = None;
         Ok(id as u64)
     }
 
@@ -79,6 +213,32 @@ impl Open {
                 Some(new) => *n = new,
                 None => *item = None,
             }
+        }
+        for id in 0..MAX_OPEN {
+            if self.0[id].is_none() {
+                self.close(id);
+            }
+        }
+    }
+}
+
+/// Small sets of open-file ids without a heap.
+mod alloc_free {
+    use super::MAX_OPEN;
+
+    pub struct Ids([bool; MAX_OPEN]);
+
+    impl Ids {
+        pub fn of(ids: impl Iterator<Item = usize>) -> Ids {
+            let mut set = [false; MAX_OPEN];
+            for i in ids {
+                set[i] = true;
+            }
+            Ids(set)
+        }
+
+        pub fn has(&self, id: usize) -> bool {
+            self.0[id]
         }
     }
 }
@@ -264,7 +424,7 @@ fn main() -> i32 {
     let mut last_try = libfoddi::syscall::uptime_ms();
 
     let mut clients = Clients::new(CLIENTS_BASE);
-    let mut open = Open([None; MAX_OPEN]);
+    let open = open_files();
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
@@ -277,9 +437,9 @@ fn main() -> i32 {
                 return clients.attach(badge, msg.cap as Handle);
             }
             if msg.label == fs::FS_DETACH {
-                for slot in open.0.iter_mut() {
-                    if slot.is_some_and(|(b, _)| b == badge) {
-                        *slot = None;
+                for id in 0..MAX_OPEN {
+                    if open.0[id].is_some_and(|(b, _)| b == badge) {
+                        open.close(id);
                     }
                 }
                 clients.detach(badge);
@@ -307,6 +467,9 @@ fn main() -> i32 {
                         return Err(EISDIR);
                     }
                     let len = (msg.data[2] as usize).min(buf.len());
+                    if !open.may_access(msg.data[0] as usize, msg.data[1], len as u64, false) {
+                        return Err(EAGAIN);
+                    }
                     reply.data[0] = dir::read(vol, node, msg.data[1], &mut buf[..len])? as u64;
                     Ok(())
                 }
@@ -336,7 +499,7 @@ fn main() -> i32 {
                 }
                 fs::FS_CLOSE => {
                     open.get(badge, msg.data[0])?;
-                    open.0[msg.data[0] as usize] = None;
+                    open.close(msg.data[0] as usize);
                     Ok(())
                 }
                 fs::FS_CREATE => {
@@ -348,6 +511,9 @@ fn main() -> i32 {
                 fs::FS_WRITE => {
                     let mut node = open.get(badge, msg.data[0])?;
                     let len = (msg.data[2] as usize).min(buf.len());
+                    if !open.may_access(msg.data[0] as usize, msg.data[1], len as u64, true) {
+                        return Err(EAGAIN);
+                    }
                     let n = dir::write(vol, &mut node, msg.data[1], &buf[..len]);
                     // Even a failed write may have grown the file.
                     if let Some(slot) = node.entry {
@@ -368,14 +534,35 @@ fn main() -> i32 {
                 fs::FS_RENAME => {
                     let (a, b) = (msg.data[0] as usize, msg.data[1] as usize);
                     let names = buf.get(..a.checked_add(b).ok_or(EINVAL)?).ok_or(EINVAL)?;
+                    if let Ok(n) = dir::lookup(vol, &names[..a])
+                        && let Some(slot) = n.entry
+                        && !open.deletable(slot)
+                    {
+                        return Err(EBUSY);
+                    }
                     let (old, node) = dir::rename(vol, &names[..a], &names[a..])?;
                     open.update(old, Some(node));
                     Ok(())
                 }
                 fs::FS_REMOVE => {
-                    let slot = dir::remove(vol, arg(buf, msg.data[0])?)?;
+                    let path = arg(buf, msg.data[0])?;
+                    if let Ok(n) = dir::lookup(vol, path)
+                        && let Some(slot) = n.entry
+                        && !open.deletable(slot)
+                    {
+                        return Err(EBUSY);
+                    }
+                    let slot = dir::remove(vol, path)?;
                     open.update(slot, None);
                     Ok(())
+                }
+                fs::FS_SHARE => {
+                    open.get(badge, msg.data[0])?;
+                    open.share(msg.data[0] as usize, msg.data[1], msg.data[2])
+                }
+                fs::FS_LOCK => {
+                    open.get(badge, msg.data[0])?;
+                    open.lock(msg.data[0] as usize, msg.data[1], msg.data[2], msg.data[3])
                 }
                 fs::FS_STATFS => {
                     let unit = vol.cluster_bytes() as u64;
@@ -416,7 +603,7 @@ fn main() -> i32 {
             reply = Message::new(e as u64);
             if e == ENODEV && removable && vol.take().is_some() {
                 println!("fat: the removable disk is gone");
-                open = Open([None; MAX_OPEN]);
+                open.clear();
             }
         }
         let _ = ipc::reply(token, &reply);

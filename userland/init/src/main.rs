@@ -162,6 +162,8 @@ fn main() -> i32 {
     let storaged_usb =
         ipc::cap_mint(usb_block_ep, rights::SEND | rights::GRANT, 0x5b).expect("init: mint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Named objects of Windows programs, found through vfs.
+    let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -269,6 +271,16 @@ fn main() -> i32 {
     let conin_exe = text_object(CONIN_EXE, 0x5001_3000);
     const VCXX4_EXE: &[u8] = b"/boot/vcxx4.exe";
     let vcxx4_exe = text_object(VCXX4_EXE, 0x5001_4000);
+    const ENVS_EXE: &[u8] = b"/boot/envs.exe";
+    let envs_exe = text_object(ENVS_EXE, 0x5001_5000);
+    const FILEMAP_EXE: &[u8] = b"/boot/filemap.exe";
+    let filemap_exe = text_object(FILEMAP_EXE, 0x5001_6000);
+    const NAMED_EXE: &[u8] = b"/boot/named.exe";
+    let named_exe = text_object(NAMED_EXE, 0x5001_7000);
+    const OSVER_EXE: &[u8] = b"/boot/osver.exe";
+    let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
+    const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
+    let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -357,10 +369,12 @@ fn main() -> i32 {
                 Grant::all(fat_ep),
                 Grant::all(fat_system_ep),
                 Grant::all(usb_fat_ep),
+                Grant::all(winobj_ep),
             ],
             [0; 4],
             true,
         ),
+        Service::new("winobj", &[Grant::only(winobj_ep, rights::RECV)], [0; 4], true),
         Service::new(
             "storaged",
             &[
@@ -662,6 +676,43 @@ fn main() -> i32 {
             [VCXX4_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Environment variables, child processes sharing the console,
+        // command line splitting, temporary files.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(envs_exe, rights::READ)],
+            [ENVS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Sharing modes, byte-range locks, file mappings, handle and
+        // volume information.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filemap_exe, rights::READ)],
+            [FILEMAP_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Named objects shared with child processes (winobj).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(named_exe, rights::READ)],
+            [NAMED_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Version resources, the Windows version, the native API.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(osver_exe, rights::READ)],
+            [OSVER_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Locales, formats, comparison, code pages, the C runtime's locale.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(locales_exe, rights::READ)],
+            [LOCALES_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -704,6 +755,12 @@ fn main() -> i32 {
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // The health test watches one leaking program: the Windows test
+        // programs (checked by the normal boot) would use up the memory
+        // the leak needs to be told apart from a full system.
+        if health_test && s.name == "winrun" {
             continue;
         }
         if s.start(events, 1 << i) {
