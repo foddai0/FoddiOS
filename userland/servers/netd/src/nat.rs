@@ -3,8 +3,8 @@
 //! On the internal and NAT switches FoddiOS is a station of its own with
 //! a fixed address, the first of the segment:
 //! - internal: 192.168.138.1/24, no way out;
-//! - NAT: 192.168.137.1/24, and the way out, like Hyper-V's default
-//!   switch.
+//! - NAT: 192.168.137.1/24, and the way out, like the NAT switch of
+//!   other hypervisors.
 //!
 //! The gateway answers ARP for its address and pings, and gives the
 //! machines on its segment their address with a small DHCP server (RFC
