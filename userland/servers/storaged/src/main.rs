@@ -45,6 +45,13 @@ const BADGE_MIRROR: u64 = 0x40;
 
 const BLK_BUF: u64 = 0x1000_0000;
 const MOUNT_BUF: u64 = 0x2000_0000;
+/// The system volume's connection (kept for maintenance and usage).
+const SYSTEM_BUF: u64 = 0x2800_0000;
+/// Maintenance connections to the volumes, one window per slot.
+const MAINT_BUF: u64 = 0x3000_0000;
+const MAINT_WINDOW: u64 = 0x10_0000;
+/// The badge storaged's maintenance connections use on a volume.
+const BADGE_MAINT: u64 = 2;
 
 /// The block driver, through our shared buffer.
 pub struct Disks {
@@ -272,6 +279,13 @@ struct State {
     layouts: &'static mut [Layout; MAX_DISKS],
     volumes: [Option<Volume>; MAX_VOLUMES],
     alerts: Alerts,
+    /// The system's data volume (`/disk`) and where it starts.
+    system_volume: Option<Mount>,
+    system_first: Option<u64>,
+    /// Maintenance connections, by volume slot.
+    maint: [Option<Mount>; MAX_VOLUMES],
+    /// Disks prepared for removal (a bit per disk).
+    ejected: u64,
 }
 
 /// Disk health alerts: what the last check found and who wants to know.
@@ -332,8 +346,12 @@ impl State {
             self.layouts[disk] = l;
         }
         for disk in 0..self.count {
-            // Their volumes are served elsewhere (/disk, /system, /usb).
-            if self.layouts[disk].system || self.layouts[disk].removable {
+            // Their volumes are served elsewhere (/disk, /system, /usb);
+            // an ejected disk's stay unmounted.
+            if self.layouts[disk].system
+                || self.layouts[disk].removable
+                || self.ejected & 1 << disk != 0
+            {
                 continue;
             }
             for i in 0..self.layouts[disk].count {
@@ -357,6 +375,9 @@ impl State {
                 if (l.system || l.removable) && item.kind == stg::KIND_FAT32 {
                     // Served as /disk, /system or /usb.
                     item.flags |= stg::ITEM_MOUNTED;
+                    if l.system && self.system_first == Some(item.first) {
+                        item.flags |= stg::ITEM_SYSTEM_VOLUME;
+                    }
                 }
                 let found = self.volumes.iter().flatten().find(|v| v.at(disk, item.first));
                 if let Some(v) = found {
@@ -736,6 +757,9 @@ impl State {
     /// Unmounts the volume in `slot`: vfs forgets the name, then its fat
     /// server stops.
     fn unmount(&mut self, slot: usize) {
+        if let Some(m) = self.maint[slot].take() {
+            m.detach();
+        }
         let Some(v) = self.volumes[slot].take() else { return };
         let mut name = [0u8; 8];
         let name = volume_name(v.number, &mut name);
@@ -967,6 +991,23 @@ fn volume_name(number: u32, out: &mut [u8; 8]) -> &str {
     core::str::from_utf8(&out[..n]).unwrap_or("vol")
 }
 
+/// A lasting connection to a fixed mount (`disk`).
+fn connect_mount(name: &str, buf: u64) -> Option<Mount> {
+    let mut msg = Message::new(fs::VFS_LOOKUP);
+    fs::pack_name(name, &mut msg).ok()?;
+    ipc::call(VFS, &mut msg).ok()?;
+    fs::check(&msg).ok()?;
+    let client = msg.cap as Handle;
+    match Mount::attach(client, buf) {
+        Ok(m) => Some(m),
+        Err(_) => {
+            let _ = ipc::mem_unmap(buf);
+            let _ = ipc::cap_close(client);
+            None
+        }
+    }
+}
+
 /// The disk a fixed mount (`disk`, `system`) lies on, if it has a volume.
 fn mount_disk(name: &str, buf: u64) -> Option<usize> {
     let mut msg = Message::new(fs::VFS_LOOKUP);
@@ -978,6 +1019,115 @@ fn mount_disk(name: &str, buf: u64) -> Option<usize> {
     let _ = ipc::mem_unmap(buf);
     let _ = ipc::cap_close(client);
     at.ok().flatten().map(|(disk, _)| disk)
+}
+
+impl State {
+    /// A connection to volume `number` (0: the system's `/disk`) for
+    /// maintenance and usage, made on first use.
+    fn volume_mount(&mut self, number: u32) -> Result<&mut Mount, i64> {
+        if number == 0 {
+            return self.system_volume.as_mut().ok_or(ENOENT);
+        }
+        let slot = self
+            .volumes
+            .iter()
+            .position(|v| v.is_some_and(|v| v.number == number))
+            .ok_or(ENOENT)?;
+        if self.maint[slot].is_none() {
+            let v = self.volumes[slot].ok_or(ENOENT)?;
+            let client = ipc::cap_mint(v.endpoint, fs::CLIENT_RIGHTS, BADGE_MAINT)?;
+            let addr = MAINT_BUF + slot as u64 * MAINT_WINDOW;
+            match Mount::attach(client, addr) {
+                Ok(m) => self.maint[slot] = Some(m),
+                Err(e) => {
+                    let _ = ipc::mem_unmap(addr);
+                    let _ = ipc::cap_close(client);
+                    return Err(e);
+                }
+            }
+        }
+        self.maint[slot].as_mut().ok_or(ENOENT)
+    }
+
+    /// The volume numbers on `disk` (a mirror counts on both disks); the
+    /// system volume is 0.
+    fn volumes_on(&self, disk: usize, out: &mut [u32; MAX_VOLUMES + 1]) -> usize {
+        let mut n = 0;
+        if self.system == Some(disk) && self.system_volume.is_some() {
+            out[n] = 0;
+            n += 1;
+        }
+        for v in self.volumes.iter().flatten() {
+            let mirror_here = v.mirror.is_some_and(|m| m.members.iter().any(|&(d, _)| d == disk));
+            if (v.disk == disk || mirror_here) && n < out.len() {
+                out[n] = v.number;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// (total, free, volumes) in bytes over the volumes on `disk`.
+    fn usage(&mut self, disk: usize) -> (u64, u64, u64) {
+        let mut list = [0u32; MAX_VOLUMES + 1];
+        let n = self.volumes_on(disk, &mut list);
+        let (mut total, mut free, mut count) = (0, 0, 0);
+        for &number in &list[..n] {
+            if let Ok((t, f)) = self.volume_mount(number).and_then(|m| m.statfs()) {
+                total += t;
+                free += f;
+                count += 1;
+            }
+        }
+        (total, free, count)
+    }
+
+    fn identify(&mut self, disk: usize) -> Result<fs::Identity, i64> {
+        if self.disks.removable(disk) {
+            return Ok(fs::Identity { media: fs::Media::Usb, ..fs::Identity::default() });
+        }
+        let block = self.disks.select(disk)?;
+        match fs::disk_identify(block) {
+            Err(EINVAL) => Ok(fs::Identity::default()),
+            r => r,
+        }
+    }
+
+    /// Prepares `disk` for removal: its volumes are unmounted and stay so
+    /// until `eject` is false. The system disk and mirror members refuse.
+    fn eject(&mut self, disk: usize, eject: bool) -> Result<(), i64> {
+        if disk >= self.count {
+            return Err(EINVAL);
+        }
+        let l = &self.layouts[disk];
+        if l.system {
+            println!("storaged: refused: disk {} holds the running system", disk + 1);
+            return Err(EPERM);
+        }
+        if !eject {
+            self.ejected &= !(1 << disk);
+            println!("storaged: disk {} in use again", disk + 1);
+            return Ok(());
+        }
+        let in_mirror = self.volumes.iter().flatten().any(|v| {
+            v.mirror.is_some() && (v.disk == disk || v.other.is_some_and(|(d, _)| d == disk))
+        });
+        if in_mirror {
+            println!(
+                "storaged: refused: disk {} holds a mirror member (take it out first)",
+                disk + 1
+            );
+            return Err(EPERM);
+        }
+        for slot in 0..MAX_VOLUMES {
+            if self.volumes[slot].is_some_and(|v| v.disk == disk) {
+                self.unmount(slot);
+            }
+        }
+        self.ejected |= 1 << disk;
+        println!("storaged: disk {} can be removed safely", disk + 1);
+        Ok(())
+    }
 }
 
 /// One line about a disk's health, so failing disks show in the log.
@@ -1049,11 +1199,23 @@ impl State {
     /// A USB disk came or went: lists the disks again and tells the
     /// watchers.
     fn usb_changed(&mut self) {
+        // A disk that went (or came) is no longer ejected.
+        self.ejected &= !(1 << self.disks.fixed);
         self.count = self.disks.count().min(MAX_DISKS);
         self.log_usb();
         self.scan();
         self.alerts.disks_generation += 1;
         self.signal_watchers();
+    }
+}
+
+/// One line per maintenance run on a volume.
+fn log_maintenance(what: &str, number: u32, result: &Result<u64, i64>, unit: &str) {
+    let mut name = [0u8; 8];
+    let name = if number == 0 { "disk" } else { volume_name(number, &mut name) };
+    match result {
+        Ok(n) => println!("storaged: {what} of /{name}: {n} {unit}"),
+        Err(e) => println!("storaged: {what} of /{name}: error {e}"),
     }
 }
 
@@ -1092,6 +1254,12 @@ fn main() -> i32 {
     }
     let count = disks.count().min(MAX_DISKS);
     let system = mount_disk("disk", MOUNT_BUF).or_else(|| mount_disk("system", MOUNT_BUF));
+    let mut system_volume = connect_mount("disk", SYSTEM_BUF);
+    let system_first = system_volume
+        .as_mut()
+        .and_then(|m| m.location().ok().flatten())
+        .filter(|&(d, _)| Some(d) == system)
+        .map(|(_, first)| first);
     // SAFETY: the only reference to LAYOUTS, taken once (single thread).
     let layouts = unsafe { &mut *core::ptr::addr_of_mut!(LAYOUTS) };
     let alerts = Alerts {
@@ -1100,7 +1268,18 @@ fn main() -> i32 {
         disks_generation: 0,
         forced: [None; MAX_DISKS],
     };
-    let mut s = State { disks, count, system, layouts, volumes: [None; MAX_VOLUMES], alerts };
+    let mut s = State {
+        disks,
+        count,
+        system,
+        layouts,
+        volumes: [None; MAX_VOLUMES],
+        alerts,
+        system_volume,
+        system_first,
+        maint: [const { None }; MAX_VOLUMES],
+        ejected: 0,
+    };
     s.scan();
     match system {
         Some(d) => println!("storaged: ready, {count} disk(s), system on disk {}", d + 1),
@@ -1153,7 +1332,12 @@ fn main() -> i32 {
         let mut reply = Message::new(0);
         let disk = msg.data[0] as usize;
         let mut buf = [0u8; 32];
+        let allowed = stg::right_needed(msg.label) & !stg::rights_of(badge) == 0;
         let result: Result<(), i64> = match msg.label {
+            _ if !allowed => {
+                println!("storaged: refused request {} from a limited client", msg.label);
+                Err(EPERM)
+            }
             stg::STG_DISKS => {
                 reply.data[0] = s.count as u64;
                 Ok(())
@@ -1168,7 +1352,8 @@ fn main() -> i32 {
                     Table::Mbr => stg::DISK_MBR,
                     Table::None => 0,
                 } | if l.system { stg::DISK_SYSTEM } else { 0 }
-                    | if l.removable { stg::DISK_REMOVABLE } else { 0 };
+                    | if l.removable { stg::DISK_REMOVABLE } else { 0 }
+                    | if s.ejected & 1 << disk != 0 { stg::DISK_EJECTED } else { 0 };
                 let mut words = [0u64; 4];
                 let model = info.model();
                 let mut raw = [0u8; 32];
@@ -1232,6 +1417,35 @@ fn main() -> i32 {
                 s.check_health();
                 Ok(())
             }
+            stg::STG_IDENTIFY if disk < s.count => s.identify(disk).map(|id| id.encode(&mut reply)),
+            stg::STG_USAGE if disk < s.count => {
+                let (total, free, n) = s.usage(disk);
+                reply.data[..3].copy_from_slice(&[total, free, n]);
+                Ok(())
+            }
+            stg::STG_VOLUME_SPACE => s
+                .volume_mount(msg.data[0] as u32)
+                .and_then(|m| m.statfs())
+                .map(|(t, f)| reply.data[..2].copy_from_slice(&[t, f])),
+            stg::STG_TRIM => {
+                let number = msg.data[0] as u32;
+                let r = s.volume_mount(number).and_then(|m| m.trim());
+                log_maintenance("TRIM", number, &r.map(|n| n / 2048), "MiB");
+                r.map(|n| reply.data[0] = n)
+            }
+            stg::STG_ANALYZE => {
+                let number = msg.data[0] as u32;
+                s.volume_mount(number).and_then(|m| m.fragmentation()).map(|f| {
+                    f.encode(&mut reply);
+                })
+            }
+            stg::STG_DEFRAG => {
+                let number = msg.data[0] as u32;
+                let r = s.volume_mount(number).and_then(|m| m.defrag_step(msg.data[1]));
+                log_maintenance("defragmentation", number, &r.map(|st| st.moved), "files moved");
+                r.map(|st| reply.data[..3].copy_from_slice(&[st.moved, st.left, st.no_room]))
+            }
+            stg::STG_EJECT => s.eject(disk, msg.data[1] != 0),
             stg::STG_MIRROR => {
                 let label = text(&msg.data[3..6], &mut buf);
                 let label = if label.is_empty() { "MIRROR" } else { label };
@@ -1261,7 +1475,9 @@ fn main() -> i32 {
                 | stg::STG_MIRROR
                 | stg::STG_MIRROR_DETACH
                 | stg::STG_MIRROR_REPAIR
-        ) {
+                | stg::STG_EJECT
+        ) && allowed
+        {
             s.scan();
         }
         if let Err(e) = result {

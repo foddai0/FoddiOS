@@ -8,8 +8,8 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated eventd healthd securityd leak e1000 r8169 nvme browser
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,22 +18,22 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
+HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -92,6 +92,11 @@ build/win/dialogs.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/wi
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs-res.o -o $@ -lgdi32 -luser32
+
+build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixtures/mingw/osver/osver.rc userland/win/fixtures/mingw/osver/osver.manifest
+	mkdir -p build/win
+	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -172,6 +177,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
 # which the default qemu64 model lacks.
@@ -286,6 +292,12 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
+  move:-2000,-2000 move:262,512 press release until:settings:_page_optimization wait:0.5 \
+  move:-2000,-2000 move:1022,371 press release until:optimd:_rules_changed:_on,_suggestions_only wait:0.3 \
+  move:-2000,-2000 move:911,613 press release until:settings:_optimization_on,_automatic wait:0.3 \
+  move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:1 dump:build/screen-settings-optimization-$$fw.ppm \
+  move:-2000,-2000 move:1025,613 press release until:settings:_optimization_on,_suggestions_only wait:0.3 \
+  move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:0.5 \
   $(APPEARANCE_SCRIPT) \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
@@ -368,7 +380,26 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   move:-2000,-2000 move:372,298 press release wait:1 \
   move:-2000,-2000 move:392,430 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
-  wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted
+  wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
+  $(TIME_SCRIPT)
+
+# Date and time (end of the second boot, ADR-0045): a click on the
+# taskbar clock opens the calendar (its panel at 936,266), the arrow goes
+# to the next month, and the button opens Settings on the Date & time
+# page (window content from 66,80). There: "Sync now" asks the stand-in
+# time server again, the automatic switch goes off and on, and the time
+# zone row opens the list (Rome in view), where London is the fifth row.
+TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_calendar_open wait:1 \
+  dump:build/screen-calendar-$$fw.ppm \
+  move:-2000,-2000 move:1236,386 press release until:shell:_calendar_Next wait:0.5 \
+  move:-2000,-2000 move:1016,705 press release until:settings:_page_time wait:1.5 \
+  dump:build/screen-settings-time-$$fw.ppm \
+  move:-2000,-2000 move:868,216 press release until:timed:_sync_asked until:timed:_local_time wait:1 \
+  move:-2000,-2000 move:918,320 press release until:automatic_time_off wait:0.5 \
+  move:-2000,-2000 move:918,320 press release until:automatic_time_on until:the_next_one_waits wait:0.5 \
+  move:-2000,-2000 move:650,528 press release until:settings:_page_time_zones wait:0.5 \
+  dump:build/screen-time-zones-$$fw.ppm \
+  move:-2000,-2000 move:650,330 press release until:timed:_time_zone_Europe/London wait:1
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -403,7 +434,7 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
 # "Shut down" in the Start menu: the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  move:-2000,-2000 move:600,668 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  move:-2000,-2000 move:600,628 press release until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
@@ -428,7 +459,22 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
   move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
-  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5
+  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
+  $(DISKS_SCRIPT)
+
+# Disk Manager (ADR-0031), after the storage test made two volumes on disk
+# 2: open it from the Start menu, go to Disks, optimize the system disk (a
+# hard disk: defragmentation), select disk 2 and ask to eject it, then
+# cancel in the confirmation dialog; last, the Volumes & RAID page. The
+# window opens at 148,112 (after Settings and Files); the failing-disk
+# notification is closed first, as it covers the buttons.
+DISKS_SCRIPT = move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,668 press release until:disks:_ready wait:1 \
+  move:-2000,-2000 move:1242,604 press release wait:1 move:-2000,-2000 move:224,242 press release until:disks:_page_Disks wait:0.5 \
+  move:-2000,-2000 move:876,680 press release until:disks:_defragmented_disk_1 wait:0.5 dump:build/screen-disks-$$fw.ppm \
+  move:-2000,-2000 move:708,350 press release until:disks:_selected_disk_2 wait:0.5 dump:build/screen-disks-2-$$fw.ppm \
+  move:-2000,-2000 move:985,680 press release until:disks:_confirm_Eject wait:0.5 dump:build/screen-disks-eject-$$fw.ppm \
+  move:-2000,-2000 move:661,475 press release until:disks:_cancelled wait:0.5 \
+  move:-2000,-2000 move:250,280 press release until:disks:_page_Volumes wait:1 dump:build/screen-disks-volumes-$$fw.ppm
 
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
@@ -461,12 +507,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
+	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
+	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
-	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
+	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
+	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
@@ -480,7 +529,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "claude-d: asking (3 turns, web search on, round 0)" \
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
-	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "settings: remote administration at http://10.0.2.15" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "optimd: ready, on at 03:00 every 1 day(s), suggestions only" \
+	      "optimd: rules changed: on, suggestions only, every 1 day(s), TRIM true, defragmentation true, Claude true" \
+	      "settings: page optimization" "claude-d: optimization session (" "claude-d: optimization tool trim_volume" \
+	      "fat: trimmed " "optimd: proposal: defragment_volume 0 (this volume is on flash or a disk that gets TRIM instead)" \
+	      "optimd: run finished (with Claude): 1 action(s), 1 proposal(s), 1 finding(s)" "settings: optimization finished: 1 action(s), 1 proposal(s)" \
+	      "optimd: rules changed: on, suggestions only" "optimd: run finished (with Claude): 0 action(s), 2 proposal(s), 1 finding(s)" \
+	      "settings: remote administration at http://10.0.2.15" \
 	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
@@ -578,8 +633,35 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "vcxx4.exe: caught 42" "vcxx4.exe: caught B* with b = 2" "vcxx4.exe: longjmp returned 7" "vcxx4.exe: objects destroyed: 19" \
 	      "vcxx4.exe: All C++ exception checks passed" "vcxx4.exe: Ending with a fast fail" \
 	      "winrun: vcxx4.exe: fast fail (code 2)" "winrun: vcxx4.exe exited with code 3221226505" \
-	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" \
+	      "envs.exe: expanded: uno-%NOPE%-%%" "envs.exe: argument 3 is d\\e, argument 5 is h\"i" \
+	      "envs.exe: the child sees FODDI_TEST=uno" "envs.exe: child returned 61" \
+	      "envs.exe: child with its own environment returned 62" "envs.exe: the child wrote: written by the child" \
+	      "envs.exe: All environment checks passed" "winrun: envs.exe exited with code 55" \
+	      "filemap.exe: a second writer gets error 32" "filemap.exe: reading locked bytes gets error 33" \
+	      "filemap.exe: locks work" "filemap.exe: ReadFile after writing the view: HELLO world" \
+	      "filemap.exe: the view after WriteFile: HELLO WORLD" "filemap.exe: the file after the views: HELLO WORLD!" \
+	      "filemap.exe: another view of the named mapping reads 42" "filemap.exe: final path: \\\\?\\C:\\MapTest\\data.bin" \
+	      "filemap.exe: drive C: is FAT32, names up to 255 characters, drive type 3, Z: type 5" \
+	      "filemap.exe: All file mapping and sharing checks passed" "winrun: filemap.exe exited with code 56" \
+	      "winobj: ready" "named.exe: the second instance returned 71" "named.exe: the mapping now holds: from the child" \
+	      "named.exe: the semaphore was released 2 times by the child (code 73)" \
+	      "named.exe: a mutex left by an ended process: WAIT_ABANDONED" "named.exe: a mutex left by an ended thread: WAIT_ABANDONED" \
+	      "named.exe: All named object checks passed" "winrun: named.exe exited with code 57" \
+	      "osver.exe: this program: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: its copy: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: RtlGetVersion: 10.0.19045" "osver.exe: GetVersionEx: 10.0.19045, workstation 1" \
+	      "osver.exe: GetVersion: 10.0.19045" "osver.exe: registry: 10.0.19045" \
+	      "osver.exe: IsWindows10OrGreater: yes, IsWindowsServer: no" "osver.exe: an event's type is Event" \
+	      "osver.exe: All version checks passed" "winrun: osver.exe exited with code 58" \
+	      "locales.exe: en-US: short date M/d/yyyy = 12/17/2026, Thu 17 December 2026, 2:05:09 PM" \
+	      "locales.exe: it-IT: short date dd/MM/yyyy = 17/12/2026, gio 17 dicembre 2026, 14:05:09" \
+	      "locales.exe: en-US: numbers 1,234,567.89 and -1,234.50" "locales.exe: it-IT: numbers 1.234.567,89 and -1.234,50" \
+	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
+	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
+	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
+	      "winrun: locales.exe exited with code 59" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -612,20 +694,28 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/journal/events.log | grep -q " notice eventd: boot" || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/FoddiOS/journal | grep -q "20[0-9][0-9]-[01][0-9]-[0-3][0-9]" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^== Done (with Claude) ==" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^Proposal: trim_volume on volume 0" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization.log | grep -q " trim_volume 0: Done: " || exit 1; \
+	  python3 tools/check-screen.py build/screen-settings-optimization-$$fw.ppm has=ec7a32 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" \
-	      "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
-	      "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" || exit 1; \
+	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \
+	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
+	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
+	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
@@ -656,7 +746,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
 	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
-	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" \
+	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" QEMU_DISK3_SSD=1 \
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
 	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
@@ -675,7 +765,11 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "disk-check: partition 2 deleted, /vol2 gone" "disk-check: done" "smbd: sharing /vol1 as 'ALPHA'" "storaged: disk 1 health: good" "storaged: disk 2 health: good" \
 	      "storaged: mirror 'MIRROR' created on disks 2 and 3" "storaged: mirror on disks 2 and 3 mounted as /vol2" \
 	      "disk-check: /vol2 holds mirror.txt" "disk-check: mirror in sync" "storaged: member 2 of the mirror taken out (disk 3)" "disk-check: mirror degraded" \
-	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" || exit 1; \
+	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" \
+	      "disk-check: disk 2: 'FoddiOS scratch', 256 MiB, Hdd" "disk-check: disk 3: 'FoddiOS scratch 2', 256 MiB, Ssd, TRIM" \
+	      "disk-check: mirror trimmed: " "disk-check: defragmented: " "disk-check: defragmented files intact" \
+	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" || exit 1; \
+	  du -k build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
@@ -735,7 +829,11 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
 	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
 	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" \
-	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" || exit 1; \
+	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" \
+	        "disks: ready (3 disk(s), 3 volume(s))" "storaged: defragmentation of /disk: " "disks: defragmented disk 1: " \
+	        "disks: selected disk 2" "disks: confirm Eject" "disks: cancelled" "disks: page Volumes" || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-eject-$$fw.ppm has=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-volumes-$$fw.ppm has=3f2b20 has=ec7a32 || exit 1; \
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
@@ -765,7 +863,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
@@ -778,7 +876,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
@@ -795,7 +893,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
 	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
-	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" || exit 1; \
+	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
+	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
+	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
@@ -816,7 +916,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      move:-2000,-2000 move:918,618 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
-	      move:-2000,-2000 move:918,214 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
+	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
@@ -861,6 +961,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-r710
 	@echo "==> all boot tests passed"
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
@@ -907,7 +1008,7 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # the page and check now.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
-  move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
+  move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
 
 test-install: $(TEST_KEYS)
@@ -1009,6 +1110,40 @@ test-install-disks: $(DISK)
 	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
 	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
 	fsck.fat -n build/disk-nvme.img
+
+# Dell PowerEdge R710 (ADR-0037), as close as QEMU gets: two Westmere
+# sockets with 16 threads, two NUMA nodes, 6 GiB (so that memory above
+# 4 GiB is in use), disks on a MegaRAID controller. First the test disk as
+# virtual disk 0 of a PERC 6/i (SAS1078), with the log mirrored to COM2
+# (the iDRAC's serial console), under BIOS and UEFI; then an installation
+# onto a PERC H700 (SAS2108) under BIOS, as the R710 has, and a boot of
+# the installed system from that controller without the ISO.
+test-r710: $(DISK)
+	mkdir -p build/test
+	for fw in bios uefi; do \
+	  cp $(DISK) build/disk-r710.img; \
+	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
+	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
+	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \
+	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/big.bin 200000 bytes, content ok" \
+	      "fs-check: write checks ok" "fs-check: done" "sys-check: done" "shell: ready" || exit 1; \
+	  grep -q "FoddiOS M17: kernel boot complete" build/test/com2test-$$fw.log.com2 || { echo "FAIL: nothing on COM2"; exit 1; }; \
+	  grep -q "fs-check: done" build/test/com2test-$$fw.log.com2 || { echo "FAIL: user programs not on COM2"; exit 1; }; \
+	  fsck.fat -n build/disk-r710.img || exit 1; \
+	done
+	cp $(ISO) build/test/r710-install.iso
+	cp $(ISO) build/test/r710-installed.iso
+	rm -f build/r710.img && truncate -s 2G build/r710.img
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
+	  tools/qemu-test.sh build/test/r710-install.iso bios timeout "1000:0079 RAID controller (MegaRAID / Dell PERC: supported)" \
+	    "installer: ready, disk of 4194304 sectors" "installer: partitions: boot 4096..1052671, data 1052672..4194270" \
+	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
+	sgdisk -v build/r710.img | grep -q "No problems found"
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/r710-installed.iso bios timeout 'Command line: "slot=a"' "megaraid: firmware ready" \
+	    "fat-system: FAT32 volume mounted" "fat: FAT32 volume mounted" "updated: running" "shell: ready"
 
 # A signed release for the update server (docs/RELEASING.md): the files to
 # upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is

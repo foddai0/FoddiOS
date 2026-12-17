@@ -394,6 +394,149 @@ impl Volume {
         self.disk.write(sector, data)
     }
 
+    /// Calls `visit(cluster, entry)` for every cluster of the table, in
+    /// order, reading many table sectors at a time. `visit` returns false
+    /// to stop early.
+    pub fn scan_fat(&mut self, mut visit: impl FnMut(u32, u32) -> bool) -> Result<(), i64> {
+        let per_sector = SECTOR as u32 / 4;
+        let end = self.cluster_count + 2;
+        let sectors = end.div_ceil(per_sector);
+        let chunk = (self.disk.buf.len() / SECTOR) as u32;
+        let mut s = 0;
+        while s < sectors {
+            let n = chunk.min(sectors - s);
+            let data = self.disk.read((self.fat_start + s) as u64, n as usize)?;
+            for (i, e) in data.chunks_exact(4).enumerate() {
+                let cluster = s * per_sector + i as u32;
+                if (2..end).contains(&cluster) && !visit(cluster, le32(e, 0) & 0x0fff_ffff) {
+                    return Ok(());
+                }
+            }
+            s += n;
+        }
+        Ok(())
+    }
+
+    /// Sends TRIM for every run of free clusters; returns the sectors
+    /// trimmed. `EINVAL` when the disk cannot trim.
+    pub fn trim_free(&mut self) -> Result<u64, i64> {
+        let block = self.disk.block;
+        let start = self.disk.start;
+        let spc = self.sectors_per_cluster as u64;
+        let data_start = self.data_start as u64;
+        let mut trimmed = 0u64;
+        let mut failure = None;
+        let mut run: Option<(u32, u32)> = None;
+        let flush = |run: (u32, u32), trimmed: &mut u64, failure: &mut Option<i64>| {
+            let sector = start + data_start + (run.0 - 2) as u64 * spc;
+            let count = run.1 as u64 * spc;
+            match fs::disk_trim(block, sector, count) {
+                Ok(()) => *trimmed += count,
+                Err(e) => *failure = Some(e),
+            }
+            failure.is_none()
+        };
+        self.scan_fat(|cluster, entry| {
+            if entry == 0 {
+                run = Some(match run {
+                    Some((first, n)) => (first, n + 1),
+                    None => (cluster, 1),
+                });
+                return true;
+            }
+            match run.take() {
+                Some(r) => flush(r, &mut trimmed, &mut failure),
+                None => true,
+            }
+        })?;
+        if let (Some(r), None) = (run, failure) {
+            flush(r, &mut trimmed, &mut failure);
+        }
+        match failure {
+            // Nothing trimmed yet: the disk cannot do it.
+            Some(e) if trimmed == 0 => Err(e),
+            Some(e) => {
+                libfoddi::println!("fat: TRIM stopped after {trimmed} sectors: error {e}");
+                Ok(trimmed)
+            }
+            None => Ok(trimmed),
+        }
+    }
+
+    /// The number of runs of free clusters.
+    pub fn free_runs(&mut self) -> Result<u64, i64> {
+        let mut runs = 0;
+        let mut in_run = false;
+        self.scan_fat(|_, entry| {
+            if entry == 0 && !in_run {
+                runs += 1;
+            }
+            in_run = entry == 0;
+            true
+        })?;
+        Ok(runs)
+    }
+
+    /// The first run of at least `count` free clusters; its first cluster.
+    pub fn find_free_run(&mut self, count: u32) -> Result<Option<u32>, i64> {
+        let mut run: Option<(u32, u32)> = None;
+        let mut found = None;
+        self.scan_fat(|cluster, entry| {
+            if entry != 0 {
+                run = None;
+                return true;
+            }
+            let (first, n) = match run {
+                Some((first, n)) => (first, n + 1),
+                None => (cluster, 1),
+            };
+            run = Some((first, n));
+            if n >= count {
+                found = Some(first);
+                return false;
+            }
+            true
+        })?;
+        Ok(found)
+    }
+
+    /// Links `count` clusters from `first` into one chain (each pointing to
+    /// the next, the last ending it), writing each table sector once per
+    /// copy of the table. The clusters must be free.
+    pub fn link_run(&mut self, first: u32, count: u32) -> Result<(), i64> {
+        if count == 0 || !self.valid(first) || !self.valid(first + count - 1) {
+            return Err(EIO);
+        }
+        self.clear_fsinfo()?;
+        self.fat_cache = None;
+        let per_sector = SECTOR as u32 / 4;
+        let mut c = first;
+        let end = first + count;
+        while c < end {
+            let sector = self.fat_start + c / per_sector;
+            let mut data = [0u8; SECTOR];
+            data.copy_from_slice(self.disk.read(sector as u64, 1)?);
+            while c < end && self.fat_start + c / per_sector == sector {
+                let at = (c % per_sector) as usize * 4;
+                let old = le32(&data, at);
+                if old & 0x0fff_ffff != 0 {
+                    return Err(EIO);
+                }
+                let value = if c + 1 == end { CHAIN_END } else { c + 1 };
+                let new = (old & 0xf000_0000) | value;
+                data[at..at + 4].copy_from_slice(&new.to_le_bytes());
+                if let Some(free) = self.free.as_mut() {
+                    *free = free.saturating_sub(1);
+                }
+                c += 1;
+            }
+            for i in 0..self.fats {
+                self.disk.write((sector + i * self.fat_size) as u64, &data)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reads one sector of the volume.
     pub fn read_sector(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<(), i64> {
         out.copy_from_slice(self.disk.read(sector, 1)?);

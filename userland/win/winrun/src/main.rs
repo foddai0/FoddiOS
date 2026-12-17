@@ -27,15 +27,18 @@ mod api;
 mod clipboard;
 mod console;
 mod controls;
+mod env;
 mod files;
 mod gdi;
 mod input;
 mod layout;
 mod lists;
 mod loader;
+mod mapping;
 mod memory;
 mod menus;
 mod modules;
+mod named;
 mod pipe;
 mod process;
 mod registry;
@@ -47,7 +50,7 @@ mod threads;
 mod user;
 mod window;
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use layout::*;
 use libfoddi::ipc::{self, Handle};
@@ -69,17 +72,36 @@ const MAX_LAUNCH: u64 = 128 << 10;
 /// What to run, from the launch block: a memory object (capability 1)
 /// whose length is start argument 0. It holds the program's FoddiOS path,
 /// optionally followed by a NUL, the command line, another NUL and the
-/// current directory (`CreateProcess` passes all three). Without it,
-/// winrun runs the demo program.
+/// current directory (`CreateProcess` passes all three), then more
+/// NUL-separated parts, each starting with a tag:
+///
+/// - `env` starts the environment; each `env=NAME=value` part adds a
+///   variable (without `env`, the program gets the default variables);
+/// - `flags=N`, `show=N`, `title=T`: `STARTUPINFO` fields;
+/// - `stdfile=I|R|W|POS|PATH`: standard handle I (0 input, 1 output,
+///   2 error) is the file at PATH, opened for reading (R = 1) and/or
+///   writing (W = 1) at position POS.
+///
+/// Without a launch block, winrun runs the demo program.
 struct Launch {
     path: String,
     command_line: Option<String>,
     cwd: Option<String>,
+    env: Option<Vec<(String, String)>>,
+    startup: process::Startup,
+    std_files: Vec<(usize, bool, bool, u64, String)>,
 }
 
 fn launch_block() -> Launch {
     let len = libfoddi::start_args()[0];
-    let none = Launch { path: DEFAULT_PATH.into(), command_line: None, cwd: None };
+    let none = Launch {
+        path: DEFAULT_PATH.into(),
+        command_line: None,
+        cwd: None,
+        env: None,
+        startup: process::Startup::default(),
+        std_files: Vec::new(),
+    };
     if len == 0 || len > MAX_LAUNCH || ipc::mem_map(PATH_MEMORY, PATH_BUFFER).is_err() {
         return none;
     }
@@ -90,7 +112,33 @@ fn launch_block() -> Launch {
     let path = parts.next().unwrap_or_default();
     let command_line = parts.next();
     let cwd = parts.next().filter(|c| !c.is_empty());
-    Launch { path, command_line, cwd }
+    let mut launch = Launch { path, command_line, cwd, ..none };
+    let mut vars = Vec::new();
+    for part in parts {
+        if part == "env" {
+            launch.env = Some(Vec::new());
+        } else if let Some(v) = part.strip_prefix("env=") {
+            vars.push(v.to_string());
+        } else if let Some(n) = part.strip_prefix("flags=") {
+            launch.startup.flags = n.parse().unwrap_or(0);
+        } else if let Some(n) = part.strip_prefix("show=") {
+            launch.startup.show = n.parse().unwrap_or(0);
+        } else if let Some(t) = part.strip_prefix("title=") {
+            launch.startup.title = Some(t.into());
+        } else if let Some(f) = part.strip_prefix("stdfile=") {
+            let mut it = f.splitn(5, '|');
+            let mut num = || it.next().and_then(|x| x.parse::<u64>().ok());
+            if let (Some(i @ 0..=2), Some(r), Some(w), Some(pos)) = (num(), num(), num(), num())
+                && let Some(path) = it.next()
+            {
+                launch.std_files.push((i as usize, r == 1, w == 1, pos, path.into()));
+            }
+        }
+    }
+    if launch.env.is_some() {
+        launch.env = Some(env::parse(vars.iter().map(|v| v.as_str())));
+    }
+    launch
 }
 
 /// Splits "/disk/Programs/x.exe" into the mount ("disk") and the path in
@@ -141,6 +189,22 @@ fn main() -> i32 {
         return 3;
     }
     api::msvcrt::init();
+    // The rest of the launch block needs the TEB (last errors) and files.
+    process::get().startup = launch.startup;
+    env::init(launch.env);
+    for (i, read, write, pos, file) in launch.std_files {
+        match files::open(&file, read, write, files::OPEN_EXISTING) {
+            Ok((h, _)) => {
+                if let Some(f) = files::file(h) {
+                    f.pos = pos;
+                }
+                process::get().std[i] = Some(h);
+            }
+            Err(e) => {
+                println!("winrun: {name}: cannot open its standard handle {file} (error {e})")
+            }
+        }
+    }
     let data = match read_file(&win_path) {
         Ok(d) => d,
         Err(e) => {

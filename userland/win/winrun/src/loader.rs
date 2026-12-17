@@ -416,3 +416,25 @@ pub fn own_export(name: ImportName) -> Option<u64> {
     let p = process::get();
     crate::modules::export_of(p.image_base, p.image_size, name, 0)
 }
+
+/// Lays a PE file out as its image would be in memory, without running or
+/// relocating it (`LOAD_LIBRARY_AS_DATAFILE`): headers and sections at
+/// their offsets, for reading resources. At most 64 MiB.
+pub fn as_data(file: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let img = Image::parse(file).ok()?;
+    let size = img.size_of_image as usize;
+    if size > 64 << 20 {
+        return None;
+    }
+    let mut out = alloc::vec![0u8; size];
+    let headers = img.headers();
+    let n = headers.len().min(size);
+    out[..n].copy_from_slice(&headers[..n]);
+    for s in img.sections() {
+        let data = img.section_data(&s);
+        let at = s.virtual_address as usize;
+        let n = data.len().min(s.memory_size() as usize).min(size.saturating_sub(at));
+        out[at..at + n].copy_from_slice(&data[..n]);
+    }
+    Some(out)
+}

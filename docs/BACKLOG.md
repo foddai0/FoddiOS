@@ -26,6 +26,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | todo |
 | A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls, `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
 | A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
+- A4: an optional NVD API key typed by the user (stored like the Anthropic key), for higher NVD limits; recheck NVD's public rate limit before a release (legal review, 2026-12-17).
 
 ## Tier 0 — asked by Valerio on 2026-12-12
 
@@ -46,6 +47,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | SEC6 | **Security log and update hygiene**: security events (refused connections, failed sign-ins, capability denials, update signature failures) in `FoddiOS/security.log`, shown in Settings | The test triggers each event and finds it in the log | S | todo |
 | LEG1 | **Remote services off until turned on** (legal review 2026-12-17): the web admin panel and SMB start on every machine with a network and the default firewall opens them to the local network; start them only when a "Server and sharing" switch in Settings is on (off by default), or at least say on the first screen that they are on | A fresh test disk boots with no listener on ports 80 and 445; after the switch both answer | S | todo |
 | LEG2 | **Windows test programs out of release images** (legal review 2026-12-17): the MinGW-built test programs ship in every ISO, which brings the MinGW-w64 runtime notices along; build them only into test images | `make iso` has no `build/win/*.exe`; `make test` still runs them | S | todo |
+| LEG4 | **NTP Pool vendor zone** for the default time server (ADR-0045): apply at https://www.ntppool.org/vendors for `foddios.pool.ntp.org`, then make `0..3.foddios.pool.ntp.org` the default in `timed` and Settings, and mention joining the pool in the docs | Default server in `timed` | S | todo (needs Valerio) |
 | LEG3 | **Trademark clearance for "FoddiOS" and "Maestrale"** before any commercial step: a search in EUIPO eSearch and the WIPO Global Brand Database (class 9), then a lawyer if anything is close | Notes in `docs/decisions/` | S | todo (needs Valerio) |
 
 ## Tier 1 — the Windows programs track (always available, needs nothing from Valerio)
@@ -76,6 +78,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |
 | D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |
 | D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | todo |
+| D9 | Date and time: clock set automatically from internet time servers (SNTP over IPv4/IPv6), time zones with daylight saving, Settings > Date & time (automatic on/off, server, zone, sync now), calendar flyout from the taskbar clock (asked by Valerio on 2026-12-17, ADR-0045) | The boot test syncs with a stand-in time server 300 s ahead, opens the calendar from the clock, opens Settings from it and changes the zone to London | S | done (ADR-0045) |
 
 ## Tier 3 — drivers and real hardware
 

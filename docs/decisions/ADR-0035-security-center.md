@@ -44,9 +44,15 @@ The Security Center is built in steps, each one useful and tested on its own:
    watch terms are the devices' makers (not virtual cards) and the products their banners name
    (`OpenSSH`, `Boa`, ...); matches become tagged warnings (`securityd: warning: known exploited
    vulnerability CVE-... may affect A [term]`) and a part of the security report. securityd shares
-   one netd connection between probes and feeds (netd keeps one buffer per badge). The NVD API
-   comes next, with its required notice ("This product uses the NVD API but is not endorsed or
-   certified by the NVD.", ADR-0042).
+   one netd connection between probes and feeds (netd keeps one buffer per badge).
+   Second part done: after the catalog, securityd searches the NVD CVE API 2.0 by keyword for up
+   to 8 watch terms a day, one request every 7 s (below NVD's public limit of 5 in 30 s without
+   a key), 20 records each (`foddi_scan::nvd`, host-tested; records are cut by the same
+   splitter, now with entries up to 16 KiB). It keeps the number of records and the most severe
+   one (CVSS 4.0, then 3.1, then 3.0 base score); a score of 9.0 or more is a tagged warning.
+   Only the maker or product name is sent, never an address. NVD's terms of use ask for the
+   notice "This product uses the NVD API but is not endorsed or certified by the NVD.": it is
+   in the security report, under the list in Settings > Devices and in the README (ADR-0042).
 5. **The Security app** with a score and the findings, and Claude's analysis with proposed fixes,
    under the agent permission model (ADR-0012): every change is confirmed by the user.
 

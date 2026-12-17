@@ -18,7 +18,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 3 | `sleep_ms` | `milliseconds` | 0 |
 | 4 | `getpid` | – | process id |
 | 5 | `uptime_ms` | – | milliseconds since boot |
-| 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot) |
+| 6 | `time_now` | – | milliseconds since 1970-01-01 00:00 UTC (CMOS clock read at boot, corrected from the network by `timed`) |
 | 7 | `random` | buffer, length (at most 256) | length; fills the buffer with random bytes (ChaCha20 key stream, key from hardware random instructions, timing jitter and interrupt timings; see `kernel/src/random.rs`) |
 | 8 | `set_gs_base` | `addr` (a user address) | 0; sets the running thread's GS base, kept across thread switches (the Windows subsystem points it at the TEB). `EINVAL` for kernel addresses |
 | 9 | `set_fault_handler` | `handler` (a user address, or 0) | 0; makes the process's processor exceptions run `handler` in the faulting thread instead of ending the process (see "Processor exceptions"); 0 restores the default. `EINVAL` for kernel addresses |
@@ -64,6 +64,9 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 50 | `proc_terminate` | `process`, `code` | 0; ends the process behind the process capability (needs `WRITE` on it) with exit code `code` (the low 32 bits, sign-extended), as `proc_kill` does; `EINVAL` for the caller's own process |
 | 51 | `irq_line` | `irq_control`, `line` | new IRQ capability for the legacy INTx line of a PCI device whose Interrupt Line register holds ISA IRQ `line` (devices without MSI, as on VirtualBox's PIIX3 chipset). The line is routed level-triggered, active high unless the MADT overrides it; `EBUSY` for reserved ISA lines (0, 1, 2, 8, 12-15) and lines already claimed. `irq_ack` after each interrupt |
 | 52 | `log_read` | `system`, buffer, `length` (16 to 16384) | number of log bytes copied. The kernel keeps the last 64 KiB written to the serial port (its own lines and every `debug_write`) in a ring; positions count bytes since boot. The buffer's first 8 bytes hold the position to read from on entry and, on exit, the position of the first byte returned (later than asked when older bytes were overwritten); the bytes follow. Needs the system control capability (ADR-0032) |
+| 53 | `time_set` | `system`, Unix time in ms | 0; sets the wall clock (`time_now`) and writes the same second into the CMOS clock as UTC. `EINVAL` outside 2020-01-01 to 2200-01-01. Used by the time service `timed` (ADR-0045) |
+| 54 | `time_zone` | – | the system's time zone id (0: not set, which programs show as Europe/Rome); the ids are the indices + 1 of `foddi_locale::time::ZONES` |
+| 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 
 | Error | Value | Meaning |
 |-------|-------|---------|

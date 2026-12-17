@@ -1,0 +1,11 @@
+[package]
+name = "timed"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS time service: sets the clock from network time servers (SNTP) and keeps the time zone"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-ntp = { path = "../../../libc/ntp" }
+foddi-locale = { path = "../../../libc/locale" }
