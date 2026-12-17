@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 libfoddi = { path = "../../../libc/libfoddi" }
 foddi-gfx = { path = "../../../libc/gfx" }
+foddi-keymap = { path = "../../../libc/keymap" }

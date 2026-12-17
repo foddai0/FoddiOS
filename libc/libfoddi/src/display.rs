@@ -85,7 +85,15 @@ pub const APPEARANCE_SET: u64 = 27;
 /// The largest text the clipboard holds, in bytes.
 pub const CLIPBOARD_MAX: u64 = 4 << 20;
 
-/// Input driver: a key press. `data[0]` is a [`key`] code.
+/// System clients: set the keyboard layout (`data[0]` a
+/// [`foddi_keymap::Layout`] index; `u64::MAX` only asks). Reply: `data[0]`
+/// the layout in use.
+pub const KEYBOARD_LAYOUT: u64 = 28;
+
+/// Input driver: a key press. `data[0]` is where the key is (a usage of
+/// the HID keyboard page, see [`foddi_keymap::usage`]), `data[1]` the
+/// modifiers held ([`foddi_keymap::mods`]); the server turns it into a
+/// [`key`] code with the keyboard layout.
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
 /// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
@@ -144,24 +152,9 @@ pub const TITLE_HEIGHT: i32 = 38;
 /// Key codes: Unicode scalar values for text (and `\n`, `\t`, `\x08`
 /// backspace, `\x1b` escape), private-use values for the rest.
 pub mod key {
-    pub const ENTER: u32 = '\n' as u32;
-    pub const TAB: u32 = '\t' as u32;
-    pub const BACKSPACE: u32 = 0x08;
-    pub const ESCAPE: u32 = 0x1b;
-    pub const LEFT: u32 = 0xe000;
-    pub const RIGHT: u32 = 0xe001;
-    pub const UP: u32 = 0xe002;
-    pub const DOWN: u32 = 0xe003;
-    pub const HOME: u32 = 0xe004;
-    pub const END: u32 = 0xe005;
-    pub const DELETE: u32 = 0xe006;
-    pub const PAGE_UP: u32 = 0xe007;
-    pub const PAGE_DOWN: u32 = 0xe008;
-    pub const F2: u32 = 0xe012;
-    /// Shift was held (added to TAB for Shift+Tab).
-    pub const SHIFT: u32 = 0x10_0000;
-    /// Ctrl was held (added to text keys: Ctrl+A is `'a' | CTRL`).
-    pub const CTRL: u32 = 0x20_0000;
+    // The codes are defined with the keyboard layouts.
+    pub use foddi_keymap::code::*;
+
     /// The system shortcut that opens Claude (Ctrl+Space). The display
     /// server sends it to the shell instead of the focused window.
     pub const ASK_CLAUDE: u32 = CTRL | ' ' as u32;
@@ -675,6 +668,17 @@ impl Display {
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// (System clients) Sets the keyboard layout.
+    pub fn set_keyboard_layout(&self, layout: foddi_keymap::Layout) -> Result<(), i64> {
+        self.call(KEYBOARD_LAYOUT, &[layout.index()]).map(|_| ())
+    }
+
+    /// The keyboard layout in use.
+    pub fn keyboard_layout(&self) -> Result<foddi_keymap::Layout, i64> {
+        let r = self.call(KEYBOARD_LAYOUT, &[u64::MAX])?;
+        Ok(foddi_keymap::Layout::from_index(r.data[0]).unwrap_or_default())
     }
 
     /// Shell and system clients: changes every program's appearance.

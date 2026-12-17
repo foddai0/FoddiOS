@@ -14,6 +14,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
+use foddi_keymap::Layout;
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
@@ -180,6 +181,8 @@ enum Target {
     App(usize),
     /// The Claude icon among the system icons.
     TrayClaude,
+    /// The keyboard layout among the system icons (a click switches it).
+    TrayLayout,
     MenuItem(usize),
     /// The power buttons at the bottom of the Start menu.
     Restart,
@@ -232,7 +235,10 @@ pub struct Desktop<'a> {
     net_badge: u64,
     /// The disk alert card, if it could be made.
     notice: Option<Notice>,
-    /// The disk, where the appearance is saved when Settings changes it.
+    /// The keyboard layout.
+    layout: Layout,
+    /// The disk, where the appearance (when Settings changes it) and the
+    /// keyboard layout are saved.
     disk: Option<Mount>,
 }
 
@@ -242,8 +248,13 @@ impl<'a> Desktop<'a> {
         fonts: &'a Fonts,
         lang: Lang,
         name: &Name,
-        disk: Option<Mount>,
+        mut disk: Option<Mount>,
     ) -> Result<Desktop<'a>, i64> {
+        let layout = crate::profile::load_layout(&mut disk);
+        match d.set_keyboard_layout(layout) {
+            Ok(()) => println!("shell: keyboard layout {}", layout.code()),
+            Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+        }
         let outputs = d.outputs();
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
@@ -278,6 +289,7 @@ impl<'a> Desktop<'a> {
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
             notice: None,
+            layout,
             disk,
         };
         desk.place_walls(d, &outputs);
@@ -461,12 +473,15 @@ impl<'a> Desktop<'a> {
         let claude = self.claude_rect();
         let claude_state = self.state(Target::TrayClaude);
         let lang_r = self.lang_rect();
+        let layout_state = self.state(Target::TrayLayout);
+        let layout = self.layout;
         let clock = self.clock_rect();
         let now = time::local(syscall::time_now_ms());
         let tip = match self.hover {
             Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
+            Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
         };
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
@@ -531,7 +546,8 @@ impl<'a> Desktop<'a> {
             s,
             Color::hex(0xd97757),
         );
-        let code = tr(lang, "taskbar.lang");
+        hover_pill(&mut c, lang_r, layout_state);
+        let code = tr(lang, layout_label(layout));
         let cw = f.medium14.width(code);
         f.medium14.draw_centered_v(
             &mut c,
@@ -675,7 +691,9 @@ impl<'a> Desktop<'a> {
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
-            Some(Target::Start | Target::App(_) | Target::TrayClaude) => self.draw_bar(d),
+            Some(Target::Start | Target::App(_) | Target::TrayClaude | Target::TrayLayout) => {
+                self.draw_bar(d)
+            }
             Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
             None => {}
         }
@@ -940,6 +958,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::Start)
             } else if self.claude_rect().contains(e.x, e.y) {
                 Some(Target::TrayClaude)
+            } else if self.lang_rect().contains(e.x, e.y) {
+                Some(Target::TrayLayout)
             } else {
                 (0..PINNED).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
             }
@@ -981,6 +1001,19 @@ impl<'a> Desktop<'a> {
             Target::TrayClaude => {
                 self.set_menu(d, false);
                 self.open_app(d, CLAUDE_APP);
+            }
+            Target::TrayLayout => {
+                self.set_menu(d, false);
+                let next = self.layout.next();
+                match d.set_keyboard_layout(next) {
+                    Ok(()) => {
+                        self.layout = next;
+                        println!("shell: keyboard layout {}", next.code());
+                        crate::profile::save_layout(&mut self.disk, next);
+                    }
+                    Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+                }
+                self.draw_bar(d);
             }
             Target::MenuItem(i) => {
                 if !APPS[i].program.is_empty() {
@@ -1033,7 +1066,15 @@ impl<'a> Desktop<'a> {
                 let old = core::mem::replace(&mut self.hover, target);
                 self.redraw_target(d, old);
                 let on_bar = |t: Option<Target>| {
-                    matches!(t, Some(Target::Start | Target::App(_) | Target::TrayClaude))
+                    matches!(
+                        t,
+                        Some(
+                            Target::Start
+                                | Target::App(_)
+                                | Target::TrayClaude
+                                | Target::TrayLayout
+                        )
+                    )
                 };
                 if !(on_bar(old) && on_bar(target)) {
                     self.redraw_target(d, target);
@@ -1196,4 +1237,19 @@ fn draw_wallpaper(s: &mut Surface) {
 /// Paints the wallpaper on a `w` x `h` canvas (see `ui::wallpaper`).
 pub fn paint_wallpaper(c: &mut Canvas, w: i32, h: i32) {
     ui::wallpaper(c, Rect::new(0, 0, w, h));
+}
+
+/// The catalog keys of the taskbar's layout indicator and its tooltip.
+fn layout_label(l: Layout) -> &'static str {
+    match l {
+        Layout::Us => "taskbar.layout.us",
+        Layout::It => "taskbar.layout.it",
+    }
+}
+
+fn layout_tip(l: Layout) -> &'static str {
+    match l {
+        Layout::Us => "taskbar.layout.us.tip",
+        Layout::It => "taskbar.layout.it.tip",
+    }
 }

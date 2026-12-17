@@ -1,0 +1,8 @@
+[package]
+name = "foddi-keymap"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS keyboard layouts: key positions (HID usages) to key codes"
+publish = false
+
+[dependencies]
