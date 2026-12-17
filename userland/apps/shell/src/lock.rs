@@ -10,6 +10,7 @@ use core::fmt::Write;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon;
 use foddi_gfx::icons;
+use foddi_gfx::theme::{self, Appearance, Mode};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
@@ -53,7 +54,17 @@ impl Lock<'_> {
         Rect::new((w - bw) / 2, h / 2 + 96, bw, 36)
     }
 
+    /// The lock and sign-in screens are a dark scene in every mode (like a
+    /// photo with white text on it): they draw with the dark tokens of the
+    /// current theme.
     fn draw(&mut self, d: &Display) {
+        let look = theme::get();
+        theme::set(Appearance { mode: Mode::Dark, ..look });
+        self.draw_dark(d);
+        theme::set(look);
+    }
+
+    fn draw_dark(&mut self, d: &Display) {
         let f = self.fonts;
         let (w, h) = self.size();
         let lang = self.lang;
@@ -105,7 +116,7 @@ impl Lock<'_> {
                 // Picture, name, Sign in.
                 let (cx, cy) = (w / 2, h / 2 - 60);
                 c.fill_circle(cx, cy, 62, Color::hex(0xffffff));
-                c.fill_circle(cx, cy, 60, color::PRIMARY);
+                c.fill_circle(cx, cy, 60, color::primary());
                 let mut buf = [0u8; 4];
                 let ini = initial(&name, &mut buf);
                 let iw = f.medium44.width(ini);
@@ -115,7 +126,7 @@ impl Lock<'_> {
                     cy - 60,
                     120,
                     ini,
-                    color::ON_PRIMARY,
+                    color::on_primary(),
                 );
                 let nw = f.medium28.width(name.as_str());
                 f.medium28.draw(&mut c, cx - nw / 2, cy + 104, name.as_str(), Color::hex(0xffffff));
@@ -127,7 +138,7 @@ impl Lock<'_> {
                     button.right() - 30,
                     button.y + 9,
                     18,
-                    color::ON_PRIMARY,
+                    color::on_primary(),
                 );
                 let back = tr(lang, "lock.other");
                 let bw = f.regular14.width(back);
@@ -141,7 +152,7 @@ impl Lock<'_> {
                 // The users, bottom left (one for now), and the clock.
                 let u = Rect::new(24, h - 72, 220, 48);
                 c.fill_round_rect_alpha(u, 10, Color::hex(0xffffff), 28);
-                c.fill_circle(u.x + 24, u.y + 24, 16, color::PRIMARY);
+                c.fill_circle(u.x + 24, u.y + 24, 16, color::primary());
                 let mut buf = [0u8; 4];
                 let ini = initial(&name, &mut buf);
                 let iw = f.medium14.width(ini);
@@ -151,7 +162,7 @@ impl Lock<'_> {
                     u.y,
                     u.h,
                     ini,
-                    color::ON_PRIMARY,
+                    color::on_primary(),
                 );
                 f.medium14.draw_centered_v(
                     &mut c,

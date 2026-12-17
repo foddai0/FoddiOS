@@ -408,7 +408,11 @@ impl Status {
         let mut ipv6 = [None; 4];
         for (k, slot) in ipv6.iter_mut().enumerate().take((b[25] as usize).min(4)) {
             let at = 64 + 20 * k;
-            *slot = Some(Ipv6Address { address: v6(at), prefix_len: b[at + 16], slaac: b[at + 17] == 1 });
+            *slot = Some(Ipv6Address {
+                address: v6(at),
+                prefix_len: b[at + 16],
+                slaac: b[at + 17] == 1,
+            });
         }
         let mut dns = [None; 6];
         for (k, slot) in dns.iter_mut().enumerate().take((b[24] as usize).min(6)) {
