@@ -24,7 +24,9 @@ aimed at the same people, so these need to be rules, not intentions.
    promotional notifications anywhere in the system.
 4. **Nothing leaves silently.** The system makes no network connection that the
    user cannot see and turn off; no telemetry. A new outbound service is added
-   to the "What FoddiOS sends" list in the same change.
+   to the "What FoddiOS sends" list in the same change. Until WF3 lands, the
+   README's Privacy section is that list; WF3 makes it visible and switchable
+   in Settings.
 5. **Defaults change only by the user.** Updates do not change the default
    apps, turn features on, or move files to a cloud.
 6. **The user decides when the machine restarts.** An update never restarts a
