@@ -19,12 +19,12 @@
 
 use core::fmt::{self, Write};
 
-use foddi_health::{Incident, Limits, Monitor, Proc, Repair, Rules, Sample};
+use foddi_health::{FAMILIES, Incident, Limits, Mode, Monitor, Proc, Repair, Rules, Sample};
 use foddi_locale::time;
 use libfoddi::fs::Mount;
 use libfoddi::health::*;
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
-use libfoddi::syscall::{self, EINVAL, ENOENT};
+use libfoddi::syscall::{self, EINVAL, ENOENT, EPERM};
 use libfoddi::{println, system};
 
 libfoddi::entry!(main);
@@ -46,6 +46,8 @@ const TIMER: u64 = 1;
 /// Incidents remembered for the report.
 const RECENT: usize = 8;
 const MIB: u64 = 1 << 20;
+/// Repairs waiting for the user at once.
+const MAX_PROPOSALS: usize = 4;
 
 struct Recent {
     line: [u8; 160],
@@ -67,6 +69,10 @@ struct State {
     recent: [Option<Recent>; RECENT],
     next_recent: usize,
     clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
+    proposals: [Option<Proposal>; MAX_PROPOSALS],
+    next_id: u64,
+    /// The desktop's notification and bits, signalled when proposals change.
+    watcher: Option<(Handle, u64)>,
 }
 
 static mut STATE: State = State {
@@ -89,7 +95,18 @@ static mut STATE: State = State {
     recent: [const { None }; RECENT],
     next_recent: 0,
     clients: [const { None }; MAX_CLIENTS],
+    proposals: [None; MAX_PROPOSALS],
+    next_id: 1,
+    watcher: None,
 };
+
+fn mode_code(m: Mode) -> u64 {
+    match m {
+        Mode::Off => 0,
+        Mode::Ask => 1,
+        Mode::Auto => 2,
+    }
+}
 
 /// Text written into a fixed buffer, cut when full.
 struct Out<'a> {
@@ -161,6 +178,7 @@ impl State {
         for i in found.iter().flatten() {
             self.incident(i);
         }
+        self.forget_ended();
         self.status.incidents = self.monitor.active().count() as u64
             + u64::from(self.monitor.low_memory())
             + u64::from(self.monitor.low_disk());
@@ -206,13 +224,54 @@ impl State {
                     println!("healthd: error: cannot end {} (pid {pid}): error {e}", i.name())
                 }
             },
-            Repair::End { pid } => println!(
-                "healthd: notice: proposal: end {} (pid {pid}) after the {} incident (rule {}={mode})",
-                i.name(),
-                i.family(),
-                i.family()
-            ),
+            Repair::End { pid } => {
+                println!(
+                    "healthd: notice: proposal: end {} (pid {pid}) after the {} incident (rule {}={mode})",
+                    i.name(),
+                    i.family(),
+                    i.family()
+                );
+                let family = FAMILIES.iter().position(|f| *f == i.family()).unwrap_or(0) as u64;
+                if let Some(slot) = self.proposals.iter_mut().find(|p| p.is_none()) {
+                    *slot = Some(Proposal::new(self.next_id, pid, family, i.name()));
+                    self.next_id += 1;
+                    self.signal();
+                }
+            }
         }
+    }
+
+    /// Tells the desktop that the proposals changed.
+    fn signal(&self) {
+        if let Some((n, bits)) = self.watcher {
+            let _ = ipc::notify_signal(n, bits);
+        }
+    }
+
+    /// Drops the proposals about processes that are gone.
+    fn forget_ended(&mut self) {
+        let mut changed = false;
+        for slot in self.proposals.iter_mut() {
+            if let Some(p) = slot
+                && !self.procs[..self.count].iter().any(|q| q.pid == p.pid)
+            {
+                *slot = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.signal();
+        }
+    }
+
+    /// Saves the rules where Settings and the next start find them.
+    fn save_rules(&mut self) -> Result<(), i64> {
+        let mut text = [0u8; 256];
+        let mut out = Out { buf: &mut text, len: 0 };
+        let _ = self.rules.write(&mut out);
+        let n = out.len;
+        let disk = self.disk.as_mut().ok_or(EINVAL)?;
+        disk.save(RULES_PATH, &text[..n])
     }
 
     fn incident(&mut self, i: &Incident) {
@@ -335,6 +394,66 @@ impl State {
                 reply.data[0] = n as u64;
             }
             HEALTH_STATUS => self.status.encode(&mut reply),
+            HEALTH_WATCH if msg.cap != NO_CAP => {
+                if let Some((old, _)) = self.watcher.take() {
+                    let _ = ipc::cap_close(old);
+                }
+                self.watcher = Some((msg.cap as Handle, msg.data[0]));
+            }
+            HEALTH_PROPOSAL => {
+                if let Some(p) = self.proposals.iter().flatten().next() {
+                    p.encode(&mut reply);
+                }
+            }
+            HEALTH_DECIDE => {
+                let slot = self
+                    .proposals
+                    .iter()
+                    .position(|p| p.is_some_and(|p| p.id == msg.data[0]))
+                    .ok_or(ENOENT)?;
+                let p = self.proposals[slot].take().ok_or(ENOENT)?;
+                if msg.data[1] == 1 {
+                    system::kill(SYSTEM, p.pid)?;
+                    println!(
+                        "healthd: repair: ended {} (pid {}) at the user's request",
+                        p.name(),
+                        p.pid
+                    );
+                } else {
+                    println!("healthd: the user left {} (pid {}) running", p.name(), p.pid);
+                }
+                self.signal();
+            }
+            HEALTH_RULES => {
+                for (w, m) in reply.data.iter_mut().zip(self.rules.modes) {
+                    *w = mode_code(m);
+                }
+            }
+            HEALTH_SET_RULES => {
+                if badge != BADGE_SETTINGS {
+                    return Err(EPERM);
+                }
+                let mut rules = self.rules;
+                for (m, &w) in rules.modes.iter_mut().zip(&msg.data) {
+                    *m = match w {
+                        0 => Mode::Off,
+                        2 => Mode::Auto,
+                        _ => Mode::Ask,
+                    };
+                }
+                self.rules = rules;
+                self.save_rules()?;
+                let mut text = [0u8; 160];
+                let mut out = Out { buf: &mut text, len: 0 };
+                for (f, m) in FAMILIES.iter().zip(rules.modes) {
+                    let _ = write!(out, " {f}={}", m.name());
+                }
+                let n = out.len;
+                println!(
+                    "healthd: repair rules set:{}",
+                    core::str::from_utf8(&text[..n]).unwrap_or("")
+                );
+            }
             _ => return Err(EINVAL),
         }
         Ok(reply)

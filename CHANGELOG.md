@@ -25,6 +25,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Repair rules (A3 step 1): Off, Ask or Automatic per family in
   `FoddiOS/repair-rules`; with Automatic a leaking program is ended. System
   services are never ended automatically.
+- Under "Ask" a card on the desktop offers "End program" or "Ignore"; Settings >
+  System > Health shows the processor, memory and disk and sets the rules
+  (it replaces the "Power" placeholder row).
 
 ## [0.2.1] — 2026-12-16
 

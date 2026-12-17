@@ -719,6 +719,21 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: notice: incident over: memory-growth: leak" || exit 1; \
 	  ! grep -q "leak: holding 40 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
+	  cp $(DISK) build/disk-health-$$fw.img; \
+	  QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
+	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
+	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
+	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:1 dump:build/screen-health-page-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
+	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
+	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
+	      "settings: page health" "settings: health rule memory-growth=auto" \
+	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \

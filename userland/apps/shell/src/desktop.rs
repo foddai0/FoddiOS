@@ -24,9 +24,10 @@ use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
+use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS};
+use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -222,6 +223,7 @@ pub struct Desktop<'a> {
     net_badge: u64,
     /// The disk alert card, if it could be made.
     notice: Option<Notice>,
+    health: Option<HealthCard>,
 }
 
 impl<'a> Desktop<'a> {
@@ -265,6 +267,7 @@ impl<'a> Desktop<'a> {
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
             notice: None,
+            health: None,
         };
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
@@ -275,6 +278,10 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no notification card: error {e}"))
             .ok();
         desk.check_disks(d);
+        desk.health = HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, STRIP_H, TIMER_HEALTH)
+            .map_err(|e| println!("shell: no health card: error {e}"))
+            .ok();
+        desk.check_health(d);
         desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
@@ -646,6 +653,24 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    fn check_health(&mut self, d: &Display) {
+        if let Some(h) = &mut self.health {
+            h.check(d, self.fonts, self.lang);
+        }
+    }
+
+    /// A click on the health card's buttons.
+    fn health_click(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(h) = &mut self.health else { return false };
+        if e.surface != h.surface_id() {
+            return false;
+        }
+        if e.is(EventKind::ButtonUp) && e.code == 0 {
+            h.click(d, e.x, e.y);
+        }
+        true
+    }
+
     /// A click on the notification card: opens Settings or closes it.
     fn notice_click(&mut self, d: &Display, e: &Event) -> bool {
         let Some(n) = &mut self.notice else { return false };
@@ -751,6 +776,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::only(crate::UPDATES, rights::SEND),
                             Grant::only(crate::STORAGE, rights::SEND),
+                            Grant::only(crate::HEALTH, rights::SEND),
                             Grant::only(h, rights::SEND),
                         ];
                         &settings_grants[..]
@@ -763,6 +789,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::only(crate::UPDATES, rights::SEND),
                             Grant::only(crate::STORAGE, rights::SEND),
+                            Grant::only(crate::HEALTH, rights::SEND),
                         ][..]
                     }
                 }
@@ -977,6 +1004,9 @@ impl<'a> Desktop<'a> {
             self.draw_bar(d);
             return;
         }
+        if self.health_click(d, &e) {
+            return;
+        }
         if self.notice_click(d, &e) {
             return;
         }
@@ -1104,6 +1134,9 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_DISKS != 0 {
                 self.check_disks(d);
+            }
+            if bits & TIMER_HEALTH != 0 {
+                self.check_health(d);
             }
             for slot in 0..MAX_RUNNING {
                 if bits & (1 << (APP_EXIT_SHIFT + slot as u32)) != 0 {

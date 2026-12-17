@@ -35,8 +35,9 @@ a system that notices such problems and repairs them with Claude, within rules h
   understandable.
 
 ## Consequences
-- Proposals under Ask are only logged (`healthd: notice: proposal: ...`) until the desktop shows
-  them as a card with End / Ignore (A3 step 2), together with Settings > Health for the rules.
+- Proposals under Ask are kept by healthd (at most 4) and shown on the desktop as a card with
+  "End program" and "Ignore"; Settings > System > Health shows the numbers and sets the rules,
+  which healthd saves (only Settings' badge may change them).
 - Shared memory counts in full for every process that maps it, so a program that maps a growing
   shared buffer can look like a leak.
 - A test image `healthtest` starts `leak`, a program that takes 1 MiB every half second; with

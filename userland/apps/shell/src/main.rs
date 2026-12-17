@@ -27,6 +27,7 @@
 #![no_main]
 
 mod desktop;
+mod health_card;
 mod lock;
 mod notice;
 mod profile;
@@ -60,6 +61,8 @@ pub const UPDATES: ipc::Handle = 8;
 pub const NET: ipc::Handle = 9;
 /// Disk management (`storaged`), passed on to Settings.
 pub const STORAGE: ipc::Handle = 10;
+/// The health monitor (A2/A3): repair proposals; passed on to Settings.
+pub const HEALTH: ipc::Handle = 11;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -71,6 +74,8 @@ pub const TIMER_CARET: u64 = 1 << 1;
 pub const TIMER_CLOCK: u64 = 1 << 2;
 /// storaged signals it when the disk alerts change.
 pub const TIMER_DISKS: u64 = 1 << 3;
+/// healthd signals it when its repair proposals change.
+pub const TIMER_HEALTH: u64 = 1 << 4;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 

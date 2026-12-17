@@ -17,6 +17,62 @@ pub const HEALTH_REPORT: u64 = 2;
 /// The numbers of the moment. Reply: see [`Status`].
 pub const HEALTH_STATUS: u64 = 3;
 
+/// Signals `data[0]` bits on the notification `cap` whenever the
+/// proposals change (one watcher: the desktop).
+pub const HEALTH_WATCH: u64 = 4;
+/// The first repair waiting for the user's answer. Reply: see
+/// [`Proposal`]; `data[0]` = 0 when none waits.
+pub const HEALTH_PROPOSAL: u64 = 5;
+/// Answers proposal `data[0]`: `data[1]` = 1 to repair, 0 to leave it.
+pub const HEALTH_DECIDE: u64 = 6;
+/// The repair rules, `data[i]` = 0 off, 1 ask, 2 auto for the families of
+/// `foddi_health::FAMILIES`.
+pub const HEALTH_RULES: u64 = 7;
+/// Sets the rules (same layout) and saves them (Settings' badge only).
+pub const HEALTH_SET_RULES: u64 = 8;
+
+/// A repair that waits for the user: end process `pid` (named `name`)
+/// after an incident of family `family` (an index into
+/// `foddi_health::FAMILIES`).
+#[derive(Clone, Copy, Debug)]
+pub struct Proposal {
+    pub id: u64,
+    pub pid: u64,
+    pub family: u64,
+    name: [u8; 24],
+}
+
+impl Proposal {
+    pub fn new(id: u64, pid: u64, family: u64, name: &str) -> Proposal {
+        let mut n = [0u8; 24];
+        let len = name.len().min(24);
+        n[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Proposal { id, pid, family, name: n }
+    }
+
+    pub fn name(&self) -> &str {
+        let n = self.name.iter().position(|&c| c == 0).unwrap_or(24);
+        core::str::from_utf8(&self.name[..n]).unwrap_or("?")
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.id;
+        msg.data[1] = self.pid;
+        msg.data[2] = self.family;
+        for (i, w) in msg.data[3..6].iter_mut().enumerate() {
+            *w = u64::from_le_bytes(self.name[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+    }
+
+    fn decode(msg: &Message) -> Proposal {
+        let mut name = [0u8; 24];
+        for i in 0..3 {
+            name[i * 8..i * 8 + 8].copy_from_slice(&msg.data[3 + i].to_le_bytes());
+        }
+        Proposal { id: msg.data[0], pid: msg.data[1], family: msg.data[2], name }
+    }
+}
+
 /// Size of a report buffer.
 pub const REPORT_SIZE: usize = 8 * 1024;
 
@@ -90,4 +146,47 @@ pub fn status(healthd: Handle) -> Result<Status, i64> {
     ipc::call(healthd, &mut msg)?;
     check(&msg)?;
     Ok(Status::decode(&msg))
+}
+
+/// Signals `bits` on `notification` when the proposals change.
+pub fn watch(healthd: Handle, notification: Handle, bits: u64) -> Result<(), i64> {
+    let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+    let mut msg = Message::new(HEALTH_WATCH);
+    msg.cap = send as u64;
+    msg.data[0] = bits;
+    let r = ipc::call(healthd, &mut msg).and_then(|_| check(&msg));
+    let _ = ipc::cap_close(send);
+    r
+}
+
+/// The first proposal waiting, if any.
+pub fn proposal(healthd: Handle) -> Result<Option<Proposal>, i64> {
+    let mut msg = Message::new(HEALTH_PROPOSAL);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok((msg.data[0] != 0).then(|| Proposal::decode(&msg)))
+}
+
+/// Answers a proposal: `repair` true ends the program.
+pub fn decide(healthd: Handle, id: u64, repair: bool) -> Result<(), i64> {
+    let mut msg = Message::new(HEALTH_DECIDE);
+    msg.data[0] = id;
+    msg.data[1] = u64::from(repair);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
+}
+
+/// The repair rules: 0 off, 1 ask, 2 auto, per family.
+pub fn rules(healthd: Handle) -> Result<[u64; 6], i64> {
+    let mut msg = Message::new(HEALTH_RULES);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok(msg.data)
+}
+
+pub fn set_rules(healthd: Handle, modes: [u64; 6]) -> Result<(), i64> {
+    let mut msg = Message::new(HEALTH_SET_RULES);
+    msg.data = modes;
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
 }

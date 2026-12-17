@@ -19,6 +19,7 @@
 #![no_std]
 #![no_main]
 
+mod health;
 mod storage;
 
 use core::fmt::Write;
@@ -140,7 +141,7 @@ fn read_remote() -> Option<Remote> {
 }
 
 /// The netd endpoint and where the buffer shared with it is mapped.
-const NETD: libfoddi::ipc::Handle = 5;
+const NETD: libfoddi::ipc::Handle = 6;
 const NET_BUF: u64 = 0x1100_0000;
 /// The Network page: connection, firewall, ping switch, allowed ports
 /// and blocked senders.
@@ -188,9 +189,11 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.displays", "settings.displays.desc", icons::MONITOR),
     ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
     ("settings.notifications", "settings.notifications.desc", icons::BELL),
-    ("settings.power", "settings.power.desc", icons::POWER),
+    ("settings.health", "settings.health.desc", icons::CPU),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Health row of the System page.
+const SYSTEM_HEALTH: usize = 3;
 /// The Storage row of the System page.
 const SYSTEM_STORAGE: usize = 4;
 const ROW_H: i32 = 64;
@@ -208,6 +211,8 @@ enum Page {
     Connection,
     /// System > Storage: disks and partitions.
     Storage,
+    /// System > Health: the health monitor and the repair rules.
+    Health,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -247,6 +252,8 @@ enum Target {
     DiskTab(usize),
     Item(usize),
     Storage(storage::Action),
+    /// The Health page: family, mode (0 off, 1 ask, 2 auto).
+    HealthRule(usize, usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -342,6 +349,7 @@ struct Settings<'a> {
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
     storage: storage::Page,
+    health: health::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -535,6 +543,9 @@ impl Settings<'_> {
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Storage => self.storage_target(x, y),
+            Page::Health => self
+                .health_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -598,6 +609,7 @@ impl Settings<'_> {
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
+            Page::Health => self.draw_health(c),
         }
     }
 
@@ -614,7 +626,7 @@ impl Settings<'_> {
         let current = match self.page {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection => NAV_NETWORK,
-            Page::Displays | Page::Storage => NAV_SYSTEM,
+            Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -782,7 +794,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0 || i == SYSTEM_STORAGE;
+            let ready = i == 0 || i == SYSTEM_STORAGE || i == SYSTEM_HEALTH;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -1600,6 +1612,10 @@ impl Settings<'_> {
                 self.storage.reload();
                 "storage"
             }
+            Page::Health => {
+                self.health.reload();
+                "health"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_ABOUT) => "about",
@@ -1735,6 +1751,8 @@ impl Settings<'_> {
             }
             Target::Row(0) => self.open(Page::Displays),
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
+            Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
+            Target::HealthRule(i, k) => self.health_click(i, k),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
@@ -1965,6 +1983,7 @@ fn main() -> i32 {
         rule_note: None,
         updates: Updates::new(UPDATES),
         storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
+        health: health::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
