@@ -217,6 +217,7 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_LIST_WINDOWS, _) => "claude.action.list_windows",
         (ACTION_FOCUS, _) => "claude.action.focus",
         (ACTION_SYSTEM_EVENTS, _) => "claude.action.system_events",
+        (ACTION_SYSTEM_HEALTH, _) => "claude.action.system_health",
         _ => "claude.action.other",
     }
 }

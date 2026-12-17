@@ -1,0 +1,385 @@
+//! `healthd`: the health monitor (A2, ADR-0033).
+//!
+//! Every [`PERIOD_MS`] it samples the system: processor use, free memory,
+//! the disk's free space and every process's memory and processor time.
+//! `foddi_health::Monitor` turns the samples into incidents (memory that
+//! only grows, a program that keeps the processor busy, memory or disk
+//! space running out). Each incident is printed as a tagged line
+//! (`healthd: warning: incident ...`), so `eventd` keeps it in the
+//! journal like every other event.
+//!
+//! Claude (`system_health` tool, through `claude-d`) and Settings ask it
+//! for a report or the numbers of the moment (`libfoddi::health`).
+//!
+//! Capabilities: 0 = system control, 1 = vfs (SEND), 2 = its endpoint
+//! (RECV).
+
+#![no_std]
+#![no_main]
+
+use core::fmt::{self, Write};
+
+use foddi_health::{Incident, Limits, Monitor, Proc, Repair, Rules, Sample};
+use foddi_locale::time;
+use libfoddi::fs::Mount;
+use libfoddi::health::*;
+use libfoddi::ipc::{self, Handle, Message, NO_CAP};
+use libfoddi::syscall::{self, EINVAL, ENOENT};
+use libfoddi::{println, system};
+
+libfoddi::entry!(main);
+
+const SYSTEM: Handle = 0;
+const VFS: Handle = 1;
+const ENDPOINT: Handle = 2;
+const DISK_BUF: u64 = 0x2000_0000;
+/// Report buffers of the clients, one page range each.
+const CLIENT_BUF: u64 = 0x3000_0000;
+const MAX_CLIENTS: usize = 4;
+
+const PERIOD_MS: u64 = 2000;
+/// The user's repair rules (A3), written by Settings.
+const RULES_PATH: &str = "FoddiOS/repair-rules";
+/// How often they are read again.
+const RULES_MS: u64 = 30_000;
+const TIMER: u64 = 1;
+/// Incidents remembered for the report.
+const RECENT: usize = 8;
+const MIB: u64 = 1 << 20;
+
+struct Recent {
+    line: [u8; 160],
+    len: usize,
+    /// Local time it was seen.
+    at: (u32, u32, u32),
+}
+
+struct State {
+    monitor: Monitor,
+    procs: [system::Process; 256],
+    count: usize,
+    last_info: Option<system::Info>,
+    status: Status,
+    disk: Option<Mount>,
+    next_disk_try: u64,
+    rules: Rules,
+    next_rules: u64,
+    recent: [Option<Recent>; RECENT],
+    next_recent: usize,
+    clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
+}
+
+static mut STATE: State = State {
+    monitor: Monitor::new(Limits::DEFAULT),
+    procs: [system::Process::EMPTY; 256],
+    count: 0,
+    last_info: None,
+    status: Status {
+        cpu_permille: 0,
+        free_ram: 0,
+        total_ram: 0,
+        disk_free: 0,
+        disk_total: 0,
+        incidents: 0,
+    },
+    disk: None,
+    next_disk_try: 0,
+    rules: Rules::DEFAULT,
+    next_rules: 0,
+    recent: [const { None }; RECENT],
+    next_recent: 0,
+    clients: [const { None }; MAX_CLIENTS],
+};
+
+/// Text written into a fixed buffer, cut when full.
+struct Out<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl Write for Out<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let mut n = s.len().min(self.buf.len() - self.len);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+impl State {
+    fn sample(&mut self) {
+        let info = system::info();
+        if let Some(before) = self.last_info {
+            let interval = info.uptime_us.saturating_sub(before.uptime_us);
+            let idle = info.idle_us.saturating_sub(before.idle_us);
+            self.status.cpu_permille =
+                (interval.saturating_sub(idle) * 1000).checked_div(interval).unwrap_or(0).min(1000);
+        }
+        self.last_info = Some(info);
+        self.status.free_ram = info.free_ram;
+        self.status.total_ram = info.total_ram;
+
+        let now = syscall::uptime_ms();
+        if self.disk.is_none() && now >= self.next_disk_try {
+            self.next_disk_try = now + 10_000;
+            self.disk = Mount::connect(VFS, "disk", DISK_BUF).ok();
+        }
+        if self.disk.is_some() && now >= self.next_rules {
+            self.next_rules = now + RULES_MS;
+            self.load_rules();
+        }
+        let disk = self.disk.as_mut().and_then(|d| d.statfs().ok());
+        if let Some((total, free)) = disk {
+            self.status.disk_total = total;
+            self.status.disk_free = free;
+        }
+
+        self.count = system::processes(SYSTEM, &mut self.procs).unwrap_or(0);
+        let mut procs = [Proc::new(0, "", 0, 0); foddi_health::MAX_PROCS];
+        let n = self.count.min(procs.len());
+        for (p, s) in procs.iter_mut().zip(&self.procs[..n]) {
+            *p = Proc::new(s.pid, s.name(), s.memory, s.cpu_us);
+        }
+        let sample = Sample {
+            t_ms: now,
+            total_ram: info.total_ram,
+            free_ram: info.free_ram,
+            disk,
+            procs: &procs[..n],
+        };
+        let mut found = [None; 8];
+        let mut k = 0;
+        self.monitor.update(&sample, |i| {
+            if k < found.len() {
+                found[k] = Some(i);
+                k += 1;
+            }
+        });
+        for i in found.iter().flatten() {
+            self.incident(i);
+        }
+        self.status.incidents = self.monitor.active().count() as u64
+            + u64::from(self.monitor.low_memory())
+            + u64::from(self.monitor.low_disk());
+    }
+
+    /// Reads the repair rules from the disk (the defaults when missing).
+    fn load_rules(&mut self) {
+        let Some(disk) = self.disk.as_mut() else { return };
+        let mut buf = [0u8; 512];
+        let rules = match disk.open(RULES_PATH) {
+            Ok(f) => {
+                let n = disk.read(&f, 0, &mut buf).unwrap_or(0);
+                disk.close(f);
+                Rules::parse(core::str::from_utf8(&buf[..n]).unwrap_or(""))
+            }
+            Err(_) => Rules::DEFAULT,
+        };
+        if rules != self.rules {
+            self.rules = rules;
+            let mut text = [0u8; 160];
+            let mut out = Out { buf: &mut text, len: 0 };
+            for (f, m) in foddi_health::FAMILIES.iter().zip(rules.modes) {
+                let _ = write!(out, " {f}={}", m.name());
+            }
+            let n = out.len;
+            println!("healthd: repair rules:{}", core::str::from_utf8(&text[..n]).unwrap_or(""));
+        }
+    }
+
+    /// Applies the user's rules to an incident that started.
+    fn repair(&mut self, i: &Incident) {
+        let Some((repair, now)) = foddi_health::decide(&self.rules, i) else { return };
+        let mode = self.rules.mode(i.family()).name();
+        match repair {
+            Repair::End { pid } if now => match system::kill(SYSTEM, pid) {
+                Ok(()) => println!(
+                    "healthd: repair: ended {} (pid {pid}) after the {} incident (rule {}={mode})",
+                    i.name(),
+                    i.family(),
+                    i.family()
+                ),
+                Err(e) => {
+                    println!("healthd: error: cannot end {} (pid {pid}): error {e}", i.name())
+                }
+            },
+            Repair::End { pid } => println!(
+                "healthd: notice: proposal: end {} (pid {pid}) after the {} incident (rule {}={mode})",
+                i.name(),
+                i.family(),
+                i.family()
+            ),
+        }
+    }
+
+    fn incident(&mut self, i: &Incident) {
+        println!("healthd: {i}");
+        self.repair(i);
+        let t = time::local(syscall::time_now_ms());
+        let mut r = Recent { line: [0; 160], len: 0, at: (t.hour, t.minute, t.second) };
+        let mut out = Out { buf: &mut r.line, len: 0 };
+        let _ = write!(out, "{i}");
+        r.len = out.len;
+        self.recent[self.next_recent % RECENT] = Some(r);
+        self.next_recent += 1;
+    }
+
+    /// The report for Claude: the numbers, the busiest and largest
+    /// programs, and the incidents.
+    fn report(&self, out: &mut Out) {
+        let s = &self.status;
+        let up = self.last_info.map_or(0, |i| i.uptime_us / 1_000_000);
+        let _ = writeln!(out, "FoddiOS health report");
+        let _ = writeln!(out, "uptime: {} h {} min", up / 3600, up / 60 % 60);
+        let _ = writeln!(
+            out,
+            "processor: {}% busy over the last {} s",
+            s.cpu_permille / 10,
+            PERIOD_MS / 1000
+        );
+        let _ = writeln!(out, "memory: {} of {} MiB free", s.free_ram / MIB, s.total_ram / MIB);
+        if s.disk_total > 0 {
+            let _ = writeln!(out, "disk: {} of {} MiB free", s.disk_free / MIB, s.disk_total / MIB);
+        } else {
+            let _ = writeln!(out, "disk: not available");
+        }
+        let _ = writeln!(out, "processes: {}", self.count);
+        let mut order = [0usize; 256];
+        let n = self.count.min(order.len());
+        for (i, o) in order.iter_mut().enumerate().take(n) {
+            *o = i;
+        }
+        order[..n].sort_unstable_by(|&a, &b| self.procs[b].memory.cmp(&self.procs[a].memory));
+        let _ = write!(out, "largest programs:");
+        for &i in order[..n.min(6)].iter() {
+            let p = &self.procs[i];
+            let _ = write!(out, " {} (pid {}) {} KiB;", p.name(), p.pid, p.memory / 1024);
+        }
+        let _ = writeln!(out);
+        let mut active = 0;
+        for (pid, name, growing, hogging) in self.monitor.active() {
+            let what = match (growing, hogging) {
+                (true, true) => "memory keeps growing and it keeps the processor busy",
+                (true, false) => "memory keeps growing",
+                _ => "keeps the processor busy",
+            };
+            let _ = writeln!(out, "incident now: {name} (pid {pid}): {what}");
+            active += 1;
+        }
+        if self.monitor.low_memory() {
+            let _ = writeln!(out, "incident now: memory is running out");
+            active += 1;
+        }
+        if self.monitor.low_disk() {
+            let _ = writeln!(out, "incident now: the disk is almost full");
+            active += 1;
+        }
+        if active == 0 {
+            let _ = writeln!(out, "no incident now");
+        }
+        let total = self.next_recent.min(RECENT);
+        for k in 0..total {
+            let idx = (self.next_recent - total + k) % RECENT;
+            if let Some(r) = &self.recent[idx] {
+                let text = core::str::from_utf8(&r.line[..r.len]).unwrap_or("");
+                let _ =
+                    writeln!(out, "earlier at {:02}:{:02}:{:02}: {text}", r.at.0, r.at.1, r.at.2);
+            }
+        }
+    }
+
+    fn handle(&mut self, badge: u64, msg: &Message) -> Result<Message, i64> {
+        let mut reply = Message::new(0);
+        match msg.label {
+            HEALTH_ATTACH if msg.cap != NO_CAP => {
+                let slot = self
+                    .clients
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
+                    .or_else(|| self.clients.iter().position(|c| c.is_none()))
+                    .ok_or(EINVAL)?;
+                if self.clients[slot].is_some() {
+                    // A restarted client attaches again: drop the old buffer.
+                    let _ = ipc::mem_unmap(CLIENT_BUF + (slot as u64) * 0x10_0000);
+                    self.clients[slot] = None;
+                }
+                let addr = CLIENT_BUF + (slot as u64) * 0x10_0000;
+                let size = ipc::mem_map(msg.cap as Handle, addr)? as usize;
+                if size < REPORT_SIZE {
+                    let _ = ipc::mem_unmap(addr);
+                    return Err(EINVAL);
+                }
+                // SAFETY: just mapped there, writable, REPORT_SIZE bytes or
+                // more, and this range is used for this client only.
+                let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, REPORT_SIZE) };
+                self.clients[slot] = Some((badge, buf));
+            }
+            HEALTH_REPORT => {
+                let i = self
+                    .clients
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
+                    .ok_or(ENOENT)?;
+                // The report is written into a scratch copy, then to the
+                // client's buffer (which `self` also holds).
+                let mut text = [0u8; REPORT_SIZE];
+                let mut out = Out { buf: &mut text, len: 0 };
+                self.report(&mut out);
+                let n = out.len;
+                if let Some((_, buf)) = self.clients[i].as_mut() {
+                    buf[..n].copy_from_slice(&text[..n]);
+                }
+                reply.data[0] = n as u64;
+            }
+            HEALTH_STATUS => self.status.encode(&mut reply),
+            _ => return Err(EINVAL),
+        }
+        Ok(reply)
+    }
+}
+
+fn main() -> i32 {
+    // SAFETY: the only reference to STATE, taken once (single thread).
+    let s = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    let timer = match ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n)) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("healthd: no timer: error {e}");
+            return 1;
+        }
+    };
+    s.sample();
+    println!(
+        "healthd: ready, {} processes, {} of {} MiB free",
+        s.count,
+        s.status.free_ram / MIB,
+        s.status.total_ram / MIB
+    );
+    let _ = ipc::notify_after(timer, TIMER, PERIOD_MS);
+    let mut msg = Message::new(0);
+    let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
+    loop {
+        if msg.label == ipc::NOTIFICATION {
+            if msg.data[0] & TIMER != 0 {
+                s.sample();
+                let _ = ipc::notify_after(timer, TIMER, PERIOD_MS);
+            }
+            match ipc::recv_badged(ENDPOINT, &mut msg) {
+                Ok((t, b)) => (token, badge) = (t, b),
+                Err(_) => return 1,
+            }
+            continue;
+        }
+        let reply = s.handle(badge, &msg).unwrap_or_else(|e| Message::new(e as u64));
+        msg = reply;
+        // Answer and wait for the next call.
+        let _ = ipc::reply(token, &msg);
+        match ipc::recv_badged(ENDPOINT, &mut msg) {
+            Ok((t, b)) => (token, badge) = (t, b),
+            Err(_) => return 1,
+        }
+    }
+}

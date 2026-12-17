@@ -1,0 +1,8 @@
+[package]
+name = "foddi-health"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS health monitor: incident detection from system samples (A2)"
+publish = false
+
+[dependencies]

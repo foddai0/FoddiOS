@@ -28,6 +28,7 @@ members = [
     "servers/claude-d",
     "servers/updated",
     "servers/eventd",
+    "servers/healthd",
     "apps/claude",
     "win/winrun",
     "servers/webadmin",

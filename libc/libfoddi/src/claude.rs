@@ -62,6 +62,8 @@ pub const ACTION_LIST_WINDOWS: u64 = 9;
 pub const ACTION_FOCUS: u64 = 10;
 /// Read the system's events (first path: the lowest severity asked for).
 pub const ACTION_SYSTEM_EVENTS: u64 = 11;
+/// Read the health monitor's report.
+pub const ACTION_SYSTEM_HEALTH: u64 = 12;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

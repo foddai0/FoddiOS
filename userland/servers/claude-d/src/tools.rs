@@ -26,6 +26,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"open_app","description":"Opens a FoddiOS app, or brings its window to the front.","input_schema":{"type":"object","properties":{"app":{"type":"string","enum":["files","settings","about","welcome"]}},"required":["app"]}},"#,
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
+    r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
 
@@ -75,6 +76,25 @@ fn text_path(s: &str) -> Path {
     let mut p = Path { b: [0; 256], len: s.len().min(256) };
     p.b[..p.len].copy_from_slice(&s.as_bytes()[..p.len]);
     p
+}
+
+/// The health monitor's endpoint (A2).
+const HEALTHD: Handle = 4;
+/// Where its report buffer is mapped.
+const HEALTH_BUF: u64 = 0x3000_0000;
+static mut HEALTH: Option<&'static mut [u8]> = None;
+
+/// Copies healthd's report into `out` (attaching a buffer the first time).
+fn system_health(out: &mut Out) -> Result<(), i64> {
+    // SAFETY: one thread; HEALTH is only used here.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
+    if slot.is_none() {
+        *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
+    }
+    let buf = slot.as_ref().ok_or(EIO)?;
+    let n = libfoddi::health::report(HEALTHD).map_err(|_| EIO)?;
+    let _ = out.write_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    Ok(())
 }
 
 /// The event journal kept by eventd (ADR-0032).
@@ -252,6 +272,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         }
         b"list_windows" => (ACTION_LIST_WINDOWS, none, none),
         b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
+        b"system_health" => (ACTION_SYSTEM_HEALTH, none, none),
         b"system_events" => {
             let min =
                 Path::text(call.input, "min_severity").unwrap_or_else(|_| text_path("notice"));
@@ -263,7 +284,10 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         }
         _ => return Err("unknown tool"),
     };
-    let needs_target = !matches!(action, ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_EVENTS);
+    let needs_target = !matches!(
+        action,
+        ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_EVENTS | ACTION_SYSTEM_HEALTH
+    );
     if needs_target && a.len == 0 {
         return Err("this tool cannot act on the disk root");
     }
@@ -426,6 +450,7 @@ pub fn run(
             None => Err(EIO),
         },
         ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
+        ACTION_SYSTEM_HEALTH => system_health(out),
         _ => Ok(()),
     };
     match result {

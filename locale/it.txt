@@ -296,6 +296,7 @@ claude.action.open_app = Ha aperto {}
 claude.action.list_windows = Ha guardato le finestre aperte
 claude.action.focus = Ha portato in primo piano "{}"
 claude.action.system_events = Ha letto gli eventi del sistema
+claude.action.system_health = Ha controllato la salute del computer
 
 installer.window = Installa FoddiOS
 installer.title = Installa FoddiOS su questo computer

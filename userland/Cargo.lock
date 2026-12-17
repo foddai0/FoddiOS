@@ -126,6 +126,10 @@ name = "foddi-gfx"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-health"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-http"
 version = "0.1.0"
 
@@ -186,6 +190,15 @@ dependencies = [
 [[package]]
 name = "foddi-web"
 version = "0.1.0"
+
+[[package]]
+name = "healthd"
+version = "0.1.0"
+dependencies = [
+ "foddi-health",
+ "foddi-locale",
+ "libfoddi",
+]
 
 [[package]]
 name = "init"

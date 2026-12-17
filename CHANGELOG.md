@@ -18,6 +18,13 @@ release moves it under its version when `develop` is merged into `main`.
   restarts, errors, warnings) to `FoddiOS/journal/events.log`, kept 14 days,
   and reports at start what the previous boot recorded. Claude reads them
   with its new `system_events` tool.
+- Health monitor (A2, ADR-0033): `healthd` samples processor, memory, disk
+  and every program, and reports incidents (memory that only grows, a
+  program hogging the processor, low memory, a full disk) to the journal.
+  Claude reads it with the `system_health` tool.
+- Repair rules (A3 step 1): Off, Ask or Automatic per family in
+  `FoddiOS/repair-rules`; with Automatic a leaking program is ended. System
+  services are never ended automatically.
 
 ## [0.2.1] — 2026-12-16
 
