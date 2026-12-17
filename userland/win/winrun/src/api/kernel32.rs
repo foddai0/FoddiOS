@@ -104,8 +104,10 @@ extern "win64" fn IsDebuggerPresent() -> BOOL {
 /// not assumed).
 extern "win64" fn IsProcessorFeaturePresent(feature: u32) -> BOOL {
     // 2 COMPARE_EXCHANGE_DOUBLE, 3 MMX, 6 XMMI (SSE), 8 RDTSC, 10 XMMI64
-    // (SSE2), 12 NX, 13 SSE3 is not promised.
-    matches!(feature, 2 | 3 | 6 | 8 | 10 | 12) as BOOL
+    // (SSE2), 12 NX, 13 SSE3 is not promised. 23 FASTFAIL_AVAILABLE:
+    // `__fastfail` ends the program (see `seh::fault_exception`), so /GS
+    // failures use it rather than raising an exception.
+    matches!(feature, 2 | 3 | 6 | 8 | 10 | 12 | 23) as BOOL
 }
 
 // ---- Errors ----------------------------------------------------------------
