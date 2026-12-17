@@ -22,6 +22,8 @@ pub mod frame;
 pub mod msg;
 pub mod noise;
 pub mod safety;
+#[cfg(test)]
+mod test_vectors;
 
 /// The TCP port FoddiOS devices listen on for chat sessions.
 pub const PORT: u16 = 47_470;
