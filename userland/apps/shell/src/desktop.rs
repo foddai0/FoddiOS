@@ -90,7 +90,8 @@ enum Service {
     System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
-    /// The vfs, system control and a netd badge of its own (the terminal).
+    /// The vfs, system control, claude-d and a netd badge of its own (the
+    /// terminal).
     Terminal,
 }
 
@@ -877,6 +878,7 @@ impl<'a> Desktop<'a> {
                             Grant::all(cap),
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
                             Grant::only(h, rights::SEND),
                         ];
                         &terminal_grants[..]
@@ -887,6 +889,7 @@ impl<'a> Desktop<'a> {
                             Grant::all(cap),
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
                         ];
                         &terminal_plain[..]
                     }

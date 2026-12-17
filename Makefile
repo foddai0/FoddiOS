@@ -365,7 +365,8 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   wait:1 move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,668 press release until:terminal:_ready wait:1 \
   l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 dump:build/screen-terminal-$$fw.ppm
+  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  q u a n t i spc f i l e spc h o ret until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -620,7 +621,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
 	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: $$ ps" "terminal: >     1  init" || exit 1; \
+	      "terminal: $$ cat nota.txt" "terminal: $$ ps" "terminal: >     1  init" \
+	      "terminal: $$ quanti file ho" "terminal: asking Claude" "terminal: > Ciao! Questa è la risposta di prova al messaggio 1" "terminal: answer done" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \

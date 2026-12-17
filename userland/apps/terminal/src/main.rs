@@ -2,12 +2,17 @@
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = vfs
 //! endpoint (SEND), 2 = system control (the process list, ending
-//! processes), 3 = netd with a badge of its own (SEND; absent when the
-//! shell could not make one). Start argument 0: the language.
+//! processes), 3 = claude-d (SEND), 4 = netd with a badge of its own
+//! (SEND; absent when the shell could not make one). Start argument 0:
+//! the language.
 //!
 //! Paths start at `/`, whose entries are the mounted file systems
 //! (`/disk`, `/boot`, `/vol1`...). Commands: `help`, `ls`, `cd`, `pwd`,
-//! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`. The
+//! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`, and
+//! `ask <question>`: anything else that reads like a sentence (two words
+//! or more) goes to Claude as well, which answers in the terminal and may
+//! use its tools (files, apps, system state); a destructive step waits
+//! for y or n. The
 //! words a command prints are in the user's language; command names stay
 //! English, as on other systems. Every command and every line it prints go
 //! to the serial log too ("terminal: $ ..." and "terminal: > ..."), so the
@@ -22,6 +27,8 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Font, Rect};
 use foddi_locale::{Lang, Text, tr};
+use libfoddi::claude::{Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL};
+use libfoddi::display::Surface;
 use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, key};
 use libfoddi::fs::{self, Mount};
 use libfoddi::ipc::Handle;
@@ -33,7 +40,8 @@ libfoddi::entry!(main);
 
 const VFS: Handle = 1;
 const SYSTEM: Handle = 2;
-const NETD: Handle = 3;
+const CLAUDE: Handle = 3;
+const NETD: Handle = 4;
 
 static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
 
@@ -54,6 +62,7 @@ const HISTORY: usize = 16;
 const MOUNTS: usize = 6;
 const MOUNT_BUF: u64 = 0x1000_0000;
 const NET_BUF: u64 = 0x1800_0000;
+const CLAUDE_BUF: u64 = 0x1900_0000;
 /// The most bytes `cat` shows.
 const CAT_MAX: usize = 16 * 1024;
 
@@ -121,6 +130,9 @@ struct Term<'a> {
     cwd: PathText,
     mounts: [Option<(Text<16>, Mount)>; MOUNTS],
     net: Option<Net>,
+    claude: Option<Claude>,
+    /// A question for Claude, asked after the next redraw.
+    question: Option<Line>,
     done: bool,
 }
 
@@ -156,6 +168,34 @@ impl<'a> Term<'a> {
             }
         }
         self.back = 0;
+    }
+
+    /// Adds `text` to the end of the last line (Claude's answer arrives in
+    /// pieces), wrapping and breaking lines as it goes.
+    fn append(&mut self, text: &str) {
+        if self.count == 0 {
+            self.new_line();
+        }
+        for c in text.chars() {
+            let last = (self.first + self.count - 1) % KEEP;
+            if c == '\n' {
+                println!("terminal: > {}", self.lines[last].as_str());
+                self.new_line();
+                continue;
+            }
+            if self.lines[last].chars() >= COLS || !self.lines[last].push(c) {
+                println!("terminal: > {}", self.lines[last].as_str());
+                self.new_line().push(c);
+            }
+        }
+        self.back = 0;
+    }
+
+    /// Logs the last line (the end of an answer).
+    fn log_last(&self) {
+        if self.count > 0 {
+            println!("terminal: > {}", self.line(self.count - 1).as_str());
+        }
     }
 
     fn line(&self, i: usize) -> &Line {
@@ -296,6 +336,21 @@ impl<'a> Term<'a> {
             },
             "uptime" => self.uptime(),
             "exit" => self.done = true,
+            "ask" | "claude" => {
+                let rest = command[name.len()..].trim_start();
+                if rest.is_empty() {
+                    self.print(tr(self.lang, "term.claude.usage"));
+                } else {
+                    let mut q = Line::EMPTY;
+                    q.set(rest);
+                    self.question = Some(q);
+                }
+            }
+            _ if arg.is_some() && !name.contains('/') => {
+                let mut q = Line::EMPTY;
+                q.set(command);
+                self.question = Some(q);
+            }
             _ => {
                 let mut t = Text::<200>::new();
                 let _ = write!(t, "{}: {name}", tr(self.lang, "term.not_found"));
@@ -615,6 +670,94 @@ impl<'a> Term<'a> {
         self.print(t.as_str());
     }
 
+    /// Sends the pending question to Claude and prints the answer as it
+    /// streams in, redrawing after each piece.
+    fn ask(&mut self, d: &mut Display, win: &mut Surface) {
+        let Some(q) = self.question.take() else { return };
+        let lang = self.lang;
+        if self.claude.is_none() {
+            self.claude = Claude::connect(CLAUDE, CLAUDE_BUF).ok();
+        }
+        let connected = self.claude.as_mut().is_some_and(|c| c.connected().unwrap_or(false));
+        if !connected {
+            return self.print(tr(lang, "term.claude.no_key"));
+        }
+        let mut text = Text::<200>::new();
+        let _ = write!(
+            text,
+            "(Typed in the FoddiOS Terminal; answer briefly, in plain text.) {}",
+            q.as_str()
+        );
+        println!("terminal: asking Claude");
+        if let Some(Err(e)) = self.claude.as_mut().map(|c| c.ask(&[(true, text.as_str())], false)) {
+            let mut t = Text::<120>::new();
+            let _ = write!(t, "{} ({e})", tr(lang, "term.claude.failed"));
+            return self.print(t.as_str());
+        }
+        self.print("Claude:");
+        self.new_line();
+        let mut confirm: Option<bool> = None;
+        loop {
+            self.present(d, win);
+            if let Some(allow) = confirm.take() {
+                println!("terminal: the user {}", if allow { "allowed it" } else { "refused it" });
+                let _ = self.claude.as_mut().map(|c| c.confirm(allow));
+            }
+            let mut line = Text::<512>::new();
+            let piece = self.claude.as_mut().map(|c| c.next());
+            let finished = match piece {
+                Some(Ok(Piece::Text(t))) => {
+                    let _ = line.write_str(t);
+                    self.append(line.as_str());
+                    false
+                }
+                Some(Ok(Piece::Searching)) => false,
+                Some(Ok(Piece::Action(_, a, _, ok))) => {
+                    let key = if ok { "term.claude.action" } else { "term.claude.action_failed" };
+                    let a = if a.is_empty() { "/disk" } else { a };
+                    let _ = write!(line, "  [{}: {a}]", tr(lang, key));
+                    self.log_last();
+                    self.print(line.as_str());
+                    self.new_line();
+                    false
+                }
+                Some(Ok(Piece::Confirm(_, a, _))) => {
+                    let _ = write!(line, "{} {a} (y/n)", tr(lang, "term.claude.confirm"));
+                    self.log_last();
+                    self.print(line.as_str());
+                    self.present(d, win);
+                    confirm = Some(wait_yes_no(d));
+                    self.new_line();
+                    false
+                }
+                Some(Ok(Piece::Done(stop))) => {
+                    self.log_last();
+                    if stop == STOP_REFUSAL {
+                        self.print(tr(lang, "term.claude.refused"));
+                    } else if stop == STOP_MAX_TOKENS {
+                        self.print(tr(lang, "term.claude.cut"));
+                    }
+                    true
+                }
+                Some(Ok(Piece::Error(_))) | Some(Err(_)) | None => {
+                    self.log_last();
+                    self.print(tr(lang, "term.claude.failed"));
+                    true
+                }
+            };
+            if finished {
+                println!("terminal: answer done");
+                return;
+            }
+        }
+    }
+
+    fn present(&self, d: &Display, win: &mut Surface) {
+        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+        self.draw(&mut c);
+        let _ = d.present_all(win);
+    }
+
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
@@ -635,6 +778,27 @@ impl<'a> Term<'a> {
                 let x = self.mono.draw(c, x, y, self.input.as_str(), color::foreground());
                 let cursor = Rect::new(x + 1, y - self.mono.baseline() + 2, 8, LINE_H - 4);
                 c.fill_rect(cursor, color::muted());
+            }
+        }
+    }
+}
+
+/// Waits for y (or s, sì) or n; Escape counts as n.
+fn wait_yes_no(d: &mut Display) -> bool {
+    loop {
+        if d.wait().is_err() {
+            return false;
+        }
+        while let Some(e) = d.next_event() {
+            if e.is(EventKind::Close) {
+                syscall::exit(0);
+            }
+            if e.is(EventKind::Key) {
+                match e.code {
+                    c if c == 'y' as u32 || c == 's' as u32 || c == 'Y' as u32 => return true,
+                    c if c == 'n' as u32 || c == 'N' as u32 || c == key::ESCAPE => return false,
+                    _ => {}
+                }
             }
         }
     }
@@ -704,6 +868,8 @@ fn main() -> i32 {
         cwd,
         mounts: [const { None }; MOUNTS],
         net: None,
+        claude: None,
+        question: None,
         done: false,
     };
     if term.mount_of("/disk").is_err() {
@@ -711,12 +877,7 @@ fn main() -> i32 {
         let _ = term.cwd.write_str("/");
     }
     term.print(tr(lang, "term.welcome"));
-    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, term: &Term| {
-        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-        term.draw(&mut c);
-        let _ = d.present_all(win);
-    };
-    redraw(&mut win, &d, &term);
+    term.present(&d, &mut win);
     let _ = d.show(&win, true);
     println!("terminal: ready in {}", term.cwd.as_str());
     loop {
@@ -745,7 +906,11 @@ fn main() -> i32 {
             return 0;
         }
         if dirty {
-            redraw(&mut win, &d, &term);
+            term.present(&d, &mut win);
+        }
+        if term.question.is_some() {
+            term.ask(&mut d, &mut win);
+            term.present(&d, &mut win);
         }
     }
 }

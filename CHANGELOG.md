@@ -22,7 +22,8 @@ release moves it under its version when `develop` is merged into `main`.
   address (ADR-0043).
 - Terminal: a new app in the Start menu with `ls`, `cd`, `pwd`, `cat`,
   `echo`, `ps`, `kill`, `ping`, `uptime` and `clear`, command history and
-  paste; its messages are in English and Italian.
+  paste; `ask` or any sentence goes to Claude, which answers in the
+  terminal. Its messages are in English and Italian.
 - A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
   health and self-repair with Claude, a security center, a home network
   manager, activity memory and voice.
