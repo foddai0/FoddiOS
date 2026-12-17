@@ -63,6 +63,8 @@ pub const NET: ipc::Handle = 9;
 pub const STORAGE: ipc::Handle = 10;
 /// The health monitor (A2/A3): repair proposals; passed on to Settings.
 pub const HEALTH: ipc::Handle = 11;
+/// The Security Center (`securityd`), passed on to Settings.
+pub const SECURITY: ipc::Handle = 12;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

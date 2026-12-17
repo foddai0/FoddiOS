@@ -374,6 +374,18 @@ impl Feeds {
         }
     }
 
+    /// The number of catalog matches, and of devices with a critical NVD
+    /// record.
+    pub fn counts(&self) -> (u16, u16) {
+        let critical = self
+            .found
+            .iter()
+            .flatten()
+            .filter(|f| f.worst.is_some_and(|w| w.score >= CRITICAL))
+            .count();
+        (self.count as u16, critical as u16)
+    }
+
     /// The advisories part of the security report.
     pub fn write(&self, out: &mut Out) {
         match self.last {

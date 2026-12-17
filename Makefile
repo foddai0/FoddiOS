@@ -766,7 +766,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,586 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
@@ -785,7 +788,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
-	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" || exit 1; \
+	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,585=3f2b20 || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \

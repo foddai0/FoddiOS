@@ -42,7 +42,7 @@ const STABLE_MS: u64 = 60_000;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 12],
+    grants: [Option<Grant>; 16],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -57,7 +57,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 12];
+        let mut grants = [None; 16];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -79,7 +79,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 12];
+        let mut grants = [Grant::all(0); 16];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -193,6 +193,12 @@ fn main() -> i32 {
     let security_claude =
         ipc::cap_mint(securityd_ep, rights::SEND | rights::GRANT, libfoddi::security::BADGE_CLAUDE)
             .expect("init: mint");
+    let security_settings = ipc::cap_mint(
+        securityd_ep,
+        rights::SEND | rights::GRANT,
+        libfoddi::security::BADGE_SETTINGS,
+    )
+    .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -451,6 +457,8 @@ fn main() -> i32 {
                 Grant::only(storaged_ep, rights::SEND | rights::GRANT),
                 // The health monitor, passed on to Settings.
                 Grant::only(health_settings, rights::SEND | rights::GRANT),
+                // The Security Center, passed on to Settings.
+                Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

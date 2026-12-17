@@ -22,6 +22,7 @@
 mod appearance;
 mod devices;
 mod health;
+mod security;
 mod storage;
 
 use core::fmt::Write;
@@ -62,7 +63,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 10] = [
+const NAV: [(&str, Icon); 11] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.appearance", icons::PALETTE),
@@ -73,6 +74,7 @@ const NAV: [(&str, Icon); 10] = [
     ("settings.nav.claude", icons::SPARKLES),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
+    ("settings.nav.security", icons::LOCK),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
@@ -81,6 +83,7 @@ const NAV_NETWORK: usize = 3;
 const NAV_CLAUDE: usize = 7;
 const NAV_UPDATES: usize = 8;
 const NAV_ABOUT: usize = 9;
+const NAV_SECURITY: usize = 10;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
@@ -367,6 +370,7 @@ struct Settings<'a> {
     storage: storage::Page,
     health: health::Page,
     devices: devices::Page,
+    security: security::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -632,6 +636,7 @@ impl Settings<'_> {
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
+            Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -1755,6 +1760,18 @@ impl Settings<'_> {
                 }
                 "connection"
             }
+            Page::Section(NAV_SECURITY) => {
+                self.security.reload();
+                match self.security.summary {
+                    Some(s) => println!(
+                        "settings: security: score {}, {} finding(s)",
+                        foddi_scan::score::score(&s),
+                        s.findings()
+                    ),
+                    None => println!("settings: security: securityd not reachable"),
+                }
+                "security"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -2076,6 +2093,7 @@ fn main() -> i32 {
         storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
         health: health::Page::new(),
         devices: devices::Page::new(),
+        security: security::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),

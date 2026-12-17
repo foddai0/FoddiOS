@@ -839,6 +839,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::STORAGE, rights::SEND),
                             Grant::only(crate::HEALTH, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(crate::SECURITY, rights::SEND),
                         ];
                         &settings_grants[..]
                     }

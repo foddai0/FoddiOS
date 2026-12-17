@@ -319,6 +319,7 @@ dependencies = [
  "foddi-gfx",
  "foddi-lan",
  "foddi-locale",
+ "foddi-scan",
  "libfoddi",
 ]
 
