@@ -385,6 +385,8 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // The Security Center's file scanner (A4, ADR-0035).
+        Service::new("securityd", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], true),
         // Installs updates on an installed system (exits when live).
         Service::new(
             "updated",

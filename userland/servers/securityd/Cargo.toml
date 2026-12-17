@@ -1,0 +1,12 @@
+[package]
+name = "securityd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS security service: file scanner and quarantine (A4, ADR-0035)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-scan = { path = "../../../libc/scan" }
+foddi-crypto = { path = "../../../libc/crypto" }
+foddi-locale = { path = "../../../libc/locale" }

@@ -18,11 +18,16 @@ The Security Center is built in steps, each one useful and tested on its own:
    Claude's `system_events` tool and the future Security app see it. Broadcasts and pings do not
    count. The firewall already drops such packets silently, so detection changes nothing on the
    wire.
-2. **File scanner and quarantine**: a `securityd` service with a list of SHA-256 hashes of known
-   malicious files (starting with the EICAR test file, the antivirus industry's standard test
-   string), checks for suspicious Windows programs and scripts (packed executables, scripts in
-   the Downloads folder that start other programs), and a quarantine folder
-   (`FoddiOS/quarantine`, files renamed and listed with where they came from, restorable).
+2. **File scanner and quarantine** (done second). `securityd` (vfs only) looks at the downloads
+   folders (`Downloads`, `Scaricati`) every 15 s and walks the whole disk after 60 s and every
+   10 minutes; files already judged (same path, size and time) are skipped. `foddi-scan` judges
+   a file: its SHA-256 on the list of known malicious files (for now the EICAR test file, kept
+   only as a hash so FoddiOS's files never look like it to other scanners) moves it to
+   `FoddiOS/quarantine` under a dated name and adds a line to `FoddiOS/quarantine/index`
+   (stored name, original path, hash, time, what it is), so it can be restored; a Windows
+   program with a document's name or a double extension (`fattura.pdf.exe`) is a warning, a
+   script in a downloads folder a notice. Only known files are moved: a guess never takes a
+   user's file away. Larger files than 32 MiB are judged by name and first bytes only.
 3. **Inventory and exposure**: the components and versions of the system, the listening ports,
    the firewall's open rules and exposed services (shares, the web panel).
 4. **Vulnerability feeds**: NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog,
@@ -40,4 +45,7 @@ The Security Center is built in steps, each one useful and tested on its own:
 ## Consequences
 - The network boot test forwards 12 extra ports and `tools/nethelper.py` sweeps them slowly; the
   test expects the port scan warning.
-- Later steps add `securityd`, the Security app and their own boot tests.
+- The first `healthtest` boot puts the EICAR test file (made by `tools/mkeicar.py`) and a
+  disguised program in `Downloads`; it checks the quarantine, the index and that the disguised
+  file stays where it was.
+- Later steps add the inventory, the feeds, the Security app and their own boot tests.

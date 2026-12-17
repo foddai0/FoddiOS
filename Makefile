@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated eventd healthd leak e1000 r8169 nvme browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated eventd healthd securityd leak e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/events libc/health libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
+HOST_CRATES := libc/locale libc/events libc/health libc/scan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -716,6 +716,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  printf 'memory-growth=auto\ncpu-hog=ask\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'sk-ant-api03-foddios-test' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
+	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
+	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
+	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
@@ -723,7 +726,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
-	    "healthd: notice: incident over: memory-growth: leak" || exit 1; \
+	    "healthd: notice: incident over: memory-growth: leak" \
+	    "securityd: warning: malicious file 'Downloads/eicar.com' (the EICAR antivirus test file) moved to the quarantine as '" \
+	    "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe': a program or script with a document's extension" \
+	    "securityd: disk scanned in " || exit 1; \
+	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || exit 1; \
 	  ! grep -q "leak: holding 64 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
 	  report=$$(mdir -b -i build/disk-health-$$fw.img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Claude's diagnosis:" || { echo "FAIL: no diagnosis in the day's report"; exit 1; }; \

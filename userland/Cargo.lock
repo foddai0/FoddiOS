@@ -163,6 +163,10 @@ name = "foddi-qr"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-scan"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-slots"
 version = "0.1.0"
 
@@ -276,6 +280,16 @@ dependencies = [
 name = "r8169"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "securityd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-locale",
+ "foddi-scan",
  "libfoddi",
 ]
 

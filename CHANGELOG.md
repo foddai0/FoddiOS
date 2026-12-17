@@ -35,6 +35,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Security Center, step 1 (A4, ADR-0035): the firewall recognises port scans
   (10 or more ports from one sender within 10 s) and netd reports each one as
   a warning in the journal.
+- Security Center, step 2: the new `securityd` scans downloads folders every
+  15 s and the disk every 10 minutes; known malicious files (for now the EICAR
+  test file) go to `FoddiOS/quarantine` with an index, disguised programs
+  (`fattura.pdf.exe`) and scripts in downloads folders are reported.
 
 ## [0.2.1] — 2026-12-16
 
