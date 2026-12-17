@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
