@@ -26,6 +26,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | todo |
 | A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls, `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
 | A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
+- A4: an optional NVD API key typed by the user (stored like the Anthropic key), for higher NVD limits; recheck NVD's public rate limit before a release (legal review, 2026-12-17).
 
 ## Tier 0 — asked by Valerio on 2026-12-12
 

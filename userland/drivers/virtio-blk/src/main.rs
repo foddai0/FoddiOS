@@ -14,7 +14,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use libfoddi::device::{port_in, port_in16, port_in32, port_out, port_out16, port_out32};
-use libfoddi::fs::{self, BUF_SIZE, Clients, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, Identity, Media, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::syscall::{EINVAL, EIO};
 use libfoddi::{println, syscall};
@@ -25,6 +25,7 @@ const PORTS: Handle = 0;
 const ENDPOINT: Handle = 1;
 
 // Legacy register offsets from the start of BAR0.
+const REG_HOST_FEATURES: u16 = 0x00;
 const REG_GUEST_FEATURES: u16 = 0x04;
 const REG_QUEUE_ADDRESS: u16 = 0x08;
 const REG_QUEUE_SIZE: u16 = 0x0c;
@@ -33,6 +34,12 @@ const REG_QUEUE_NOTIFY: u16 = 0x10;
 const REG_STATUS: u16 = 0x12;
 /// Device-specific configuration (no MSI-X): capacity in sectors (u64).
 const REG_CAPACITY: u16 = 0x14;
+/// `max_discard_sectors` (u32) and `max_discard_seg` in the
+/// configuration, present when discard is negotiated.
+const REG_MAX_DISCARD: u16 = REG_CAPACITY + 36;
+const REG_MAX_DISCARD_SEG: u16 = REG_CAPACITY + 40;
+/// VIRTIO_BLK_F_DISCARD (virtio 1.1, 5.2.3).
+const F_DISCARD: u32 = 1 << 13;
 
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
@@ -44,6 +51,7 @@ const DESC_WRITE: u16 = 2;
 
 const REQ_IN: u32 = 0;
 const REQ_OUT: u32 = 1;
+const REQ_DISCARD: u32 = 11;
 
 // Layout of the DMA region (physically contiguous).
 const DMA_ADDR: u64 = 0x1000_0000;
@@ -68,6 +76,8 @@ struct Device {
     avail_idx: u16,
     used_idx: u16,
     sectors: u64,
+    /// Largest discard request in sectors; 0 without discard.
+    max_discard: u64,
 }
 
 impl Device {
@@ -92,13 +102,15 @@ impl Device {
             avail_idx: 0,
             used_idx: 0,
             sectors: 0,
+            max_discard: 0,
         };
         // Reset, then announce ourselves.
         port_out(PORTS, dev.reg(REG_STATUS), 0)?;
         port_out(PORTS, dev.reg(REG_STATUS), STATUS_ACKNOWLEDGE)?;
         port_out(PORTS, dev.reg(REG_STATUS), STATUS_ACKNOWLEDGE | STATUS_DRIVER)?;
-        // No optional features needed.
-        port_out32(PORTS, dev.reg(REG_GUEST_FEATURES), 0)?;
+        // Discard is the only optional feature used.
+        let offered = port_in32(PORTS, dev.reg(REG_HOST_FEATURES))?;
+        port_out32(PORTS, dev.reg(REG_GUEST_FEATURES), offered & F_DISCARD)?;
 
         port_out16(PORTS, dev.reg(REG_QUEUE_SELECT), 0)?;
         let size = port_in16(PORTS, dev.reg(REG_QUEUE_SIZE))?;
@@ -119,6 +131,9 @@ impl Device {
         let lo = port_in32(PORTS, dev.reg(REG_CAPACITY))? as u64;
         let hi = port_in32(PORTS, dev.reg(REG_CAPACITY + 4))? as u64;
         dev.sectors = hi << 32 | lo;
+        if offered & F_DISCARD != 0 && port_in32(PORTS, dev.reg(REG_MAX_DISCARD_SEG))? > 0 {
+            dev.max_discard = port_in32(PORTS, dev.reg(REG_MAX_DISCARD))? as u64;
+        }
         // Silence unused-read warnings on registers we only need for debugging.
         let _ = port_in(PORTS, dev.reg(REG_STATUS));
         Ok(dev)
@@ -138,18 +153,44 @@ impl Device {
     /// Runs one request: `write` sends `count` sectors from the data area,
     /// otherwise reads them into it.
     fn transfer(&mut self, write: bool, sector: u64, count: usize) -> Result<(), i64> {
-        let len = (count * SECTOR) as u32;
+        let kind = if write { REQ_OUT } else { REQ_IN };
+        self.request(kind, sector, (count * SECTOR) as u32, write)
+    }
+
+    /// Discards `count` sectors from `sector`, in requests of at most
+    /// `max_discard` sectors (one segment each).
+    fn discard(&mut self, mut sector: u64, mut count: u64) -> Result<(), i64> {
+        if self.max_discard == 0 || sector.checked_add(count).is_none_or(|e| e > self.sectors) {
+            return Err(EINVAL);
+        }
+        while count > 0 {
+            let n = count.min(self.max_discard).min(u32::MAX as u64);
+            // The segment: sector (u64), number of sectors (u32), flags.
+            let seg = self.data();
+            seg[..8].copy_from_slice(&sector.to_le_bytes());
+            seg[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+            seg[12..16].fill(0);
+            self.request(REQ_DISCARD, 0, 16, true)?;
+            sector += n;
+            count -= n;
+        }
+        Ok(())
+    }
+
+    /// Runs one request of type `kind` with `len` bytes of the data area,
+    /// read by the device when `out` is set, written by it otherwise.
+    fn request(&mut self, kind: u32, sector: u64, len: u32, out: bool) -> Result<(), i64> {
         let header = self.at::<u8>(HEADER_OFF);
         // SAFETY: the header and status bytes are in the DMA region.
         unsafe {
-            write_volatile(header as *mut u32, if write { REQ_OUT } else { REQ_IN });
+            write_volatile(header as *mut u32, kind);
             write_volatile(header.add(4) as *mut u32, 0);
             write_volatile(header.add(8) as *mut u64, sector);
             write_volatile(self.at::<u8>(STATUS_OFF), 0xff);
         }
         let phys = self.dma_phys;
         self.set_desc(0, phys + HEADER_OFF as u64, 16, DESC_NEXT, 1);
-        let data_flags = if write { DESC_NEXT } else { DESC_NEXT | DESC_WRITE };
+        let data_flags = if out { DESC_NEXT } else { DESC_NEXT | DESC_WRITE };
         self.set_desc(1, phys + DATA_OFF as u64, len, data_flags, 2);
         self.set_desc(2, phys + STATUS_OFF as u64, 1, DESC_WRITE, 0);
 
@@ -194,21 +235,32 @@ fn main() -> i32 {
         }
     };
     println!(
-        "virtio-blk: ready, {} sectors ({} MiB)",
+        "virtio-blk: ready, {} sectors ({} MiB){}",
         dev.sectors,
-        dev.sectors * SECTOR as u64 / (1024 * 1024)
+        dev.sectors * SECTOR as u64 / (1024 * 1024),
+        if dev.max_discard > 0 { ", discard" } else { "" }
     );
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
+        let mut reply = Message::new(0);
         let result: Result<u64, i64> = match msg.label {
             fs::BLK_ATTACH if msg.cap != NO_CAP => {
                 clients.attach(badge, msg.cap as Handle).map(|_| 0)
             }
             // One disk per driver: `data[1]` = 1 disk, no model name.
             fs::BLK_INFO => Ok(dev.sectors),
+            fs::BLK_IDENTIFY => {
+                let mut id = Identity { media: Media::Virtual, ..Identity::default() };
+                if dev.max_discard > 0 {
+                    id.features |= fs::FEATURE_TRIM;
+                }
+                id.encode(&mut reply);
+                Ok(reply.data[0])
+            }
+            fs::BLK_TRIM => dev.discard(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
             fs::BLK_SELECT if msg.data[0] == 0 && clients.index(badge).is_some() => Ok(0),
             fs::BLK_SELECT => Err(libfoddi::syscall::ENODEV),
             fs::BLK_READ | fs::BLK_WRITE => {
@@ -237,7 +289,6 @@ fn main() -> i32 {
             }
             _ => Err(EINVAL),
         };
-        let mut reply = Message::new(0);
         match result {
             Ok(v) => reply.data[0] = v,
             Err(e) => reply.label = e as u64,

@@ -69,7 +69,13 @@ connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 Updates are checked only against an update server named when the image is
-built or on the installed system (none by default).
+built or on the installed system (none by default). If you turn on network
+discovery (Settings > Network & internet > Devices), the Security Center
+downloads CISA's public catalog of known exploited vulnerabilities once a day
+and searches the NVD for the makers and programs of your devices: only those
+names are sent, never your devices' addresses; like any web request,
+CISA's and NIST's servers (US government) see your internet address. This
+product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Security
 

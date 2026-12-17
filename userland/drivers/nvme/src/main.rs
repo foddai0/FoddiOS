@@ -19,7 +19,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, Health, Identity, Media, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, EIO, ENODEV};
@@ -54,9 +54,17 @@ const CSTS_CFS: u32 = 1 << 1;
 const ADMIN_CREATE_SQ: u8 = 0x01;
 const ADMIN_CREATE_CQ: u8 = 0x05;
 const ADMIN_IDENTIFY: u8 = 0x06;
+const ADMIN_GET_LOG_PAGE: u8 = 0x02;
+/// The SMART / Health Information log page (NVMe Base 5.16.1.3).
+const LOG_HEALTH: u32 = 0x02;
 // NVM commands.
 const IO_WRITE: u8 = 0x01;
 const IO_READ: u8 = 0x02;
+/// Dataset Management (NVM Command Set 3.2.3) with the deallocate
+/// attribute: up to 256 ranges of 16 bytes.
+const IO_DSM: u8 = 0x09;
+const DSM_DEALLOCATE: u32 = 1 << 2;
+const DSM_RANGES: usize = 256;
 
 /// Entries per queue (each queue fits in one page).
 const QUEUE: u16 = 16;
@@ -100,6 +108,7 @@ struct Nvme {
     blocks: u64,
     block_size: usize,
     model: [u8; 32],
+    identity: Identity,
 }
 
 fn wait(mut done: impl FnMut() -> bool) -> Result<(), i64> {
@@ -287,6 +296,15 @@ impl Nvme {
             let b = d[24 + i];
             *c = if (0x20..0x7f).contains(&b) { b } else { b' ' };
         }
+        // Bytes 4-23: serial number; 64-71: firmware revision; ONCS
+        // (bytes 520-521) bit 2: Dataset Management.
+        self.identity.media = Media::Nvme;
+        self.identity.serial.copy_from_slice(&d[4..24]);
+        self.identity.firmware.copy_from_slice(&d[64..72]);
+        self.identity.features = fs::FEATURE_SMART;
+        if u16::from_le_bytes([d[520], d[521]]) & 1 << 2 != 0 {
+            self.identity.features |= fs::FEATURE_TRIM;
+        }
         // Namespace 1 (CNS 0): size in blocks, formatted LBA format.
         self.submit(true, ADMIN_IDENTIFY, 1, PAGE, [0, 0, 0, 0, 0, 0], None)?;
         let d = self.data();
@@ -330,6 +348,62 @@ impl Nvme {
         self.submit(false, op, 1, bytes, cdw, None)
     }
 
+    /// The SMART / Health Information log (global, namespace FFFFFFFFh):
+    /// byte 0 critical warning, 1-2 composite temperature (kelvin), 5
+    /// percentage used, 128-143 power-on hours, 160-175 media errors.
+    fn health(&mut self) -> Health {
+        // Dwords of the log: 512 bytes = 128 dwords, so NUMDL = 127.
+        let cdw10 = LOG_HEALTH | 127 << 16;
+        if self
+            .submit(true, ADMIN_GET_LOG_PAGE, 0xffff_ffff, 512, [cdw10, 0, 0, 0, 0, 0], None)
+            .is_err()
+        {
+            return Health::default();
+        }
+        let d = self.data();
+        let le128 = |at: usize| u64::from_le_bytes(d[at..at + 8].try_into().unwrap());
+        let kelvin = u16::from_le_bytes([d[1], d[2]]) as i32;
+        let clamp = |v: u64| v.min(u32::MAX as u64) as u32;
+        Health {
+            monitored: true,
+            // Bits 0-4: spare below threshold, temperature, reliability
+            // degraded, read only, volatile backup failed.
+            failing: d[0] & 0x1d != 0,
+            temperature: (kelvin > 0).then(|| (kelvin - 273).clamp(0, 255) as u8),
+            power_on_hours: Some(clamp(le128(128))),
+            reallocated: None,
+            pending: None,
+            wear: Some(d[5]),
+            media_errors: Some(clamp(le128(160))),
+        }
+    }
+
+    /// Deallocates `count` 512-byte sectors from `sector`: whole native
+    /// blocks only (partial blocks at the ends are left alone).
+    fn trim(&mut self, sector: u64, count: u64) -> Result<(), i64> {
+        if !self.identity.trim() || sector.checked_add(count).is_none_or(|e| e > self.sectors()) {
+            return Err(EINVAL);
+        }
+        let per = (self.block_size / SECTOR) as u64;
+        let mut lba = sector.div_ceil(per);
+        let end = (sector + count) / per;
+        while lba < end {
+            let ranges = &mut self.data()[..DSM_RANGES * 16];
+            ranges.fill(0);
+            let mut n = 0;
+            while lba < end && n < DSM_RANGES {
+                let len = (end - lba).min(u32::MAX as u64);
+                ranges[n * 16 + 4..n * 16 + 8].copy_from_slice(&(len as u32).to_le_bytes());
+                ranges[n * 16 + 8..n * 16 + 16].copy_from_slice(&lba.to_le_bytes());
+                lba += len;
+                n += 1;
+            }
+            let cdw = [n as u32 - 1, DSM_DEALLOCATE, 0, 0, 0, 0];
+            self.submit(false, IO_DSM, 1, DSM_RANGES * 16, cdw, None)?;
+        }
+        Ok(())
+    }
+
     /// Reads or writes `count` 512-byte sectors at `sector` from or into
     /// `buf`, translating to the namespace's block size.
     fn transfer(&mut self, write: bool, sector: u64, buf: &mut [u8]) -> Result<(), i64> {
@@ -369,6 +443,7 @@ fn setup() -> Result<Nvme, i64> {
         blocks: 0,
         block_size: SECTOR,
         model: [b' '; 32],
+        identity: Identity::default(),
     };
     nvme.admin.sq = DMA_ADDR as usize + ASQ_OFF;
     nvme.admin.cq = DMA_ADDR as usize + ACQ_OFF;
@@ -388,13 +463,14 @@ fn setup() -> Result<Nvme, i64> {
     nvme.create_io_queues()?;
     let info = DiskInfo::new(nvme.sectors(), 1, &nvme.model);
     println!(
-        "nvme: ready, NVMe {}.{}, {} sectors ({} MiB, {}-byte blocks), {}",
+        "nvme: ready, NVMe {}.{}, {} sectors ({} MiB, {}-byte blocks), {}{}",
         vs >> 16,
         vs >> 8 & 0xff,
         nvme.sectors(),
         nvme.sectors() * SECTOR as u64 / (1024 * 1024),
         nvme.block_size,
-        info.model()
+        info.model(),
+        if nvme.identity.trim() { ", TRIM" } else { "" }
     );
     Ok(nvme)
 }
@@ -419,6 +495,15 @@ fn main() -> i32 {
                 DiskInfo::new(n.sectors(), 1, &n.model).encode(&mut reply);
                 Ok(n.sectors())
             }
+            (Ok(n), fs::BLK_HEALTH) => {
+                n.health().encode(&mut reply);
+                Ok(reply.data[0])
+            }
+            (Ok(n), fs::BLK_IDENTIFY) => {
+                n.identity.encode(&mut reply);
+                Ok(reply.data[0])
+            }
+            (Ok(n), fs::BLK_TRIM) => n.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
             (Ok(_), fs::BLK_SELECT) if msg.data[0] == 0 && clients.index(badge).is_some() => Ok(0),
             (Ok(_), fs::BLK_SELECT) => Err(ENODEV),
             (Ok(n), fs::BLK_READ | fs::BLK_WRITE) => {

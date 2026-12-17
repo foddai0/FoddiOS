@@ -146,6 +146,28 @@ def kev_catalog():
                        "catalogVersion": "2026.12.17", "count": len(vulns), "vulnerabilities": vulns}).encode()
 
 
+
+def nvd_answer(path):
+    """A stand-in for the NVD CVE API 2.0 keyword search (A4, ADR-0035):
+    two records for the pretend camera's maker, none for anything else."""
+    import urllib.parse
+    query = urllib.parse.parse_qs(path.partition("?")[2])
+    vulns = []
+    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["20"]:
+        vulns = [
+            {"cve": {"id": "CVE-2099-0003", "vulnStatus": "Analyzed",
+                     "descriptions": [{"lang": "en", "value": "A minor flaw in the FoddiCam web page."}],
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]}}},
+            {"cve": {"id": "CVE-2099-0002", "vulnStatus": "Analyzed",
+                     "descriptions": [{"lang": "es", "value": "Clave fija."},
+                                      {"lang": "en", "value": "FoddiCam firmware before 2.0 ships a fixed Telnet password."}],
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+                     "references": [{"url": "https://example.com/{advisory}"}]}},
+        ]
+    return json.dumps({"resultsPerPage": len(vulns), "startIndex": 0, "totalResults": len(vulns),
+                       "format": "NVD_CVE", "version": "2.0", "vulnerabilities": vulns}).encode()
+
+
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -219,6 +241,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             query = self.path.partition("?")[2]
             self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
             return
+        if self.path.startswith("/nvd/rest/json/cves/2.0?"):
+            self.send_page(nvd_answer(self.path), ctype="application/json")
+            return
         if self.path in WEB:
             ctype, body = WEB[self.path]
             self.send_response(200)
@@ -291,6 +316,18 @@ APP_STEPS = [
 ]
 
 
+# An optimization session (ADR-0031): optimd sends its disk report with the
+# maintenance tools. The stand-in analyses and trims the system volume,
+# asks to defragment it (optimd must refuse: it is on a TRIM-capable
+# disk) and records a finding.
+OPT_STEPS = [
+    ("analyze_volume", {"volume": 0}),
+    ("trim_volume", {"volume": 0}),
+    ("defragment_volume", {"volume": 0}),
+    ("report_finding", {"severity": "info", "text": "Disco di sistema in buono stato."}),
+]
+
+
 def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
     name, args = steps[k]
@@ -350,6 +387,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                 and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
             k += 1
         question = str(messages[-1 - 2 * k]["content"]).lower()
+        if "trim_volume" in tools:
+            return self.agent(messages, k, OPT_STEPS)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]

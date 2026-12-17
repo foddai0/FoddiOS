@@ -66,8 +66,10 @@ pub const NET: ipc::Handle = 9;
 pub const STORAGE: ipc::Handle = 10;
 /// The health monitor (A2/A3): repair proposals; passed on to Settings.
 pub const HEALTH: ipc::Handle = 11;
+/// The optimization service (`optimd`), passed on to Settings.
+pub const OPTIMIZE: ipc::Handle = 12;
 /// The time service (`timed`), passed on to Settings.
-pub const TIME: ipc::Handle = 12;
+pub const TIME: ipc::Handle = 13;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
