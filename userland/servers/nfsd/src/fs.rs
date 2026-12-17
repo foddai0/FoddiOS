@@ -1,6 +1,8 @@
 //! The file systems nfsd exports, behind one interface: `/Disk` (the
-//! `disk` mount of vfs) and each volume storaged mounted on another disk
-//! (`/volN`, exported under its label).
+//! `disk` mount of vfs), each volume storaged mounted on another disk
+//! (`/volN`, exported under its label) and each shared folder of
+//! `FoddiOS/accounts` marked for NFS (`/<share name>`, its folder on the
+//! disk or a volume).
 //!
 //! Paths below the Disk export are plain (`Music/a.mp3`); paths below a
 //! volume start with `:` and its vfs name (`:vol1/Music/a.mp3`). `:`
@@ -8,6 +10,8 @@
 //! the file system's index in their top byte, so reads, writes and
 //! closes go to the server that opened the file.
 
+use crate::handles::PATH_MAX;
+use foddi_accounts::{Accounts, FILE_MAX};
 use libfoddi::fs::{DirEntry, FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::syscall::{EINVAL, EIO, ENOENT};
@@ -22,25 +26,82 @@ pub const EXDEV: i64 = -18;
 pub struct Fs {
     pub disk: Option<Mount>,
     pub vols: Volumes<MAX_VOLUMES>,
+    accounts: Accounts,
+    /// Size and modification time of the accounts file when last read.
+    stamp: (u64, u32),
 }
+
+const ACCOUNTS_FILE: &str = "FoddiOS/accounts";
+static mut FILE: [u8; FILE_MAX] = [0; FILE_MAX];
 
 impl Fs {
     pub fn new(disk: Option<Mount>, vol_base: u64) -> Fs {
-        Fs { disk, vols: Volumes::new(vol_base) }
+        Fs { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: (0, 0) }
     }
 
-    /// Brings the volumes in line with vfs; true when any came or went.
+    /// Brings the volumes in line with vfs and the shared folders with
+    /// the accounts; true when any came or went.
     pub fn refresh(&mut self, vfs: Handle) -> bool {
         let mut changed = false;
         self.vols.refresh(vfs, |_| changed = true);
-        changed
+        changed | self.reload()
+    }
+
+    /// Reads the accounts again if their file changed.
+    fn reload(&mut self) -> bool {
+        let Some(m) = self.disk.as_mut() else { return false };
+        let stamp = m.open(ACCOUNTS_FILE).map(|f| {
+            m.close(f);
+            (f.size, f.modified)
+        });
+        let stamp = stamp.unwrap_or((0, 0));
+        if stamp == self.stamp {
+            return false;
+        }
+        self.stamp = stamp;
+        // SAFETY: nfsd is single-threaded; the buffer is only used here.
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
+        let n = m.read_file(ACCOUNTS_FILE, buf).unwrap_or(0);
+        self.accounts =
+            core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse).unwrap_or_default();
+        buf[..n].fill(0);
+        true
+    }
+
+    /// The internal path of the root of `on` (`disk` or a volume label).
+    fn place_root<'o>(&self, on: &str, out: &'o mut [u8; PATH_MAX], path: &str) -> Option<&'o str> {
+        let mut n = 0;
+        if !on.eq_ignore_ascii_case("disk") {
+            let (_, v) = self.vols.iter().find(|(_, v)| {
+                v.label().eq_ignore_ascii_case(on) || v.share_name().eq_ignore_ascii_case(on)
+            })?;
+            let vol = v.vol().as_bytes();
+            out[0] = b':';
+            out[1..1 + vol.len()].copy_from_slice(vol);
+            n = 1 + vol.len();
+            out[n] = b'/';
+            n += 1;
+        } else {
+            self.disk.as_ref()?;
+        }
+        if n + path.len() > out.len() {
+            return None;
+        }
+        out[n..n + path.len()].copy_from_slice(path.as_bytes());
+        core::str::from_utf8(&out[..n + path.len()]).ok()
     }
 
     /// The export path a client mounts (`Disk`, a volume's share name or
-    /// its vfs name) as the internal path of its root.
-    pub fn export_root<'o>(&self, name: &str, out: &'o mut [u8; 16]) -> Option<&'o str> {
+    /// its vfs name, a shared folder's name) as the internal path of its
+    /// root.
+    pub fn export_root<'o>(&self, name: &str, out: &'o mut [u8; PATH_MAX]) -> Option<&'o str> {
         if name.eq_ignore_ascii_case("Disk") {
             return self.disk.as_ref().map(|_| "");
+        }
+        if let Some(s) = self.accounts.find_share(name).and_then(|i| self.accounts.share(i))
+            && s.nfs
+        {
+            return self.place_root(s.on.as_str(), out, s.path());
         }
         let (_, v) = self.vols.iter().find(|(_, v)| {
             name.eq_ignore_ascii_case(v.share_name()) || name.eq_ignore_ascii_case(v.vol())
@@ -59,6 +120,9 @@ impl Fs {
         }
         for (_, v) in self.vols.iter() {
             f(v.share_name());
+        }
+        for s in self.accounts.shares.iter().flatten().filter(|s| s.nfs) {
+            f(s.name.as_str());
         }
     }
 
