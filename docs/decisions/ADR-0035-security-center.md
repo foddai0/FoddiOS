@@ -28,8 +28,13 @@ The Security Center is built in steps, each one useful and tested on its own:
    program with a document's name or a double extension (`fattura.pdf.exe`) is a warning, a
    script in a downloads folder a notice. Only known files are moved: a guess never takes a
    user's file away. Larger files than 32 MiB are judged by name and first bytes only.
-3. **Inventory and exposure**: the components and versions of the system, the listening ports,
-   the firewall's open rules and exposed services (shares, the web panel).
+3. **Inventory and exposure**. First part done: securityd has an endpoint (`libfoddi::security`,
+   claude-d's badge) and writes an English report: the system's version, the scanner's state and
+   last findings, the quarantine, the firewall's ping policy and open ports (read from
+   `FoddiOS/firewall.conf` with `foddi-netfilter`) and the port scans in the journal's tail.
+   Claude reads it with the `security_status` tool (read class, `ACTION_SECURITY_STATUS` 13).
+   Still to come: components and versions of the drivers and services, listening sockets, and
+   exposed services (shares, the web panel).
 4. **Vulnerability feeds**: NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog,
    fetched over HTTPS by claude-d's or a new fetcher's TLS stack, matched against the inventory;
    vendor advisories later. The boot test serves stand-in feeds from `tools/nethelper.py`.

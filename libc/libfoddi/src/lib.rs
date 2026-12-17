@@ -15,6 +15,7 @@ pub mod device;
 pub mod display;
 pub mod fs;
 pub mod health;
+pub mod security;
 pub mod ipc;
 pub mod net;
 pub mod process;

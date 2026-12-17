@@ -185,6 +185,11 @@ fn main() -> i32 {
     let health_settings =
         ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SETTINGS)
             .expect("init: mint");
+    // The Security Center (A4): claude-d asks it for reports.
+    let securityd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let security_claude =
+        ipc::cap_mint(securityd_ep, rights::SEND | rights::GRANT, libfoddi::security::BADGE_CLAUDE)
+            .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -362,6 +367,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(shell_ep, rights::SEND),
                 Grant::only(health_claude, rights::SEND),
+                Grant::only(security_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -386,7 +392,12 @@ fn main() -> i32 {
             true,
         ),
         // The Security Center's file scanner (A4, ADR-0035).
-        Service::new("securityd", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], true),
+        Service::new(
+            "securityd",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(securityd_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
         // Installs updates on an installed system (exits when live).
         Service::new(
             "updated",

@@ -10,3 +10,4 @@ libfoddi = { path = "../../../libc/libfoddi" }
 foddi-scan = { path = "../../../libc/scan" }
 foddi-crypto = { path = "../../../libc/crypto" }
 foddi-locale = { path = "../../../libc/locale" }
+foddi-netfilter = { path = "../../../libc/netfilter" }

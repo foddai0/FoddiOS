@@ -64,6 +64,8 @@ pub const ACTION_FOCUS: u64 = 10;
 pub const ACTION_SYSTEM_EVENTS: u64 = 11;
 /// Read the health monitor's report.
 pub const ACTION_SYSTEM_HEALTH: u64 = 12;
+/// Read the Security Center's report (A4).
+pub const ACTION_SECURITY_STATUS: u64 = 13;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

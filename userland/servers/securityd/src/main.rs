@@ -8,7 +8,11 @@
 //! a script in a downloads folder is reported once. Every finding is a
 //! tagged line (`securityd: warning: ...`), so eventd journals it.
 //!
-//! Capabilities: 0 = vfs (SEND).
+//! Claude asks it for a report (`security_status` tool through claude-d,
+//! `libfoddi::security`): the scans, the findings, the quarantine, the
+//! firewall's open ports and the port scans of the last day (step 3).
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV).
 
 #![no_std]
 #![no_main]
@@ -19,14 +23,24 @@ use foddi_crypto::hash::{Hash, Sha256};
 use foddi_locale::time;
 use foddi_scan::{Entry, Hex, Level};
 use libfoddi::fs::{BUF_SIZE, FileInfo, Mount};
-use libfoddi::ipc::Handle;
+use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
-use libfoddi::syscall::{self, EEXIST, ENOENT};
+use libfoddi::security::*;
+use libfoddi::syscall::{self, EEXIST, EINVAL, ENOENT};
 
 libfoddi::entry!(main);
 
 const VFS: Handle = 0;
+const ENDPOINT: Handle = 1;
 const DISK_BUF: u64 = 0x2000_0000;
+/// Report buffers of the clients, one page range each.
+const CLIENT_BUF: u64 = 0x3000_0000;
+const MAX_CLIENTS: usize = 2;
+const TIMER: u64 = 1;
+/// Findings remembered for the report.
+const FINDINGS: usize = 8;
+const FW_CONF: &str = "FoddiOS/firewall.conf";
+const EVENTS: &str = "FoddiOS/journal/events.log";
 
 /// The first full scan, after start (the desktop comes up first); the
 /// downloads folders are looked at after `QUICK_MS` already.
@@ -105,12 +119,24 @@ impl Write for Out<'_> {
     }
 }
 
+/// A finding kept for the report.
+#[derive(Clone, Copy)]
+struct Found {
+    line: [u8; 300],
+    len: usize,
+}
+
 struct Scanner {
-    disk: Mount,
+    disk: Option<Mount>,
     seen: [u64; SEEN],
     next_seen: usize,
     files: u32,
     found: u32,
+    findings: [Option<Found>; FINDINGS],
+    next_finding: usize,
+    /// Local time and length of the last full scan.
+    last_full: Option<((u32, u32), u64)>,
+    clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
 }
 
 /// FNV-1a of a file's path, size and change time: a new value means a new
@@ -127,18 +153,34 @@ fn stamp(path: &str, size: u64, modified: u32) -> u64 {
 static mut CHUNK: [u8; BUF_SIZE] = [0; BUF_SIZE];
 
 impl Scanner {
+    /// The disk (only called once it is connected).
+    fn d(&mut self) -> &mut Mount {
+        self.disk.as_mut().expect("securityd: disk")
+    }
+
+    /// Keeps a finding for the report.
+    fn remember(&mut self, args: fmt::Arguments) {
+        let t = time::local(syscall::time_now_ms());
+        let mut f = Found { line: [0; 300], len: 0 };
+        let mut o = Out { buf: &mut f.line, len: 0 };
+        let _ = write!(o, "{:02}-{:02} {:02}:{:02} {args}", t.month, t.day, t.hour, t.minute);
+        f.len = o.len;
+        self.findings[self.next_finding % FINDINGS] = Some(f);
+        self.next_finding += 1;
+    }
+
     /// Scans `dir` and below.
     fn walk(&mut self, dir: &Path, depth: usize) {
         if SKIP.iter().any(|s| dir.as_str().eq_ignore_ascii_case(s)) {
             return;
         }
-        let Ok(f) = self.disk.open(dir.as_str()) else { return };
+        let Ok(f) = self.d().open(dir.as_str()) else { return };
         if !f.is_dir {
-            self.disk.close(f);
+            self.d().close(f);
             return;
         }
         let mut i = 0;
-        while let Ok(Some(entry)) = self.disk.read_dir(&f, i) {
+        while let Ok(Some(entry)) = self.d().read_dir(&f, i) {
             i += 1;
             let Some(child) = dir.join(entry.name()) else { continue };
             if entry.is_dir {
@@ -150,7 +192,7 @@ impl Scanner {
                 i -= 1;
             }
         }
-        self.disk.close(f);
+        self.d().close(f);
     }
 
     /// Judges one file. Returns true when it was moved to the quarantine.
@@ -162,11 +204,11 @@ impl Scanner {
         self.seen[self.next_seen % SEEN] = s;
         self.next_seen += 1;
         self.files += 1;
-        let Ok(f) = self.disk.open(path.as_str()) else { return false };
+        let Ok(f) = self.d().open(path.as_str()) else { return false };
         let mut head = [0u8; 512];
-        let n = self.disk.read(&f, 0, &mut head).unwrap_or(0);
+        let n = self.d().read(&f, 0, &mut head).unwrap_or(0);
         let hash = if size <= HASH_MAX { self.hash(&f) } else { None };
-        self.disk.close(f);
+        self.d().close(f);
         if let Some(h) = hash
             && let Some(what) = foddi_scan::known(&h)
         {
@@ -183,6 +225,11 @@ impl Scanner {
                 finding.what,
                 finding.level.name()
             );
+            self.remember(format_args!(
+                "suspicious file {}: {} (left in place)",
+                path.as_str(),
+                finding.what
+            ));
         }
         false
     }
@@ -193,7 +240,7 @@ impl Scanner {
         let mut h = Sha256::new();
         let mut at = 0u64;
         while at < f.size {
-            let got = self.disk.read(f, at, chunk).ok()?;
+            let got = self.d().read(f, at, chunk).ok()?;
             if got == 0 {
                 break;
             }
@@ -206,9 +253,9 @@ impl Scanner {
     }
 
     fn ensure(&mut self, dir: &str) -> Result<(), i64> {
-        match self.disk.create(dir, true) {
+        match self.d().create(dir, true) {
             Ok(f) => {
-                self.disk.close(f);
+                self.d().close(f);
                 Ok(())
             }
             Err(EEXIST) => Ok(()),
@@ -240,7 +287,7 @@ impl Scanner {
         let moved = self
             .ensure("FoddiOS")
             .and_then(|()| self.ensure(QUARANTINE))
-            .and_then(|()| self.disk.rename(path.as_str(), target.as_str()));
+            .and_then(|()| self.d().rename(path.as_str(), target.as_str()));
         if let Err(e) = moved {
             println!(
                 "securityd: error: malicious file '{}' ({what}) could not be moved to the quarantine: error {e}",
@@ -277,18 +324,22 @@ impl Scanner {
             "securityd: warning: malicious file '{}' ({what}) moved to the quarantine as '{stored}'",
             path.as_str()
         );
+        self.remember(format_args!(
+            "malicious file {} ({what}) moved to the quarantine",
+            path.as_str()
+        ));
         true
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
-        let mut f = match self.disk.open(path) {
+        let mut f = match self.d().open(path) {
             Ok(f) => f,
-            Err(ENOENT) => self.disk.create(path, false)?,
+            Err(ENOENT) => self.d().create(path, false)?,
             Err(e) => return Err(e),
         };
         let at = f.size;
-        let r = self.disk.write_all(&mut f, at, data);
-        self.disk.close(f);
+        let r = self.d().write_all(&mut f, at, data);
+        self.d().close(f);
         r
     }
 
@@ -296,12 +347,159 @@ impl Scanner {
         let (files, found) = (self.files, self.found);
         let start = syscall::uptime_ms();
         self.walk(&Path::ROOT, 0);
+        let took = syscall::uptime_ms() - start;
+        let t = time::local(syscall::time_now_ms());
+        self.last_full = Some(((t.hour, t.minute), took));
         println!(
-            "securityd: disk scanned in {} ms: {} new or changed files, {} findings",
-            syscall::uptime_ms() - start,
+            "securityd: disk scanned in {took} ms: {} new or changed files, {} findings",
             self.files - files,
             self.found - found
         );
+    }
+
+    /// Reads a small file of the disk into `buf`; its length, 0 if missing.
+    fn read_small(&mut self, path: &str, buf: &mut [u8], tail: bool) -> usize {
+        let Ok(f) = self.d().open(path) else { return 0 };
+        let from = if tail { f.size.saturating_sub(buf.len() as u64) } else { 0 };
+        let mut n = 0;
+        while n < buf.len() {
+            match self.d().read(&f, from + n as u64, &mut buf[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => n += k,
+            }
+        }
+        self.d().close(f);
+        n
+    }
+
+    /// The report for Claude.
+    fn report(&mut self, out: &mut Out) {
+        let _ = writeln!(out, "FoddiOS security report");
+        let _ = writeln!(out, "system: FoddiOS {}", libfoddi::VERSION);
+        if self.disk.is_none() {
+            let _ = writeln!(out, "disk: not available, files are not scanned");
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "file scanner: {} known malicious files on the list; downloads folders every {} s, the whole disk every {} min",
+            foddi_scan::KNOWN.len(),
+            QUICK_MS / 1000,
+            FULL_MS / 60_000
+        );
+        match self.last_full {
+            Some(((h, m), took)) => {
+                let _ = writeln!(out, "last full scan: {h:02}:{m:02}, {took} ms");
+            }
+            None => {
+                let _ =
+                    writeln!(out, "last full scan: not yet (the first runs a minute after start)");
+            }
+        }
+        let _ = writeln!(out, "files judged since start: {}, findings: {}", self.files, self.found);
+        let total = self.next_finding.min(FINDINGS);
+        for k in 0..total {
+            if let Some(f) = &self.findings[(self.next_finding - total + k) % FINDINGS] {
+                let _ = writeln!(
+                    out,
+                    "finding: {}",
+                    core::str::from_utf8(&f.line[..f.len]).unwrap_or("")
+                );
+            }
+        }
+        // The quarantine.
+        let mut buf = [0u8; 2048];
+        let n = self.read_small(INDEX, &mut buf, true);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let entries = text.lines().filter_map(Entry::parse).count();
+        let _ = writeln!(out, "quarantine ({QUARANTINE}): {entries} recent file(s)");
+        for e in text.lines().filter_map(Entry::parse) {
+            let _ = writeln!(
+                out,
+                "quarantined: {} from {} at {} ({})",
+                e.stored, e.original, e.when, e.what
+            );
+        }
+        // The firewall's open ports.
+        let n = self.read_small(FW_CONF, &mut buf, false);
+        let mut fw = foddi_netfilter::Firewall::new();
+        if n == 0 {
+            let _ = writeln!(out, "firewall: on, default rules (nothing comes in unasked)");
+        } else {
+            fw.load(&buf[..n]);
+            let _ = writeln!(out, "firewall: on, pings answered for {:?}", fw.ping());
+        }
+        let mut open = 0;
+        for r in fw.rules() {
+            let _ = writeln!(
+                out,
+                "open port: {} {} for {:?} ({})",
+                r.proto.name(),
+                r.port,
+                r.scope,
+                r.name()
+            );
+            open += 1;
+        }
+        if open == 0 {
+            let _ = writeln!(out, "open ports: none");
+        }
+        // Signs of intrusion in the journal's tail.
+        let mut ev = [0u8; 4096];
+        let n = self.read_small(EVENTS, &mut ev, true);
+        let text = core::str::from_utf8(&ev[..n]).unwrap_or("");
+        let mut scans = 0;
+        for line in text.lines().filter(|l| l.contains("port scan from")) {
+            let _ = writeln!(out, "intrusion sign: {line}");
+            scans += 1;
+        }
+        if scans == 0 {
+            let _ = writeln!(out, "intrusion signs: no port scans in the recent journal");
+        }
+    }
+
+    fn handle(&mut self, badge: u64, msg: &Message) -> Result<Message, i64> {
+        let mut reply = Message::new(0);
+        match msg.label {
+            SECURITY_ATTACH if msg.cap != NO_CAP => {
+                let slot = self
+                    .clients
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
+                    .or_else(|| self.clients.iter().position(|c| c.is_none()))
+                    .ok_or(EINVAL)?;
+                let addr = CLIENT_BUF + (slot as u64) * 0x10_0000;
+                if self.clients[slot].take().is_some() {
+                    let _ = ipc::mem_unmap(addr);
+                }
+                let size = ipc::mem_map(msg.cap as Handle, addr)? as usize;
+                if size < REPORT_SIZE {
+                    let _ = ipc::mem_unmap(addr);
+                    return Err(EINVAL);
+                }
+                // SAFETY: just mapped there, writable, REPORT_SIZE bytes or
+                // more, and this range is used for this client only.
+                let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, REPORT_SIZE) };
+                self.clients[slot] = Some((badge, buf));
+            }
+            SECURITY_REPORT => {
+                let i = self
+                    .clients
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
+                    .ok_or(ENOENT)?;
+                let mut text = [0u8; REPORT_SIZE];
+                let mut out = Out { buf: &mut text, len: 0 };
+                self.report(&mut out);
+                let n = out.len;
+                if let Some((_, buf)) = self.clients[i].as_mut() {
+                    buf[..n].copy_from_slice(&text[..n]);
+                }
+                reply.data[0] = n as u64;
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(reply)
     }
 
     fn quick_scan(&mut self) {
@@ -313,32 +511,62 @@ impl Scanner {
     }
 }
 
-static mut SCANNER: Option<Scanner> = None;
+static mut SCANNER: Scanner = Scanner {
+    disk: None,
+    seen: [0; SEEN],
+    next_seen: 0,
+    files: 0,
+    found: 0,
+    findings: [None; FINDINGS],
+    next_finding: 0,
+    last_full: None,
+    clients: [const { None }; MAX_CLIENTS],
+};
 
 fn main() -> i32 {
-    println!("securityd: ready, {} known malicious files on the list", foddi_scan::KNOWN.len());
-    let disk = loop {
-        match Mount::connect(VFS, "disk", DISK_BUF) {
-            Ok(m) => break m,
-            Err(_) => syscall::sleep_ms(10_000),
-        }
-    };
     // SAFETY: the only reference to SCANNER, taken once (single thread);
     // the scanner is too large for the stack.
-    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SCANNER) };
-    let s = slot.insert(Scanner { disk, seen: [0; SEEN], next_seen: 0, files: 0, found: 0 });
-    let mut next_full = syscall::uptime_ms() + FIRST_MS;
-    let mut next_quick = syscall::uptime_ms() + QUICK_MS;
-    loop {
-        let now = syscall::uptime_ms();
-        if now >= next_full {
-            s.full_scan();
-            next_full = syscall::uptime_ms() + FULL_MS;
-            next_quick = syscall::uptime_ms() + QUICK_MS;
-        } else if now >= next_quick {
-            s.quick_scan();
-            next_quick = syscall::uptime_ms() + QUICK_MS;
+    let s = unsafe { &mut *core::ptr::addr_of_mut!(SCANNER) };
+    let timer = match ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n)) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("securityd: no timer: error {e}");
+            return 1;
         }
-        syscall::sleep_ms(TICK_MS);
+    };
+    println!("securityd: ready, {} known malicious files on the list", foddi_scan::KNOWN.len());
+    let start = syscall::uptime_ms();
+    let mut next_full = start + FIRST_MS;
+    let mut next_quick = start + QUICK_MS;
+    let mut next_disk_try = start;
+    let _ = ipc::notify_after(timer, TIMER, TICK_MS);
+    let mut msg = Message::new(0);
+    let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
+    loop {
+        if msg.label == ipc::NOTIFICATION {
+            let now = syscall::uptime_ms();
+            if s.disk.is_none() && now >= next_disk_try {
+                next_disk_try = now + 10_000;
+                s.disk = Mount::connect(VFS, "disk", DISK_BUF).ok();
+            }
+            if s.disk.is_some() {
+                if now >= next_full {
+                    s.full_scan();
+                    next_full = syscall::uptime_ms() + FULL_MS;
+                    next_quick = syscall::uptime_ms() + QUICK_MS;
+                } else if now >= next_quick {
+                    s.quick_scan();
+                    next_quick = syscall::uptime_ms() + QUICK_MS;
+                }
+            }
+            let _ = ipc::notify_after(timer, TIMER, TICK_MS);
+        } else {
+            let reply = s.handle(badge, &msg).unwrap_or_else(|e| Message::new(e as u64));
+            let _ = ipc::reply(token, &reply);
+        }
+        match ipc::recv_badged(ENDPOINT, &mut msg) {
+            Ok((t, b)) => (token, badge) = (t, b),
+            Err(_) => return 1,
+        }
     }
 }

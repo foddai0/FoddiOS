@@ -39,6 +39,8 @@ release moves it under its version when `develop` is merged into `main`.
   15 s and the disk every 10 minutes; known malicious files (for now the EICAR
   test file) go to `FoddiOS/quarantine` with an index, disguised programs
   (`fattura.pdf.exe`) and scripts in downloads folders are reported.
+- Claude's new `security_status` tool reads the Security Center's report:
+  findings, quarantine, the firewall's open ports and recent port scans.
 
 ## [0.2.1] — 2026-12-16
 
