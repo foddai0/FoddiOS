@@ -11,10 +11,10 @@
 //! and GRANT, passed on to the installer), 7 = system control (power off
 //! and restart from the Start menu; passed on to the Task Manager and the
 //! installer), 8 = the update service's endpoint (SEND and GRANT, passed on
-//! to Settings and About), 9 = netd's endpoint without a badge (SEND and
+//! to Settings and About; the notification centre watches it), 9 = netd's endpoint without a badge (SEND and
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
-//! notification card, passed on to Settings. Start argument 0: the system slot (0 when running live from
+//! notification centre, passed on to Settings. Start argument 0: the system slot (0 when running live from
 //! the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -29,7 +29,7 @@
 mod desktop;
 mod health_card;
 mod lock;
-mod notice;
+mod notify;
 mod profile;
 mod setup;
 
@@ -76,6 +76,8 @@ pub const TIMER_CLOCK: u64 = 1 << 2;
 pub const TIMER_DISKS: u64 = 1 << 3;
 /// healthd signals it when its repair proposals change.
 pub const TIMER_HEALTH: u64 = 1 << 4;
+/// updated signals it when the update state changes.
+pub const TIMER_UPDATES: u64 = 1 << 5;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 

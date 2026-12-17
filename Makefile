@@ -892,11 +892,14 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
 
 # Settings > Updates on the installed system: first-run profile, then open
-# the page and check now.
+# the page and check now. The update server fails that check (HTTP 503),
+# so the shell shows a notification card; then the bell opens the list.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,512 press release until:settings:_page_updates wait:1 \
-  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+  move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
+  wait:1 dump:build/screen-updates.ppm move:-2000,-2000 move:1066,776 press release until:shell:_notification_list_open wait:1 \
+  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,579 press release until:shell:_notifications_cleared
 
 test-install: $(TEST_KEYS)
 	mkdir -p build/test
@@ -941,7 +944,11 @@ test-install: $(TEST_KEYS)
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
-	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.2" || exit 1
+	    "settings: page updates" "updated: check asked by the user" "updated: check failed" "settings: updates: Failed, 0.2.2" \
+	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
+	    "shell: notifications cleared" || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=ec7a32 || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,660=27262b || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;

@@ -75,7 +75,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D5 | Display server crash recovery; `ipc_call` timeouts; desktop log saved for the next boot (from `docs/AUDIT-2026-12.md` in PR #33) | Killing the display server in a test brings the desktop back | M | todo |
 | D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |
 | D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |
-| D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | todo |
+| D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | done (branch `d8-notifications`: card, list and bell; update and disk notices; network and volume icons not yet) |
 
 ## Tier 3 — drivers and real hardware
 

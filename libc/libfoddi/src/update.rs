@@ -14,6 +14,10 @@ pub const UPDATE_CHECK: u64 = 2;
 /// Restarts into an installed update. Refused (`EINVAL`) when none waits;
 /// otherwise there is no reply.
 pub const UPDATE_RESTART: u64 = 3;
+/// Signals `data[0]` (bits) on the notification passed as the message's
+/// capability whenever the state changes (the shell's notification
+/// centre). One watcher; a new one replaces the old.
+pub const UPDATE_WATCH: u64 = 4;
 
 /// What the update service is doing, `data[0]` of a status reply.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,6 +161,19 @@ impl Updates {
 
     pub fn check(&self) -> Result<Status, i64> {
         self.call(UPDATE_CHECK)
+    }
+
+    /// Signals `bits` on `notification` when the update state changes.
+    pub fn watch(&self, notification: Handle, bits: u64) -> Result<(), i64> {
+        let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+        let mut msg = Message::new(UPDATE_WATCH);
+        msg.cap = send as u64;
+        msg.data[0] = bits;
+        let result = ipc::call(self.ep, &mut msg).and_then(|_| {
+            if (msg.label as i64) < 0 { Err(msg.label as i64) } else { Ok(()) }
+        });
+        let _ = ipc::cap_close(send);
+        result
     }
 
     /// Restarts into the pending update; returns only on error.

@@ -41,7 +41,9 @@ use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
-use libfoddi::update::{State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS};
+use libfoddi::update::{
+    State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS, UPDATE_WATCH,
+};
 use libfoddi::{println, system};
 
 libfoddi::entry!(main);
@@ -637,16 +639,33 @@ fn main() -> i32 {
     if let Some(u) = updater.as_mut() {
         let _ = ipc::notify_after(timer, TICK, u.tick());
     }
+    // The shell's notification centre, told when the state changes.
+    let mut watcher: Option<(Handle, u64)> = None;
+    let state_of = |u: &Option<Updater>| u.as_ref().map(|u| u.status.state);
     let mut msg = Message::new(0);
     loop {
         let Ok(token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+        let before = state_of(&updater);
         if msg.label == ipc::NOTIFICATION {
             if let Some(u) = updater.as_mut() {
                 let _ = ipc::notify_after(timer, TICK, u.tick());
             }
+            if let Some((n, bits)) = watcher.filter(|_| state_of(&updater) != before) {
+                let _ = ipc::notify_signal(n, bits);
+            }
             continue;
         }
         let label = match updater.as_mut() {
+            _ if msg.label == UPDATE_WATCH => {
+                if msg.cap == ipc::NO_CAP {
+                    EINVAL
+                } else {
+                    if let Some((old, _)) = watcher.replace((msg.cap as Handle, msg.data[0])) {
+                        let _ = ipc::cap_close(old);
+                    }
+                    0
+                }
+            }
             Some(u) => u.request(msg.label),
             None if msg.label == UPDATE_STATUS || msg.label == UPDATE_CHECK => 0,
             None => EINVAL,
@@ -654,5 +673,8 @@ fn main() -> i32 {
         let mut reply = Message::new(label as u64);
         updater.as_ref().map_or(status, |u| u.status).encode(&mut reply);
         let _ = ipc::reply(token, &reply);
+        if let Some((n, bits)) = watcher.filter(|_| state_of(&updater) != before) {
+            let _ = ipc::notify_signal(n, bits);
+        }
     }
 }

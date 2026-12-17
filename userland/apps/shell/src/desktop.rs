@@ -5,8 +5,8 @@
 //! Start button (the FoddiOS mark, it opens the Start menu above it) and one
 //! icon per app: a short bar under an icon marks a running app, a longer
 //! orange bar the app in front, and a click opens the app or brings its
-//! window to the front. At the right are the system icons (Claude, the
-//! language) and the time and date.
+//! window to the front. At the right are the system icons (notifications,
+//! Claude, the language) and the time and date.
 
 use core::fmt::Write;
 
@@ -26,10 +26,10 @@ use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
 use crate::health_card::HealthCard;
-use crate::notice::{Click, Notice};
+use crate::notify::{Center, Click};
 use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
+use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_UPDATES};
 use libfoddi::fs::Mount;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
@@ -45,7 +45,7 @@ const BUTTON: i32 = 40;
 const BUTTON_GAP: i32 = 4;
 /// The coloured app tile inside a button.
 const TILE: i32 = 28;
-/// Tray buttons (Claude, language) at the right.
+/// Tray buttons (notifications, Claude, language) at the right.
 const TRAY_W: i32 = 36;
 const LANG_W: i32 = 44;
 const CLOCK_W: i32 = 96;
@@ -180,6 +180,8 @@ enum Target {
     Start,
     /// An app button on the taskbar.
     App(usize),
+    /// The bell among the system icons: opens the notification list.
+    TrayBell,
     /// The Claude icon among the system icons.
     TrayClaude,
     /// The keyboard layout among the system icons (a click switches it).
@@ -234,8 +236,8 @@ pub struct Desktop<'a> {
     shown_minute: i64,
     /// The last netd badge given to an app.
     net_badge: u64,
-    /// The disk alert card, if it could be made.
-    notice: Option<Notice>,
+    /// The notification centre, if its surfaces could be made.
+    notices: Option<Center>,
     health: Option<HealthCard>,
     /// The keyboard layout.
     layout: Layout,
@@ -290,7 +292,7 @@ impl<'a> Desktop<'a> {
             pressed: None,
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
-            notice: None,
+            notices: None,
             health: None,
             layout,
             disk,
@@ -300,10 +302,12 @@ impl<'a> Desktop<'a> {
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
         desk.arm_clock(d);
-        desk.notice = Notice::new(d, crate::STORAGE, (p.x, p.y), w, h, STRIP_H, TIMER_DISKS)
-            .map_err(|e| println!("shell: no notification card: error {e}"))
-            .ok();
-        desk.check_disks(d);
+        let bits = (TIMER_DISKS, TIMER_UPDATES);
+        desk.notices =
+            Center::new(d, crate::STORAGE, crate::UPDATES, (p.x, p.y), w, h, STRIP_H, bits)
+                .map_err(|e| println!("shell: no notification centre: error {e}"))
+                .ok();
+        desk.check_notices(d, TIMER_DISKS | TIMER_UPDATES);
         desk.health = HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, STRIP_H, TIMER_HEALTH)
             .map_err(|e| println!("shell: no health card: error {e}"))
             .ok();
@@ -382,7 +386,7 @@ impl<'a> Desktop<'a> {
         }
         self.draw_bar(d);
         self.draw_menu(d);
-        if let Some(n) = self.notice.as_mut() {
+        if let Some(n) = self.notices.as_mut() {
             n.restyle(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
@@ -441,6 +445,11 @@ impl<'a> Desktop<'a> {
         Rect::new(lang.x - 4 - TRAY_W, lang.y, TRAY_W, lang.h)
     }
 
+    fn bell_rect(&self) -> Rect {
+        let claude = self.claude_rect();
+        Rect::new(claude.x - 4 - TRAY_W, claude.y, TRAY_W, claude.h)
+    }
+
     fn state(&self, t: Target) -> State {
         if self.pressed == Some(t) && self.hover == Some(t) {
             State::Pressed
@@ -477,6 +486,10 @@ impl<'a> Desktop<'a> {
         let open: [bool; PINNED] = core::array::from_fn(|i| self.windows_of(i).next().is_some());
         let front: [bool; PINNED] =
             core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
+        let bell = self.bell_rect();
+        let bell_state = self.state(Target::TrayBell);
+        let (unread, list_open) =
+            self.notices.as_ref().map_or((false, false), |n| (n.unread(), n.list_open()));
         let claude = self.claude_rect();
         let claude_state = self.state(Target::TrayClaude);
         let lang_r = self.lang_rect();
@@ -487,6 +500,7 @@ impl<'a> Desktop<'a> {
         let tip = match self.hover {
             Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::TrayBell) => Some((bell, tr(lang, "notice.title"))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
@@ -542,9 +556,16 @@ impl<'a> Desktop<'a> {
             }
         }
 
-        // System icons: Claude and the language, then the time and date.
-        hover_pill(&mut c, claude, claude_state);
+        // System icons: notifications (a dot while some are unseen),
+        // Claude and the language, then the time and date.
         let s = 18;
+        hover_pill(&mut c, bell, if list_open { State::Hover } else { bell_state });
+        let (bx, by) = (bell.x + (bell.w - s) / 2, bell.y + (bell.h - s) / 2);
+        icon::draw(&mut c, icons::BELL, bx, by, s, color::foreground());
+        if unread {
+            c.fill_round_rect(Rect::new(bx + s - 5, by - 2, 8, 8), 4, color::primary());
+        }
+        hover_pill(&mut c, claude, claude_state);
         icon::draw(
             &mut c,
             icons::SPARKLES,
@@ -698,19 +719,32 @@ impl<'a> Desktop<'a> {
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
-            Some(Target::Start | Target::App(_) | Target::TrayClaude | Target::TrayLayout) => {
-                self.draw_bar(d)
-            }
+            Some(
+                Target::Start
+                | Target::App(_)
+                | Target::TrayBell
+                | Target::TrayClaude
+                | Target::TrayLayout,
+            ) => self.draw_bar(d),
             Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
             None => {}
         }
     }
 
-    // ---- disk alerts ----------------------------------------------------
+    // ---- notifications --------------------------------------------------
 
-    fn check_disks(&mut self, d: &Display) {
-        if let Some(n) = &mut self.notice {
-            n.check(d, self.fonts, self.lang);
+    /// storaged or updated signalled (`bits`): asks them what changed.
+    fn check_notices(&mut self, d: &Display, bits: u64) {
+        let Some(n) = &mut self.notices else { return };
+        let mut changed = false;
+        if bits & TIMER_DISKS != 0 {
+            changed |= n.check_disks(d, self.fonts, self.lang);
+        }
+        if bits & TIMER_UPDATES != 0 {
+            changed |= n.check_updates(d, self.fonts, self.lang);
+        }
+        if changed {
+            self.draw_bar(d);
         }
     }
 
@@ -732,23 +766,34 @@ impl<'a> Desktop<'a> {
         true
     }
 
-    /// A click on the notification card: opens Settings or closes it.
-    fn notice_click(&mut self, d: &Display, e: &Event) -> bool {
-        let Some(n) = &mut self.notice else { return false };
-        if e.surface != n.surface_id() {
+    fn set_notice_list(&mut self, d: &Display, open: bool) {
+        if let Some(n) = &mut self.notices {
+            n.set_list(d, self.fonts, self.lang, open);
+            self.draw_bar(d);
+        }
+    }
+
+    /// Events on the notification card or list: true when handled.
+    fn notice_event(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(n) = &mut self.notices else { return false };
+        if !n.owns(e.surface) {
             return false;
         }
-        if e.is(EventKind::ButtonUp) && e.code == 0 {
-            let click = n.click(e.x, e.y);
+        if e.is(EventKind::Dismissed) {
+            n.dismissed();
+            self.draw_bar(d);
+        } else if e.is(EventKind::MouseMove) {
+            n.hover(d, self.fonts, self.lang, e.surface, e.x, e.y);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            let click = n.click(d, self.fonts, self.lang, e.surface, e.x, e.y);
             if click.is_some() {
-                n.hide(d);
+                self.draw_bar(d);
             }
-            if let Some(Click::Open) = click {
-                println!("shell: notification opens Settings");
-                if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
-                    self.set_menu(d, false);
-                    self.open_app(d, i);
-                }
+            if let Some(Click::OpenSettings) = click
+                && let Some(i) = APPS.iter().position(|a| a.program == "settings")
+            {
+                self.set_menu(d, false);
+                self.open_app(d, i);
             }
         }
         true
@@ -983,6 +1028,8 @@ impl<'a> Desktop<'a> {
         if e.surface == self.bar.id {
             if self.start_rect().contains(e.x, e.y) {
                 Some(Target::Start)
+            } else if self.bell_rect().contains(e.x, e.y) {
+                Some(Target::TrayBell)
             } else if self.claude_rect().contains(e.x, e.y) {
                 Some(Target::TrayClaude)
             } else if self.lang_rect().contains(e.x, e.y) {
@@ -1025,6 +1072,12 @@ impl<'a> Desktop<'a> {
                 self.set_menu(d, open);
             }
             Target::App(i) => self.open_app(d, i),
+            Target::TrayBell => {
+                self.set_menu(d, false);
+                let open =
+                    self.notices.as_ref().is_some_and(|n| !n.list_open() && !n.just_dismissed());
+                self.set_notice_list(d, open);
+            }
             Target::TrayClaude => {
                 self.set_menu(d, false);
                 self.open_app(d, CLAUDE_APP);
@@ -1086,7 +1139,7 @@ impl<'a> Desktop<'a> {
         if self.health_click(d, &e) {
             return;
         }
-        if self.notice_click(d, &e) {
+        if self.notice_event(d, &e) {
             return;
         }
         let target = self.target(&e);
@@ -1101,6 +1154,7 @@ impl<'a> Desktop<'a> {
                         Some(
                             Target::Start
                                 | Target::App(_)
+                                | Target::TrayBell
                                 | Target::TrayClaude
                                 | Target::TrayLayout
                         )
@@ -1219,8 +1273,8 @@ impl<'a> Desktop<'a> {
                 }
                 self.arm_clock(d);
             }
-            if bits & TIMER_DISKS != 0 {
-                self.check_disks(d);
+            if bits & (TIMER_DISKS | TIMER_UPDATES) != 0 {
+                self.check_notices(d, bits);
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
