@@ -2027,9 +2027,11 @@ impl Settings<'_> {
                 self.security.reload();
                 match self.security.summary {
                     Some(s) => println!(
-                        "settings: security: score {}, {} finding(s)",
+                        "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
                         foddi_scan::score::score(&s),
-                        s.findings()
+                        s.findings(),
+                        s.listening,
+                        s.exposed
                     ),
                     None => println!("settings: security: securityd not reachable"),
                 }

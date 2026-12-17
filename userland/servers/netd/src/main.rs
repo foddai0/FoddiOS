@@ -1113,6 +1113,10 @@ impl Stack {
             let n = self.lan_records(buf);
             return reply_ok(pending, &[n as u64, self.lan.consent as u64]);
         }
+        if msg.label == proto::NET_LISTENING {
+            let n = tcp::listening(self, buf);
+            return reply_ok(pending, &[n as u64]);
+        }
         if msg.label == proto::NET_STATUS {
             let n = self.status(buf);
             return reply_ok(pending, &[n as u64]);

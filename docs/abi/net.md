@@ -43,6 +43,7 @@ arrive, so `netd` never polls.
 | 14 | `NET_PING6` | the 16-byte address in the buffer | `data[0]` round trip in ms |
 | 15 | `NET_STATUS` | – | `data[0]` bytes written to the buffer (layout below) |
 | 21 | `UDP_EXCHANGE` | the 16-byte server address in the buffer, then the datagram; `data[0]` its length (1-512), `data[1]` the server's port, `data[2]` timeout in ms (0 = 2 s, at most 10 s) | `data[0]` length of the answer, copied to the start of the buffer (`ETIMEDOUT`, `ENETUNREACH`) |
+| 22 | `NET_LISTENING` | – | `data[0]` TCP ports listened on, written to the buffer (2 bytes each, little endian, each once); any client may ask (A4 step 3) |
 
 `UDP_EXCHANGE` (ADR-0045, used by the time service for SNTP) sends from a
 random local port; only a datagram from the server's address and port to
