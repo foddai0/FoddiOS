@@ -225,6 +225,21 @@ impl Map {
         (open, risks)
     }
 
+    /// The number of high and medium risks on the network.
+    pub fn risks(&self) -> (u16, u16) {
+        let (mut high, mut medium) = (0u16, 0u16);
+        for h in self.hosts.iter().flatten().filter(|h| h.listed) {
+            for (i, b) in h.open.iter().enumerate() {
+                match b.as_ref().and_then(|b| probe::risk(PORTS[i].0, b.as_str())) {
+                    Some((probe::Risk::High, _)) => high = high.saturating_add(1),
+                    Some((probe::Risk::Medium, _)) => medium = medium.saturating_add(1),
+                    None => {}
+                }
+            }
+        }
+        (high, medium)
+    }
+
     /// Whether a probe pass has ended.
     pub fn probed(&self) -> bool {
         self.last.is_some()

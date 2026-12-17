@@ -204,6 +204,12 @@ fn main() -> i32 {
     let security_claude =
         ipc::cap_mint(securityd_ep, rights::SEND | rights::GRANT, libfoddi::security::BADGE_CLAUDE)
             .expect("init: mint");
+    let security_settings = ipc::cap_mint(
+        securityd_ep,
+        rights::SEND | rights::GRANT,
+        libfoddi::security::BADGE_SETTINGS,
+    )
+    .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -522,6 +528,8 @@ fn main() -> i32 {
                 Grant::only(optimd_ep, rights::SEND | rights::GRANT),
                 // The time service, passed on to Settings.
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
+                // The Security Center, passed on to Settings.
+                Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
