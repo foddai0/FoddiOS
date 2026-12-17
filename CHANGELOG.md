@@ -49,6 +49,10 @@ release moves it under its version when `develop` is merged into `main`.
 ### Changed
 - Dark mode buttons and accent fills have dark text on the accent (white
   on the orange was below AA contrast).
+- `CLAUDE.md` keeps only the technical rules for contributors; personal
+  working preferences moved out of the repository.
+- `ROADMAP.md` marks S1 (disks) and S4 (NAS disks) as done; `CLAUDE.md`
+  asks to keep the website's roadmap page in line with it.
 
 ## [0.2.1] — 2026-12-16
 

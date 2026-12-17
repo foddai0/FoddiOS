@@ -3,14 +3,14 @@
 These rules apply to every contributor, human or AI.
 
 ## Languages
-- **Chat with Valerio: always in Italian.**
-- **Everything in the repository is in English**: documentation, code comments, commit messages, PR titles and descriptions, ADRs, log and panic messages. The project will be open source.
+- **Everything in the repository is in English**: documentation, code comments, commit messages, PR titles and descriptions, ADRs, log and panic messages.
 - **The OS user interface is bilingual: English (default) and Italian.** User-visible strings are never hard-coded; they go through the localization catalogs in `locale/` (from milestone M10).
 
 ## Project rules
 - Everything is written from scratch: no code from Linux, BSD, Minix, SerenityOS, Redox or other kernels. Study specs and papers, do not copy code.
 - Read `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md` before starting work. Important decisions go into `docs/decisions/ADR-xxxx-*.md`.
 - Pull requests target `develop`; `main` only gets release merges, tagged `vX.Y.Z` (ADR-0022, CONTRIBUTING.md). Add a `CHANGELOG.md` line under "Unreleased".
+- The website's /roadmap page (`foddai0/foddios-website`, `src/content/roadmap.ts`) mirrors `ROADMAP.md`: when `ROADMAP.md` changes, update it the same day so the two match.
 - One milestone at a time, on a branch `mN-name`, merged through a PR once `make lint` and the full `make test` (BIOS and UEFI) pass locally on the PR's head commit (`tools/local-gate.sh`; GitHub Actions no longer runs on push, see CONTRIBUTING.md). Tag `mN` after merge.
 - Every milestone extends `make test` so the local gate checks the new behaviour by booting the ISO in QEMU.
 - `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.

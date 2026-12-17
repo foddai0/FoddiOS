@@ -42,10 +42,10 @@ Requested by Valerio on 2026-12-12 so that FoddiOS runs on servers and NAS boxes
 
 | # | Milestone | What we build | Done when | Estimate |
 |---|-----------|---------------|-----------|----------|
-| S1 | **Disks** | `storaged`: every block driver registers its disks; partitions (GPT and MBR) listed, created and deleted; FAT32 formatting; mounts that come and go at run time; Settings > Disks | On a second empty virtual disk the user creates two partitions in Settings, formats them and finds both in Files | 6–8 days |
+| S1 | **Disks** (done) | `storaged`: every block driver registers its disks; partitions (GPT and MBR) listed, created and deleted; FAT32 formatting; mounts that come and go at run time; Settings > Disks | On a second empty virtual disk the user creates two partitions in Settings, formats them and finds both in Files | 6–8 days |
 | S2 | **Network services and remote administration** | Listening TCP sockets in netd; web administration panel (setup code, password, overview, files); console screen for servers without a desktop | From the host's browser the user sets the password with the setup code, signs in and uploads and downloads files | 4–6 days |
 | S3 | **File sharing** | NFSv3 and SMB 2/3 servers from the public specifications; shares configured in the panel | Linux mounts an NFS share and Windows (smbclient in the test) opens an SMB share, both reading and writing files | 15–20 days |
-| S4 | **NAS disks** | Disk hot-plug, RAID1 mirroring, SMART health | A mirrored volume keeps working when one virtual disk is removed and rebuilds when it is added back | 8–12 days |
+| S4 | **NAS disks** (done) | Disk hot-plug, RAID1 mirroring, SMART health | A mirrored volume keeps working when one virtual disk is removed and rebuilds when it is added back | 8–12 days |
 | S5 | **Own filesystem** | Journaled filesystem with permissions, large files and snapshots | A 5 GB file is written and survives a power cut in the middle of a write | 20–30 days |
 | S6 | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | 8–12 days |
 
