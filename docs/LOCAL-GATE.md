@@ -56,11 +56,17 @@ Do not start two gates on the same volumes at once.
 
 ## KVM
 
-When the container can use `/dev/kvm`, the script passes it in and sets `QEMU_ACCEL=kvm`, so
-`tools/qemu-test.sh` runs the guests on the CPU's own virtualization instead of emulating it
-(TCG). The commit under test must contain the `QEMU_ACCEL` support in `tools/qemu-test.sh`; older
-commits still run with TCG. `FODDIOS_GATE_KVM=0` forces TCG, for example to check that a failure
-is not KVM-specific (the cloud machines have no KVM).
+By default the gate emulates the CPU (TCG), as the cloud machines do. With `FODDIOS_GATE_KVM=1`,
+when the container can use `/dev/kvm`, the script passes it in and sets `QEMU_ACCEL=kvm`, so
+`tools/qemu-test.sh` runs the guests on the CPU's own virtualization instead. The commit under
+test must contain the `QEMU_ACCEL` support in `tools/qemu-test.sh`; older commits still run with
+TCG.
+
+KVM is not the default because some boot tests still race when the guest runs that fast: the
+crash test sometimes stops the guest before its journal reaches the disk (`docs/BACKLOG.md` H7),
+and the first boot of the system installed on the emulated R710 shows nothing on an AMD host
+(H6, so `QEMU_R710` always stays on TCG). Use KVM to look for such races, not to gate a merge,
+until they are fixed.
 
 Docker Desktop's VM has nested virtualization on Windows 11 (the CPU flags show `svm` or `vmx`),
 but it does not load the KVM module at start. After each restart of Docker Desktop or Windows,
@@ -86,8 +92,9 @@ command with it. The script says on its first line whether QEMU runs with KVM.
 | Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min |
 | Desktop PC, 12 cores / 24 threads, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
 | Same PC, KVM | 27 min |
-| Same PC, KVM, parts side by side (default) | 13 min |
+| Same PC, KVM, parts side by side | 13 min |
+| Same PC, TCG, parts side by side (default, with `test-r710`) | 20 min |
 
 With cold caches, lint and the full build take about 4 minutes on the PC. The boot tests mostly
 wait for the guest's output, so KVM alone saves only a few minutes; running the parts side by
-side halves the time.
+side cuts the time by more than half.

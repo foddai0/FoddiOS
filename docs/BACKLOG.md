@@ -90,6 +90,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | H4 | Real hardware report tool: a boot option that writes PCI devices, ACPI tables summary and driver results to a USB stick, so Valerio's server and PCs tell us what to write next | The report file appears on the test USB disk | S | todo |
 | H5 | GPU: VMSVGA (VirtualBox), Bochs/QEMU std VGA mode setting, Intel integrated graphics mode setting later | Resolution change in Settings under VirtualBox | M | todo |
 | H6 | `test-r710` under KVM on an AMD host: the first BIOS boot of the system just installed on the emulated PERC H700 writes nothing to the serial log (a second boot of the same disk works); under TCG it passes. `tools/qemu-test.sh` keeps `QEMU_R710` on TCG until then | `QEMU_R710=1 QEMU_ACCEL=kvm make test-r710` passes on an AMD host, or the cause is shown to be QEMU's | S | todo |
+| H7 | Crash test under KVM: the second boot of `crashtest.iso` is sometimes stopped (on "init: restarted ps2") before the line "error init: ps2 (pid N) exited with code -1" reaches `/FoddiOS/journal/events.log`, so `test-boot` fails on both firmwares; seen once in seven KVM runs on the maintainer's PC, never under TCG. The test should wait for a line that comes after the journal is written | Ten KVM runs of `make test-boot` in a row pass | S | todo |
 
 ## Tier 4 — server, NAS and virtual machines
 

@@ -38,13 +38,15 @@ export MSYS_NO_PATHCONV=1
 
 docker build -q -t "$IMAGE" tools/docker >/dev/null
 
+# KVM only when asked (FODDIOS_GATE_KVM=1): some boot tests still race under
+# it (docs/BACKLOG.md H6, H7), and the gate must give the cloud's verdict.
 ACCEL_ARGS=()
-if [[ "${FODDIOS_GATE_KVM:-1}" == 1 ]] \
+if [[ "${FODDIOS_GATE_KVM:-0}" == 1 ]] \
     && docker run --rm --device /dev/kvm "$IMAGE" test -w /dev/kvm 2>/dev/null; then
     ACCEL_ARGS=(--device /dev/kvm -e QEMU_ACCEL=kvm)
     echo "docker-gate: QEMU runs with KVM"
 else
-    echo "docker-gate: no /dev/kvm in Docker, QEMU emulates the CPU (slower; see docs/LOCAL-GATE.md)"
+    echo "docker-gate: QEMU emulates the CPU (TCG; FODDIOS_GATE_KVM=1 tries KVM, see docs/LOCAL-GATE.md)"
 fi
 
 # Runs a bash script in the container, with the work volume and caches.
