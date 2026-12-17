@@ -27,7 +27,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
     r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
-    r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen; then the Security Center's probe of common ports: open ports, service banners and risks such as an open Telnet or an old camera web server.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
@@ -125,7 +125,7 @@ fn security_status(out: &mut Out) -> Result<(), i64> {
 }
 
 /// Writes the home network map (A5) from netd.
-fn network_devices(out: &mut Out) -> Result<(), i64> {
+fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
     let net = crate::net()?;
     let (n, allowed, records) = net.devices()?;
     if !allowed {
@@ -152,8 +152,30 @@ fn network_devices(out: &mut Out) -> Result<(), i64> {
             foddi_lan::vendor(m).unwrap_or("unknown maker")
         );
     }
+    // The Security Center's port probes (A5 step 2): open ports, banners
+    // and risks of each device, written after every pass.
+    let Ok(f) = disk.open(NETWORK_MAP) else {
+        let _ =
+            write!(out, "open ports: not probed yet (the Security Center probes after discovery)");
+        return Ok(());
+    };
+    let _ = writeln!(out, "open ports and risks, from the Security Center:");
+    let room = out.buf.len() - out.len;
+    let mut n = 0;
+    while n < room {
+        let got = disk.read(&f, n as u64, &mut out.buf[out.len + n..])?;
+        if got == 0 {
+            break;
+        }
+        n += got;
+    }
+    disk.close(f);
+    out.len += n;
     Ok(())
 }
+
+/// The Security Center's network map (securityd, ADR-0036).
+const NETWORK_MAP: &str = "FoddiOS/network-map";
 
 /// The event journal kept by eventd (ADR-0032).
 const EVENTS_PATH: &str = "FoddiOS/journal/events.log";
@@ -522,7 +544,7 @@ pub fn run(
         ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
         ACTION_SYSTEM_HEALTH => system_health(out),
         ACTION_SECURITY_STATUS => security_status(out),
-        ACTION_NETWORK_DEVICES => network_devices(out),
+        ACTION_NETWORK_DEVICES => network_devices(disk, out),
         _ => Ok(()),
     };
     match result {

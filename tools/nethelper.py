@@ -532,6 +532,27 @@ def port_scan():
         time.sleep(4)
 
 
+def old_camera():
+    # A pretend old IP camera with Telnet open on 2323 (QEMU's user network
+    # reaches it at 10.0.2.2): the Security Center's port probes must flag
+    # it as a high risk (A5, ADR-0036).
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 2323))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            # IAC DO TERMINAL-TYPE, then the login prompt.
+            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.settimeout(3)
+            conn.recv(64)
+        except OSError:
+            pass
+        conn.close()
+
+
+threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=port_scan, daemon=True).start()

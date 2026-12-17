@@ -25,9 +25,20 @@ network discovery should be a conscious choice.
   current one). The page lists the devices found (address, maker, MAC) and refreshes while open.
   claude-d's read-only `network_devices` tool gives Claude the same table, or tells it that
   discovery is off and where the user turns it on; Claude cannot turn discovery on itself.
-- **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); gentle TCP
-  probes of common ports with banners (HTTP, RTSP, Telnet, SSH), rate-limited and only on
-  discovered devices; names and groups chosen by the user and saved; risk rules (open Telnet,
+- **Step 2, gentle port probes in the Security Center** (`securityd/src/lan.rs`,
+  `foddi_lan::probe` host-tested): with consent, 20 s after start and every 10 minutes,
+  securityd reads netd's device list and tries 12 common ports on each device (FTP, SSH, Telnet
+  and its 2323 twin, HTTP on 80/5000/8080, HTTPS on 443/8443, RTSP, MQTT, Dahua's 37777), three
+  per second: a TCP connection with a 700 ms limit, the request HTTP (`HEAD /`) and RTSP
+  (`OPTIONS`) wait for, and up to 1.5 s for the banner. The banner is one printable line: the
+  `Server:` header, else the first line, without Telnet negotiation. Risk rules: Telnet and the
+  Dahua service are high, FTP, RTSP and MQTT medium, and a few old web servers of cameras and
+  routers (Boa 0.9x, GoAhead, old mini_httpd, uc-httpd) high. New open ports and risks are tagged
+  lines (`securityd: warning: high risk on A port P (...)`), so they reach the journal; the map
+  goes to `FoddiOS/network-map`, into the security report and into Claude's `network_devices`
+  tool. securityd gets its own netd capability (badge 7). No password is ever tried and nothing
+  beyond the listed devices is touched.
+- **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); names and groups chosen by the user and saved; risk rules (open Telnet,
   default panels, versions against advisories, shared with the Security Center, ADR-0035); the
   network map app; Claude's explanations.
 
@@ -42,3 +53,6 @@ network discovery should be a conscious choice.
 - The second `healthtest` boot opens Settings > Network & internet > Devices, turns discovery on
   and expects the sweep and the saved choice; the desktop test's stand-in agent calls
   `network_devices` (discovery off there).
+- The first `healthtest` boot also expects the probes: the test network's helper plays an old
+  camera with Telnet on port 2323 (reached at 10.0.2.2), which must be flagged as a high risk and
+  written into the network map; its web server on 8080 must be found with its banner.

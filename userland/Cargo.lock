@@ -294,6 +294,7 @@ name = "securityd"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-lan",
  "foddi-locale",
  "foddi-netfilter",
  "foddi-scan",

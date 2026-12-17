@@ -12,10 +12,15 @@
 //! `libfoddi::security`): the scans, the findings, the quarantine, the
 //! firewall's open ports and the port scans of the last day (step 3).
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV).
+//! It also probes the common ports of the home network's devices once
+//! the user allowed network discovery (`lan`, A5 step 2, ADR-0036).
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd.
 
 #![no_std]
 #![no_main]
+
+mod lan;
 
 use core::fmt::{self, Write};
 
@@ -456,6 +461,11 @@ impl Scanner {
         if scans == 0 {
             let _ = writeln!(out, "intrusion signs: no port scans in the recent journal");
         }
+        // The home network's devices, their open ports and risks.
+        // SAFETY: MAP is only used from this single thread, and not
+        // borrowed elsewhere while the report is written.
+        let map = unsafe { &*core::ptr::addr_of!(MAP) };
+        map.write_map(out);
     }
 
     fn handle(&mut self, badge: u64, msg: &Message) -> Result<Message, i64> {
@@ -511,6 +521,8 @@ impl Scanner {
     }
 }
 
+static mut MAP: lan::Map = lan::Map::new();
+
 static mut SCANNER: Scanner = Scanner {
     disk: None,
     seen: [0; SEEN],
@@ -559,6 +571,9 @@ fn main() -> i32 {
                     next_quick = syscall::uptime_ms() + QUICK_MS;
                 }
             }
+            // SAFETY: see `report`: single thread, no other borrow now.
+            let map = unsafe { &mut *core::ptr::addr_of_mut!(MAP) };
+            map.tick(now, start, s.disk.as_mut());
             let _ = ipc::notify_after(timer, TIMER, TICK_MS);
         } else {
             let reply = s.handle(badge, &msg).unwrap_or_else(|e| Message::new(e as u64));
