@@ -33,7 +33,7 @@ gates can run at the same time.
 
 ## From another session (Remote Control)
 
-Sessions in the cloud run the gate on Valerio's PC when it is online (see the workspace
+Sessions in the cloud run the gate on the maintainer's PC when it is online (see the workspace
 `CLAUDE.md`, "Where work runs"):
 
 1. In the PC's `foddios` clone: `git fetch origin` and `git switch <branch>` (or pass
@@ -44,7 +44,7 @@ Sessions in the cloud run the gate on Valerio's PC when it is online (see the wo
 
 Do not start two gates on the same volumes at once.
 
-## KVM (much faster boot tests)
+## KVM
 
 When the container can use `/dev/kvm`, the script passes it in and sets `QEMU_ACCEL=kvm`, so
 `tools/qemu-test.sh` runs the guests on the CPU's own virtualization instead of emulating it
@@ -54,7 +54,7 @@ is not KVM-specific (the cloud machines have no KVM).
 
 Docker Desktop's VM has nested virtualization on Windows 11 (the CPU flags show `svm` or `vmx`),
 but it does not load the KVM module at start. After each restart of Docker Desktop or Windows,
-load it once (Valerio approved this; it changes nothing in Windows and is gone at the next
+load it once (it changes nothing in Windows and is gone at the next
 restart):
 
 ```sh
@@ -66,14 +66,14 @@ The script says on its first line whether QEMU runs with KVM.
 
 ## Notes
 
-- More CPUs or memory for Docker do not help on Valerio's PC: it already sees all 24 threads
+- More CPUs or memory for Docker do not help on the maintainer's PC: it already sees all 24 threads
   and 32 GB.
 - Times measured: see the table below; update it when the test suite grows a lot.
 
 | Machine | Full gate (warm caches) |
 |---|---|
 | Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min |
-| Valerio's PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
+| Desktop PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
 | Same PC, KVM | 27 min |
 
 With cold caches, lint and the full build take about 4 minutes on the PC. The boot tests run one after another and mostly wait for the guest's output, so KVM saves
