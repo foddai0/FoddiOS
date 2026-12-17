@@ -64,6 +64,22 @@ pub mod color {
         b().wall_glows
     }
 
+    /// The number of chart series colours.
+    pub const SERIES: usize = 6;
+
+    /// Chart series colour `i` (wrapping after [`SERIES`]): the accent
+    /// first, then cyan, green, amber, violet and rose, each at least 3:1
+    /// against `canvas` and `surface` (ADR-0060).
+    pub fn series(i: usize) -> Color {
+        let i = i % SERIES;
+        if i == 0 {
+            return b().primary;
+        }
+        const DARK: [u32; SERIES - 1] = [0x4cc9e0, 0x4fc27a, 0xf0b44a, 0xa98cf0, 0xf27a9a];
+        const LIGHT: [u32; SERIES - 1] = [0x0e7490, 0x15803d, 0xa16207, 0x6d4fc4, 0xbe185d];
+        Color::hex(if is_light() { LIGHT[i - 1] } else { DARK[i - 1] })
+    }
+
     /// True in light mode.
     pub fn is_light() -> bool {
         theme::get().mode == Mode::Light
