@@ -38,7 +38,9 @@ exports! {
     TryAcquireSRWLockExclusive, TryAcquireSRWLockShared, TryEnterCriticalSection,
     WaitForMultipleObjects, WaitForMultipleObjectsEx, WaitForSingleObject,
     WaitForSingleObjectEx, WaitOnAddress, WakeAllConditionVariable, WakeByAddressAll,
-    WakeByAddressSingle, WakeConditionVariable,
+    WakeByAddressSingle, WakeConditionVariable, InitializeSListHead, InterlockedPushEntrySList,
+    InterlockedPopEntrySList, InterlockedFlushSList, QueryDepthSList, RtlFirstEntrySList,
+    InterlockedPushListSListEx,
 }
 
 const WAIT_OBJECT_0: u32 = 0;
@@ -641,4 +643,78 @@ extern "win64" fn DuplicateHandle(
         unsafe { out.write_unaligned(new) };
     }
     TRUE
+}
+
+// ---- Interlocked singly linked lists ----------------------------------------
+
+// An `SLIST_HEADER` (16 bytes, 16-byte aligned) as x64 Windows lays it out:
+// the depth in bits 0..16 and a sequence number in bits 16..64 of the first
+// word, the first entry in the second word. Each entry starts with the
+// pointer to the next one. These functions run under the winrun lock (they
+// are reached through the thunk), which makes them atomic with respect to
+// each other, the only way a program may touch a list.
+
+/// The two words of the list header at `head`.
+fn slist(head: u64) -> &'static mut [u64; 2] {
+    // SAFETY: the program passed its SLIST_HEADER, which stays valid while
+    // the list is used.
+    unsafe { &mut *(head as *mut [u64; 2]) }
+}
+
+/// Counts a change: the depth becomes `depth`, the sequence moves on.
+fn slist_set(h: &mut [u64; 2], first: u64, depth: u64) {
+    let sequence = (h[0] >> 16).wrapping_add(1) & ((1 << 48) - 1);
+    h[0] = sequence << 16 | (depth & 0xffff);
+    h[1] = first;
+}
+
+extern "win64" fn InitializeSListHead(head: u64) {
+    *slist(head) = [0, 0];
+}
+
+extern "win64" fn InterlockedPushEntrySList(head: u64, entry: u64) -> u64 {
+    let h = slist(head);
+    let old = h[1];
+    // SAFETY: the entry is the program's, at least a pointer in size.
+    unsafe { (entry as *mut u64).write(old) };
+    slist_set(h, entry, (h[0] & 0xffff) + 1);
+    old
+}
+
+/// Pushes the list `first`..`last` (`count` entries) at once.
+extern "win64" fn InterlockedPushListSListEx(head: u64, first: u64, last: u64, count: u32) -> u64 {
+    let h = slist(head);
+    let old = h[1];
+    // SAFETY: as in `InterlockedPushEntrySList`.
+    unsafe { (last as *mut u64).write(old) };
+    slist_set(h, first, (h[0] & 0xffff) + count as u64);
+    old
+}
+
+extern "win64" fn InterlockedPopEntrySList(head: u64) -> u64 {
+    let h = slist(head);
+    let first = h[1];
+    if first != 0 {
+        // SAFETY: an entry the program pushed.
+        let next = unsafe { (first as *const u64).read() };
+        slist_set(h, next, (h[0] & 0xffff).saturating_sub(1));
+    }
+    first
+}
+
+extern "win64" fn InterlockedFlushSList(head: u64) -> u64 {
+    let h = slist(head);
+    let first = h[1];
+    if first != 0 {
+        slist_set(h, 0, 0);
+    }
+    first
+}
+
+extern "win64" fn QueryDepthSList(head: u64) -> u16 {
+    slist(head)[0] as u16
+}
+
+extern "win64" fn RtlFirstEntrySList(head: u64) -> u64 {
+    slist(head)[1]
 }
