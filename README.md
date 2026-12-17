@@ -23,10 +23,12 @@ directed and tested by me.
 | Lock screen | Files |
 |---|---|
 | ![Lock screen](docs/screenshots/lock-screen.png) | ![Files](docs/screenshots/files.png) |
-| **Claude working on the disk** | **Web browser** |
-| ![Claude agent](docs/screenshots/claude-agent.png) | ![Browser](docs/screenshots/browser.png) |
+| **A Windows program (Win32, built with MinGW)** | **Light mode** |
+| ![A Windows program](docs/screenshots/windows-program.png) | ![Light mode](docs/screenshots/appearance-light.png) |
+| **Connect Claude with your API key** | **Web browser** |
+| ![Connect Claude](docs/screenshots/claude.png) | ![Browser](docs/screenshots/browser.png) |
 
-The screenshots show the Maestrale theme in dark mode.
+The screenshots show the Orange theme, in dark mode unless noted.
 
 ### Themes
 
@@ -37,7 +39,23 @@ themes, built on design tokens and checked for WCAG AA contrast.
 |---|---|---|
 | ![Orange theme, dark mode](docs/screenshots/theme-orange-dark.png) | ![Maestrale theme, dark mode](docs/screenshots/theme-maestrale-dark.png) | ![Violet theme, dark mode](docs/screenshots/theme-violet-dark.png) |
 
-## Try it
+## Download
+
+Every release has a ready-to-boot ISO, with its version in the file name and
+its SHA-256 sum next to it:
+**[latest release](https://github.com/foddai0/foddios/releases/latest)** ·
+[all releases](https://github.com/foddai0/foddios/releases).
+
+```sh
+sha256sum -c foddios-1.0.0-x86_64.iso.sha256
+qemu-system-x86_64 -M q35 -m 1G -cdrom foddios-1.0.0-x86_64.iso
+```
+
+In VirtualBox: a new VM of type "Other/Unknown (64-bit)" with 1 GB of memory
+and the ISO as its optical drive; see [docs/BUILDING.md](docs/BUILDING.md).
+Try it in a virtual machine, not on a computer you care about.
+
+## Build it
 
 ```sh
 make iso    # build/foddios.iso
@@ -81,7 +99,8 @@ product uses the NVD API but is not endorsed or certified by the NVD.
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
-protect real data. Please report vulnerabilities privately, as described in
+protect real data. Remote administration (the web panel) and file sharing
+(SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
 
 The source code, including the cryptography, is publicly available.
