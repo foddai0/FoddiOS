@@ -18,7 +18,10 @@ The first release published on GitHub Releases with a downloadable ISO.
   file attached to each GitHub release. It starts none of the boot checks
   (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
   `net-check`), so it leaves the user's disk as it was; `make
-  test-release` boots it in BIOS and UEFI and checks that.
+  test-release` boots it in BIOS and UEFI and checks that. On a fresh
+  disk it also leaves automatic time off until the user turns it on, as
+  the plain pool.ntp.org names may not be a product's default (BACKLOG
+  LEG4).
 - Remote administration and sharing switch on Settings > System
   (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
   off on a fresh disk, so a new machine listens on nothing; a change takes

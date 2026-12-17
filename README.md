@@ -79,10 +79,10 @@ open an issue, suggest an idea or send a pull request. See
 
 ## Privacy
 
-FoddiOS has no telemetry. By itself it only asks an internet time server for
-the time (pool.ntp.org by default, about once an hour; like any connection,
-this shows the server your IP address); you can pick another server or turn
-it off in Settings > Date & time. When you
+FoddiOS has no telemetry. It asks an internet time server for the time only
+after you turn on automatic time in Settings > Date & time (pool.ntp.org
+unless you pick another, about once an hour; like any connection, this shows
+the server your IP address). When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).

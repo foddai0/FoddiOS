@@ -77,8 +77,12 @@ the boot checks, so it never writes test files to their disk.
 2. Create the release for tag `vX.Y.Z` on GitHub, titled `FoddiOS X.Y.Z`,
    with that version's `CHANGELOG.md` section as its notes and how to try
    it (QEMU and VirtualBox, see `docs/BUILDING.md`) and the warning that it
-   is experimental. Do not mark it as a pre-release: GitHub's "latest
-   release" skips pre-releases, and the website links there. Attach `foddios-X.Y.Z-x86_64.iso` and its `.sha256`.
+   is experimental and provided as is, without warranty (see the README
+   disclaimer), ending with the README's "Trademarks" paragraph. Do not mark
+   it as a pre-release: GitHub's "latest
+   release" skips pre-releases, and the website links there. Attach `foddios-X.Y.Z-x86_64.iso`, its `.sha256`, and
+   `build/initrd/notices.txt` as `NOTICES.txt` (the licences of the
+   third-party parts, also inside the ISO).
 3. The website's download button reads the newest release from the GitHub
    API and links to `https://github.com/foddai0/foddios/releases/latest`,
    so nothing needs to change there.
