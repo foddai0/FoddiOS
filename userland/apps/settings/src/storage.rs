@@ -210,8 +210,8 @@ fn kind_key(kind: u64) -> &'static str {
 
 fn kind_color(kind: u64) -> Color {
     match kind {
-        stg::KIND_FREE => color::CONTROL_BORDER,
-        stg::KIND_FAT32 => color::PRIMARY,
+        stg::KIND_FREE => color::control_border(),
+        stg::KIND_FAT32 => color::primary(),
         stg::KIND_EFI => Color::hex(0x8b5cf6),
         stg::KIND_MIRROR => Color::hex(0x14b8a6),
         _ => Color::hex(0x5b8def),
@@ -292,7 +292,7 @@ impl Settings<'_> {
         if page.count() == 0 {
             let r = Rect::new(CONTENT_X, TABS_Y, CONTENT_W, 72);
             Self::card(c, r, State::Normal);
-            f.regular14.draw(c, r.x + 20, r.y + 40, tr(l, "settings.storage.none"), color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 40, tr(l, "settings.storage.none"), color::muted());
             return;
         }
         // One tab per disk.
@@ -302,7 +302,7 @@ impl Settings<'_> {
             let chosen = i == page.disk;
             let state = self.state(Target::DiskTab(i));
             if chosen {
-                c.fill_round_rect(r, 8, color::NAV_ACTIVE);
+                c.fill_round_rect(r, 8, color::nav_active());
             } else {
                 Self::card(c, r, state);
             }
@@ -311,7 +311,7 @@ impl Settings<'_> {
             let _ = write!(n, "{}", i + 1);
             let mut buf = [0u8; 48];
             let title = tr_fmt(l, "settings.storage.disk_n", n.as_str(), &mut buf);
-            let tint = if chosen { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+            let tint = if chosen { color::nav_active_text() } else { color::foreground() };
             f.medium14.draw(c, r.x + 58, r.y + 26, title, tint);
             if let Some(h) = page.health[i] {
                 let verdict = stg::verdict(&h);
@@ -319,14 +319,14 @@ impl Settings<'_> {
                     stg::Verdict::Failing => (
                         "settings.storage.health.failing",
                         "settings.storage.health.failing_short",
-                        color::DANGER,
+                        color::danger(),
                     ),
                     stg::Verdict::Attention => (
                         "settings.storage.health.attention",
                         "settings.storage.health.attention_short",
-                        color::WARNING,
+                        color::warning(),
                     ),
-                    stg::Verdict::Good => ("settings.storage.health.good", "", color::MUTED),
+                    stg::Verdict::Good => ("settings.storage.health.good", "", color::muted()),
                 };
                 // The whole text when it fits beside the title, else a
                 // short one (or only the temperature for a healthy disk).
@@ -361,7 +361,7 @@ impl Settings<'_> {
                 let _ = write!(line, " · {}", disk.model());
             }
             let old = c.set_clip(r.inset(1));
-            f.regular14.draw(c, r.x + 58, r.y + 46, line.as_str(), color::MUTED);
+            f.regular14.draw(c, r.x + 58, r.y + 46, line.as_str(), color::muted());
             c.set_clip(old);
         }
         // The chosen disk: a bar and a list.
@@ -371,7 +371,7 @@ impl Settings<'_> {
             let r = segs[k];
             c.fill_round_rect(r, 4, kind_color(item.kind));
             if page.item == Some(k) {
-                c.stroke_round_rect(r.inset(-2), 6, 2, color::FOREGROUND);
+                c.stroke_round_rect(r.inset(-2), 6, 2, color::foreground());
             }
         }
         for (k, item) in page.items.iter().flatten().enumerate() {
@@ -383,7 +383,7 @@ impl Settings<'_> {
             c.fill_round_rect(dot, 3, kind_color(item.kind));
             let name =
                 if item.name().is_empty() { tr(l, kind_key(item.kind)) } else { item.name() };
-            f.medium14.draw_centered_v(c, r.x + 40, r.y, r.h, name, color::FOREGROUND);
+            f.medium14.draw_centered_v(c, r.x + 40, r.y, r.h, name, color::foreground());
             let mut right = Text::<64>::new();
             if !item.name().is_empty() {
                 let _ = write!(right, "{} · ", tr(l, kind_key(item.kind)));
@@ -408,7 +408,7 @@ impl Settings<'_> {
                 r.y,
                 r.h,
                 right.as_str(),
-                color::MUTED,
+                color::muted(),
             );
         }
         // What the disk allows, or why not.
@@ -439,7 +439,7 @@ impl Settings<'_> {
             _ => None,
         };
         if let Some((key, err)) = note {
-            let tint = if err { color::WARNING } else { color::MUTED };
+            let tint = if err { color::warning() } else { color::muted() };
             f.regular14.draw_wrapped(c, CONTENT_X, ACTIONS_Y - 22, CONTENT_W, 20, tr(l, key), tint);
         }
         let mut acts = [(Action::Cancel, Rect::new(0, 0, 0, 0)); 3];

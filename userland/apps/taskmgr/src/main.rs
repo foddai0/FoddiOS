@@ -274,25 +274,25 @@ fn meter(
     tenths: u32,
 ) {
     ui::panel(c, r);
-    icon::draw(c, glyph, r.x + 16, r.y + 15, 18, color::NAV_ACTIVE_TEXT);
-    f.medium14.draw(c, r.x + 42, r.y + 29, title, color::MUTED);
+    icon::draw(c, glyph, r.x + 16, r.y + 15, 18, color::nav_active_text());
+    f.medium14.draw(c, r.x + 42, r.y + 29, title, color::muted());
     let vw = f.medium20.width(value);
-    f.medium20.draw(c, r.right() - 16 - vw, r.y + 32, value, color::FOREGROUND);
+    f.medium20.draw(c, r.right() - 16 - vw, r.y + 32, value, color::foreground());
     let old = c.set_clip(Rect::new(r.x + 16, r.y + 38, r.w - 32, 24).intersect(&c.clip()));
-    f.regular14.draw(c, r.x + 16, r.y + 56, detail, color::MUTED);
+    f.regular14.draw(c, r.x + 16, r.y + 56, detail, color::muted());
     c.set_clip(old);
     let bar = Rect::new(r.x + 16, r.bottom() - 20, r.w - 32, 6);
-    c.fill_round_rect(bar, 3, color::NAV_FILL);
+    c.fill_round_rect(bar, 3, color::nav_fill());
     let fill = (bar.w as i64 * tenths.min(1000) as i64 / 1000) as i32;
     if fill > 0 {
-        let col = if tenths >= 900 { color::DANGER } else { color::PRIMARY };
+        let col = if tenths >= 900 { color::danger() } else { color::primary() };
         c.fill_round_rect(Rect::new(bar.x, bar.y, fill.max(6), bar.h), 3, col);
     }
 }
 
 fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     let lang = app.lang;
-    c.fill_rect(Rect::new(0, 0, W, H), color::CANVAS);
+    c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
 
     // Meters: processor and memory.
     let mw = (W - 2 * PAD - 12) / 2;
@@ -334,28 +334,28 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     let x0 = list.x + 12;
     let title = |c: &mut Canvas, col: (i32, i32), key: &'static str, sort: Sort, right: bool| {
         let text = tr(lang, key);
-        let colour = if app.sort == sort { color::NAV_ACTIVE_TEXT } else { color::MUTED };
+        let colour = if app.sort == sort { color::nav_active_text() } else { color::muted() };
         let x = if right { x0 + col.0 + col.1 - f.medium14.width(text) } else { x0 + col.0 };
         f.medium14.draw_centered_v(c, x, list.y, HEAD_H, text, colour);
     };
     title(c, COL_NAME, "taskmgr.col.name", Sort::Name, false);
     title(c, COL_PID, "taskmgr.col.pid", Sort::Pid, true);
     let state_title = tr(lang, "taskmgr.col.state");
-    f.medium14.draw_centered_v(c, x0 + COL_STATE.0, list.y, HEAD_H, state_title, color::MUTED);
+    f.medium14.draw_centered_v(c, x0 + COL_STATE.0, list.y, HEAD_H, state_title, color::muted());
     title(c, COL_CPU, "taskmgr.col.cpu", Sort::Cpu, true);
     title(c, COL_MEM, "taskmgr.col.memory", Sort::Memory, true);
-    c.fill_rect(Rect::new(list.x, list.y + HEAD_H - 1, list.w, 1), color::SEPARATOR);
+    c.fill_rect(Rect::new(list.x, list.y + HEAD_H - 1, list.w, 1), color::separator());
 
     let old = c.set_clip(Rect::new(list.x, ROWS_Y, list.w, list.bottom() - ROWS_Y - 6));
     for (i, row) in app.rows[app.scroll..app.count].iter().take(VISIBLE).enumerate() {
         let r = row_rect(i);
         let selected = app.selected == Some(row.p.pid);
         if selected {
-            c.fill_round_rect(r.inset(2), 5, color::NAV_ACTIVE);
+            c.fill_round_rect(r.inset(2), 5, color::nav_active());
         } else if app.hover_row == Some(i) {
-            c.fill_round_rect(r.inset(2), 5, color::NAV_HOVER);
+            c.fill_round_rect(r.inset(2), 5, color::nav_hover());
         }
-        let text = if selected { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+        let text = if selected { color::nav_active_text() } else { color::foreground() };
         let right = |c: &mut Canvas, col: (i32, i32), s: &str, colour: Color| {
             let x = x0 + col.0 + col.1 - f.regular14.width(s);
             f.regular14.draw_centered_v(c, x, r.y, r.h, s, colour);
@@ -363,15 +363,15 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
         f.regular14.draw_centered_v(c, x0 + COL_NAME.0, r.y, r.h, row.p.name(), text);
         let mut pid = Text::<12>::new();
         let _ = write!(pid, "{}", row.p.pid);
-        right(c, COL_PID, pid.as_str(), color::MUTED);
+        right(c, COL_PID, pid.as_str(), color::muted());
         let state = match row.p.state() {
             system::State::Running | system::State::Ready => "taskmgr.state.running",
             system::State::Waiting => "taskmgr.state.waiting",
             system::State::Sleeping => "taskmgr.state.sleeping",
             system::State::Ending => "taskmgr.state.ending",
         };
-        f.regular14.draw_centered_v(c, x0 + COL_STATE.0, r.y, r.h, tr(lang, state), color::MUTED);
-        let busy = if row.cpu >= 500 { color::WARNING } else { text };
+        f.regular14.draw_centered_v(c, x0 + COL_STATE.0, r.y, r.h, tr(lang, state), color::muted());
+        let busy = if row.cpu >= 500 { color::warning() } else { text };
         right(c, COL_CPU, percent_text(row.cpu).as_str(), busy);
         right(c, COL_MEM, memory_text(row.p.memory).as_str(), text);
     }
@@ -381,7 +381,7 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
         let track = Rect::new(list.right() - 8, ROWS_Y + 4, 4, VISIBLE as i32 * ROW_H - 8);
         let h = (track.h * VISIBLE as i32 / app.count as i32).max(24);
         let y = track.y + (track.h - h) * app.scroll as i32 / (app.count - VISIBLE) as i32;
-        c.fill_round_rect(Rect::new(track.x, y, track.w, h), 2, color::CONTROL_BORDER);
+        c.fill_round_rect(Rect::new(track.x, y, track.w, h), 2, color::control_border());
     }
 
     // Foot: a summary and the button.
@@ -395,7 +395,7 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
         H - 14 - size::CONTROL_HEIGHT,
         size::CONTROL_HEIGHT,
         summary,
-        color::MUTED,
+        color::muted(),
     );
     let state = if app.can_end().is_none() {
         State::Disabled
@@ -413,6 +413,7 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
 fn main() -> i32 {
     let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let Ok(mut win) = d.create(
         W,
@@ -465,6 +466,11 @@ fn main() -> i32 {
             if e.is(EventKind::Close) {
                 println!("taskmgr: closed");
                 return 0;
+            }
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                dirty = true;
+                continue;
             }
             let leave = e.is(EventKind::Leave);
             let over_end = !leave && end.contains(e.x, e.y);

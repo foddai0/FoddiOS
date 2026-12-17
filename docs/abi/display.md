@@ -49,6 +49,7 @@ notification after queueing.
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
 | 12 Resize | The user maximized or restored a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
+| 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -115,7 +116,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 
 | Label | Name | Request | Reply |
 |-------|------|---------|-------|
-| 1 | `DISPLAY_HELLO` | `cap` = event ring | `data[0]` width, `data[1]` height |
+| 1 | `DISPLAY_HELLO` | `cap` = event ring | `data[0]` width, `data[1]` height, `data[2]` appearance code |
 | 2 | `DISPLAY_EVENTS` | `cap` = notification (`SEND`), `data[0]` bits | – |
 | 3 | `SURFACE_CREATE` | `cap` = pixels, `data[0]` w,h, `data[1]` x,y (`i32::MIN` = let the server place a window), `data[2]` layer \| flags | `data[0]` surface id (hidden) |
 | 4 | `SURFACE_TITLE` | `data[0]` id, `data[1]` length ≤ 32, `data[2..6]` UTF-8 | – |
@@ -134,11 +135,22 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
 | 25 | `CLIPBOARD_SET` | `cap` = memory holding the text, `data[0]` its length in bytes (≤ 4 MiB; 0 without `cap` empties the clipboard) | `data[0]` new sequence number |
 | 26 | `CLIPBOARD_GET` | `cap` (optional) = memory to copy the text into, as much as fits | `data[0]` text length in bytes, `data[1]` sequence number |
+| 27 | `APPEARANCE_SET` | `data[0]` appearance code (shell and system clients) | – (every client gets `AppearanceChanged`) |
 | 32 | `INPUT_KEY` | `data[0]` key code | – |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from
 the wrong badge), `ENOMEM` (no free slot).
+
+## Appearance
+
+The server keeps the appearance every program draws with (ADR-0031): a
+code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
+mode in bits 8–15 (0 dark, 1 light), as `foddi_gfx::theme::Appearance`
+encodes it. Programs read it from `DISPLAY_HELLO` and apply it with
+`foddi_gfx::theme::apply` before drawing; the server draws window frames
+with the same tokens. The shell sets the saved appearance at boot and
+saves every change in `FoddiOS/appearance`; Settings changes it.
 
 ## Clipboard
 

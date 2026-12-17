@@ -3,7 +3,7 @@
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, tr};
 use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::ipc;
@@ -147,26 +147,47 @@ impl Setup<'_> {
         c.set_clip(region);
         if region == Rect::new(0, 0, w, h) {
             crate::desktop::paint_wallpaper(&mut c, w, h);
-            c.drop_shadow(l.panel, size::PANEL_RADIUS, 24, 8, Color::hex(0x000000), 150);
+            c.drop_shadow(
+                l.panel,
+                size::PANEL_RADIUS,
+                24,
+                8,
+                color::shadow(),
+                color::shadow_alpha(),
+            );
         }
-        c.fill_round_rect(l.panel, size::PANEL_RADIUS, color::CONTROL_BORDER);
-        c.fill_round_rect(l.panel.inset(1), size::PANEL_RADIUS - 1, color::CANVAS);
+        c.fill_round_rect(l.panel, size::PANEL_RADIUS, color::control_border());
+        c.fill_round_rect(l.panel.inset(1), size::PANEL_RADIUS - 1, color::canvas());
         ui::logo(&mut c, &f.medium28, l.logo);
         let x = l.panel.x + PAD;
-        f.medium28.draw(&mut c, x, l.title_y, tr(lang, "setup.welcome.title"), color::FOREGROUND);
+        f.medium28.draw(&mut c, x, l.title_y, tr(lang, "setup.welcome.title"), color::foreground());
         let subtitle = tr(lang, "setup.welcome.subtitle");
-        f.regular16.draw_wrapped(&mut c, x, l.subtitle_y, TEXT_W, LINE_16, subtitle, color::MUTED);
-        f.medium14.draw(&mut c, x, l.lang_label_y, tr(lang, "setup.language"), color::FOREGROUND);
+        f.regular16.draw_wrapped(
+            &mut c,
+            x,
+            l.subtitle_y,
+            TEXT_W,
+            LINE_16,
+            subtitle,
+            color::muted(),
+        );
+        f.medium14.draw(&mut c, x, l.lang_label_y, tr(lang, "setup.language"), color::foreground());
         let labels = [Lang::English.native_name(), Lang::Italian.native_name()];
         ui::segmented(&mut c, &f.medium14, l.langs, labels, lang.index() as usize, lang_hover);
-        f.medium14.draw(&mut c, x, l.name_label_y, tr(lang, "setup.name.label"), color::FOREGROUND);
+        f.medium14.draw(
+            &mut c,
+            x,
+            l.name_label_y,
+            tr(lang, "setup.name.label"),
+            color::foreground(),
+        );
         let placeholder = tr(lang, "setup.name.placeholder");
         ui::text_field(&mut c, &f.regular16, l.field, name.as_str(), placeholder, true, caret);
         let label = tr(lang, "setup.continue");
         ui::button(&mut c, &f.medium14, l.button, label, ButtonKind::Primary, state);
         let footer = tr(lang, "footer.version");
         let fw = f.regular14.width(footer);
-        f.regular14.draw(&mut c, (w - fw) / 2, l.footer_y, footer, color::MUTED);
+        f.regular14.draw(&mut c, (w - fw) / 2, l.footer_y, footer, color::muted());
         let r = region.intersect(&c.bounds());
         let _ = d.present(&self.surface, r.x, r.y, r.w, r.h);
     }

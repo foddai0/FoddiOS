@@ -162,6 +162,7 @@ impl Font {
 
     /// Draws `text` wrapped at `max_w`, the first baseline at `y`, lines
     /// `line_height` apart. Returns the baseline of the last line.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_wrapped(
         &self,
         canvas: &mut Canvas,
