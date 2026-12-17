@@ -71,7 +71,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged --pid=host ubuntu:24.04 \
     nsenter -t 1 -m -- modprobe kvm_amd    # kvm_intel on an Intel CPU
 ```
 
-The script says on its first line whether QEMU runs with KVM.
+This is a privileged container with root access to Docker Desktop's VM: run only this
+command with it. The script says on its first line whether QEMU runs with KVM.
 
 ## Notes
 
@@ -82,7 +83,7 @@ The script says on its first line whether QEMU runs with KVM.
 | Machine | Full gate (warm caches) |
 |---|---|
 | Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min |
-| Desktop PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
+| Desktop PC, 12 cores / 24 threads, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
 | Same PC, KVM | 27 min |
 | Same PC, KVM, parts side by side (default) | 13 min |
 
