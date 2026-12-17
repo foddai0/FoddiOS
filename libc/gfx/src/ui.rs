@@ -234,7 +234,7 @@ pub fn menu_item(
     let tile = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
     let tile_color = if state == State::Disabled { color::tile_disabled() } else { tile_color };
     c.fill_round_rect(tile, 6, tile_color);
-    icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::on_primary());
+    icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::on_tile());
     let text = if state == State::Disabled { color::muted() } else { color::foreground() };
     font.draw_centered_v(c, tile.right() + 10, r.y, r.h, label, text);
 }
