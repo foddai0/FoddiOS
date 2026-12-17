@@ -1,0 +1,9 @@
+[package]
+name = "megaraid"
+version = "0.1.0"
+edition = "2024"
+description = "LSI MegaRAID SAS (Dell PERC 6 and H700) disk driver"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
