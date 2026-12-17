@@ -24,6 +24,10 @@ release moves it under its version when `develop` is merged into `main`.
   (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
   `_kbhit` and friends of the C runtimes.
 
+- Desktop: windows that can be maximized can also be resized by dragging
+  their edges and corners, with double-arrow pointers over them; programs
+  keep their own minimum size (backlog item UI2).
+
 ### Fixed
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`

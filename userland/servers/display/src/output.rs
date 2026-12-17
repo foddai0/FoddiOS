@@ -7,7 +7,7 @@ use foddi_gfx::{Color, Rect};
 use libfoddi::display::gpu;
 use libfoddi::ipc::{self, Handle, Message};
 
-use crate::pointer;
+use crate::pointer::{self, Shape};
 
 #[derive(Clone, Copy)]
 pub struct Output {
@@ -55,8 +55,8 @@ impl Output {
     }
 
     /// Copies `r` (desktop coordinates) from the back buffer to the screen
-    /// and draws the pointer at (px, py) over it.
-    pub fn flush(&self, r: Rect, px: i32, py: i32) {
+    /// and draws the pointer `shape` over it, with its hot spot at (px, py).
+    pub fn flush(&self, r: Rect, px: i32, py: i32, shape: &Shape) {
         let local = Rect::new(r.x - self.rect.x, r.y - self.rect.y, r.w, r.h)
             .intersect(&Rect::new(0, 0, self.rect.w, self.rect.h));
         if local.is_empty() {
@@ -76,17 +76,18 @@ impl Output {
                 }
             }
         }
-        let p = Rect::new(px, py, pointer::WIDTH, pointer::HEIGHT);
+        let (px, py) = (px - shape.hot_x, py - shape.hot_y);
+        let p = Rect::new(px, py, shape.width(), shape.height());
         if !p.intersect(&r).is_empty() {
-            self.draw_pointer(px, py);
+            self.draw_pointer(px, py, shape);
         }
         self.push(local);
     }
 
-    fn draw_pointer(&self, px: i32, py: i32) {
+    fn draw_pointer(&self, px: i32, py: i32, shape: &Shape) {
         let (back, scan) = (self.back(), self.scan());
         let w = self.rect.w as usize;
-        for (dy, row) in pointer::SHAPE.iter().enumerate() {
+        for (dy, row) in shape.rows.iter().enumerate() {
             for (dx, &a) in row.iter().enumerate() {
                 let (x, y) = (px + dx as i32 - self.rect.x, py + dy as i32 - self.rect.y);
                 if a == b' ' || x < 0 || y < 0 || x >= self.rect.w || y >= self.rect.h {

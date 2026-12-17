@@ -11,7 +11,8 @@
 //! the result to the framebuffer and draws the pointer on top. Input from
 //! the PS/2 driver goes to the surface under the pointer or to the focused
 //! one. Windows are moved by their title bar and minimized without the
-//! program's help; maximizing asks the program to redraw (ADR-0016).
+//! program's help; maximizing and resizing by the edges ask the program to
+//! redraw (ADR-0016).
 //! Protocol: `docs/abi/display.md`; design: ADR-0008.
 
 #![no_std]
@@ -21,6 +22,7 @@ mod output;
 mod pointer;
 
 use output::Output;
+use pointer::Cursor;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
@@ -68,6 +70,19 @@ const BUTTON_DISABLED: Color = Color::hex(0x55545b);
 const CLOSE_HOVER: Color = Color::hex(0xe5484d);
 const CLOSE_PRESSED: Color = Color::hex(0xc23a3f);
 const CLOSE_MARK: Color = Color::hex(0xffffff);
+/// The band outside a resizable window's frame where the pointer grabs
+/// an edge, and how far along an edge from a corner grabs the corner.
+const GRIP: i32 = 6;
+const CORNER: i32 = 16;
+/// The smallest content a window can be resized to by its edges; a
+/// program may answer with a larger minimum of its own.
+const MIN_W: i32 = 160;
+const MIN_H: i32 = 80;
+/// Window edges, as bits.
+const LEFT: u8 = 1;
+const RIGHT: u8 = 2;
+const TOP: u8 = 4;
+const BOTTOM: u8 = 8;
 /// Two presses on a title bar within this time are a double click.
 const DOUBLE_CLICK_MS: u64 = 400;
 const SHADOW_COLOR: Color = Color::hex(0x000000);
@@ -105,6 +120,15 @@ struct Surface {
     restore: Option<Rect>,
     /// The content rectangle the program was asked to resize to.
     target: Option<Rect>,
+    /// Resizing by the edges: the content rectangle the pointer asks for
+    /// and the edges that move...
+    want: Option<(Rect, u8)>,
+    /// ...and the one sent with the last `Resize`, until the program
+    /// answers. Only one request is out at a time, so a slow program is
+    /// asked for the latest size once it answers.
+    asked: Option<(Rect, u8)>,
+    /// The smallest size the program answered with (its own minimum).
+    min: (i32, i32),
 }
 
 /// A button of the title bar.
@@ -153,6 +177,48 @@ impl Surface {
         core::str::from_utf8(&self.title[..self.title_len]).unwrap_or("")
     }
 
+    /// The edges (`LEFT`, `RIGHT`, `TOP`, `BOTTOM`) that desktop point
+    /// (x, y) grabs: the frame's border and a band of `GRIP` pixels around
+    /// it, near a corner both of its edges. Only resizable windows that
+    /// are not maximized have them.
+    fn edges(&self, x: i32, y: i32) -> u8 {
+        if !self.decorated || !self.resizable || self.restore.is_some() {
+            return 0;
+        }
+        let f = self.frame();
+        let outer = Rect::new(f.x - GRIP, f.y - GRIP, f.w + 2 * GRIP, f.h + 2 * GRIP);
+        let inner = Rect::new(f.x + 1, f.y + 1, f.w - 2, f.h - 2);
+        if !outer.contains(x, y) || inner.contains(x, y) {
+            return 0;
+        }
+        let mut e = 0;
+        if x <= f.x {
+            e |= LEFT;
+        } else if x >= f.right() - 1 {
+            e |= RIGHT;
+        }
+        if y <= f.y {
+            e |= TOP;
+        } else if y >= f.bottom() - 1 {
+            e |= BOTTOM;
+        }
+        if e & (TOP | BOTTOM) != 0 && e & (LEFT | RIGHT) == 0 {
+            if x < f.x + CORNER {
+                e |= LEFT;
+            } else if x >= f.right() - CORNER {
+                e |= RIGHT;
+            }
+        }
+        if e & (LEFT | RIGHT) != 0 && e & (TOP | BOTTOM) == 0 {
+            if y < f.y + CORNER {
+                e |= TOP;
+            } else if y >= f.bottom() - CORNER {
+                e |= BOTTOM;
+            }
+        }
+        e
+    }
+
     /// The pixel at desktop point (x, y), which must be inside `rect`.
     fn pixel(&self, x: i32, y: i32) -> u32 {
         let i = (y - self.rect.y) as usize * self.rect.w as usize + (x - self.rect.x) as usize;
@@ -169,6 +235,37 @@ enum Hit {
     Content(usize),
     Title(usize),
     Button(usize, Caption),
+    /// The edges of a resizable window (bits of `LEFT`...).
+    Edge(usize, u8),
+}
+
+/// The pointer picture for resizing by `edges`.
+fn edge_cursor(edges: u8) -> Cursor {
+    match edges {
+        0 => Cursor::Arrow,
+        LEFT | RIGHT => Cursor::ResizeEw,
+        e if e == LEFT | TOP || e == RIGHT | BOTTOM => Cursor::ResizeNwse,
+        e if e == RIGHT | TOP || e == LEFT | BOTTOM => Cursor::ResizeNesw,
+        e if e & (LEFT | RIGHT) != 0 => Cursor::ResizeEw,
+        _ => Cursor::ResizeNs,
+    }
+}
+
+/// Logs the size a window got by its edges once the resize is over.
+fn sized(s: &Surface) {
+    let r = s.rect;
+    println!("display: window '{}' resized to {}x{} at {},{}", s.title(), r.w, r.h, r.x, r.y);
+}
+
+/// A window being resized by its edges.
+#[derive(Clone, Copy)]
+struct Sizing {
+    window: usize,
+    edges: u8,
+    /// Where the press was and the content rectangle at that moment.
+    x: i32,
+    y: i32,
+    start: Rect,
 }
 
 struct Server {
@@ -193,6 +290,10 @@ struct Server {
     capture: Option<usize>,
     /// Window being dragged and the pointer offset from its content origin.
     drag: Option<(usize, i32, i32)>,
+    /// Window being resized by its edges.
+    sizing: Option<Sizing>,
+    /// The pointer picture shown.
+    cursor: Cursor,
     /// Caption button that got the button press.
     pressed: Option<(usize, Caption)>,
     /// The last press on a title bar, for double clicks: window, when the
@@ -294,13 +395,14 @@ impl Server {
     fn flush(&self, r: Rect) {
         for o in self.outputs() {
             if !o.rect.intersect(&r).is_empty() {
-                o.flush(r, self.x, self.y);
+                o.flush(r, self.x, self.y, self.cursor.shape());
             }
         }
     }
 
     fn pointer_rect(&self) -> Rect {
-        Rect::new(self.x, self.y, pointer::WIDTH, pointer::HEIGHT)
+        let p = self.cursor.shape();
+        Rect::new(self.x - p.hot_x, self.y - p.hot_y, p.width(), p.height())
     }
 
     /// Replaces the bootloader framebuffer by the GPU's outputs, placed
@@ -481,7 +583,7 @@ impl Server {
                 }
                 copy_content(&mut c, &t, local);
             }
-            o.flush(area, self.x, self.y);
+            o.flush(area, self.x, self.y, self.cursor.shape());
         }
     }
 
@@ -598,13 +700,17 @@ impl Server {
         if self.drag.is_some_and(|d| d.0 == i) {
             self.drag = None;
         }
+        if self.sizing.is_some_and(|z| z.window == i) {
+            self.sizing = None;
+        }
         if self.pressed.is_some_and(|p| p.0 == i) {
             self.pressed = None;
         }
         if self.title_click.is_some_and(|t| t.0 == i) {
             self.title_click = None;
         }
-        if matches!(self.hover, Hit::Content(h) | Hit::Title(h) | Hit::Button(h, _) if h == i) {
+        if matches!(self.hover, Hit::Content(h) | Hit::Title(h) | Hit::Button(h, _) | Hit::Edge(h, _) if h == i)
+        {
             self.hover = Hit::None;
         }
     }
@@ -643,7 +749,7 @@ impl Server {
     /// answers with `SURFACE_RESIZE`.
     fn toggle_maximize(&mut self, i: usize) {
         let Some(s) = self.surfaces[i] else { return };
-        if !s.resizable {
+        if !s.resizable || self.sizing.is_some_and(|z| z.window == i) {
             return;
         }
         let target = s.restore.unwrap_or_else(|| self.maximized_rect(&s));
@@ -683,6 +789,7 @@ impl Server {
             // The program drew into the new memory: the old one is unused.
             self.slots.unmap(old.addr, old.capacity);
         }
+        let held = self.sizing.is_some_and(|z| z.window == i);
         let s = self.surfaces[i].as_mut().unwrap();
         let before = s.footprint();
         (s.addr, s.capacity) = (addr, capacity);
@@ -699,12 +806,36 @@ impl Server {
                     t.y
                 );
             }
-            _ => s.rect = Rect::new(s.rect.x, s.rect.y, w, h),
+            _ => {
+                match s.asked.take() {
+                    // The answer to a resize by the edges: the edges that
+                    // did not move stay where they are, also when the
+                    // program chose another size (its minimum).
+                    Some((a, edges)) => {
+                        let x = if edges & LEFT != 0 { a.right() - w } else { a.x };
+                        let y = if edges & TOP != 0 { a.bottom() - h } else { a.y };
+                        s.rect = Rect::new(x, y, w, h);
+                        if w > a.w {
+                            s.min.0 = w;
+                        }
+                        if h > a.h {
+                            s.min.1 = h;
+                        }
+                        if s.want.is_none() && !held {
+                            // The last answer after the button went up.
+                            sized(s);
+                        }
+                    }
+                    None => s.rect = Rect::new(s.rect.x, s.rect.y, w, h),
+                }
+            }
         }
         let (after, visible) = (s.footprint(), s.visible);
         if self.drag.is_some_and(|d| d.0 == i) {
             self.drag = None;
         }
+        // The pointer moved on while the program drew: ask for the latest.
+        self.ask_size(i);
         if visible {
             // The pointer may now be over something else.
             self.hover = self.hit(self.x, self.y);
@@ -713,13 +844,84 @@ impl Server {
         Ok(())
     }
 
+    /// Sends `Resize` for the size the pointer asks window `i` to have,
+    /// unless a request is already out or the window has that size.
+    fn ask_size(&mut self, i: usize) {
+        let Some(s) = self.surfaces[i].as_mut() else { return };
+        if s.asked.is_some() {
+            return;
+        }
+        let Some((r, edges)) = s.want.take() else { return };
+        if r == s.rect {
+            return;
+        }
+        s.asked = Some((r, edges));
+        self.send_to(i, EventKind::Resize, 0, r.w, r.h);
+    }
+
+    /// Where the window being resized should be for the pointer at (x, y):
+    /// the moving edges follow it, no smaller than the minimum size and
+    /// with the title bar below the menu bar.
+    fn sizing_rect(&self, z: &Sizing, x: i32, y: i32) -> Rect {
+        let r = z.start;
+        let s = self.surfaces[z.window].unwrap();
+        let (dx, dy) = (x - z.x, y - z.y);
+        let (mut l, mut t, mut rt, mut b) = (r.x, r.y, r.right(), r.bottom());
+        if z.edges & LEFT != 0 {
+            l += dx;
+        }
+        if z.edges & RIGHT != 0 {
+            rt += dx;
+        }
+        if z.edges & TOP != 0 {
+            t = (t + dy).max(self.bounds().y + MENU_BAR_SPACE + TITLE_HEIGHT);
+        }
+        if z.edges & BOTTOM != 0 {
+            b += dy;
+        }
+        let (min_w, min_h) = (MIN_W.max(s.min.0), MIN_H.max(s.min.1));
+        let (max_w, max_h) = (4096, 4096);
+        let w = (rt - l).clamp(min_w, max_w);
+        let h = (b - t).clamp(min_h, max_h);
+        if z.edges & LEFT != 0 {
+            l = rt - w;
+        }
+        if z.edges & TOP != 0 {
+            t = b - h;
+        }
+        Rect::new(l, t, w, h)
+    }
+
+    /// The pointer picture for what the pointer is over now.
+    fn cursor_now(&self) -> Cursor {
+        if let Some(z) = self.sizing {
+            return edge_cursor(z.edges);
+        }
+        if self.drag.is_some() || self.capture.is_some() {
+            return Cursor::Arrow;
+        }
+        match self.hit(self.x, self.y) {
+            Hit::Edge(_, e) => edge_cursor(e),
+            _ => Cursor::Arrow,
+        }
+    }
+
     // ---- pointer --------------------------------------------------------
 
     fn hit(&self, x: i32, y: i32) -> Hit {
         let (order, n) = self.order();
         for &i in order[..n].iter().rev() {
             let s = self.surfaces[i].as_ref().unwrap();
-            if !s.visible || !s.frame().contains(x, y) {
+            if !s.visible {
+                continue;
+            }
+            if s.layer == LAYER_NORMAL {
+                let e = s.edges(x, y);
+                if e != 0 {
+                    return Hit::Edge(i, e);
+                }
+            }
+            if !s.frame().contains(x, y) {
                 continue;
             }
             if s.alpha && s.rect.contains(x, y) && s.pixel(x, y) >> 24 == 0 {
@@ -746,8 +948,17 @@ impl Server {
         let old = self.pointer_rect();
         self.x = nx;
         self.y = ny;
+        self.cursor = self.cursor_now();
         self.flush(old.union(&self.pointer_rect()));
 
+        if let Some(z) = self.sizing {
+            let r = self.sizing_rect(&z, nx, ny);
+            if let Some(s) = self.surfaces[z.window].as_mut() {
+                s.want = Some((r, z.edges));
+            }
+            self.ask_size(z.window);
+            return;
+        }
         if let Some((i, ox, oy)) = self.drag {
             let Some(s) = self.surfaces[i] else { return };
             let before = s.footprint();
@@ -801,7 +1012,7 @@ impl Server {
             }
             let hit = self.hit(self.x, self.y);
             let target = match hit {
-                Hit::Content(i) | Hit::Title(i) | Hit::Button(i, _) => Some(i),
+                Hit::Content(i) | Hit::Title(i) | Hit::Button(i, _) | Hit::Edge(i, _) => Some(i),
                 Hit::None => None,
             };
             if let Some(i) = target
@@ -845,6 +1056,12 @@ impl Server {
                         }
                     }
                 }
+                Hit::Edge(i, edges) if button == 0 => {
+                    let s = self.surfaces[i].unwrap();
+                    self.sizing =
+                        Some(Sizing { window: i, edges, x: self.x, y: self.y, start: s.rect });
+                    self.title_click = None;
+                }
                 Hit::Content(i) => {
                     self.capture = Some(i);
                     let (lx, ly) = self.local(i);
@@ -855,6 +1072,17 @@ impl Server {
         } else {
             if button == 0 {
                 self.drag = None;
+                if let Some(z) = self.sizing.take() {
+                    if let Some(s) = self.surfaces[z.window]
+                        && s.want.is_none()
+                        && s.asked.is_none()
+                    {
+                        sized(&s);
+                    }
+                    let old = self.pointer_rect();
+                    self.cursor = self.cursor_now();
+                    self.flush(old.union(&self.pointer_rect()));
+                }
                 if let Some((i, b)) = self.pressed.take() {
                     let r = self.surfaces[i].unwrap().button(b);
                     self.compose(r);
@@ -1013,6 +1241,9 @@ impl Server {
             capacity,
             restore: None,
             target: None,
+            want: None,
+            asked: None,
+            min: (0, 0),
         });
         Ok(self.next_id as u64)
     }
@@ -1465,6 +1696,8 @@ fn main() -> i32 {
         focus: None,
         capture: None,
         drag: None,
+        sizing: None,
+        cursor: Cursor::Arrow,
         pressed: None,
         title_click: None,
         input_time: 0,

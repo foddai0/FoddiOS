@@ -48,7 +48,7 @@ notification after queueing.
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
-| 12 Resize | The user maximized or restored a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
+| 12 Resize | The user maximized, restored or resized (by its edges) a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -96,8 +96,23 @@ Decorated windows have three buttons at the right end of the title bar,
   `SURFACE_RESIZE` of that size. The server then moves the window to fill
   the screen and remembers the old rectangle; the next click sends
   `Resize` with the old size and puts the window back. A maximized window
-  cannot be dragged;
+  cannot be dragged or resized by its edges;
 - **close** sends `Close`.
+
+## Resizing by the edges
+
+A `FLAG_RESIZABLE` window that is not maximized can be resized by dragging
+its edges and corners: the frame's border and a band of 6 px around it
+grab an edge, and the 16 px of an edge next to a corner grab the corner.
+The pointer shows a double arrow there. While the button is down the
+server sends `Resize` with the size the pointer asks for, one request at a
+time: the next one goes out when the program has answered with
+`SURFACE_RESIZE`, so a slow program is simply asked for the latest size.
+The edges that do not move stay where they are. The content is at least
+160 x 80; a program that answers with a larger size than asked (its own
+minimum) keeps it, and the server stops asking for less. The title bar
+stays below the menu bar. When the button goes up and the last answer is
+in, the server logs `display: window 'T' resized to WxH at X,Y`.
 
 A program resizes in two steps so that the new size never shows old
 pixels: it draws the window at the new size, then sends `SURFACE_RESIZE`.
