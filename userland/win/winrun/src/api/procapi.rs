@@ -266,7 +266,7 @@ fn create_process(
         // The child holds its own write end now (or failed to start).
         files::close(write);
         match launched {
-            Ok(_) => share_console(read),
+            Ok((_, pid)) => share_console(read, pid),
             Err(_) => {
                 files::close(read);
             }
@@ -299,11 +299,41 @@ fn create_process(
     TRUE
 }
 
+/// The children whose output a pump thread still copies: (process id,
+/// pipe handle). Used under the winrun lock.
+struct Pumps(core::cell::UnsafeCell<alloc::vec::Vec<(u32, u64)>>);
+
+// SAFETY: only used under the winrun lock.
+unsafe impl Sync for Pumps {}
+
+static PUMPS: Pumps = Pumps(core::cell::UnsafeCell::new(alloc::vec::Vec::new()));
+
+fn pumps() -> &'static mut alloc::vec::Vec<(u32, u64)> {
+    // SAFETY: under the winrun lock; no reference is kept across calls.
+    unsafe { &mut *PUMPS.0.get() }
+}
+
 /// Starts the thread that copies a child's output from the pipe `read`
 /// to this process's console, until every writer has closed it.
-fn share_console(read: u64) {
+fn share_console(read: u64, pid: u32) {
     if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false).is_none() {
         files::close(read);
+    } else {
+        pumps().push((pid, read));
+    }
+}
+
+/// Waits (at most a second) until the output of child `pid`, or of every
+/// child for `None`, has reached the console. On Windows a child writes
+/// to the shared console itself, so its output is there once it ended;
+/// here a pump thread copies it, and a parent that saw the child end (or
+/// ends itself) waits for that copy. Called with the winrun lock held.
+pub fn drain_console(pid: Option<u32>) {
+    let start = libfoddi::syscall::uptime_ms();
+    while pumps().iter().any(|p| pid.is_none_or(|id| id == p.0))
+        && libfoddi::syscall::uptime_ms() - start < 1000
+    {
+        crate::threads::call_out(|| libfoddi::syscall::sleep_ms(2));
     }
 }
 
@@ -322,6 +352,7 @@ extern "win64" fn console_pump(read: u64) -> u32 {
             Ok(n) => crate::process::get().console.write(&buf[..n]),
             Err(_) => {
                 files::close(read);
+                pumps().retain(|p| p.1 != read);
                 crate::threads::unlock();
                 return 0;
             }

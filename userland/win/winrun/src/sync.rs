@@ -204,6 +204,9 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<usi
             }
         } else if let Some(i) = objects.iter().position(|o| o.ready(me)) {
             objects[i].take(me);
+            if let Kind::Process { pid, .. } = *objects[i].kind() {
+                crate::api::procapi::drain_console(Some(pid));
+            }
             return Some(i);
         }
         let left = if timeout_ms == INFINITE {

@@ -198,6 +198,7 @@ pub fn tls_set(slot: usize, value: u64) {
 /// process exits.
 pub fn exit(code: u32) -> ! {
     crate::threads::ensure_locked();
+    crate::api::procapi::drain_console(None);
     let p = get();
     p.console.finish();
     // Pipe ends close, so the processes at their other ends see it.
