@@ -10,3 +10,8 @@ to FoddiOS components and audits FoddiOS's own code for the same bug classes.
   privately" until the fix is released.
 
 To report a vulnerability yourself, see [SECURITY.md](../../SECURITY.md).
+
+Reports describe public advisories in our own words and link to them.
+Sources include the GitHub Advisory Database (CC-BY 4.0) and OSV (licence
+per source). This product uses the NVD API but is not endorsed or certified
+by the NVD.
