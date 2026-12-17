@@ -18,6 +18,7 @@
 
 pub mod kev;
 pub mod nvd;
+pub mod score;
 
 use core::fmt;
 

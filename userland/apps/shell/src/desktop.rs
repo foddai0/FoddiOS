@@ -938,6 +938,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(h, rights::SEND),
                             Grant::only(crate::OPTIMIZE, rights::SEND),
                             Grant::only(crate::TIME, rights::SEND),
+                            Grant::only(crate::SECURITY, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
