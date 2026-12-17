@@ -699,7 +699,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
-	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=e5484d || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \
