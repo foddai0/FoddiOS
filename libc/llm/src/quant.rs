@@ -165,7 +165,10 @@ impl QVec {
 }
 
 /// The 6-bit scale and minimum of group `j` (0..8) of a Q4_K/Q5_K block.
-fn scale_min_k4(j: usize, s: &[u8]) -> (i32, i32) {
+/// From the block description: groups 0-3 use the low 6 bits of bytes 0-3
+/// (scales) and 4-7 (minimums); groups 4-7 combine the nibbles of bytes
+/// 8-11 with the top 2 bits of bytes 0-7.
+fn k_group_scale_min(j: usize, s: &[u8]) -> (i32, i32) {
     if j < 4 {
         ((s[j] & 63) as i32, (s[j + 4] & 63) as i32)
     } else {
@@ -303,7 +306,7 @@ pub fn dequantize(ty: Type, row: &[u8], out: &mut [f32]) {
                 } else {
                     let (d, dmin) = (half(blk, 0), half(blk, 2));
                     for g in 0..8 {
-                        let (sc, m) = scale_min_k4(g, &blk[4..16]);
+                        let (sc, m) = k_group_scale_min(g, &blk[4..16]);
                         let (ds, mm) = (d * sc as f32, dmin * m as f32);
                         for i in 32 * g..32 * g + 32 {
                             chunk[i] = ds * q[i] as f32 - mm;
@@ -350,7 +353,7 @@ pub fn dot_row(ty: Type, row: &[u8], x: &QVec) -> f32 {
                 let (d, dmin) = (half(blk, 0), half(blk, 2));
                 let (mut acc, mut accm) = (0.0f32, 0.0f32);
                 for g in 0..8 {
-                    let (sc, m) = scale_min_k4(g, &blk[4..16]);
+                    let (sc, m) = k_group_scale_min(g, &blk[4..16]);
                     let xb = 8 * b + g;
                     let s = simd::dot_i8(&q[32 * g..32 * g + 32], &x.q[32 * xb..32 * xb + 32]);
                     acc += x.d[xb] * (sc * s) as f32;

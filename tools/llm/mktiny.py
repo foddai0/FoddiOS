@@ -366,7 +366,8 @@ def byte_chars():
 
 BYTE = byte_chars()
 UNBYTE = {c: b for b, c in BYTE.items()}
-# Qwen 2's pattern, with \p{L} written [^\W\d_] and \p{N} written \d (Python's
+# Word pattern of the Qwen 2 tokenizer (the pre-tokenizer of its tokenizer.json,
+# Apache-2.0), rewritten for Python's re: Qwen 2's pattern, with \p{L} written [^\W\d_] and \p{N} written \d (Python's
 # re has no Unicode classes; the test texts use ASCII digits only).
 QWEN2 = re.compile(r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|(?:[^\r\n\w]|_)?[^\W\d_]+|\d| ?(?:[^\s\w]|_)+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
 

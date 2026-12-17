@@ -11,6 +11,8 @@ FoddiOS code is written from scratch. The following third-party components are u
 | Mozilla CA root list (packaged as `ca-certificates`) | 27 root certificates in `libc/tls/roots/roots.der`, selected and converted by `tools/mkroots.sh` | Public certificate data; the list comes from Mozilla's NSS `certdata.txt` (MPL-2.0) |
 | MinGW-w64 runtime, libgcc, libstdc++ | Linked into the Windows test programs in the image (`build/win/*.exe`, from `userland/win/fixtures/mingw`) | MinGW-w64 runtime: ZPL-2.1 and public domain, with some files under other permissive licences (its notice file, `assets/licenses/mingw-w64-runtime.txt`, goes into `NOTICES.txt`); libgcc and libstdc++: GPL-3.0 with the GCC Runtime Library Exception |
 
+The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
+
 ### Data fetched at run time (not stored in the repository or the images)
 
 | Source | Used for | Terms |
