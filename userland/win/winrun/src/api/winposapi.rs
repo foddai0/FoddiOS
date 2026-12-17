@@ -2,6 +2,7 @@
 //! placement, z order queries, windows under a point, monitors and DPI
 //! (FoddiOS runs at 96 DPI on one desktop that may span several
 //! screens; programs see one monitor per screen the display reports).
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use super::exports;
 use super::user32::{AdjustWindowRectEx, DESKTOP, system_metrics};
@@ -45,7 +46,12 @@ fn put_rect(p: u64, off: u64, r: Rect) {
 }
 
 fn get_rect(p: u64, off: u64) -> Rect {
-    let (l, t, r, b) = (rd32(p, off) as i32, rd32(p, off + 4) as i32, rd32(p, off + 8) as i32, rd32(p, off + 12) as i32);
+    let (l, t, r, b) = (
+        rd32(p, off) as i32,
+        rd32(p, off + 4) as i32,
+        rd32(p, off + 8) as i32,
+        rd32(p, off + 12) as i32,
+    );
     Rect::new(l, t, r - l, b - t)
 }
 
@@ -60,7 +66,16 @@ extern "win64" fn BeginDeferWindowPos(_n: i32) -> u64 {
     winpos::begin_defer()
 }
 
-extern "win64" fn DeferWindowPos(d: u64, h: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> u64 {
+extern "win64" fn DeferWindowPos(
+    d: u64,
+    h: u64,
+    after: u64,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    flags: u32,
+) -> u64 {
     winpos::defer(d, h, after, (x, y, cx, cy), flags)
 }
 
@@ -115,12 +130,15 @@ extern "win64" fn OpenIcon(h: u64) -> BOOL {
 }
 
 extern "win64" fn BringWindowToTop(h: u64) -> BOOL {
-    winpos::set_pos(h, winpos::HWND_TOP, 0, 0, 0, 0, winpos::SWP_NOMOVE | winpos::SWP_NOSIZE) as BOOL
+    winpos::set_pos(h, winpos::HWND_TOP, 0, 0, 0, 0, winpos::SWP_NOMOVE | winpos::SWP_NOSIZE)
+        as BOOL
 }
 
 extern "win64" fn ShowOwnedPopups(h: u64, show: BOOL) -> BOOL {
-    let owned: alloc::vec::Vec<u64> =
-        user::all().into_iter().filter(|&o| user::window(o).is_some_and(|w| w.owner == h)).collect();
+    let owned: alloc::vec::Vec<u64> = user::all()
+        .into_iter()
+        .filter(|&o| user::window(o).is_some_and(|w| w.owner == h))
+        .collect();
     for o in owned {
         user::show_ex(o, show != 0, false);
     }
@@ -347,7 +365,8 @@ const CONTEXT_PER_MONITOR_AWARE_V2: u64 = (-4i64) as u64;
 const CONTEXT_UNAWARE_GDISCALED: u64 = (-5i64) as u64;
 
 /// The awareness the process asked for; at 96 DPI it changes nothing.
-static AWARENESS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(CONTEXT_UNAWARE);
+static AWARENESS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(CONTEXT_UNAWARE);
 
 pub fn set_awareness(ctx: u64) -> bool {
     if !valid(ctx) {
@@ -360,7 +379,11 @@ pub fn set_awareness(ctx: u64) -> bool {
 fn valid(ctx: u64) -> bool {
     matches!(
         ctx,
-        CONTEXT_UNAWARE | CONTEXT_SYSTEM_AWARE | CONTEXT_PER_MONITOR_AWARE | CONTEXT_PER_MONITOR_AWARE_V2 | CONTEXT_UNAWARE_GDISCALED
+        CONTEXT_UNAWARE
+            | CONTEXT_SYSTEM_AWARE
+            | CONTEXT_PER_MONITOR_AWARE
+            | CONTEXT_PER_MONITOR_AWARE_V2
+            | CONTEXT_UNAWARE_GDISCALED
     )
 }
 
@@ -423,11 +446,23 @@ extern "win64" fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32 {
     if fixed || dpi == 96 || dpi == 0 { v } else { (v as i64 * dpi as i64 / 96) as i32 }
 }
 
-extern "win64" fn AdjustWindowRectExForDpi(p: u64, style: u32, menu: BOOL, ex_style: u32, _dpi: u32) -> BOOL {
+extern "win64" fn AdjustWindowRectExForDpi(
+    p: u64,
+    style: u32,
+    menu: BOOL,
+    ex_style: u32,
+    _dpi: u32,
+) -> BOOL {
     AdjustWindowRectEx(p, style, menu, ex_style)
 }
 
-extern "win64" fn SystemParametersInfoForDpi(action: u32, param: u32, out: u64, ini: u32, _dpi: u32) -> BOOL {
+extern "win64" fn SystemParametersInfoForDpi(
+    action: u32,
+    param: u32,
+    out: u64,
+    ini: u32,
+    _dpi: u32,
+) -> BOOL {
     super::user32::system_parameters_w(action, param, out, ini)
 }
 

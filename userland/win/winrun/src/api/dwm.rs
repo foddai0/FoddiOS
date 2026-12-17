@@ -3,6 +3,7 @@
 //! window, so composition is on; there are no visual style themes, so
 //! theme handles are never given and programs draw the classic way,
 //! which is what they do when themes are off.
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use super::exports;
 use crate::user;
@@ -167,7 +168,12 @@ pub mod uxtheme {
         S_OK
     }
 
-    extern "win64" fn SetWindowThemeAttribute(_h: u64, _kind: u32, _attr: u64, _size: u32) -> HRESULT {
+    extern "win64" fn SetWindowThemeAttribute(
+        _h: u64,
+        _kind: u32,
+        _attr: u64,
+        _size: u32,
+    ) -> HRESULT {
         S_OK
     }
 
@@ -185,14 +191,28 @@ pub mod uxtheme {
         PROPERTIES.store(flags, core::sync::atomic::Ordering::Relaxed);
     }
 
-    extern "win64" fn GetCurrentThemeName(name: u64, chars: i32, _c: u64, _cc: i32, _s: u64, _sc: i32) -> HRESULT {
+    extern "win64" fn GetCurrentThemeName(
+        name: u64,
+        chars: i32,
+        _c: u64,
+        _cc: i32,
+        _s: u64,
+        _sc: i32,
+    ) -> HRESULT {
         if name != 0 && chars > 0 {
             user::write_text("", name, chars as usize, true);
         }
         E_NOTIMPL
     }
 
-    extern "win64" fn DrawThemeBackground(_t: u64, _dc: u64, _p: i32, _s: i32, _r: u64, _c: u64) -> HRESULT {
+    extern "win64" fn DrawThemeBackground(
+        _t: u64,
+        _dc: u64,
+        _p: i32,
+        _s: i32,
+        _r: u64,
+        _c: u64,
+    ) -> HRESULT {
         E_INVALIDARG
     }
 
@@ -201,7 +221,17 @@ pub mod uxtheme {
     }
 
     #[allow(clippy::too_many_arguments)]
-    extern "win64" fn DrawThemeText(_t: u64, _dc: u64, _p: i32, _s: i32, _text: u64, _n: i32, _f: u32, _f2: u32, _r: u64) -> HRESULT {
+    extern "win64" fn DrawThemeText(
+        _t: u64,
+        _dc: u64,
+        _p: i32,
+        _s: i32,
+        _text: u64,
+        _n: i32,
+        _f: u32,
+        _f2: u32,
+        _r: u64,
+    ) -> HRESULT {
         E_INVALIDARG
     }
 
@@ -209,7 +239,15 @@ pub mod uxtheme {
         E_INVALIDARG
     }
 
-    extern "win64" fn GetThemePartSize(_t: u64, _dc: u64, _p: i32, _s: i32, _r: u64, _k: u32, _out: u64) -> HRESULT {
+    extern "win64" fn GetThemePartSize(
+        _t: u64,
+        _dc: u64,
+        _p: i32,
+        _s: i32,
+        _r: u64,
+        _k: u32,
+        _out: u64,
+    ) -> HRESULT {
         E_INVALIDARG
     }
 
@@ -230,7 +268,13 @@ pub mod uxtheme {
 
     /// Returns a "paint buffer" handle and gives the target DC itself as
     /// the DC to paint in.
-    extern "win64" fn BeginBufferedPaint(target: u64, _r: u64, _format: u32, _params: u64, out_dc: u64) -> u64 {
+    extern "win64" fn BeginBufferedPaint(
+        target: u64,
+        _r: u64,
+        _format: u32,
+        _params: u64,
+        out_dc: u64,
+    ) -> u64 {
         if target == 0 || out_dc == 0 {
             return 0;
         }

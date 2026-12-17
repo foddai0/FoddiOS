@@ -365,8 +365,13 @@ pub fn all() -> Vec<u64> {
 /// The children of `h`, bottom first (in creation order unless
 /// `SetWindowPos` moved them).
 pub fn children(h: u64) -> Vec<u64> {
-    let mut v: Vec<(i64, u64)> =
-        state().windows.iter().flatten().filter(|w| w.parent == h).map(|w| (w.z, w.handle)).collect();
+    let mut v: Vec<(i64, u64)> = state()
+        .windows
+        .iter()
+        .flatten()
+        .filter(|w| w.parent == h)
+        .map(|w| (w.z, w.handle))
+        .collect();
     v.sort();
     v.into_iter().map(|(_, x)| x).collect()
 }

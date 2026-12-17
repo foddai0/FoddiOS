@@ -18,7 +18,6 @@ pub const SWP_NOACTIVATE: u32 = 0x10;
 pub const SWP_FRAMECHANGED: u32 = 0x20;
 pub const SWP_SHOWWINDOW: u32 = 0x40;
 pub const SWP_HIDEWINDOW: u32 = 0x80;
-pub const SWP_NOOWNERZORDER: u32 = 0x200;
 pub const SWP_NOSENDCHANGING: u32 = 0x400;
 
 pub const HWND_TOP: u64 = 0;
@@ -45,7 +44,6 @@ pub const SW_SHOWNORMAL: i32 = 1;
 pub const SW_SHOWMINIMIZED: i32 = 2;
 pub const SW_MAXIMIZE: i32 = 3;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
-pub const SW_SHOW: i32 = 5;
 pub const SW_MINIMIZE: i32 = 6;
 pub const SW_SHOWMINNOACTIVE: i32 = 7;
 pub const SW_SHOWNA: i32 = 8;
@@ -148,7 +146,11 @@ pub fn top_levels() -> Vec<u64> {
 fn siblings_of_desktop() -> Vec<u64> {
     let mut v: Vec<(bool, i64, u64)> = user::all()
         .into_iter()
-        .filter_map(|x| user::window(x).filter(|w| w.parent == 0).map(|w| (w.ex_style & WS_EX_TOPMOST != 0, w.z, x)))
+        .filter_map(|x| {
+            user::window(x)
+                .filter(|w| w.parent == 0)
+                .map(|w| (w.ex_style & WS_EX_TOPMOST != 0, w.z, x))
+        })
         .collect();
     v.sort();
     v.into_iter().map(|(_, _, x)| x).collect()
@@ -234,7 +236,12 @@ pub fn min_max(h: u64) -> MinMax {
     b[9] = sh + 2;
     let unicode = user::window(h).is_some_and(|w| w.unicode);
     user::deliver(h, wm::GETMINMAXINFO, 0, b.as_mut_ptr() as u64, unicode);
-    MinMax { max_size: (b[2], b[3]), max_pos: (b[4], b[5]), min_track: (b[6], b[7]), max_track: (b[8], b[9]) }
+    MinMax {
+        max_size: (b[2], b[3]),
+        max_pos: (b[4], b[5]),
+        min_track: (b[6], b[7]),
+        max_track: (b[8], b[9]),
+    }
 }
 
 /// Whether `DefWindowProc` keeps the window's size within its tracking
@@ -258,7 +265,11 @@ pub fn default_changing(h: u64, wp: u64) {
     let m = min_max(h);
     let cx = i32::from_le_bytes(b[24..28].try_into().unwrap_or([0; 4]));
     let cy = i32::from_le_bytes(b[28..32].try_into().unwrap_or([0; 4]));
-    let (min, max) = if shown(h) == Shown::Maximized { ((0, 0), (i32::MAX, i32::MAX)) } else { (m.min_track, m.max_track) };
+    let (min, max) = if shown(h) == Shown::Maximized {
+        ((0, 0), (i32::MAX, i32::MAX))
+    } else {
+        (m.min_track, m.max_track)
+    };
     let cx = cx.clamp(min.0, max.0.max(min.0));
     let cy = cy.clamp(min.1, max.1.max(min.1));
     b[24..28].copy_from_slice(&cx.to_le_bytes());
@@ -307,12 +318,19 @@ pub fn set_pos(h: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32)
     }
     let flags = u32::from_le_bytes(wp[32..36].try_into().unwrap_or([0; 4]));
     let after = u64::from_le_bytes(wp[8..16].try_into().unwrap_or([0; 8]));
-    let new = Rect::new(read_i32(&wp, 16), read_i32(&wp, 20), read_i32(&wp, 24).max(0), read_i32(&wp, 28).max(0));
+    let new = Rect::new(
+        read_i32(&wp, 16),
+        read_i32(&wp, 20),
+        read_i32(&wp, 24).max(0),
+        read_i32(&wp, 28).max(0),
+    );
     if flags & SWP_NOZORDER == 0 {
         set_z(h, after);
     }
-    let pos = (flags & SWP_NOMOVE == 0 && (new.x, new.y) != (old.x, old.y)).then_some((new.x, new.y));
-    let size = (flags & SWP_NOSIZE == 0 && (new.w, new.h) != (old.w, old.h)).then_some((new.w, new.h));
+    let pos =
+        (flags & SWP_NOMOVE == 0 && (new.x, new.y) != (old.x, old.y)).then_some((new.x, new.y));
+    let size =
+        (flags & SWP_NOSIZE == 0 && (new.w, new.h) != (old.w, old.h)).then_some((new.w, new.h));
     user::apply_rect(h, pos, size);
     let mut changed = flags;
     if pos.is_none() {
@@ -332,7 +350,10 @@ pub fn set_pos(h: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32)
         user::invalidate(h, None, true);
     }
     let moved_or_sized = changed & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE);
-    if moved_or_sized || flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED) != 0 || flags & SWP_NOZORDER == 0 {
+    if moved_or_sized
+        || flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED) != 0
+        || flags & SWP_NOZORDER == 0
+    {
         let now = user::window(h).map_or(new, |w| w.rect);
         let mut done = window_pos(h, after, now, changed);
         user::deliver(h, wm::WINDOWPOSCHANGED, 0, done.as_mut_ptr() as u64, unicode);
@@ -389,7 +410,10 @@ fn set_state_style(h: u64, shown: Shown) {
 
 /// Hides or shows again the owned windows of `h` with its state.
 fn owned_follow(h: u64, visible: bool) {
-    let owned: Vec<u64> = user::all().into_iter().filter(|&o| user::window(o).is_some_and(|w| w.owner == h)).collect();
+    let owned: Vec<u64> = user::all()
+        .into_iter()
+        .filter(|&o| user::window(o).is_some_and(|w| w.owner == h))
+        .collect();
     for o in owned {
         if user::window(o).is_some_and(|w| w.visible) {
             user::surface_show(o, visible);
@@ -523,7 +547,11 @@ pub fn placement(h: u64) -> (u32, (i32, i32), (i32, i32), Rect, u32) {
         Shown::Maximized => SW_MAXIMIZE,
     } as u32;
     let flags = if p.shown == Shown::Minimized && p.restore_max { 2 } else { 0 }; // WPF_RESTORETOMAXIMIZED
-    let max_pos = if p.shown == Shown::Maximized { user::window(h).map_or((0, 0), |w| (w.rect.x, w.rect.y)) } else { (-1, -1) };
+    let max_pos = if p.shown == Shown::Maximized {
+        user::window(h).map_or((0, 0), |w| (w.rect.x, w.rect.y))
+    } else {
+        (-1, -1)
+    };
     let min_pos = if p.shown == Shown::Minimized { p.min_pos } else { (-1, -1) };
     (cmd, min_pos, max_pos, normal_rect(h), flags)
 }

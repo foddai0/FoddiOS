@@ -15,8 +15,8 @@ use crate::menus;
 use crate::process;
 use crate::resources::{self, Id};
 use crate::scroll;
-use crate::winpos;
 use crate::user::{self, Class, Create, Filter, Msg, read_text, wm, ws};
+use crate::winpos;
 use alloc::string::String;
 use alloc::vec::Vec;
 use foddi_gfx::Rect;
@@ -822,12 +822,22 @@ extern "win64" fn GetWindowRect(h: u64, out: u64) -> BOOL {
     TRUE
 }
 
-extern "win64" fn SetWindowPos(h: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL {
+extern "win64" fn SetWindowPos(
+    h: u64,
+    after: u64,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    flags: u32,
+) -> BOOL {
     winpos::set_pos(h, after, x, y, cx, cy, flags) as BOOL
 }
 
 extern "win64" fn MoveWindow(h: u64, x: i32, y: i32, cx: i32, cy: i32, repaint: BOOL) -> BOOL {
-    let flags = winpos::SWP_NOZORDER | winpos::SWP_NOACTIVATE | if repaint == 0 { winpos::SWP_NOREDRAW } else { 0 };
+    let flags = winpos::SWP_NOZORDER
+        | winpos::SWP_NOACTIVATE
+        | if repaint == 0 { winpos::SWP_NOREDRAW } else { 0 };
     winpos::set_pos(h, 0, x, y, cx, cy, flags) as BOOL
 }
 
@@ -849,7 +859,12 @@ fn insets(style: u32, ex_style: u32) -> (i32, i32, i32, i32) {
     }
 }
 
-pub(crate) extern "win64" fn AdjustWindowRectEx(p: u64, style: u32, menu: BOOL, ex_style: u32) -> BOOL {
+pub(crate) extern "win64" fn AdjustWindowRectEx(
+    p: u64,
+    style: u32,
+    menu: BOOL,
+    ex_style: u32,
+) -> BOOL {
     let (l, t, r, b) = ltrb(p);
     let (il, mut it, ir, ib) = insets(style, ex_style);
     if menu != 0 && style & ws::CHILD == 0 {
