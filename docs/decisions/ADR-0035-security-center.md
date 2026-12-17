@@ -1,0 +1,56 @@
+# ADR-0035: The Security Center (A4)
+
+- Status: accepted (2026-12-17, A track, ADR-0031); steps after the first are a plan
+
+## Context
+Valerio wants a security center with Claude built in: scan downloaded files, watch for attacks on
+the network ports, check the computer's components against official vulnerability sources, and
+explain what it finds. FoddiOS already has a default-deny firewall (ADR-0021), a journal of
+events (ADR-0032) and a health monitor (ADR-0033); the Security Center builds on them.
+
+## Decision
+The Security Center is built in steps, each one useful and tested on its own:
+
+1. **Intrusion signs in the firewall** (done first). `foddi-netfilter::ScanWatch` follows up to 8
+   senders whose packets are dropped: 10 or more different ports within 10 s is a port scan.
+   netd prints one warning per scan (`netd: warning: port scan from A: 10 or more ports tried in
+   N s, all blocked`), then stays quiet about that sender for 5 minutes; eventd journals it, so
+   Claude's `system_events` tool and the future Security app see it. Broadcasts and pings do not
+   count. The firewall already drops such packets silently, so detection changes nothing on the
+   wire.
+2. **File scanner and quarantine** (done second). `securityd` (vfs only) looks at the downloads
+   folders (`Downloads`, `Scaricati`) every 15 s and walks the whole disk after 60 s and every
+   10 minutes; files already judged (same path, size and time) are skipped. `foddi-scan` judges
+   a file: its SHA-256 on the list of known malicious files (for now the EICAR test file, kept
+   only as a hash so FoddiOS's files never look like it to other scanners) moves it to
+   `FoddiOS/quarantine` under a dated name and adds a line to `FoddiOS/quarantine/index`
+   (stored name, original path, hash, time, what it is), so it can be restored; a Windows
+   program with a document's name or a double extension (`fattura.pdf.exe`) is a warning, a
+   script in a downloads folder a notice. Only known files are moved: a guess never takes a
+   user's file away. Larger files than 32 MiB are judged by name and first bytes only.
+3. **Inventory and exposure**. First part done: securityd has an endpoint (`libfoddi::security`,
+   claude-d's badge) and writes an English report: the system's version, the scanner's state and
+   last findings, the quarantine, the firewall's ping policy and open ports (read from
+   `FoddiOS/firewall.conf` with `foddi-netfilter`) and the port scans in the journal's tail.
+   Claude reads it with the `security_status` tool (read class, `ACTION_SECURITY_STATUS` 13).
+   Still to come: components and versions of the drivers and services, listening sockets, and
+   exposed services (shares, the web panel).
+4. **Vulnerability feeds**: NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog,
+   fetched over HTTPS by claude-d's or a new fetcher's TLS stack, matched against the inventory;
+   vendor advisories later. The boot test serves stand-in feeds from `tools/nethelper.py`.
+5. **The Security app** with a score and the findings, and Claude's analysis with proposed fixes,
+   under the agent permission model (ADR-0012): every change is confirmed by the user.
+
+## Alternatives
+- *Counting every dropped packet*: a busy network with one misbehaving device would look like an
+  attack; distinct ports per sender is the usual sign of a scan.
+- *Answering scans with resets or blocking the sender*: the firewall's silence already hides the
+  computer; blocking by address can lock out the user's own devices on a shared network.
+
+## Consequences
+- The network boot test forwards 12 extra ports and `tools/nethelper.py` sweeps them slowly; the
+  test expects the port scan warning.
+- The first `healthtest` boot puts the EICAR test file (made by `tools/mkeicar.py`) and a
+  disguised program in `Downloads`; it checks the quarantine, the index and that the disguised
+  file stays where it was.
+- Later steps add the inventory, the feeds, the Security app and their own boot tests.

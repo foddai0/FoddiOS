@@ -60,6 +60,16 @@ pub const ACTION_OPEN_APP: u64 = 8;
 pub const ACTION_LIST_WINDOWS: u64 = 9;
 /// Brought a window to the front (first path: its title).
 pub const ACTION_FOCUS: u64 = 10;
+/// Read the system's events (first path: the lowest severity asked for).
+pub const ACTION_SYSTEM_EVENTS: u64 = 11;
+/// Read the health monitor's report.
+pub const ACTION_SYSTEM_HEALTH: u64 = 12;
+/// Read the Security Center's report (A4).
+pub const ACTION_SECURITY_STATUS: u64 = 13;
+/// Read the home network map (A5).
+pub const ACTION_NETWORK_DEVICES: u64 = 14;
+/// Name a device of the home network (A5).
+pub const ACTION_NAME_DEVICE: u64 = 15;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

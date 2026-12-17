@@ -40,6 +40,7 @@ import time
 import os
 import ssl
 import signal
+import re
 import socket
 import struct
 import subprocess
@@ -252,9 +253,16 @@ AGENT_STEPS = [
 
 # Asked to open something: it opens About, lists the windows and brings
 # Claude's window back to the front.
+# Then it reads the system's events (ADR-0032) and the health report (A2):
+# the results must hold the boot mark eventd wrote and the report title.
 APP_STEPS = [
     ("open_app", {"app": "about"}),
     ("list_windows", {}),
+    ("system_events", {"min_severity": "warning"}),
+    ("system_health", {}),
+    ("security_status", {}),
+    ("network_devices", {}),
+    ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
     ("focus_window", {"title": "Claude"}),
 ]
 
@@ -346,6 +354,14 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             index = 2
         answer = (f"Ciao! Questa è la risposta di prova al messaggio {turns}: \"{question}\". "
                   "Le risposte arrivano a pezzi, come dal vero Claude.")
+        if "diagnosis service" in str(request.get("system", "")):
+            # A3 diagnosis (ADR-0034): one question, no tools, with the
+            # incident, the health report and the journal's warnings.
+            ok = (turns == 1 and not tools and "Incident found by the health monitor" in question
+                  and "FoddiOS health report" in question and "Recent warnings and errors" in question
+                  and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
+            answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
+                      "a leak; ending it was right." if ok else "Diagnosis request malformed.")
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,
@@ -370,6 +386,22 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             if ids != [f"toolu_{j}"]:
                 return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                        "message": f"round {j}: tool results for {ids}"}})
+            want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
+                    "security_status": "FoddiOS security report",
+                    "network_devices": "network discovery is off",
+                    "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
+            if steps[j][0] in want:
+                content = result["content"][0].get("content")
+                if isinstance(content, list):
+                    content = " ".join(b.get("text", "") for b in content)
+                # The user's name and whole MAC addresses never reach Claude
+                # through the system tools (ADR-0042).
+                if "Valerio" in (content or "") or "52:55:0a:00:02" in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"{steps[j][0]} leaked personal data: {content!r}"}})
+                if want[steps[j][0]] not in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"{steps[j][0]} returned {content!r}"}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -496,8 +528,43 @@ def firewall_probes():
         time.sleep(0.5)
 
 
+def port_scan():
+    # A slow sweep of 12 ports (forwarded only in the network boot test):
+    # netd must report it as a port scan (A4, ADR-0035).
+    while True:
+        for port in range(15101, 15113):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+            time.sleep(0.5)
+        time.sleep(4)
+
+
+def old_camera():
+    # A pretend old IP camera with Telnet open on 2323 (QEMU's user network
+    # reaches it at 10.0.2.2): the Security Center's port probes must flag
+    # it as a high risk (A5, ADR-0036).
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 2323))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            # IAC DO TERMINAL-TYPE, then the login prompt.
+            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.settimeout(3)
+            conn.recv(64)
+        except OSError:
+            pass
+        conn.close()
+
+
+threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
+threading.Thread(target=port_scan, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()

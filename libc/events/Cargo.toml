@@ -1,0 +1,8 @@
+[package]
+name = "foddi-events"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS system events: classifying log lines and the journal format (ADR-0032)"
+publish = false
+
+[dependencies]

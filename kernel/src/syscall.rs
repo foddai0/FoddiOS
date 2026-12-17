@@ -69,6 +69,7 @@ pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
 pub const PROC_TERMINATE: u64 = 50;
 pub const IRQ_LINE: u64 = 51;
+pub const LOG_READ: u64 = 52;
 
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
@@ -415,6 +416,26 @@ fn overlaps_ram(phys: u64, size: u64) -> bool {
     })
 }
 
+/// Largest buffer accepted by `log_read`.
+const MAX_LOG_READ: u64 = 16 * 1024;
+
+/// `log_read`: copies kernel log bytes into the user buffer at `buf`
+/// (`len` bytes, at least 16). The first 8 bytes hold the position to read
+/// from on entry and the position of the first byte returned on exit; the
+/// bytes follow. Returns how many bytes were copied (ADR-0032).
+fn log_read(buf: u64, len: u64) -> Result<i64, i64> {
+    if !(16..=MAX_LOG_READ).contains(&len) {
+        return Err(EINVAL);
+    }
+    let head = copy_from_user(buf, 8)?;
+    let from = u64::from_le_bytes(head[..8].try_into().unwrap());
+    let mut out = alloc::vec![0u8; len as usize];
+    let (start, n) = crate::serial::SERIAL.lock().read_log(from, &mut out[8..]);
+    out[..8].copy_from_slice(&start.to_le_bytes());
+    copy_to_user(buf, &out[..8 + n])?;
+    Ok(n as i64)
+}
+
 fn root_cap(handle: u64, want: fn(&Object) -> bool) -> Result<(), i64> {
     if want(&get_cap(handle)?.object) { Ok(()) } else { Err(EPERM) }
 }
@@ -610,6 +631,10 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 1 => crate::power::reboot(),
                 _ => Err(EINVAL),
             }
+        }
+        LOG_READ => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            log_read(a1, a2)
         }
         HV_INFO..=VCPU_STATE => hv_call(number, a0, a1, a2),
         PROC_SPAWN => proc_spawn(a0),

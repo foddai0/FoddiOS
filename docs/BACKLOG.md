@@ -13,7 +13,21 @@ _Created 2026-12-12 at Valerio's request: a plan precise enough that any session
 
 Item sizes: S = one session, M = 2–4 sessions, L = more.
 
-## Tier 0 — asked by Valerio on 2026-12-12 (do first)
+## Tier A — the AI-native track, asked by Valerio on 2026-12-17 (do first)
+
+Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only through typed tools under the agent's permission model (ADR-0012); official API only.
+
+| ID | Item | Done when | Size | State |
+|----|------|-----------|------|-------|
+| A1 | **Event bus and system journal** (ADR-0032): kernel log ring, `eventd`, journal on the disk, Claude tool `system_events`; then structured posts, a panic record, an events page in Settings | A crashed driver is an event in the journal after a reboot and Claude reads it | M | doing (claude/project-thread-avo2pp: step 1 done) |
+| A2 | **Health monitor**: `healthd` samples CPU, memory, disks, network, services; incidents (restart loops, leaks, hung servers, full or failing disks); Settings > Health with "Ask Claude" | A leaking test program becomes an incident and Claude's diagnosis names it | M | doing (healthd, incidents and `system_health` done, ADR-0033; left: Settings page, network and restart-loop incidents) |
+| A3 | **Self-repair under rules**: action catalog with risk classes, Off / Ask / Automatic per family, automatic diagnosis, daily report (the disk manager's report plugs in) | The leaking program is ended automatically under "Automatic" and a card asks under "Ask" | M | doing (rules, automatic ending, the Ask card and Settings > Health done; left: Claude's diagnosis, daily report) |
+| A4 | **AI Security Center**: inventory, open ports, file scanner with quarantine, intrusion signs, NVD / CISA KEV / advisories, Claude's analysis | Test file quarantined, host port scan reported, stand-in feeds mark a component vulnerable | L | todo |
+| A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | todo |
+| A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls, `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
+| A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
+
+## Tier 0 — asked by Valerio on 2026-12-12
 
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|

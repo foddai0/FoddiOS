@@ -204,6 +204,8 @@ pub const PROC_PID: u64 = 43;
 pub const PROC_TERMINATE: u64 = 50;
 /// Claim a PCI device's legacy INTx line (see `device::irq_line`).
 pub const IRQ_LINE: u64 = 51;
+/// Read the kernel log ring (see `system::log_read`).
+pub const LOG_READ: u64 = 52;
 pub const EAGAIN: i64 = -11;
 
 pub const CAP_MINT: u64 = 18;

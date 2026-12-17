@@ -114,7 +114,8 @@ fn main() -> i32 {
     let text_mode = shifts >> 58 & 1 != 0;
     let vm_net_test = shifts >> 57 & 1 != 0;
     let net6_test = shifts >> 56 & 1 != 0;
-    let shifts = shifts & !(0xff << 56);
+    let health_test = shifts >> 55 & 1 != 0;
+    let shifts = shifts & !(0x1ff << 55);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -173,9 +174,25 @@ fn main() -> i32 {
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
+    // The Security Center probes the home network's devices (A5).
+    let securityd_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
+    // The health monitor (A2): claude-d and Settings ask it for reports.
+    let healthd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let health_claude =
+        ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_CLAUDE)
+            .expect("init: mint");
+    let health_settings =
+        ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SETTINGS)
+            .expect("init: mint");
+    // The Security Center (A4): claude-d asks it for reports.
+    let securityd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let security_claude =
+        ipc::cap_mint(securityd_ep, rights::SEND | rights::GRANT, libfoddi::security::BADGE_CLAUDE)
+            .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -358,9 +375,41 @@ fn main() -> i32 {
                 Grant::all(claude_net),
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(shell_ep, rights::SEND),
+                Grant::only(health_claude, rights::SEND),
+                Grant::only(security_claude, rights::SEND),
             ],
             [0; 4],
             false,
+        ),
+        // The system journal (ADR-0032): reads the kernel's log ring and
+        // keeps the lines and events on the disk.
+        Service::new(
+            "eventd",
+            &[Grant::all(SYSTEM), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            true,
+        ),
+        // The health monitor (A2, ADR-0033).
+        Service::new(
+            "healthd",
+            &[
+                Grant::all(SYSTEM),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(healthd_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
+        // The Security Center's file scanner (A4, ADR-0035).
+        Service::new(
+            "securityd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(securityd_ep, rights::RECV),
+                Grant::all(securityd_net),
+            ],
+            [0; 4],
+            true,
         ),
         // Installs updates on an installed system (exits when live).
         Service::new(
@@ -400,6 +449,8 @@ fn main() -> i32 {
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
                 // Disk management, passed on to Settings.
                 Grant::only(storaged_ep, rights::SEND | rights::GRANT),
+                // The health monitor, passed on to Settings.
+                Grant::only(health_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -615,6 +666,13 @@ fn main() -> i32 {
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");
+    if health_test {
+        // A program that leaks memory, for the health monitor to find.
+        match process::spawn("leak", &[], [0; 4]) {
+            Ok(p) => println!("init: started leak (pid {})", process::pid(p)),
+            Err(e) => println!("init: cannot start leak: error {e}"),
+        }
+    }
     if vm_net_test {
         start_test_vms(HYPERVISOR, vfs_ep, netd_ep);
     }
