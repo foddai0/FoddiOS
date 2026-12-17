@@ -104,7 +104,7 @@ pub fn get() -> &'static mut Process {
 /// `command_line` is the one `CreateProcess` passed; without it, the
 /// program's name.
 pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
-    let mut console = Console::new();
+    let mut console = Console::new(name);
     console.set_prefix(name);
     let line = command_line.unwrap_or(name);
     let mut command_line: Vec<u8> = Vec::new();
@@ -198,7 +198,7 @@ pub fn exit(code: u32) -> ! {
     }
     println!("winrun: {} exited with code {}", p.name, code);
     if let Some(w) = crate::window::get() {
-        w.ended(code);
+        w.ended(&mut p.console.screen, code);
     }
     syscall::exit(code as i32)
 }

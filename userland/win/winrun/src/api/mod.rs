@@ -6,6 +6,7 @@ use foddi_pe::ImportName;
 
 pub mod advapi32;
 pub mod comdlg32;
+pub mod conapi;
 pub mod cxx;
 pub mod fileapi;
 pub mod gdi32;
@@ -57,6 +58,7 @@ fn advapi32_lookup(name: &[u8]) -> Option<usize> {
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
+        .or_else(|| conapi::lookup(name))
         .or_else(|| fileapi::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))

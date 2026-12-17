@@ -39,6 +39,7 @@ mod pipe;
 mod process;
 mod registry;
 mod resources;
+mod screen;
 mod scroll;
 mod sync;
 mod threads;
@@ -162,7 +163,7 @@ fn main() -> i32 {
     let args = libfoddi::start_args();
     if !loaded.gui && args[2] == 1 {
         let lang = foddi_locale::Lang::from_index(args[1] & 0xff);
-        if let Err(e) = window::open(DISPLAY, lang, name) {
+        if let Err(e) = window::open(DISPLAY, lang, name, &mut process::get().console.screen) {
             println!("winrun: no console window: error {e}");
         }
     }

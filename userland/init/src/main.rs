@@ -227,6 +227,8 @@ fn main() -> i32 {
     let lists_exe = text_object(LISTS_EXE, 0x5001_0000);
     const FILEDLG_EXE: &[u8] = b"/boot/filedlg.exe";
     let filedlg_exe = text_object(FILEDLG_EXE, 0x5001_1000);
+    const CONSOLE_EXE: &[u8] = b"/boot/console.exe";
+    let console_exe = text_object(CONSOLE_EXE, 0x5001_2000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -534,6 +536,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filedlg_exe, rights::READ)],
             [FILEDLG_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The console screen buffer: attributes, cells, VT sequences.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(console_exe, rights::READ)],
+            [CONSOLE_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
