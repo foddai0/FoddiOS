@@ -5,8 +5,8 @@
 #   failure, e.g. an expected panic), "timeout" (kernel kept running) or
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
-# Environment: QEMU_CPU picks the CPU model (default qemu64); QEMU_MEM the memory size (default 512M: every boot
-#   starts dozens of Windows test programs at once); QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+# Environment: QEMU_CPU picks the CPU model (default qemu64), QEMU_MEM the memory (default 512M: every boot starts dozens of Windows test programs at once);
+#   QEMU_COM2=1 adds COM2, logged to <log>.com2; QEMU_R710=1 emulates a Dell PowerEdge R710 (see below) and QEMU_RAID puts the disks on a MegaRAID controller; QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
 #   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
@@ -26,6 +26,23 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+# QEMU_R710=1: as close to a Dell PowerEdge R710 as QEMU gets: two
+# Westmere sockets of 4 cores and 2 threads each, two NUMA nodes, more
+# memory (QEMU_MEM, default 4G), and QEMU_DISK on a MegaRAID controller
+# (QEMU_RAID=megasas: PERC 6/i, megasas-gen2: PERC H700).
+if [[ -n "${QEMU_R710:-}" ]]; then
+    MEM="${QEMU_MEM:-4G}"
+    HALF="$(( ${MEM%G} / 2 ))G"
+    QEMU_ARGS=(-M q35 -m "$MEM" -cpu Westmere -smp 16,sockets=2,cores=4,threads=2
+        -object "memory-backend-ram,id=mem0,size=$HALF" -object "memory-backend-ram,id=mem1,size=$HALF"
+        -numa node,nodeid=0,cpus=0-7,memdev=mem0 -numa node,nodeid=1,cpus=8-15,memdev=mem1
+        -serial "file:$LOG" -display none -no-reboot
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+fi
+if [[ -n "${QEMU_COM2:-}" ]]; then
+    # A second serial port (COM2) written to $LOG.com2.
+    QEMU_ARGS+=(-serial "file:$LOG.com2")
+fi
 if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
     # An installed system on the second disk (which gets the boot index).
     :
@@ -43,7 +60,11 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
     SNAPSHOT=on
     [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
     QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT,discard=unmap")
-    if [[ -n "${QEMU_SATA:-}" ]]; then
+    if [[ -n "${QEMU_RAID:-}" ]]; then
+        # Virtual disk 0 of a MegaRAID controller; QEMU_DISK2 becomes
+        # virtual disk 1 of the same controller.
+        QEMU_ARGS+=(-device "$QEMU_RAID,id=raid" -device scsi-hd,drive=disk0,bus=raid.0,scsi-id=0)
+    elif [[ -n "${QEMU_SATA:-}" ]]; then
         # On the q35 chipset's own AHCI controller, as in VirtualBox.
         QEMU_ARGS+=(-device ide-hd,drive=disk0,bus=ide.1)
     else
@@ -54,14 +75,29 @@ if [[ -n "${QEMU_DISK2:-}" ]]; then
     # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
     # boots from it.
     QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on},discard=unmap")
-    if [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
+    if [[ -n "${QEMU_RAID:-}" ]]; then
+        DEV2=(-device scsi-hd,drive=disk1,bus=raid.0,scsi-id=1)
+    elif [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
         # QEMU_NVME_BLOCK=4096 formats the namespace with 4 KiB blocks.
         DEV2=(-device "nvme,serial=foddios0002,drive=disk1${QEMU_NVME_BLOCK:+,logical_block_size=$QEMU_NVME_BLOCK,physical_block_size=$QEMU_NVME_BLOCK}")
     else
         # QEMU_DISK2_MODEL sets the model name the disk reports.
         DEV2=(-device "ide-hd,drive=disk1,bus=ide.3${QEMU_DISK2_MODEL:+,model=$QEMU_DISK2_MODEL}")
     fi
-    if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
+    # QEMU_R710=1: as close to a Dell PowerEdge R710 as QEMU gets: two
+# Westmere sockets of 4 cores and 2 threads each, two NUMA nodes, more
+# memory (QEMU_MEM, default 4G), and QEMU_DISK on a MegaRAID controller
+# (QEMU_RAID=megasas: PERC 6/i, megasas-gen2: PERC H700).
+if [[ -n "${QEMU_R710:-}" ]]; then
+    MEM="${QEMU_MEM:-4G}"
+    HALF="$(( ${MEM%G} / 2 ))G"
+    QEMU_ARGS=(-M q35 -m "$MEM" -cpu Westmere -smp 16,sockets=2,cores=4,threads=2
+        -object "memory-backend-ram,id=mem0,size=$HALF" -object "memory-backend-ram,id=mem1,size=$HALF"
+        -numa node,nodeid=0,cpus=0-7,memdev=mem0 -numa node,nodeid=1,cpus=8-15,memdev=mem1
+        -serial "file:$LOG" -display none -no-reboot
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+fi
+if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
         DEV2[1]+=",bootindex=0"
     fi
     QEMU_ARGS+=("${DEV2[@]}")

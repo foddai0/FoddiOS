@@ -1,4 +1,6 @@
-//! Driver for the 16550 UART on COM1, the kernel's debug output.
+//! Driver for the 16550 UART on COM1, the kernel's debug output. With
+//! `com2` on the command line the output also goes to COM2, where the
+//! remote consoles of servers listen (Dell iDRAC's serial over LAN).
 //!
 //! In the microkernel design this is the only "driver" that stays inside
 //! the kernel, and only for debugging and panics.
@@ -8,6 +10,7 @@ use crate::sync::SpinLock;
 use core::fmt;
 
 const COM1: u16 = 0x3f8;
+const COM2: u16 = 0x2f8;
 
 /// Size of the log ring: the last 64 KiB written to the serial port.
 pub const RING_SIZE: usize = 64 * 1024;
@@ -19,11 +22,13 @@ pub struct Serial {
     /// Bytes written since boot; byte `n` is at `ring[n % RING_SIZE]`
     /// while `n + RING_SIZE > written`.
     written: u64,
+    /// A second port that gets the same output (0: none).
+    mirror: u16,
 }
 
 impl Serial {
     const fn new(base: u16) -> Self {
-        Self { base, ring: [0; RING_SIZE], written: 0 }
+        Self { base, ring: [0; RING_SIZE], written: 0, mirror: 0 }
     }
 
     /// Copies log bytes starting at position `from` (or at the oldest
@@ -44,10 +49,9 @@ impl Serial {
         self.written += 1;
     }
 
-    /// Configures the port for 115200 baud, 8 data bits, no parity, 1 stop bit.
-    fn init(&mut self) {
-        let b = self.base;
-        // SAFETY: COM1 is a standard PC device owned by the kernel.
+    /// Configures a port for 115200 baud, 8 data bits, no parity, 1 stop bit.
+    fn init_port(b: u16) {
+        // SAFETY: COM1 and COM2 are standard PC devices owned by the kernel.
         unsafe {
             outb(b + 1, 0x00); // Disable UART interrupts.
             outb(b + 3, 0x80); // Enable DLAB to program the divisor.
@@ -60,13 +64,20 @@ impl Serial {
     }
 
     fn write_byte(&mut self, byte: u8) {
-        // SAFETY: COM1 is a standard PC device owned by the kernel.
+        Self::put(self.base, byte);
+        if self.mirror != 0 {
+            Self::put(self.mirror, byte);
+        }
+    }
+
+    fn put(base: u16, byte: u8) {
+        // SAFETY: COM ports are standard PC devices owned by the kernel.
         unsafe {
             // Wait for the transmit holding register to be empty.
-            while inb(self.base + 5) & 0x20 == 0 {
+            while inb(base + 5) & 0x20 == 0 {
                 core::hint::spin_loop();
             }
-            outb(self.base, byte);
+            outb(base, byte);
         }
     }
 }
@@ -87,5 +98,24 @@ impl fmt::Write for Serial {
 pub static SERIAL: SpinLock<Serial> = SpinLock::new(Serial::new(COM1));
 
 pub fn init() {
-    SERIAL.lock().init();
+    Serial::init_port(COM1);
+}
+
+/// Sends the output to COM2 as well, if there is a UART there (its
+/// scratch register keeps what is written to it). Returns whether it
+/// does.
+pub fn mirror_to_com2() -> bool {
+    // SAFETY: probing the scratch register of the standard COM2 address
+    // has no side effects on any other device.
+    let present = unsafe {
+        outb(COM2 + 7, 0x5a);
+        let a = inb(COM2 + 7);
+        outb(COM2 + 7, 0xa5);
+        a == 0x5a && inb(COM2 + 7) == 0xa5
+    };
+    if present {
+        Serial::init_port(COM2);
+        SERIAL.lock().mirror = COM2;
+    }
+    present
 }

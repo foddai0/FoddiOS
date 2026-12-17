@@ -22,14 +22,16 @@ if [[ -n "$CMDLINE" ]]; then
     printf '    cmdline: %s\n' "$CMDLINE" >> "$STAGE/boot/limine/limine.conf"
 else
     # A second menu entry: no desktop, the log stays on screen as a
-    # hardware report (for machines where the desktop cannot be used yet).
+    # hardware report (for machines where the desktop cannot be used yet),
+    # and goes to COM2 too (a server's remote serial console, such as the
+    # iDRAC's serial over LAN).
     cat >> "$STAGE/boot/limine/limine.conf" <<'EOF2'
 
 /FoddiOS: hardware report (text mode, no desktop)
     protocol: limine
     path: boot():/boot/kernel
     module_path: boot():/boot/initrd.tar
-    cmdline: textmode
+    cmdline: textmode com2
 EOF2
 fi
 cp "$LIMINE/share/limine/limine-bios.sys" \

@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -177,6 +177,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
 # which the default qemu64 model lacks.
@@ -955,6 +956,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-r710
 	@echo "==> all boot tests passed"
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
@@ -1103,6 +1105,40 @@ test-install-disks: $(DISK)
 	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
 	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
 	fsck.fat -n build/disk-nvme.img
+
+# Dell PowerEdge R710 (ADR-0037), as close as QEMU gets: two Westmere
+# sockets with 16 threads, two NUMA nodes, 6 GiB (so that memory above
+# 4 GiB is in use), disks on a MegaRAID controller. First the test disk as
+# virtual disk 0 of a PERC 6/i (SAS1078), with the log mirrored to COM2
+# (the iDRAC's serial console), under BIOS and UEFI; then an installation
+# onto a PERC H700 (SAS2108) under BIOS, as the R710 has, and a boot of
+# the installed system from that controller without the ISO.
+test-r710: $(DISK)
+	mkdir -p build/test
+	for fw in bios uefi; do \
+	  cp $(DISK) build/disk-r710.img; \
+	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
+	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
+	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \
+	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/big.bin 200000 bytes, content ok" \
+	      "fs-check: write checks ok" "fs-check: done" "sys-check: done" "shell: ready" || exit 1; \
+	  grep -q "FoddiOS M17: kernel boot complete" build/test/com2test-$$fw.log.com2 || { echo "FAIL: nothing on COM2"; exit 1; }; \
+	  grep -q "fs-check: done" build/test/com2test-$$fw.log.com2 || { echo "FAIL: user programs not on COM2"; exit 1; }; \
+	  fsck.fat -n build/disk-r710.img || exit 1; \
+	done
+	cp $(ISO) build/test/r710-install.iso
+	cp $(ISO) build/test/r710-installed.iso
+	rm -f build/r710.img && truncate -s 2G build/r710.img
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
+	  tools/qemu-test.sh build/test/r710-install.iso bios timeout "1000:0079 RAID controller (MegaRAID / Dell PERC: supported)" \
+	    "installer: ready, disk of 4194304 sectors" "installer: partitions: boot 4096..1052671, data 1052672..4194270" \
+	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
+	sgdisk -v build/r710.img | grep -q "No problems found"
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=120 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh build/test/r710-installed.iso bios timeout 'Command line: "slot=a"' "megaraid: firmware ready" \
+	    "fat-system: FAT32 volume mounted" "fat: FAT32 volume mounted" "updated: running" "shell: ready"
 
 # A signed release for the update server (docs/RELEASING.md): the files to
 # upload to <UPDATE_URL>/ end up in build/release/stable/. RELEASE_KEY is
