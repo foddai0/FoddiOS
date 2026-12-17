@@ -781,7 +781,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" \
 	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam login:]" \
 	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
-	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" || exit 1; \
+	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
+	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
+	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \

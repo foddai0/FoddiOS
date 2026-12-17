@@ -15,11 +15,16 @@
 //! It also probes the common ports of the home network's devices once
 //! the user allowed network discovery (`lan`, A5 step 2, ADR-0036).
 //!
+//! Once the network was probed it reads the CISA Known Exploited
+//! Vulnerabilities catalog daily and matches it to the devices (`feeds`,
+//! A4 step 4).
+//!
 //! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd.
 
 #![no_std]
 #![no_main]
 
+mod feeds;
 mod lan;
 
 use core::fmt::{self, Write};
@@ -466,6 +471,9 @@ impl Scanner {
         // borrowed elsewhere while the report is written.
         let map = unsafe { &*core::ptr::addr_of!(MAP) };
         map.write_map(out);
+        // SAFETY: as MAP above.
+        let feeds = unsafe { &*core::ptr::addr_of!(FEEDS) };
+        feeds.write(out);
     }
 
     fn handle(&mut self, badge: u64, msg: &Message) -> Result<Message, i64> {
@@ -522,6 +530,23 @@ impl Scanner {
 }
 
 static mut MAP: lan::Map = lan::Map::new();
+static mut FEEDS: feeds::Feeds = feeds::Feeds::new();
+
+/// netd, shared by the probes and the advisories (one client buffer per
+/// badge, so one connection).
+const NET: Handle = 2;
+const NET_BUF: u64 = 0x2800_0000;
+static mut NET_CLIENT: Option<libfoddi::net::Net> = None;
+
+fn net() -> Result<&'static mut libfoddi::net::Net, i64> {
+    // SAFETY: one thread; NET_CLIENT is only touched here and each caller
+    // uses the reference for one call at a time.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET_CLIENT) };
+    if slot.is_none() {
+        *slot = Some(libfoddi::net::Net::connect(NET, NET_BUF)?);
+    }
+    slot.as_mut().ok_or(EINVAL)
+}
 
 static mut SCANNER: Scanner = Scanner {
     disk: None,
@@ -574,6 +599,9 @@ fn main() -> i32 {
             // SAFETY: see `report`: single thread, no other borrow now.
             let map = unsafe { &mut *core::ptr::addr_of_mut!(MAP) };
             map.tick(now, start, s.disk.as_mut());
+            // SAFETY: as MAP: single thread, no other borrow now.
+            let feeds = unsafe { &mut *core::ptr::addr_of_mut!(FEEDS) };
+            feeds.tick(now, s.disk.as_mut(), map);
             let _ = ipc::notify_after(timer, TIMER, TICK_MS);
         } else {
             let reply = s.handle(badge, &msg).unwrap_or_else(|e| Message::new(e as u64));

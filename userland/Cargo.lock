@@ -175,6 +175,9 @@ version = "0.1.0"
 [[package]]
 name = "foddi-scan"
 version = "0.1.0"
+dependencies = [
+ "foddi-json",
+]
 
 [[package]]
 name = "foddi-slots"
@@ -305,6 +308,7 @@ dependencies = [
  "foddi-locale",
  "foddi-netfilter",
  "foddi-scan",
+ "foddi-tls",
  "libfoddi",
 ]
 

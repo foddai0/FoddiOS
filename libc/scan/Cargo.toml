@@ -6,3 +6,4 @@ description = "The Security Center's file judgement: known malicious hashes, dis
 publish = false
 
 [dependencies]
+foddi-json = { path = "../json" }
