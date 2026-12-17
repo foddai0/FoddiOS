@@ -40,7 +40,7 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 | 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
-| 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 32 slots) |
+| 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 64 slots) |
 | 13 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |
 | 14 `LOCK` | `data[0]` file id, `data[1]` offset, `data[2]` length, `data[3]` flags (1 exclusive, 2 unlock) | – (`EAGAIN` when another open holds a conflicting lock, `ENOENT` when unlocking a range that is not locked) |
 
