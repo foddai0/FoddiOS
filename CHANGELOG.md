@@ -64,6 +64,10 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Security Center: after CISA's catalog it searches the NVD for the makers
+  and programs of the home network's devices and warns about critical
+  vulnerabilities. This product uses the NVD API but is not endorsed or
+  certified by the NVD.
 - Security Center: once a day it reads CISA's catalog of known exploited
   vulnerabilities and warns when one is about a device on the home
   network (its maker or the product its banner names).
