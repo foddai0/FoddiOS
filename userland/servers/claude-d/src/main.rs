@@ -410,7 +410,7 @@ const ACTION_NAMES: [&str; 16] = [
 
 /// Appends a line to the activity log on the disk.
 fn log_action(disk: &mut Mount, plan: &Plan, ok: bool, allowed: bool) {
-    let t = time::local(syscall::time_now_ms());
+    let t = time::local(syscall::time_zone(), syscall::time_now_ms());
     let mut line = [0u8; 640];
     let mut out = Out { buf: &mut line, len: 0 };
     let _ = write!(

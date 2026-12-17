@@ -70,6 +70,12 @@ pub const POWER: u64 = 49;
 pub const PROC_TERMINATE: u64 = 50;
 pub const IRQ_LINE: u64 = 51;
 pub const LOG_READ: u64 = 52;
+pub const TIME_SET: u64 = 53;
+pub const TIME_ZONE: u64 = 54;
+pub const TIME_ZONE_SET: u64 = 55;
+/// Unix times `time_set` accepts: 2020-01-01 to 2200-01-01 (ms).
+const TIME_MIN_MS: u64 = 1_577_836_800_000;
+const TIME_MAX_MS: u64 = 7_258_118_400_000;
 
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
@@ -618,6 +624,23 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 _ => return Err(EINVAL),
             };
             if sched::set_process_priority(a1, priority) { Ok(0) } else { Err(ESRCH) }
+        }
+        TIME_SET => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            if !(TIME_MIN_MS..TIME_MAX_MS).contains(&a1) {
+                return Err(EINVAL);
+            }
+            crate::rtc::set(a1, interrupts::ticks() * 1000 / interrupts::TICK_HZ as u64);
+            Ok(0)
+        }
+        TIME_ZONE => Ok(crate::rtc::zone() as i64),
+        TIME_ZONE_SET => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            if a1 > u16::MAX as u64 {
+                return Err(EINVAL);
+            }
+            crate::rtc::set_zone(a1);
+            Ok(0)
         }
         POWER => {
             root_cap(a0, |o| matches!(o, Object::System))?;

@@ -183,7 +183,7 @@ impl Map {
 
     fn end_pass(&mut self, disk: Option<&mut Mount>) {
         self.passing = false;
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         self.last = Some((t.hour, t.minute));
         let (open, risks) = self.counts();
         let mut text = [0u8; 8192];

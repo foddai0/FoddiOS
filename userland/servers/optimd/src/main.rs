@@ -144,7 +144,7 @@ fn media_name(m: Media) -> &'static str {
 }
 
 fn stamp(out: &mut impl Write, ms: u64) {
-    let t = time::local(ms);
+    let t = time::local(syscall::time_zone(), ms);
     let _ = write!(out, "{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute);
 }
 
@@ -613,7 +613,7 @@ impl Optimizer {
         if !self.rules.enabled {
             return false;
         }
-        let t = time::local(now);
+        let t = time::local(syscall::time_zone(), now);
         if t.hour < self.rules.hour as u32 {
             return false;
         }

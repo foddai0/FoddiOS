@@ -327,7 +327,7 @@ impl State {
             self.repair(i, &mut a);
         }
         let action_len = a.len;
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         if i.started && self.rules.diagnose {
             let mut d = Diagnosis { text: [0; 400], len: 0, family: 0 };
             d.family = FAMILIES.iter().position(|f| *f == i.family()).unwrap_or(0) as u64;

@@ -32,6 +32,7 @@ members = [
     "servers/eventd",
     "servers/healthd",
     "servers/securityd",
+    "servers/timed",
     "apps/claude",
     "win/winrun",
     "win/winobj",
