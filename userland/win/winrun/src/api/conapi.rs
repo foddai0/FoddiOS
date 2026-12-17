@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use super::error;
 use super::kernel32::{fail, store};
+use crate::input::{CTRL_BREAK_EVENT, CTRL_C_EVENT, KeyRecord};
 use crate::process::{self, STDERR, STDIN, STDOUT};
 use crate::screen::{COLS, Cell, ROWS, Screen};
 
@@ -32,6 +33,9 @@ super::exports! {
     SetConsoleTextAttribute, SetConsoleTitleA, SetConsoleTitleW, SetConsoleWindowInfo,
     WriteConsoleOutputA, WriteConsoleOutputAttribute, WriteConsoleOutputCharacterA,
     WriteConsoleOutputCharacterW, WriteConsoleOutputW,
+    FlushConsoleInputBuffer, GenerateConsoleCtrlEvent, GetNumberOfConsoleInputEvents,
+    PeekConsoleInputA, PeekConsoleInputW, ReadConsoleInputA, ReadConsoleInputW,
+    SetConsoleCtrlHandler, WriteConsoleInputA, WriteConsoleInputW,
 }
 
 /// The screen buffer behind an output handle of the console.
@@ -629,4 +633,202 @@ extern "win64" fn GetConsoleTitleA(out: *mut u8, size: u32) -> u32 {
         out.add(n).write(0);
     }
     t.len() as u32
+}
+
+// ---- Input records ---------------------------------------------------------
+
+/// `INPUT_RECORD`: a 16-bit event type, padding, then a 16-byte union.
+const RECORD_SIZE: usize = 20;
+const KEY_EVENT: u16 = 1;
+
+fn write_record(out: *mut u8, r: &KeyRecord, wide: bool) {
+    // SAFETY: the program passed room for an INPUT_RECORD at `out`.
+    unsafe {
+        core::ptr::write_bytes(out, 0, RECORD_SIZE);
+        (out as *mut u16).write_unaligned(KEY_EVENT);
+        let k = out.add(4);
+        (k as *mut u32).write_unaligned(r.down as u32);
+        (k.add(4) as *mut u16).write_unaligned(r.repeat);
+        (k.add(6) as *mut u16).write_unaligned(r.vk);
+        (k.add(8) as *mut u16).write_unaligned(r.scan);
+        let ch = if wide || r.ch < 0x80 { r.ch } else { b'?' as u16 };
+        (k.add(10) as *mut u16).write_unaligned(ch);
+        (k.add(12) as *mut u32).write_unaligned(r.state);
+    }
+}
+
+/// Reads an `INPUT_RECORD`; `None` for events other than keys.
+fn read_record(p: *const u8, wide: bool) -> Option<KeyRecord> {
+    // SAFETY: the program passed an INPUT_RECORD at `p`.
+    unsafe {
+        if (p as *const u16).read_unaligned() != KEY_EVENT {
+            return None;
+        }
+        let k = p.add(4);
+        let ch = (k.add(10) as *const u16).read_unaligned();
+        Some(KeyRecord {
+            down: (k as *const u32).read_unaligned() != 0,
+            repeat: (k.add(4) as *const u16).read_unaligned(),
+            vk: (k.add(6) as *const u16).read_unaligned(),
+            scan: (k.add(8) as *const u16).read_unaligned(),
+            ch: if wide { ch } else { ch & 0xff },
+            state: (k.add(12) as *const u32).read_unaligned(),
+        })
+    }
+}
+
+/// Copies up to `n` records to the program, waiting for one when `wait`
+/// and none is there; removes them unless `peek`.
+fn take_records(handle: u64, out: *mut u8, n: u32, read: *mut u32, peek: bool, wide: bool) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    if out.is_null() && n > 0 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let c = &mut process::get().console;
+    c.gather(false);
+    if !peek && n > 0 {
+        // Reading waits for input, as on Windows; without a window there
+        // is none to wait for.
+        while c.keys.records.is_empty() && c.gather(true) {}
+    }
+    let count = (n as usize).min(c.keys.records.len());
+    for i in 0..count {
+        // SAFETY: the program passed room for `n` records.
+        write_record(unsafe { out.add(i * RECORD_SIZE) }, &c.keys.records[i], wide);
+    }
+    if !peek {
+        c.keys.records.drain(..count);
+    }
+    store(read, count as u32);
+    TRUE
+}
+
+extern "win64" fn ReadConsoleInputW(handle: u64, out: *mut u8, n: u32, read: *mut u32) -> BOOL {
+    take_records(handle, out, n, read, false, true)
+}
+
+extern "win64" fn ReadConsoleInputA(handle: u64, out: *mut u8, n: u32, read: *mut u32) -> BOOL {
+    take_records(handle, out, n, read, false, false)
+}
+
+extern "win64" fn PeekConsoleInputW(handle: u64, out: *mut u8, n: u32, read: *mut u32) -> BOOL {
+    take_records(handle, out, n, read, true, true)
+}
+
+extern "win64" fn PeekConsoleInputA(handle: u64, out: *mut u8, n: u32, read: *mut u32) -> BOOL {
+    take_records(handle, out, n, read, true, false)
+}
+
+extern "win64" fn GetNumberOfConsoleInputEvents(handle: u64, n: *mut u32) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    let c = &mut process::get().console;
+    c.gather(false);
+    store(n, c.keys.records.len() as u32);
+    TRUE
+}
+
+extern "win64" fn FlushConsoleInputBuffer(handle: u64) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    let c = &mut process::get().console;
+    c.gather(false);
+    c.keys.records.clear();
+    TRUE
+}
+
+fn put_records(handle: u64, records: *const u8, n: u32, written: *mut u32, wide: bool) -> BOOL {
+    if handle != STDIN {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    if records.is_null() && n > 0 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let keys = &mut process::get().console.keys;
+    for i in 0..n as usize {
+        // SAFETY: the program passed `n` records.
+        if let Some(r) = read_record(unsafe { records.add(i * RECORD_SIZE) }, wide) {
+            keys.push(r);
+        }
+    }
+    store(written, n);
+    TRUE
+}
+
+extern "win64" fn WriteConsoleInputW(
+    handle: u64,
+    records: *const u8,
+    n: u32,
+    written: *mut u32,
+) -> BOOL {
+    put_records(handle, records, n, written, true)
+}
+
+extern "win64" fn WriteConsoleInputA(
+    handle: u64,
+    records: *const u8,
+    n: u32,
+    written: *mut u32,
+) -> BOOL {
+    put_records(handle, records, n, written, false)
+}
+
+// ---- Control events --------------------------------------------------------
+
+/// Adds or removes a control handler; with no handler, sets whether
+/// Ctrl+C is ignored.
+extern "win64" fn SetConsoleCtrlHandler(handler: u64, add: BOOL) -> BOOL {
+    let keys = &mut process::get().console.keys;
+    if handler == 0 {
+        keys.ignore_ctrl_c = add != 0;
+        return TRUE;
+    }
+    if add != 0 {
+        keys.handlers.push(handler);
+        return TRUE;
+    }
+    match keys.handlers.iter().rposition(|&h| h == handler) {
+        Some(i) => {
+            keys.handlers.remove(i);
+            TRUE
+        }
+        None => fail(error::INVALID_PARAMETER, FALSE),
+    }
+}
+
+/// Sends a control event to this process's console. Process groups are
+/// not kept: every group means this program.
+extern "win64" fn GenerateConsoleCtrlEvent(event: u32, _group: u32) -> BOOL {
+    if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    if event == CTRL_C_EVENT && process::get().console.keys.ignore_ctrl_c {
+        return TRUE;
+    }
+    control_event(event);
+    TRUE
+}
+
+/// Runs the control handlers, newest first, each on a new thread, until
+/// one returns TRUE; when none does, the program ends as on Windows.
+pub fn control_event(event: u32) {
+    libfoddi::println!("winrun: {}: console control event {event}", process::get().name);
+    let handlers = process::get().console.keys.handlers.clone();
+    for &h in handlers.iter().rev() {
+        if super::synch::run_on_thread(h, event as u64).unwrap_or(0) != 0 {
+            return;
+        }
+    }
+    let c = &mut process::get().console;
+    c.screen.write(b"^C\r\n");
+    c.show();
+    c.finish();
+    match crate::window::get() {
+        Some(w) => w.closed(),
+        None => process::exit(crate::window::CONTROL_C_EXIT),
+    }
 }

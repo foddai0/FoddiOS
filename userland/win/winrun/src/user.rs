@@ -1518,7 +1518,7 @@ pub fn key_private(ch: Option<char>, shift: bool, ctrl: bool) -> u32 {
 }
 
 /// The virtual key and character of a display key code.
-fn translate_key(code: u32) -> (u32, Option<char>) {
+pub(crate) fn translate_key(code: u32) -> (u32, Option<char>) {
     let base = code & !(key::SHIFT | key::CTRL);
     let ctrl = code & key::CTRL != 0;
     let vk = match base {
