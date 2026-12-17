@@ -118,6 +118,16 @@ release moves it under its version when `develop` is merged into `main`.
   (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
   `GetComputerName`.
 
+- Windows programs, day 5: sharing modes (`ERROR_SHARING_VIOLATION`, kept
+  by the FAT server's new `FS_SHARE` request), byte-range locks
+  (`LockFile(Ex)`, `UnlockFile(Ex)`, `FS_LOCK`), file mappings of files and
+  of memory (`CreateFileMapping`, `OpenFileMapping`, `MapViewOfFile`,
+  copy-on-write views, `FlushViewOfFile`, coherence with `ReadFile` and
+  `WriteFile`), `FILE_FLAG_DELETE_ON_CLOSE`, `GetFileInformationByHandle(Ex)`,
+  `SetFileInformationByHandle` (rename, delete, end of file),
+  `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
+  `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`

@@ -41,6 +41,8 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 | 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
 | 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 32 slots) |
+| 13 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |
+| 14 `LOCK` | `data[0]` file id, `data[1]` offset, `data[2]` length, `data[3]` flags (1 exclusive, 2 unlock) | – (`EAGAIN` when another open holds a conflicting lock, `ENOENT` when unlocking a range that is not locked) |
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |
@@ -58,6 +60,18 @@ case flags instead. Directories grow by a cleared cluster when full. The
 FSInfo free-cluster hints are marked unknown before the first change.
 Lookups ignore ASCII case; `RENAME` can move an item to another folder
 (not a folder into itself).
+
+`SHARE` and `LOCK` give Windows programs their sharing modes and
+byte-range locks (winrun's `CreateFile` and `LockFileEx`). A claim lives as
+long as the open file. Two claims on the same file conflict when one does
+something the other does not allow; opens without a claim take part in no
+check. `REMOVE` and `RENAME` answer `EBUSY` while a claim on the file does
+not allow deleting. Locks of other opens of the file make `READ` (under an
+exclusive lock) and `WRITE` (under any lock) of an overlapping range answer
+`EAGAIN`; exclusive locks overlap no other lock, shared ones may overlap
+each other. Closing a file, or `DETACH`, drops its claim and its locks.
+Servers without these requests (`initfs`) answer `EINVAL`, which clients
+take as "no sharing modes here".
 
 ## Block drivers
 

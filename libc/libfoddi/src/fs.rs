@@ -73,6 +73,24 @@ pub const FS_STATFS: u64 = 11;
 /// FS: the client is done with the server: its open files are closed and
 /// its buffer slot is freed for another client.
 pub const FS_DETACH: u64 = 12;
+/// FS: claim an open file for Windows sharing modes: `data[0]` file id,
+/// `data[1]` what this open does, `data[2]` what it lets other opens do
+/// (bits [`SHARE_READ`], [`SHARE_WRITE`], [`SHARE_DELETE`] in both).
+/// `EBUSY` when another open of the same file conflicts. Opens that
+/// never claim are not checked. Servers without it answer `EINVAL`.
+pub const FS_SHARE: u64 = 13;
+/// FS: lock (or unlock) a byte range of an open file: `data[0]` file id,
+/// `data[1]` offset, `data[2]` length, `data[3]` flags ([`LOCK_EXCLUSIVE`],
+/// [`LOCK_UNLOCK`]). `EAGAIN` when another open holds a conflicting lock;
+/// unlocking a range that is not locked answers `ENOENT`. While a range is
+/// locked, `READ` and `WRITE` of other opens over it answer `EAGAIN`
+/// (an exclusive lock stops both, a shared lock stops writes).
+pub const FS_LOCK: u64 = 14;
+pub const SHARE_READ: u64 = 1;
+pub const SHARE_WRITE: u64 = 2;
+pub const SHARE_DELETE: u64 = 4;
+pub const LOCK_EXCLUSIVE: u64 = 1;
+pub const LOCK_UNLOCK: u64 = 2;
 
 /// Longest name a directory entry reply carries, in bytes.
 pub const NAME_MAX: usize = 255;
@@ -414,6 +432,25 @@ impl Mount {
         self.call_plain(msg)?;
         file.size = size;
         Ok(())
+    }
+
+    /// Claims `file` for sharing modes (see [`FS_SHARE`]).
+    pub fn share(&mut self, file: &FileInfo, access: u64, share: u64) -> Result<(), i64> {
+        let mut msg = Message::new(FS_SHARE);
+        msg.data[0] = file.id;
+        msg.data[1] = access;
+        msg.data[2] = share;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// Locks or unlocks a byte range (see [`FS_LOCK`]).
+    pub fn lock(&mut self, file: &FileInfo, offset: u64, len: u64, flags: u64) -> Result<(), i64> {
+        let mut msg = Message::new(FS_LOCK);
+        msg.data[0] = file.id;
+        msg.data[1] = offset;
+        msg.data[2] = len;
+        msg.data[3] = flags;
+        self.call_plain(msg).map(|_| ())
     }
 
     /// Renames or moves a file or directory.

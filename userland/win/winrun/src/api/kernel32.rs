@@ -7,7 +7,7 @@
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use super::{cstr, error, exports, utf16_to_string, wstr};
-use crate::layout::PAGE;
+use crate::layout::{PAGE, page_up};
 use crate::memory::{self, HEAP};
 use crate::process::{self, *};
 use libfoddi::syscall;
@@ -619,6 +619,9 @@ extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
             image.and_then(|i| Some((i.base, i.pages.query(page - i.base)?)))
         {
             (image_base, same, MEM_COMMIT, s.protect, 0x100_0000) // MEM_IMAGE
+        } else if let Some((base, len, writable)) = crate::mapping::query(addr) {
+            let protect = if writable { 0x04 } else { 0x02 }; // PAGE_READWRITE, PAGE_READONLY
+            (base, page_up(base + len) - page, MEM_COMMIT, protect, 0x4_0000) // MEM_MAPPED
         } else if let Some((s, same)) = p.virt.query(addr) {
             let base = p.virt.region(addr).map_or(0, |r| r.base);
             let (state, protect) =

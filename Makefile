@@ -22,7 +22,7 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
@@ -573,8 +573,14 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "envs.exe: expanded: uno-%NOPE%-%%" "envs.exe: argument 3 is d\\e, argument 5 is h\"i" \
 	      "envs.exe: the child sees FODDI_TEST=uno" "envs.exe: child returned 61" \
 	      "envs.exe: child with its own environment returned 62" "envs.exe: the child wrote: written by the child" \
-	      "envs.exe: All environment checks passed" "winrun: envs.exe exited with code 55" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "envs.exe: All environment checks passed" "winrun: envs.exe exited with code 55" \
+	      "filemap.exe: a second writer gets error 32" "filemap.exe: reading locked bytes gets error 33" \
+	      "filemap.exe: locks work" "filemap.exe: ReadFile after writing the view: HELLO world" \
+	      "filemap.exe: the view after WriteFile: HELLO WORLD" "filemap.exe: the file after the views: HELLO WORLD!" \
+	      "filemap.exe: another view of the named mapping reads 42" "filemap.exe: final path: \\\\?\\C:\\MapTest\\data.bin" \
+	      "filemap.exe: drive C: is FAT32, names up to 255 characters, drive type 3, Z: type 5" \
+	      "filemap.exe: All file mapping and sharing checks passed" "winrun: filemap.exe exited with code 56" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

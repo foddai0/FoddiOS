@@ -26,6 +26,10 @@ pub mod werr {
     pub const INVALID_PARAMETER: u32 = 87;
     pub const DISK_FULL: u32 = 112;
     pub const INVALID_NAME: u32 = 123;
+    pub const SHARING_VIOLATION: u32 = 32;
+    pub const LOCK_VIOLATION: u32 = 33;
+    pub const NOT_LOCKED: u32 = 158;
+    pub const USER_MAPPED_FILE: u32 = 1224;
     pub const DIR_NOT_EMPTY: u32 = 145;
     pub const ALREADY_EXISTS: u32 = 183;
     pub const FILENAME_EXCED_RANGE: u32 = 206;
@@ -45,6 +49,8 @@ pub fn win_error(e: i64) -> u32 {
         ENOTEMPTY => werr::DIR_NOT_EMPTY,
         ENAMETOOLONG => werr::FILENAME_EXCED_RANGE,
         EINVAL => werr::INVALID_NAME,
+        EBUSY => werr::SHARING_VIOLATION,
+        EAGAIN => werr::LOCK_VIOLATION,
         _ => werr::GEN_FAILURE,
     }
 }
@@ -182,6 +188,9 @@ pub struct OpenFile {
     pub can_read: bool,
     pub can_write: bool,
     pub append: bool,
+    /// Removed when the handle closes (`FILE_FLAG_DELETE_ON_CLOSE`,
+    /// `FileDispositionInfo`).
+    pub delete_on_close: bool,
 }
 
 /// One entry found by a directory search.
@@ -208,6 +217,8 @@ pub enum Object {
     Pipe(crate::pipe::End),
     /// An open registry key.
     Key(crate::api::advapi32::OpenKey),
+    /// A file mapping (`CreateFileMapping`).
+    Mapping(alloc::sync::Arc<crate::mapping::Mapping>),
 }
 
 /// Handles of files and searches: 0x100, 0x104, ...
@@ -254,9 +265,18 @@ pub fn close(handle: u64) -> bool {
             if let Ok(m) = mount(f.mount) {
                 m.close(f.info);
             }
+            if f.delete_on_close {
+                let _ = remove(&f.path, false);
+            }
             true
         }
-        Some(Object::Search(_) | Object::Waitable(_) | Object::Pipe(_) | Object::Key(_)) => true,
+        Some(
+            Object::Search(_)
+            | Object::Waitable(_)
+            | Object::Pipe(_)
+            | Object::Key(_)
+            | Object::Mapping(_),
+        ) => true,
         None => false,
     }
 }
@@ -271,6 +291,22 @@ pub const TRUNCATE_EXISTING: u32 = 5;
 /// Opens or creates a file. Returns the handle and whether the file
 /// already existed (for ERROR_ALREADY_EXISTS).
 pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u64, bool), u32> {
+    open_shared(path, read, write, disposition, None)
+}
+
+/// [`open`] that also claims the file for Windows sharing modes:
+/// `share` is (what this open does, what it lets other opens do), bits
+/// `fs::SHARE_READ`, `SHARE_WRITE`, `SHARE_DELETE`. The claim is made
+/// before the file is truncated, as Windows checks sharing first.
+/// Filesystems without sharing modes (the read-only boot image) accept
+/// every open.
+pub fn open_shared(
+    path: &str,
+    read: bool,
+    write: bool,
+    disposition: u32,
+    share: Option<(u64, u64)>,
+) -> Result<(u64, bool), u32> {
     let r = resolve(path)?;
     if r.path.is_empty() {
         return Err(werr::ACCESS_DENIED);
@@ -297,6 +333,15 @@ pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u6
         m.close(info);
         return Err(werr::ACCESS_DENIED);
     }
+    if let Some((access, others)) = share {
+        match m.share(&info, access, others) {
+            Ok(()) | Err(EINVAL) => {}
+            Err(e) => {
+                m.close(info);
+                return Err(win_error(e));
+            }
+        }
+    }
     if existed
         && (disposition == CREATE_ALWAYS || disposition == TRUNCATE_EXISTING)
         && let Err(e) = m.truncate(&mut info, 0)
@@ -312,6 +357,7 @@ pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u6
         can_read: read,
         can_write: write,
         append: false,
+        delete_on_close: false,
     };
     Ok((insert(Object::File(f)), existed))
 }

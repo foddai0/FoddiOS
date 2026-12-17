@@ -11,6 +11,8 @@ pub mod conio;
 pub mod cxx;
 pub mod envapi;
 pub mod fileapi;
+pub mod fileinfo;
+pub mod filemap;
 pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
@@ -70,6 +72,8 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| conapi::lookup(name))
         .or_else(|| envapi::lookup(name))
         .or_else(|| fileapi::lookup(name))
+        .or_else(|| fileinfo::lookup(name))
+        .or_else(|| filemap::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
         .or_else(|| rsrc::lookup(name))

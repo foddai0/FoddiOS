@@ -34,6 +34,7 @@ mod input;
 mod layout;
 mod lists;
 mod loader;
+mod mapping;
 mod memory;
 mod menus;
 mod modules;

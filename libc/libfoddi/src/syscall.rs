@@ -212,6 +212,8 @@ pub const CAP_MINT: u64 = 18;
 pub const MEM_PHYS: u64 = 29;
 pub const PORTS_NARROW: u64 = 34;
 pub const ENOENT: i64 = -2;
+/// The resource is in use (a sharing conflict).
+pub const EBUSY: i64 = -16;
 pub const ENOTDIR: i64 = -20;
 pub const EISDIR: i64 = -21;
 pub const EIO: i64 = -5;

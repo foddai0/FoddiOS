@@ -252,6 +252,8 @@ fn main() -> i32 {
     let vcxx4_exe = text_object(VCXX4_EXE, 0x5001_4000);
     const ENVS_EXE: &[u8] = b"/boot/envs.exe";
     let envs_exe = text_object(ENVS_EXE, 0x5001_5000);
+    const FILEMAP_EXE: &[u8] = b"/boot/filemap.exe";
+    let filemap_exe = text_object(FILEMAP_EXE, 0x5001_6000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -623,6 +625,14 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(envs_exe, rights::READ)],
             [ENVS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Sharing modes, byte-range locks, file mappings, handle and
+        // volume information.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filemap_exe, rights::READ)],
+            [FILEMAP_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
