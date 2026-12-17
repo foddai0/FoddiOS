@@ -123,6 +123,26 @@ def echo_page(method, data, cookie):
     return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
             f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
             f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
+
+def kev_catalog():
+    """A stand-in for CISA's Known Exploited Vulnerabilities catalog (A4,
+    ADR-0035): 200 unrelated entries, a Hikvision one and one about the
+    pretend camera on port 2323, long enough to arrive in many pieces."""
+    vulns = [{"cveID": f"CVE-2020-{1000 + i}", "vendorProject": "Example Vendor", "product": f"Product {i}",
+              "vulnerabilityName": f"Example flaw {i}", "dateAdded": "2022-01-01",
+              "shortDescription": "Padding {with braces} and \"quotes\" to test the reader.",
+              "requiredAction": "Apply updates.", "dueDate": "2022-02-01",
+              "knownRansomwareCampaignUse": "Unknown", "notes": "", "cwes": ["CWE-20"]} for i in range(200)]
+    vulns.insert(17, {"cveID": "CVE-2021-36260", "vendorProject": "Hikvision", "product": "Various Products",
+                      "vulnerabilityName": "Hikvision Improper Input Validation", "dateAdded": "2022-01-10",
+                      "knownRansomwareCampaignUse": "Unknown", "cwes": ["CWE-20"]})
+    vulns.insert(150, {"cveID": "CVE-2099-0001", "vendorProject": "FoddiCam", "product": "FoddiCam Firmware",
+                       "vulnerabilityName": "FoddiCam Telnet Default Password", "dateAdded": "2026-12-01",
+                       "knownRansomwareCampaignUse": "Known", "cwes": []})
+    return json.dumps({"title": "CISA Catalog of Known Exploited Vulnerabilities (stand-in)",
+                       "catalogVersion": "2026.12.17", "count": len(vulns), "vulnerabilities": vulns}).encode()
+
+
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -154,6 +174,7 @@ WEB = {
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
         + b"<p id=fine>Fine.</p>"),
 }
+WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
