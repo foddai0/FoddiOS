@@ -9,6 +9,7 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
 fi
 COMMIT="$(git rev-parse HEAD)"
 START="$(date +%s)"
+tools/check-private.sh
 make lint
 make test
 echo "local-gate: make lint and make test (BIOS + UEFI) passed on $COMMIT in $(( ($(date +%s) - START) / 60 )) min"

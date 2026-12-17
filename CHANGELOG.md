@@ -12,10 +12,14 @@ release moves it under its version when `develop` is merged into `main`.
 - Legal review: a `legal-reviewer` agent for Claude Code
   (`.claude/agents/legal-reviewer.md`) checks every change before it is
   pushed for licences, copyright, trademarks, privacy and the legal side of
-  security (ADR-0042). After its first full audit: `NOTICES.txt` with every
+  security (ADR-0043). After its first full audit: `NOTICES.txt` with every
   licence text in the ISO and the update package, `SECURITY.md`, privacy,
   security and trademark sections in the README, a trademark notice in the
   About window and a privacy note on the Claude connect screen.
+- `tools/check-private.sh`, run by `tools/pre-push` and `tools/local-gate.sh`:
+  a push is refused if a new commit uses any identity other than the GitHub
+  noreply address, or the changes hold a key, a token or a personal e-mail
+  address (ADR-0043).
 - A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
   health and self-repair with Claude, a security center, a home network
   manager, activity memory and voice.

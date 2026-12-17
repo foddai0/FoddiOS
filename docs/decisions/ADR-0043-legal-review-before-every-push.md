@@ -1,4 +1,4 @@
-# ADR-0042: A legal review before every push
+# ADR-0043: A legal review, and no keys or personal e-mail, before every push
 
 - Status: accepted (2026-12-17)
 
@@ -35,6 +35,32 @@ that its findings be applied automatically.
   programs can no longer read FoddiOS's system folder (API key, password
   hashes, private keys); a stray Python wheel removed; the test API key no
   longer looks like a real one.
+
+## No keys and no personal e-mail (2026-12-17)
+
+Valerio's rule, with top priority: no key of any kind, test keys included,
+and never his personal e-mail address, may reach any FoddiOS repository.
+
+- `tools/check-private.sh` refuses a push when a commit not yet on the remote
+  is authored or committed with any identity other than the GitHub noreply
+  address `326096321+foddai0@users.noreply.github.com`, when the tree holds
+  something that looks like a private key, API key or token (or a `.key`,
+  `.pem`, `.env` file), or when the new commits add an e-mail address that is
+  not a noreply, example or test address. Third-party licence texts under
+  `assets/` are exempt, since their authors' addresses are part of the
+  notice. The script never names the personal address it protects.
+- `tools/pre-push` and `tools/local-gate.sh` run it; the legal reviewer runs it
+  too and treats any hit as a BLOCKER.
+- Test keys are made on the build machine (`tools/mktestkeys.sh`, ADR-0030)
+  and never committed.
+- Pull requests are merged without GitHub's merge button or merge API, which
+  write the account's e-mail address into the merge commit: the PR branch is
+  brought up to date with `develop` locally (a merge commit with the noreply
+  identity), the gate runs on it, and `develop` is fast-forwarded to it.
+- Commits already on GitHub that carry the address (merges made through the
+  web before this rule) stay until Valerio decides on a history rewrite;
+  GitHub's "Keep my email addresses private" and "Block command line pushes
+  that expose my email" settings stop new ones from his own account.
 
 ## Alternatives
 

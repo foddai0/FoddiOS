@@ -171,6 +171,21 @@ from any data the project itself receives. Check:
   the host), a legal notice/imprint where required.
 - **Children**: no feature should target children or collect their data.
 
+### 0. Hard check: no keys, no personal e-mail (always, before anything else)
+Valerio's top-priority rule: no key of any kind (test keys included) and never
+his personal e-mail address in any repository, in files or in commit metadata.
+- Run `tools/check-private.sh` (default range: the commits not yet on the
+  remote). Any failure is a **BLOCKER**. In a full audit, also run it on the
+  whole history (`tools/check-private.sh origin/develop`): older merge commits
+  made through GitHub's web interface still carry another address; they are
+  known (ADR-0043), so list how many there are without repeating the address.
+- Every commit to be pushed must be authored and committed as
+  `326096321+foddai0@users.noreply.github.com`; any other address in `%ae` or
+  `%ce` is a BLOCKER (`git log --format='%h %ae %ce' origin/develop..HEAD`).
+- Any added e-mail address that is not a noreply, example or test address is
+  a BLOCKER, unless it is inside a third-party licence text that must be kept.
+- Never write the personal address into a report, a fix, a test or a pattern.
+
 ### 5. Security, from the legal side
 - `SECURITY.md` with a private reporting channel (GitHub private vulnerability
   reporting or an address), what is supported, and a response promise the
