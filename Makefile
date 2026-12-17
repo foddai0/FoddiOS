@@ -22,7 +22,7 @@ HOST_CRATES := libc/gfx libc/locale libc/crypto libc/tls libc/qr libc/json libc/
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
@@ -331,7 +331,8 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
-  v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:waits_to_be_closed wait:1 \
+  v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
+  x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
   wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
@@ -546,8 +547,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "filedlg.exe: save as: C:\\DlgTest\\dialogo.txt (name at 11, extension at 19)" \
 	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
 	      "winrun: filedlg.exe exited with code 48" \
-	      "console.exe: All console checks passed" "winrun: console.exe exited with code 53" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "console.exe: All console checks passed" "winrun: console.exe exited with code 53" \
+	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -583,7 +585,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
-	      "ask.exe: You typed: roma (4 characters)" "winrun: console window closed" "shell: winrun exited with code 5" \
+	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "xnote.exe: saved 24 bytes to C:\\xnote.txt" \

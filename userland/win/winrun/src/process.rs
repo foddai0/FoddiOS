@@ -197,6 +197,7 @@ pub fn exit(code: u32) -> ! {
         }
     }
     println!("winrun: {} exited with code {}", p.name, code);
+    crate::files::detach_all();
     if let Some(w) = crate::window::get() {
         w.ended(&mut p.console.screen, code);
     }

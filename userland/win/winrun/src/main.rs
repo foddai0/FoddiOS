@@ -29,6 +29,7 @@ mod console;
 mod controls;
 mod files;
 mod gdi;
+mod input;
 mod layout;
 mod lists;
 mod loader;
