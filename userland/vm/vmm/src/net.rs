@@ -7,20 +7,21 @@
 //! hands over is checked against the guest's RAM before it is used.
 
 use crate::guest::Memory;
+use crate::virtq::{DESC_WRITE, Desc, Queue};
 use libfoddi::fs::BUF_SIZE;
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::net as proto;
 
-/// Entries per queue. A legacy driver cannot choose the size, so the
-/// queue layout follows from it.
-const QUEUE_SIZE: u64 = 16;
+/// Most entries per queue. A legacy driver cannot choose the size, so the
+/// queue layout follows from the size the device gives: the monitor's own
+/// test guest uses 16; Linux needs room for a whole fragmented packet
+/// (19 descriptors) before it sends at all, and gets 256.
+const QUEUE_MAX: u16 = 256;
 /// The legacy virtio-net header without mergeable buffers.
 const HEADER: usize = 10;
 const FRAME: usize = 1514;
 const FEATURE_MAC: u32 = 1 << 5;
 const STATUS_DRIVER_OK: u8 = 4;
-const DESC_NEXT: u16 = 1;
-const DESC_WRITE: u16 = 2;
 
 /// A port of the virtual switch in netd.
 pub struct Port {
@@ -81,61 +82,10 @@ impl Port {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-struct Queue {
-    /// Guest page number of the queue (0: not set up).
-    pfn: u32,
-    /// Next available-ring entry the device will take.
-    next_avail: u16,
-    /// The device's used-ring index.
-    used: u16,
-}
-
-impl Queue {
-    fn base(&self) -> u64 {
-        (self.pfn as u64) << 12
-    }
-
-    fn avail_ring(&self) -> u64 {
-        self.base() + 16 * QUEUE_SIZE
-    }
-
-    fn used_ring(&self) -> u64 {
-        self.base() + (16 * QUEUE_SIZE + 6 + 2 * QUEUE_SIZE).next_multiple_of(4096)
-    }
-
-    /// The head of the next chain the guest made available.
-    fn take(&mut self, mem: &Memory) -> Option<u16> {
-        if self.pfn == 0 || mem.read16(self.avail_ring() + 2)? == self.next_avail {
-            return None;
-        }
-        let slot = self.next_avail as u64 % QUEUE_SIZE;
-        let head = mem.read16(self.avail_ring() + 4 + 2 * slot)?;
-        self.next_avail = self.next_avail.wrapping_add(1);
-        Some(head % QUEUE_SIZE as u16)
-    }
-
-    /// Descriptor `i`: (address, length, flags, next).
-    fn desc(&self, mem: &Memory, i: u16) -> Option<(u64, u32, u16, u16)> {
-        let d = self.base() + 16 * (i as u64 % QUEUE_SIZE);
-        Some((mem.read64(d)?, mem.read32(d + 8)?, mem.read16(d + 12)?, mem.read16(d + 14)?))
-    }
-
-    fn give_back(&mut self, mem: &mut Memory, head: u16, len: u32) {
-        let slot = self.used as u64 % QUEUE_SIZE;
-        let e = self.used_ring() + 4 + 8 * slot;
-        let _ = mem.write32(e, head as u32);
-        let _ = mem.write32(e + 4, len);
-        self.used = self.used.wrapping_add(1);
-        let _ = mem.write16(self.used_ring() + 2, self.used);
-    }
-}
-
 pub struct Nic {
+    queue_size: u16,
     mac: [u8; 6],
     port: Option<Port>,
-    pub pci_command: u16,
-    pub bar0: u32,
     guest_features: u32,
     select: u16,
     status: u8,
@@ -146,17 +96,17 @@ pub struct Nic {
 }
 
 impl Nic {
-    pub fn new(mac: [u8; 6], port: Option<Port>) -> Nic {
+    pub fn new(mac: [u8; 6], port: Option<Port>, queue_size: u16) -> Nic {
+        let queue_size = queue_size.clamp(1, QUEUE_MAX);
         Nic {
+            queue_size,
             mac,
             port,
-            pci_command: 0,
-            bar0: crate::NET_IO_BASE as u32 | 1,
             guest_features: 0,
             select: 0,
             status: 0,
             isr: 0,
-            queues: [Queue::default(); 2],
+            queues: [Queue::new(queue_size); 2],
             sent: 0,
             received: 0,
         }
@@ -167,7 +117,7 @@ impl Nic {
         self.select = 0;
         self.status = 0;
         self.isr = 0;
-        self.queues = [Queue::default(); 2];
+        self.queues = [Queue::new(self.queue_size); 2];
     }
 
     /// The legacy register block (common header, then the MAC address).
@@ -177,13 +127,23 @@ impl Nic {
         r[4..8].copy_from_slice(&self.guest_features.to_le_bytes());
         let q = self.queues.get(self.select as usize);
         r[8..12].copy_from_slice(&q.map_or(0, |q| q.pfn).to_le_bytes());
-        let size = if q.is_some() { QUEUE_SIZE as u16 } else { 0 };
+        let size = if q.is_some() { self.queue_size } else { 0 };
         r[12..14].copy_from_slice(&size.to_le_bytes());
         r[14..16].copy_from_slice(&self.select.to_le_bytes());
         r[0x12] = self.status;
         r[0x13] = self.isr;
         r[0x14..0x1a].copy_from_slice(&self.mac);
         r
+    }
+
+    /// FoddiOS's own address (see [`Port::host_address`]); 0 without a port.
+    pub fn host_address(&self) -> u32 {
+        self.port.as_ref().map_or(0, |p| p.host_address())
+    }
+
+    /// The interrupt line: asserted while the ISR has a bit set.
+    pub fn irq(&self) -> bool {
+        self.isr != 0
     }
 
     pub fn read(&mut self, _mem: &mut Memory, offset: u16, size: u32) -> u32 {
@@ -203,7 +163,7 @@ impl Nic {
             0x04 => self.guest_features = v & FEATURE_MAC,
             0x08 => {
                 if let Some(q) = self.queues.get_mut(self.select as usize) {
-                    *q = Queue { pfn: v, ..Queue::default() };
+                    q.set_pfn(v);
                 }
             }
             0x0e => self.select = v as u16,
@@ -230,18 +190,14 @@ impl Nic {
         while let Some(head) = q.take(mem) {
             let mut frame = [0u8; HEADER + FRAME];
             let mut len = 0;
-            let mut i = head;
-            for _ in 0..QUEUE_SIZE {
-                let Some((addr, n, flags, next)) = q.desc(mem, i) else { break };
-                let take = (n as usize).min(frame.len() - len);
-                if let Some(src) = mem.slice(addr as usize, take) {
+            let mut chain = [Desc { addr: 0, len: 0, flags: 0, next: 0 }; QUEUE_MAX as usize];
+            let n = q.chain(mem, head, &mut chain);
+            for d in &chain[..n] {
+                let take = (d.len as usize).min(frame.len() - len);
+                if let Some(src) = mem.slice(d.addr as usize, take) {
                     frame[len..len + take].copy_from_slice(src);
                     len += take;
                 }
-                if flags & DESC_NEXT == 0 {
-                    break;
-                }
-                i = next;
             }
             if len > HEADER + 14
                 && let Some(port) = self.port.as_mut()
@@ -275,21 +231,20 @@ impl Nic {
             }
             let total = HEADER + n;
             let mut written = 0;
-            let mut i = head;
-            for _ in 0..QUEUE_SIZE {
-                let Some((addr, len, flags, next)) = q.desc(mem, i) else { break };
-                if flags & DESC_WRITE == 0 {
+            let mut chain = [Desc { addr: 0, len: 0, flags: 0, next: 0 }; QUEUE_MAX as usize];
+            let count = q.chain(mem, head, &mut chain);
+            for d in &chain[..count] {
+                if d.flags & DESC_WRITE == 0 {
                     break;
                 }
-                let k = (len as usize).min(total - written);
-                if let Some(dst) = mem.slice_mut(addr as usize, k) {
+                let k = (d.len as usize).min(total - written);
+                if let Some(dst) = mem.slice_mut(d.addr as usize, k) {
                     dst.copy_from_slice(&frame[written..written + k]);
                     written += k;
                 }
-                if written == total || flags & DESC_NEXT == 0 {
+                if written == total {
                     break;
                 }
-                i = next;
             }
             q.give_back(mem, head, written as u32);
             self.isr |= 1;

@@ -177,6 +177,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmlinuxtest.iso vmlinuxtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
@@ -494,7 +495,17 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+# The Linux test guest of the virtual machine monitor (V3): a small kernel
+# and a BusyBox initramfs, downloaded and built by tools/mklinux-guest.sh
+# (cached in ~/.cache/foddios), on the disk of the Linux VM test.
+LINUX_GUEST := build/linux-guest/bzImage
+LINUX_DISK := build/test/linux-disk.img
+$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/udhcpc.script
+	tools/mklinux-guest.sh build/linux-guest
+$(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
+	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
+
+test: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
@@ -946,6 +957,19 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" || exit 1; \
 	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
+	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
+	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
+	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
+	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
+	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
+	    "vm1: udhcpc: eth0 has 10.0.2." "vm1: 64 bytes from 10.0.2.2" "vm1: guest halted" \
+	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" || exit 1; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
+	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
+	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
+	  grep -h "vm1: Linux version\|vm1: 64 bytes\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-install

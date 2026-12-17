@@ -54,6 +54,14 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
 ## Progress
 - V1 merged (PR 31).
 - First monitor and switch: `userland/vm/vmm` (ELF direct boot, serial port, PCI, legacy virtio-net), netd's external switch (`PORT_*` calls), and the `vmnettest` boot image in which two VMs get their own addresses. Legacy virtio was chosen first because it needs no PCI capability lists or MSI-X; Linux drives it too. The modern interface comes with guest interrupts.
+- V3 done: the monitor boots Linux. Choices made on the way:
+  - **Linux direct boot** with the 64-bit entry of the x86 boot protocol (2.12+): the monitor loads the bzImage's protected-mode part at its preferred address, the initramfs at the top of RAM, fills the zero page (setup header, command line, E820 map, a VESA framebuffer in `screen_info`) and a GDT with the boot selectors 0x10/0x18. No firmware is needed, which also avoids the real-mode limitation of QEMU 8.2 below.
+  - **Interrupts through two emulated 8259 PICs, no local APIC** (CPUID hides it): one vCPU needs nothing more, the PIC is a small device, and Linux supports it fully ("XT-PIC"). An emulated LAPIC and I/O APIC come with multiprocessor guests (V6). The PIT runs from the TSC the guest shares with the host; the monitor arms a kernel timer (`notify_timer`) on the notification `vcpu_run` watches, so a guest that computes is interrupted on time, and sleeps in `notify_wait` while the guest halts. The guest is told the TSC frequency FoddiOS measured (`tsc_early_khz=`).
+  - **The guest's CPUID** is the host's, filtered to what needs no help: one core, no APIC, no XSAVE (FXSAVE switches its x87/SSE state), no MTRR, MCA, PCID, x2APIC, MONITOR or SVM; the hypervisor bit and the signature "FoddiOS VMM " at 0x40000000.
+  - **MSRs that only hold guest state pass through** (EFER, PAT, STAR/LSTAR/CSTAR/SFMASK, the FS/GS/kernel-GS bases, SYSENTER): the processor keeps them in the VMCB or VMLOAD/VMSAVE switches them, so no exit is needed; every other MSR still exits (reads give 0, writes are ignored, the TSC is read).
+  - **Legacy virtio-blk** (128 entries, seg_max, flush) over an image file through the vfs, served synchronously; virtio-net's queues grew to 256 entries for Linux, which waits for room for a whole fragmented packet (19 descriptors) before it sends; both raise level-triggered PCI interrupts (IRQ 10 and 11).
+  - Found on the way: after `sti; hlt` the exit reports the interrupt shadow, which ends with the HLT; the monitor must not wait for it, or it never injects the interrupt that wakes the guest.
+  - Test guest: Linux 6.8 (Ubuntu's source package) with a small configuration (`tools/linux-guest/kernel.config`) and BusyBox, downloaded and built by `tools/mklinux-guest.sh`, never stored in the repository or in FoddiOS images (docs/THIRD_PARTY.md).
 
 ## Consequences
 - The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.

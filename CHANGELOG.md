@@ -9,6 +9,14 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
+  a Linux kernel directly (64-bit boot protocol) and emulates a 16550
+  serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
+  clock, a PCI bus, a virtio disk backed by an image file, a virtio
+  network card on the virtual switch, both with interrupts, and an
+  800x600 framebuffer. The boot test starts a small Linux with BusyBox in
+  a VM: it reaches its shell, reads and writes its disk, gets an address
+  by DHCP, pings the gateway and draws its console on the screen.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
