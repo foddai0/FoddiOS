@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Security watch: a `security-watch` agent for Claude Code
+  (`.claude/agents/security-watch.md`) reads public vulnerability sources
+  twice a week, maps them to FoddiOS components and audits the matching
+  code; public reports in `docs/security/reports/`, serious findings in
+  private advisories (ADR-0060).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
