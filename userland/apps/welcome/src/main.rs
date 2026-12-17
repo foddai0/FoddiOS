@@ -33,6 +33,7 @@ fn main() -> i32 {
     let name =
         core::str::from_utf8(&name[..((args[0] >> 8 & 0xff) as usize).min(24)]).unwrap_or("");
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let text = tr(lang, "welcome.text");
     let line = 22;
@@ -56,9 +57,9 @@ fn main() -> i32 {
 
     let draw = |win: &mut libfoddi::display::Surface, state: State, install_state: State| {
         let mut c = Canvas::new(win.pixels(), W, h, W as usize);
-        c.fill_rect(Rect::new(0, 0, W, h), color::SURFACE);
+        c.fill_rect(Rect::new(0, 0, W, h), color::surface());
         ui::logo(&mut c, &f.medium28, Rect::new(PAD, PAD, 44, 44));
-        f.medium20.draw(&mut c, PAD, PAD + 44 + 20 + 16, hello, color::FOREGROUND);
+        f.medium20.draw(&mut c, PAD, PAD + 44 + 20 + 16, hello, color::foreground());
         f.regular14.draw_wrapped(
             &mut c,
             PAD,
@@ -66,7 +67,7 @@ fn main() -> i32 {
             W - 2 * PAD,
             line,
             text,
-            color::MUTED,
+            color::muted(),
         );
         ui::button(&mut c, &f.medium14, button, label, ButtonKind::Primary, state);
         if let Some(r) = install {
@@ -91,6 +92,10 @@ fn main() -> i32 {
             if e.is(EventKind::Close) {
                 return 0;
             }
+            let restyle = e.is(EventKind::AppearanceChanged);
+            if restyle {
+                foddi_gfx::theme::apply(e.code);
+            }
             let over = button.contains(e.x, e.y) && !e.is(EventKind::Leave);
             let iover = install.is_some_and(|r| r.contains(e.x, e.y)) && !e.is(EventKind::Leave);
             if e.is(EventKind::ButtonDown) && e.code == 0 {
@@ -111,7 +116,7 @@ fn main() -> i32 {
             } else if e.is(EventKind::Key) && e.code == '\n' as u32 {
                 return 0;
             }
-            let changed = over != hover || iover != ihover;
+            let changed = over != hover || iover != ihover || restyle;
             if changed || e.is(EventKind::ButtonDown) || e.is(EventKind::ButtonUp) {
                 hover = over;
                 ihover = iover;

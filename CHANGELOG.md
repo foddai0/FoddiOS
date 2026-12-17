@@ -8,6 +8,18 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- Appearance: Settings > Appearance picks light or dark mode and a colour
+  theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
+  and the window frames follow at once, and the choice is saved
+  (ADR-0031). The interface now draws with semantic design tokens built on
+  primitive colour ramps, and a host test checks WCAG AA contrast for
+  every theme in both modes.
+
+### Changed
+- Dark mode buttons and accent fills have dark text on the accent (white
+  on the orange was below AA contrast).
+
 ## [0.2.1] — 2026-12-16
 
 ### Changed

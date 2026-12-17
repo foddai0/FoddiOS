@@ -31,8 +31,6 @@ pub const ROWS: usize = 25;
 const PAD: i32 = 12;
 const LINE_H: i32 = 20;
 const BACKGROUND: Color = Color::hex(0x141317);
-const TEXT: Color = color::FOREGROUND;
-const NOTE: Color = color::MUTED;
 /// Exit code of a program whose console was closed or got Ctrl+C
 /// (`STATUS_CONTROL_C_EXIT`).
 pub const CONTROL_C_EXIT: u32 = 0xc000_013a;
@@ -86,6 +84,7 @@ pub fn get() -> Option<&'static mut Window> {
 /// Opens the console window on the display behind `cap`, titled `title`.
 pub fn open(cap: Handle, lang: Lang, title: &str) -> Result<(), i64> {
     let mut d = Display::connect(cap)?;
+    foddi_gfx::theme::apply(d.appearance);
     let font = Font::parse(MONO);
     let advance = font.glyph('M').map_or(8 * 64, |g| g.advance);
     let width = 2 * PAD + (COLS as i32 * advance + 63) / 64;
@@ -144,13 +143,13 @@ impl Window {
                 }
                 let x = PAD + (col as i32 * self.advance + 32) / 64;
                 let mut buf = [0u8; 4];
-                let colour = if cell.note { NOTE } else { TEXT };
+                let colour = if cell.note { color::muted() } else { color::foreground() };
                 self.font.draw(&mut c, x, y + baseline, cell.c.encode_utf8(&mut buf), colour);
             }
             if self.cursor && row == self.cy && self.cx < COLS {
                 let x = PAD + (self.cx as i32 * self.advance + 32) / 64;
                 let cw = (self.advance + 63) / 64;
-                c.fill_rect(Rect::new(x, y + LINE_H - 4, cw, 2), color::PRIMARY);
+                c.fill_rect(Rect::new(x, y + LINE_H - 4, cw, 2), color::primary());
             }
         }
     }

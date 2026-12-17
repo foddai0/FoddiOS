@@ -8,7 +8,7 @@
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::color;
-use foddi_gfx::{Canvas, Color, Rect, icon, icons};
+use foddi_gfx::{Canvas, Rect, icon, icons};
 use foddi_locale::{Lang, tr, tr_fmt};
 use libfoddi::display::{Display, FLAG_ALPHA, LAYER_TOP, Surface};
 use libfoddi::ipc::Handle;
@@ -92,6 +92,14 @@ impl Notice {
         let _ = d.show(&self.surface, true);
     }
 
+    /// The appearance changed: redraws the card if it is shown.
+    pub fn restyle(&mut self, d: &Display, fonts: &Fonts, lang: Lang) {
+        if self.shown {
+            self.told = (0, 0);
+            self.check(d, fonts, lang);
+        }
+    }
+
     pub fn hide(&mut self, d: &Display) {
         self.shown = false;
         let _ = d.show(&self.surface, false);
@@ -112,10 +120,10 @@ impl Notice {
         let mut c = Canvas::new_argb(self.surface.pixels(), w, h, w as usize);
         c.clear();
         let card = Rect::new(MARGIN, MARGIN, CARD_W, CARD_H);
-        c.drop_shadow(card, 12, 14, 4, Color::hex(0x000000), 140);
-        c.fill_round_rect(card, 10, color::CONTROL_BORDER);
-        c.fill_round_rect(card.inset(1), 9, color::SURFACE);
-        let accent = if failing { color::DANGER } else { color::WARNING };
+        c.drop_shadow(card, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
+        c.fill_round_rect(card, 10, color::control_border());
+        c.fill_round_rect(card.inset(1), 9, color::surface());
+        let accent = if failing { color::danger() } else { color::warning() };
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, accent);
         icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, accent);
         let mut n = [0u8; 4];
@@ -127,11 +135,11 @@ impl Notice {
             (tr_fmt(lang, "notice.disk.attention", number, &mut buf), "notice.disk.attention.text")
         };
         let x = card.x + 54;
-        f.semibold16.draw(&mut c, x, card.y + 30, title, color::FOREGROUND);
-        f.regular14.draw(&mut c, x, card.y + 54, tr(lang, text), color::FOREGROUND);
-        f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::MUTED);
+        f.semibold16.draw(&mut c, x, card.y + 30, title, color::foreground());
+        f.regular14.draw(&mut c, x, card.y + 54, tr(lang, text), color::foreground());
+        f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
-        icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::MUTED);
+        icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
         let _ = d.present_all(&self.surface);
     }
 }

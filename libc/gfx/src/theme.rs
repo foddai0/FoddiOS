@@ -1,0 +1,613 @@
+//! Appearance: colour themes and light/dark mode (ADR-0031).
+//!
+//! Colours come in two layers:
+//!
+//! 1. **Primitives** ([`palette`]): raw colour ramps with no meaning, a
+//!    neutral ramp per mode and one brand ramp per theme (steps 50 to 950,
+//!    light to dark, like most design systems).
+//! 2. **Semantic tokens** ([`Neutral`] and [`Brand`]): what a colour is
+//!    for (window background, muted text, the default button...). Programs
+//!    only use these, through `foddi_gfx::ui::color`.
+//!
+//! The **mode** (light or dark) picks the neutral tokens: surfaces, text,
+//! borders, window frames, status colours. The **theme** (Orange,
+//! Maestrale, Violet) picks the brand tokens: accent fills, selection,
+//! focus rings, the wallpaper's glows. Every theme exists in both modes, so
+//! the brand tokens are chosen per (theme, mode).
+//!
+//! The current appearance is a process-wide setting: a program reads it
+//! from the display server when it connects and again on every
+//! `AppearanceChanged` event, calls [`set`] and redraws.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::Color;
+
+/// A colour theme: the brand colours.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Theme {
+    /// The original FoddiOS look: warm orange.
+    Orange = 0,
+    /// Maestrale Lab's blue, toned down.
+    Maestrale = 1,
+    /// A soft violet.
+    Violet = 2,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Orange, Theme::Maestrale, Theme::Violet];
+
+    pub const fn from_index(i: u32) -> Theme {
+        match i {
+            1 => Theme::Maestrale,
+            2 => Theme::Violet,
+            _ => Theme::Orange,
+        }
+    }
+
+    /// The key of its name in the locale catalogs.
+    pub const fn name_key(self) -> &'static str {
+        match self {
+            Theme::Orange => "appearance.theme.orange",
+            Theme::Maestrale => "appearance.theme.maestrale",
+            Theme::Violet => "appearance.theme.violet",
+        }
+    }
+
+    /// The word used in the saved setting (`FoddiOS/appearance`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Theme::Orange => "orange",
+            Theme::Maestrale => "maestrale",
+            Theme::Violet => "violet",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.id() == s)
+    }
+
+    /// The theme's brand ramp.
+    pub const fn ramp(self) -> &'static palette::Ramp {
+        match self {
+            Theme::Orange => &palette::ORANGE,
+            Theme::Maestrale => &palette::MAESTRALE,
+            Theme::Violet => &palette::VIOLET,
+        }
+    }
+}
+
+/// Light or dark surfaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Mode {
+    Dark = 0,
+    Light = 1,
+}
+
+impl Mode {
+    pub const fn from_index(i: u32) -> Mode {
+        if i == 1 { Mode::Light } else { Mode::Dark }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Mode::Dark => "dark",
+            Mode::Light => "light",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Mode> {
+        [Mode::Dark, Mode::Light].into_iter().find(|m| m.id() == s)
+    }
+}
+
+/// A theme in a mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Appearance {
+    pub theme: Theme,
+    pub mode: Mode,
+}
+
+impl Appearance {
+    /// What FoddiOS looks like until the user picks something else.
+    pub const DEFAULT: Appearance = Appearance { theme: Theme::Orange, mode: Mode::Dark };
+
+    /// The form the display protocol carries: theme in bits 0-7, mode in
+    /// bits 8-15.
+    pub const fn code(self) -> u32 {
+        self.theme as u32 | (self.mode as u32) << 8
+    }
+
+    pub const fn from_code(code: u32) -> Appearance {
+        Appearance {
+            theme: Theme::from_index(code & 0xff),
+            mode: Mode::from_index(code >> 8 & 0xff),
+        }
+    }
+
+    /// Parses the saved setting: `theme=<id>` and `mode=<id>` lines;
+    /// missing or unknown values keep the default.
+    pub fn parse(text: &str) -> Appearance {
+        let mut a = Appearance::DEFAULT;
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "theme" => a.theme = Theme::from_id(v.trim()).unwrap_or(a.theme),
+                "mode" => a.mode = Mode::from_id(v.trim()).unwrap_or(a.mode),
+                _ => {}
+            }
+        }
+        a
+    }
+
+    /// The semantic tokens of this appearance.
+    pub fn tokens(self) -> (&'static Neutral, &'static Brand) {
+        let neutral = match self.mode {
+            Mode::Dark => &NEUTRAL_DARK,
+            Mode::Light => &NEUTRAL_LIGHT,
+        };
+        let brand = &BRANDS[self.theme as usize][self.mode as usize];
+        (neutral, brand)
+    }
+}
+
+static CURRENT: AtomicU32 = AtomicU32::new(Appearance::DEFAULT.code());
+
+/// Sets this program's appearance. Redraw afterwards.
+pub fn set(a: Appearance) {
+    CURRENT.store(a.code(), Ordering::Relaxed);
+}
+
+/// Sets this program's appearance from a display protocol code
+/// (`Display::appearance`, `AppearanceChanged` events).
+pub fn apply(code: u32) {
+    set(Appearance::from_code(code));
+}
+
+/// This program's appearance.
+pub fn get() -> Appearance {
+    Appearance::from_code(CURRENT.load(Ordering::Relaxed))
+}
+
+/// Primitive colours: ramps with no meaning attached.
+pub mod palette {
+    use crate::Color;
+
+    /// A colour ramp from 50 (lightest) to 950 (darkest).
+    pub struct Ramp {
+        pub s50: Color,
+        pub s100: Color,
+        pub s200: Color,
+        pub s300: Color,
+        pub s400: Color,
+        pub s500: Color,
+        pub s600: Color,
+        pub s700: Color,
+        pub s800: Color,
+        pub s900: Color,
+        pub s950: Color,
+    }
+
+    const fn ramp(v: [u32; 11]) -> Ramp {
+        Ramp {
+            s50: Color::hex(v[0]),
+            s100: Color::hex(v[1]),
+            s200: Color::hex(v[2]),
+            s300: Color::hex(v[3]),
+            s400: Color::hex(v[4]),
+            s500: Color::hex(v[5]),
+            s600: Color::hex(v[6]),
+            s700: Color::hex(v[7]),
+            s800: Color::hex(v[8]),
+            s900: Color::hex(v[9]),
+            s950: Color::hex(v[10]),
+        }
+    }
+
+    /// Warm orange around FoddiOS's original accent (#ec7a32, step 500).
+    pub const ORANGE: Ramp = ramp([
+        0xfdf1e8, 0xfbe2d0, 0xf7c4a0, 0xffb27c, 0xf38c4a, 0xec7a32, 0xbb5214, 0x99410e, 0x7a330c,
+        0x5a3520, 0x3f2b20,
+    ]);
+
+    /// Maestrale blue: the hue of Maestrale Lab's #2453c4 with much less
+    /// saturation, for a calmer accent (Valerio, 2026-12-17).
+    pub const MAESTRALE: Ramp = ramp([
+        0xeef2f9, 0xdde5f3, 0xbccbe6, 0xa9bde6, 0x86a1d6, 0x6383c6, 0x4565a6, 0x37528a, 0x2b416f,
+        0x2b3754, 0x232a3b,
+    ]);
+
+    /// Soft violet.
+    pub const VIOLET: Ramp = ramp([
+        0xf4f1fb, 0xe8e1f7, 0xd1c3f0, 0xc2afef, 0xa891e2, 0x8d6fd7, 0x6c4fbd, 0x593fa0, 0x46317f,
+        0x3d2e5e, 0x2d263c,
+    ]);
+
+    /// Graphite for dark mode, from the window background up.
+    pub mod graphite {
+        use crate::Color;
+        pub const G0: Color = Color::hex(0x141316);
+        pub const G1: Color = Color::hex(0x1c1b1f);
+        pub const G2: Color = Color::hex(0x1e1d21);
+        pub const G3: Color = Color::hex(0x242328);
+        pub const G4: Color = Color::hex(0x27262b);
+        pub const G5: Color = Color::hex(0x2c2b30);
+        pub const G6: Color = Color::hex(0x323137);
+        pub const G7: Color = Color::hex(0x34333a);
+        pub const G8: Color = Color::hex(0x3a393f);
+        pub const G9: Color = Color::hex(0x3d3c43);
+        pub const G10: Color = Color::hex(0x46454c);
+        pub const G11: Color = Color::hex(0x55545b);
+        pub const G12: Color = Color::hex(0x8f8d96);
+        pub const G13: Color = Color::hex(0x9d9ba3);
+        pub const G14: Color = Color::hex(0xe8e7ea);
+        pub const G15: Color = Color::hex(0xf2f1f4);
+    }
+
+    /// Cool greys for light mode, from white down.
+    pub mod paper {
+        use crate::Color;
+        pub const P0: Color = Color::hex(0xffffff);
+        pub const P1: Color = Color::hex(0xf8f8fa);
+        pub const P2: Color = Color::hex(0xf3f3f6);
+        pub const P3: Color = Color::hex(0xefeff2);
+        pub const P4: Color = Color::hex(0xebebef);
+        pub const P5: Color = Color::hex(0xe5e5ea);
+        pub const P6: Color = Color::hex(0xe1e1e6);
+        pub const P7: Color = Color::hex(0xdadae0);
+        pub const P8: Color = Color::hex(0xd2d1d8);
+        pub const P9: Color = Color::hex(0xc6c5cd);
+        pub const P10: Color = Color::hex(0xb3b2ba);
+        pub const P11: Color = Color::hex(0x6a6872);
+        pub const P12: Color = Color::hex(0x5d5b65);
+        pub const P13: Color = Color::hex(0x1b1a1f);
+    }
+
+    /// Status hues.
+    pub const GREEN_400: Color = Color::hex(0x3fb950);
+    pub const GREEN_700: Color = Color::hex(0x1a7f37);
+    pub const AMBER_400: Color = Color::hex(0xf0a030);
+    pub const AMBER_700: Color = Color::hex(0x9a5b00);
+    pub const RED_400: Color = Color::hex(0xf0656a);
+    pub const RED_500: Color = Color::hex(0xe5484d);
+    pub const RED_600: Color = Color::hex(0xc9343a);
+    pub const RED_700: Color = Color::hex(0xb02a30);
+    pub const WHITE: Color = Color::hex(0xffffff);
+    pub const BLACK: Color = Color::hex(0x000000);
+}
+
+/// Semantic tokens that follow the mode.
+#[derive(Debug)]
+pub struct Neutral {
+    /// Window background.
+    pub canvas: Color,
+    /// Cards, fields and menus on the window background.
+    pub surface: Color,
+    /// Body text and icons.
+    pub foreground: Color,
+    /// Secondary text, placeholders, inactive icons.
+    pub muted: Color,
+    pub border: Color,
+    /// Track of segmented controls, quiet fills.
+    pub nav_fill: Color,
+    /// Row under the pointer in lists, menus and sidebars.
+    pub nav_hover: Color,
+    /// Outline of buttons and fields.
+    pub control_border: Color,
+    pub control_hover: Color,
+    pub control_pressed: Color,
+    pub separator: Color,
+    /// Icon tiles of features that do not exist yet.
+    pub tile_disabled: Color,
+    /// Status colours, readable as text on `surface` and `canvas`.
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    /// Text and icons on coloured app tiles.
+    pub on_tile: Color,
+    /// Desktop behind the wallpaper (seen only before it is drawn).
+    pub desktop: Color,
+    /// Window frames drawn by the display server.
+    pub title_focused: Color,
+    pub title_unfocused: Color,
+    pub frame_border: Color,
+    pub title_separator: Color,
+    pub title_text: Color,
+    pub title_muted: Color,
+    pub caption_hover: Color,
+    pub caption_pressed: Color,
+    pub caption_disabled: Color,
+    pub close_hover: Color,
+    pub close_pressed: Color,
+    /// Shadow under windows and menus, and how strong it is (0-255) on a
+    /// focused window.
+    pub shadow: Color,
+    pub shadow_alpha: u32,
+    /// The translucent taskbar: fill and its alpha, the hairline on top.
+    pub taskbar: Color,
+    pub taskbar_alpha: u32,
+    pub taskbar_edge: Color,
+    pub taskbar_edge_alpha: u32,
+    /// Hover highlight drawn over translucent surfaces, and its alpha.
+    pub overlay: Color,
+    pub overlay_alpha: u32,
+    /// Tooltips.
+    pub tooltip: Color,
+    pub tooltip_border: Color,
+    /// A hovered card or tile.
+    pub card_hover: Color,
+}
+
+/// Semantic tokens that follow the theme (and the mode).
+#[derive(Debug)]
+pub struct Brand {
+    /// Accent fill: default buttons, selection, switches.
+    pub primary: Color,
+    pub primary_hover: Color,
+    pub primary_pressed: Color,
+    pub primary_disabled: Color,
+    /// Text and icons on `primary` (at least 4.5:1).
+    pub on_primary: Color,
+    /// Selected row in a list or sidebar.
+    pub nav_active: Color,
+    /// Text and icons on `nav_active`, and accent text on surfaces.
+    pub nav_active_text: Color,
+    /// Soft accent fill: focus halos, icon tiles, highlight rows.
+    pub brand_soft: Color,
+    /// Selected text in fields.
+    pub selection: Color,
+    /// Wallpaper: vertical gradient and three glows (big, bright, corner).
+    pub wall_top: Color,
+    pub wall_bottom: Color,
+    pub wall_glows: [Color; 3],
+}
+
+use palette::graphite as g;
+use palette::paper as p;
+
+pub static NEUTRAL_DARK: Neutral = Neutral {
+    canvas: g::G1,
+    surface: g::G4,
+    foreground: g::G15,
+    muted: g::G13,
+    border: g::G8,
+    nav_fill: g::G5,
+    nav_hover: g::G6,
+    control_border: g::G10,
+    control_hover: g::G7,
+    control_pressed: g::G9,
+    separator: Color::hex(0x333238),
+    tile_disabled: Color::hex(0x4a4950),
+    success: palette::GREEN_400,
+    warning: palette::AMBER_400,
+    danger: palette::RED_400,
+    on_tile: palette::WHITE,
+    desktop: g::G0,
+    title_focused: g::G3,
+    title_unfocused: g::G2,
+    frame_border: Color::hex(0x3e3d44),
+    title_separator: g::G5,
+    title_text: g::G14,
+    title_muted: g::G12,
+    caption_hover: g::G7,
+    caption_pressed: g::G9,
+    caption_disabled: g::G11,
+    close_hover: palette::RED_500,
+    close_pressed: Color::hex(0xc23a3f),
+    shadow: palette::BLACK,
+    shadow_alpha: 150,
+    taskbar: Color::hex(0x1a181c),
+    taskbar_alpha: 228,
+    taskbar_edge: palette::WHITE,
+    taskbar_edge_alpha: 26,
+    overlay: palette::WHITE,
+    overlay_alpha: 22,
+    tooltip: Color::hex(0x2a2829),
+    tooltip_border: Color::hex(0x4d4b52),
+    card_hover: Color::hex(0x2d2c32),
+};
+
+pub static NEUTRAL_LIGHT: Neutral = Neutral {
+    canvas: p::P2,
+    surface: p::P0,
+    foreground: p::P13,
+    muted: p::P12,
+    border: p::P7,
+    nav_fill: p::P4,
+    nav_hover: p::P5,
+    control_border: p::P9,
+    control_hover: p::P3,
+    control_pressed: p::P6,
+    separator: p::P6,
+    tile_disabled: p::P10,
+    success: palette::GREEN_700,
+    warning: palette::AMBER_700,
+    danger: palette::RED_700,
+    on_tile: palette::WHITE,
+    desktop: p::P6,
+    title_focused: p::P1,
+    title_unfocused: p::P3,
+    frame_border: p::P8,
+    title_separator: p::P5,
+    title_text: p::P13,
+    title_muted: p::P11,
+    caption_hover: p::P5,
+    caption_pressed: p::P7,
+    caption_disabled: p::P10,
+    close_hover: palette::RED_600,
+    close_pressed: palette::RED_700,
+    shadow: Color::hex(0x1b1a2a),
+    shadow_alpha: 70,
+    taskbar: p::P1,
+    taskbar_alpha: 222,
+    taskbar_edge: palette::BLACK,
+    taskbar_edge_alpha: 22,
+    overlay: palette::BLACK,
+    overlay_alpha: 14,
+    tooltip: p::P0,
+    tooltip_border: p::P8,
+    card_hover: p::P3,
+};
+
+/// Brand tokens for dark mode: a light accent with dark text on it.
+const fn brand_dark(r: &palette::Ramp, on: u32, glows: [u32; 3], wall: [u32; 2]) -> Brand {
+    Brand {
+        primary: r.s500,
+        primary_hover: r.s400,
+        primary_pressed: r.s300,
+        primary_disabled: r.s900,
+        on_primary: Color::hex(on),
+        nav_active: r.s950,
+        nav_active_text: r.s300,
+        brand_soft: r.s900,
+        selection: r.s800,
+        wall_top: Color::hex(wall[0]),
+        wall_bottom: Color::hex(wall[1]),
+        wall_glows: [Color::hex(glows[0]), Color::hex(glows[1]), Color::hex(glows[2])],
+    }
+}
+
+/// Brand tokens for light mode: a deep accent with white text on it.
+const fn brand_light(r: &palette::Ramp, glows: [u32; 3], wall: [u32; 2]) -> Brand {
+    Brand {
+        primary: r.s600,
+        primary_hover: r.s700,
+        primary_pressed: r.s800,
+        primary_disabled: r.s200,
+        on_primary: palette::WHITE,
+        nav_active: r.s100,
+        nav_active_text: r.s800,
+        brand_soft: r.s50,
+        selection: r.s200,
+        wall_top: Color::hex(wall[0]),
+        wall_bottom: Color::hex(wall[1]),
+        wall_glows: [Color::hex(glows[0]), Color::hex(glows[1]), Color::hex(glows[2])],
+    }
+}
+
+/// `[theme][mode]`.
+pub static BRANDS: [[Brand; 2]; 3] = [
+    [
+        brand_dark(
+            &palette::ORANGE,
+            0x22120a,
+            [0xc45a22, 0xf4a25a, 0x4a2418],
+            [0x161012, 0x2b1810],
+        ),
+        brand_light(&palette::ORANGE, [0xf2a673, 0xf8c9a4, 0xfbe2d0], [0xf7f3f1, 0xf6e4d8]),
+    ],
+    [
+        brand_dark(
+            &palette::MAESTRALE,
+            0x111a2c,
+            [0x3a5a9a, 0x86a1d6, 0x1e2a44],
+            [0x101217, 0x161d2b],
+        ),
+        brand_light(&palette::MAESTRALE, [0xa9bde6, 0xc9d6ef, 0xdde5f3], [0xf3f5f9, 0xe4eaf5]),
+    ],
+    [
+        brand_dark(
+            &palette::VIOLET,
+            0x1a1230,
+            [0x6a4cb8, 0xb39ae8, 0x30224f],
+            [0x121016, 0x1f1729],
+        ),
+        brand_light(&palette::VIOLET, [0xc2afef, 0xdacdf5, 0xe8e1f7], [0xf6f4fa, 0xebe4f6]),
+    ],
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG 2.x relative luminance.
+    fn luminance(c: Color) -> f64 {
+        let lin = |v: u32| {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    fn all() -> impl Iterator<Item = Appearance> {
+        Theme::ALL
+            .into_iter()
+            .flat_map(|theme| [Mode::Dark, Mode::Light].map(|mode| Appearance { theme, mode }))
+    }
+
+    /// Every pair of colours the widgets put together meets WCAG 2.1 AA:
+    /// 4.5:1 for text, 3:1 for the shapes that show a control's state.
+    #[test]
+    fn contrast_aa() {
+        let mut failures = std::vec::Vec::new();
+        for a in all() {
+            let (n, b) = a.tokens();
+            let text = [
+                ("foreground/canvas", n.foreground, n.canvas),
+                ("foreground/surface", n.foreground, n.surface),
+                ("foreground/nav_hover", n.foreground, n.nav_hover),
+                ("foreground/nav_fill", n.foreground, n.nav_fill),
+                ("foreground/card_hover", n.foreground, n.card_hover),
+                ("foreground/control_pressed", n.foreground, n.control_pressed),
+                ("foreground/nav_active", n.foreground, b.nav_active),
+                ("foreground/brand_soft", n.foreground, b.brand_soft),
+                ("foreground/selection", n.foreground, b.selection),
+                ("foreground/taskbar", n.foreground, n.taskbar),
+                ("foreground/tooltip", n.foreground, n.tooltip),
+                ("muted/canvas", n.muted, n.canvas),
+                ("muted/surface", n.muted, n.surface),
+                ("muted/nav_fill", n.muted, n.nav_fill),
+                ("muted/nav_hover", n.muted, n.nav_hover),
+                ("muted/taskbar", n.muted, n.taskbar),
+                ("on_primary/primary", b.on_primary, b.primary),
+                ("on_primary/primary_hover", b.on_primary, b.primary_hover),
+                ("on_primary/primary_pressed", b.on_primary, b.primary_pressed),
+                ("nav_active_text/nav_active", b.nav_active_text, b.nav_active),
+                ("nav_active_text/surface", b.nav_active_text, n.surface),
+                ("nav_active_text/canvas", b.nav_active_text, n.canvas),
+                ("nav_active_text/brand_soft", b.nav_active_text, b.brand_soft),
+                ("success/surface", n.success, n.surface),
+                ("warning/surface", n.warning, n.surface),
+                ("danger/surface", n.danger, n.surface),
+                ("danger/canvas", n.danger, n.canvas),
+                ("title_text/title_focused", n.title_text, n.title_focused),
+                ("title_muted/title_unfocused", n.title_muted, n.title_unfocused),
+            ];
+            let shapes = [
+                ("primary/canvas", b.primary, n.canvas),
+                ("primary/surface", b.primary, n.surface),
+                ("primary/brand_soft", b.primary, b.brand_soft),
+                ("muted/surface (switch off)", n.muted, n.surface),
+            ];
+            for (name, fg, bg, min) in text
+                .iter()
+                .map(|&(k, f, g)| (k, f, g, 4.5))
+                .chain(shapes.iter().map(|&(k, f, g)| (k, f, g, 3.0)))
+            {
+                let r = contrast(fg, bg);
+                if r < min {
+                    failures.push(std::format!("{a:?} {name}: {r:.2} < {min}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "contrast failures:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn codes_and_saved_text_round_trip() {
+        for a in all() {
+            assert_eq!(Appearance::from_code(a.code()), a);
+            let text = std::format!("theme={}\nmode={}\n", a.theme.id(), a.mode.id());
+            assert_eq!(Appearance::parse(&text), a);
+        }
+        assert_eq!(Appearance::parse("junk"), Appearance::DEFAULT);
+        assert_eq!(Appearance::DEFAULT.code(), 0);
+    }
+}
