@@ -260,8 +260,8 @@ fn backup_and_restore() {
     new_repo(&mut store, &mut rng);
     let mut fs = sample();
     let mut repo = Repository::open(&mut store, "correct horse").unwrap();
-    let (id, snap) =
-        repo.backup(&mut fs, &opts(&["/disk"], &["/disk/FoddiOS/backup"], 100), &mut rng).unwrap();
+    // No exclusion given: FoddiOS/backup (credentials) is left out anyway.
+    let (id, snap) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
     assert_eq!(snap.stats.files, 5);
     assert_eq!(snap.stats.dirs, 4);
     assert_eq!(snap.stats.bytes, 13 + 50_000 * 2 + 5);
@@ -345,7 +345,7 @@ fn unreadable_files_are_reported_not_fatal() {
     let (_, snap) = repo.backup(&mut fs, &opts(&["/disk", "/missing"], &[], 1), &mut rng).unwrap();
     assert_eq!(snap.stats.errors, 2);
     assert_eq!(snap.stats.skipped, ["/disk/readme.txt", "/missing"]);
-    assert_eq!(snap.stats.files, 5);
+    assert_eq!(snap.stats.files, 4);
     assert!(matches!(
         repo.backup(&mut fs, &opts(&["/a/x", "/b/x"], &[], 1), &mut rng),
         Err(Error::Unsupported(_))
@@ -415,7 +415,9 @@ fn prune_frees_space_and_keeps_the_rest_whole() {
     assert!(rep.problems.is_empty(), "{:?}", rep.problems);
     let mut out = MemFs::default();
     repo.restore(&ids[1], "", &mut out, "/r").unwrap();
-    assert_eq!(files_under(&out, "/r/"), files_under(&fs, "/"));
+    let mut want = files_under(&fs, "/");
+    want.remove("disk/FoddiOS/backup/credentials");
+    assert_eq!(files_under(&out, "/r/"), want);
     drop(repo);
     let after: usize = store.objects.values().map(|o| o.len()).sum();
     assert!(after + 290_000 < before, "{before} -> {after}");

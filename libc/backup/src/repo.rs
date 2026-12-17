@@ -19,6 +19,9 @@ const PACK_MAGIC: &[u8; 4] = b"FDBP";
 const FORMAT: u8 = 1;
 /// Packs are closed once they reach this size (16 MiB).
 pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
+/// Where FoddiOS keeps the backup plans and credentials on a volume;
+/// always left out of backups.
+pub const STATE_DIR: &str = "FoddiOS/backup";
 /// Paths of files that could not be read, kept per run for the report.
 const MAX_REPORTED: usize = 16;
 
@@ -185,6 +188,7 @@ impl Snapshot {
 }
 
 /// What to back up.
+#[derive(Clone, Copy)]
 pub struct BackupOptions<'a> {
     /// Absolute folder paths; their last parts must differ.
     pub paths: &'a [&'a str],
@@ -623,6 +627,13 @@ impl<S: Store> Repository<S> {
             Some((_, tree)) => self.load_tree(&tree).ok(),
             None => None,
         };
+        // The backup's own state (credentials, tokens) never goes into a
+        // backup, whatever the plan says.
+        let state: Vec<String> =
+            opts.paths.iter().map(|p| join(p.trim_end_matches('/'), STATE_DIR)).collect();
+        let mut exclude: Vec<&str> = opts.exclude.to_vec();
+        exclude.extend(state.iter().map(String::as_str));
+        let opts = &BackupOptions { exclude: &exclude, ..*opts };
         let mut stats = Stats::default();
         let mut root = Tree::default();
         for path in opts.paths {
