@@ -41,7 +41,7 @@ release moves it under its version when `develop` is merged into `main`.
   client for Windows and for FoddiOS, so a FoddiOS machine without a
   monitor is used from a PC, with one FoddiOS screen per monitor of the
   client.
-- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Disk Manager app and automatic disk optimization with Claude (ADR-0048):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
   disks; Settings > Optimization runs it on a schedule, with Claude or

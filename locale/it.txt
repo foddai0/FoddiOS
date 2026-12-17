@@ -614,7 +614,7 @@ settings.fw.scope.anyone = Chiunque
 settings.fw.recent = Bloccati di recente
 settings.fw.recent.none = Non è stato ancora bloccato nulla.
 
-# Disk Manager (ADR-0031)
+# Disk Manager (ADR-0048)
 app.disks = Gestione dischi
 disks.nav.overview = Panoramica
 disks.nav.disks = Dischi
@@ -675,7 +675,7 @@ disks.note.defragmented = Deframmentazione fatta: {} file spostati.
 disks.note.optimize_failed = Questo disco non si può ottimizzare.
 disks.note.analyzed = Analisi fatta: {}% frammentato.
 
-# Settings > Optimization (ADR-0031)
+# Settings > Optimization (ADR-0048)
 settings.nav.optimization = Ottimizzazione
 settings.opt.unavailable = Ottimizzazione non disponibile
 settings.opt.unavailable.desc = Il servizio di ottimizzazione non ha risposto.

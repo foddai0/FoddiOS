@@ -92,7 +92,7 @@ pub const SHARE_DELETE: u64 = 4;
 pub const LOCK_EXCLUSIVE: u64 = 1;
 pub const LOCK_UNLOCK: u64 = 2;
 
-/// FS: tells the disk that the free space holds no data (TRIM, ADR-0031).
+/// FS: tells the disk that the free space holds no data (TRIM, ADR-0048).
 /// Reply: `data[0]` sectors trimmed. `EINVAL` when the disk cannot trim.
 pub const FS_TRIM: u64 = 13;
 /// FS: fragmentation analysis. Reply: see [`Fragmentation::decode`].
@@ -176,7 +176,7 @@ pub const BLK_SELECT: u64 = 5;
 /// (S.M.A.R.T.). Reply: see [`Health::encode`]. Drivers without it
 /// answer `EINVAL`.
 pub const BLK_HEALTH: u64 = 6;
-/// BLK: what the client's disk is (ADR-0031). Reply: see
+/// BLK: what the client's disk is (ADR-0048). Reply: see
 /// [`Identity::encode`]. Drivers from before it answer `EINVAL`.
 pub const BLK_IDENTIFY: u64 = 7;
 /// BLK: the `data[1]` sectors from sector `data[0]` hold no data any more

@@ -223,7 +223,7 @@ fn main() -> i32 {
     // Settings gets its own badge: only it may turn on full control.
     let claude_settings =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
-    // The optimization service (ADR-0031): it may only look at disks and
+    // The optimization service (ADR-0048): it may only look at disks and
     // run maintenance (TRIM, defragmentation), never change them, so its
     // storaged capability carries the limited badge. Its own claude-d
     // badge keeps its optimization sessions apart from the apps'.
@@ -439,7 +439,7 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
-        // Daily disk optimization (ADR-0031), with or without Claude.
+        // Daily disk optimization (ADR-0048), with or without Claude.
         Service::new(
             "optimd",
             &[

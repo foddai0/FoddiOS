@@ -614,7 +614,7 @@ settings.fw.scope.anyone = Anyone
 settings.fw.recent = Recently blocked
 settings.fw.recent.none = Nothing has been blocked yet.
 
-# Disk Manager (ADR-0031)
+# Disk Manager (ADR-0048)
 app.disks = Disk Manager
 disks.nav.overview = Overview
 disks.nav.disks = Disks
@@ -675,7 +675,7 @@ disks.note.defragmented = Defragmentation done: {} file(s) moved.
 disks.note.optimize_failed = This disk cannot be optimized.
 disks.note.analyzed = Analysis done: {}% fragmented.
 
-# Settings > Optimization (ADR-0031)
+# Settings > Optimization (ADR-0048)
 settings.nav.optimization = Optimization
 settings.opt.unavailable = Optimization is not available
 settings.opt.unavailable.desc = The optimization service did not answer.

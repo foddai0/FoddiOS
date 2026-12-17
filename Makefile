@@ -508,7 +508,7 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
   $(DISKS_SCRIPT)
 
-# Disk Manager (ADR-0031), after the storage test made two volumes on disk
+# Disk Manager (ADR-0048), after the storage test made two volumes on disk
 # 2: open it from the Start menu, go to Disks, optimize the system disk (a
 # hard disk: defragmentation), select disk 2 and ask to eject it, then
 # cancel in the confirmation dialog; last, the Volumes & RAID page. The

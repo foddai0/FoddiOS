@@ -89,7 +89,7 @@ const NAV_CLAUDE: usize = 7;
 const NAV_OPTIMIZE: usize = 8;
 const NAV_UPDATES: usize = 9;
 const NAV_ABOUT: usize = 10;
-/// The optimization service (`optimd`, ADR-0031).
+/// The optimization service (`optimd`, ADR-0048).
 const OPTIMIZE: libfoddi::ipc::Handle = 7;
 /// The display notification's bit for the timer that follows a run.
 const OPT_TICK: u64 = 1 << 5;
