@@ -75,7 +75,9 @@ release moves it under its version when `develop` is merged into `main`.
   the risk of each device.
 - Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
   (Windows with Docker Desktop too), with KVM when available
-  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see docs/LOCAL-GATE.md. The
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`), and the parts of `make test`
+  side by side (about 13 min instead of 27 on a 12-core PC); see
+  docs/LOCAL-GATE.md. The
   Dockerfile now has every package the tests need.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
