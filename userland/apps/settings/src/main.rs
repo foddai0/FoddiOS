@@ -171,12 +171,10 @@ fn read_remote() -> Option<Remote> {
     (!r.url.as_str().is_empty()).then_some(r)
 }
 
-/// Whether remote administration and sharing are on (ADR-0051).
-fn read_sharing() -> bool {
-    libfoddi::fs::Mount::connect(VFS, "disk", DISK_BUF)
-        .ok()
-        .is_some_and(|mut m| libfoddi::sharing::enabled(&mut m))
-}
+/// Where the connection to the disk for the sharing switch keeps its
+/// buffer: its own range, because a mount's buffer stays mapped for as
+/// long as the program runs.
+const SHARING_BUF: u64 = 0x2200_0000;
 
 /// The netd endpoint and where the buffer shared with it is mapped.
 const NETD: libfoddi::ipc::Handle = 6;
@@ -426,6 +424,7 @@ struct Settings<'a> {
     /// restart).
     sharing: bool,
     sharing_at_start: bool,
+    sharing_disk: Option<libfoddi::fs::Mount>,
     storage: storage::Page,
     optimizer: libfoddi::optimize::Optimizer,
     /// optimd's last answer; `None` when it did not answer.
@@ -2205,8 +2204,10 @@ impl Settings<'_> {
             }
             Target::Sharing => {
                 let on = !self.sharing;
-                let result = libfoddi::fs::Mount::connect(VFS, "disk", DISK_BUF)
-                    .and_then(|mut m| libfoddi::sharing::set(&mut m, on));
+                let result = match self.sharing_disk.as_mut() {
+                    Some(m) => libfoddi::sharing::set(m, on),
+                    None => Err(libfoddi::syscall::ENODEV),
+                };
                 match result {
                     Ok(()) => {
                         self.sharing = on;
@@ -2383,7 +2384,8 @@ fn main() -> i32 {
     ) else {
         return 1;
     };
-    let sharing = read_sharing();
+    let mut sharing_disk = libfoddi::fs::Mount::connect(VFS, "disk", SHARING_BUF).ok();
+    let sharing = sharing_disk.as_mut().is_some_and(libfoddi::sharing::enabled);
     let mut s = Settings {
         f: &f,
         lang,
@@ -2418,6 +2420,7 @@ fn main() -> i32 {
         remote: read_remote(),
         sharing,
         sharing_at_start: sharing,
+        sharing_disk,
         time: Some(libfoddi::timesvc::TimeService::new(TIME)),
         time_info: None,
         zone_scroll: 0,

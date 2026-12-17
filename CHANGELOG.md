@@ -19,6 +19,10 @@ The first release published on GitHub Releases with a downloadable ISO.
   (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
   `net-check`), so it leaves the user's disk as it was; `make
   test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
