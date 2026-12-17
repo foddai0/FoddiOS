@@ -62,6 +62,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "disks"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "display"
 version = "0.1.0"
 dependencies = [
@@ -281,6 +290,15 @@ dependencies = [
 name = "nvme"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "optimd"
+version = "0.1.0"
+dependencies = [
+ "foddi-json",
+ "foddi-locale",
  "libfoddi",
 ]
 

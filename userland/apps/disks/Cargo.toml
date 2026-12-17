@@ -1,0 +1,11 @@
+[package]
+name = "disks"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS app: Disk Manager (disks, health, volumes, RAID, maintenance)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }

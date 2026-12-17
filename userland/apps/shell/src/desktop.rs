@@ -90,6 +90,8 @@ enum Service {
     System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
+    /// Disk management (`storaged`): the Disk Manager.
+    Storage,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -115,7 +117,7 @@ fn tile_color(c: Color) -> Color {
     if c == BRAND_TILE { color::primary() } else { c }
 }
 
-const APPS: [App; 7] = [
+const APPS: [App; 8] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -171,6 +173,14 @@ const APPS: [App; 7] = [
         color: Color::hex(0x8b5cf6),
         system: false,
         service: Service::System,
+    },
+    App {
+        program: "disks",
+        title: "app.disks",
+        glyph: icons::HARD_DRIVE,
+        color: Color::hex(0x10b981),
+        system: false,
+        service: Service::Storage,
     },
 ];
 
@@ -839,6 +849,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::STORAGE, rights::SEND),
                             Grant::only(crate::HEALTH, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(crate::OPTIMIZE, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
@@ -856,6 +867,7 @@ impl<'a> Desktop<'a> {
                 }
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.

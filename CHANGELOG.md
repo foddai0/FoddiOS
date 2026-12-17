@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+  disk kind, temperature, wear and usage per disk, safe eject, RAID 1
+  creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
+  disks; Settings > Optimization runs it on a schedule, with Claude or
+  built-in rules, within the user's rules.
 - Legal review: a `legal-reviewer` agent for Claude Code
   (`.claude/agents/legal-reviewer.md`) checks every change before it is
   pushed for licences, copyright, trademarks, privacy and the legal side of
