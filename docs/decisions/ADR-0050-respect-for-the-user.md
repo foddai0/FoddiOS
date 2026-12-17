@@ -29,9 +29,21 @@ aimed at the same people, so these need to be rules, not intentions.
    in Settings.
 5. **Defaults change only by the user.** Updates do not change the default
    apps, turn features on, or move files to a cloud.
-6. **The user decides when the machine restarts.** An update never restarts a
-   machine with open work without asking.
-7. **AI on request.** Every AI feature can be turned off with one switch and
+6. **The user decides when the machine restarts, and restarts are rare.** An
+   update never restarts a machine with open work without asking. Because
+   FoddiOS is a microkernel, most of the system (drivers, servers, apps) runs as
+   ordinary processes that init can replace while the system runs; an update
+   restarts the machine only when it changes the kernel, init or the boot files,
+   and says so before it is installed (WF11).
+7. **Your data stays on your computer.** FoddiOS has no account and no
+   service of its own that receives or keeps users' files, activity or AI
+   conversations: those stay on the user's machine. The project's update server,
+   when there is one, only hands out update files; like any web server it sees
+   the address that asks. When the user chooses to use Claude, what they send to
+   it goes to Anthropic with their own API key, under their agreement with
+   Anthropic. Other services the system contacts (time server, CISA/NVD feeds
+   when discovery is on) are listed in the README's Privacy section.
+8. **AI on request.** Every AI feature can be turned off with one switch and
    the system still works fully; nothing is recorded for Claude without the
    user's choice (ADR-0012, ADR-0042).
 
@@ -43,7 +55,7 @@ aimed at the same people, so these need to be rules, not intentions.
   them in the first place.
 
 ## Consequences
-- Tier W of the backlog (WF1–WF10) carries the code changes; WF4 changes the
+- Tier W of the backlog (WF1–WF11) carries the code changes; WF4 changes the
   update design of ADR-0018 (no automatic night restart with open apps).
 - The legal reviewer checks new outbound connections against rule 4.
 - Reports paraphrase sources and link them; no personal data from forums.

@@ -174,7 +174,7 @@ _Last updated: 2026-12-17 (manual IPv4 address; Disk Manager and automatic optim
 - **Next**: S6 rest: HTTP to HTTPS redirect, a user-provided certificate, a server console screen. S4 rest: the mirror state in the web panel; replacing a mirror member with a new disk; SATA/NVMe hot-swap (port change events in ahci/nvme, a growing multiplexer; NVMe testable with a QEMU PCIe root port). AES-NI for speed.
 
 ## Next
-- **Windows feedback, weekly** (ADR-0050): a scheduled run every week adds a report to `docs/research/windows-feedback/`; tier W of the backlog (WF1–WF10) holds the resulting work, starting with WF4 (no restart without consent) and WF6 (one switch for all AI).
+- **Windows feedback, weekly** (ADR-0050): a scheduled run every week adds a report to `docs/research/windows-feedback/`; tier W of the backlog (WF1–WF11) holds the resulting work, starting with WF4 (no restart without consent) and WF6 (one switch for all AI).
 - **Work queue**: `docs/BACKLOG.md` lists every next item in priority order. Tier 0 (asked on 2026-12-12): Windows-style window buttons (UI1), network drivers and TCP (NET1–NET5), firewall and security (SEC1–SEC6). When an item is blocked, take the next one: the Windows track (W1–W9) never needs Valerio.
 - **M18, rest**: `kernel32` growth driven by real programs (see the plan in ADR-0013); confirm the `__CxxFrameHandler4` decoder on a program built by Visual C++.
 - The end goal set by Valerio: real Windows apps with graphics, sound and microphone, with the official Claude Desktop for Windows running unmodified as the benchmark. Stages M18–M24 in ADR-0013 and the roadmap; Valerio chose to do them before the other milestones (Claude search is now M26).
