@@ -2,7 +2,8 @@
 //! mapping strings, code pages, and date, time, number and currency
 //! formats. Written from Microsoft's documentation of each function and of
 //! the locale information constants (`LOCALE_*`), with the data of the
-//! en-US and it-IT locales as Windows 10 has them.
+//! en-US and it-IT locales as Windows 10 has them (the values its
+//! documented `LOCALE_*` defaults show).
 //!
 //! FoddiOS has two locales, matching its two interface languages. The
 //! user's default follows the FoddiOS language; other English and Italian
@@ -240,7 +241,7 @@ fn info(l: Locale, lctype: u32) -> Option<String> {
         0x0075 => pick("Infinity", "+Infinito"), // SPOSINFINITY
         0x0076 => pick("-Infinity", "-Infinito"), // SNEGINFINITY
         0x1009 => pick("1", "1"),              // ICALENDARTYPE: Gregorian
-        0x0078 => pick("ddd, MMM d, yyyy", "ddd d MMM yyyy"), // SSHORTESTDAYNAME? (unused)
+        0x0078 => pick("ddd, MMM d, yyyy", "ddd d MMM yyyy"), // a long date with the day name; no program seen asks for it
         0x002A..=0x0030 => {
             let i = (lctype - 0x2A) as usize;
             pick(DAYS_EN[i], DAYS_IT[i])
@@ -803,7 +804,9 @@ extern "win64" fn LCMapStringEx(
 
 // ---- Code pages -------------------------------------------------------------------
 
-/// The upper halves (0x80..=0xFF) of the legacy single-byte code pages.
+/// The upper halves (0x80..=0xFF) of the legacy single-byte code pages,
+/// transcribed by hand from the published code page charts (the Unicode
+/// Consortium's mapping tables and Microsoft's code page reference).
 const CP1252_HIGH: [u16; 32] = [
     0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
     0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,

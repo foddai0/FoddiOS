@@ -1,6 +1,9 @@
 //! NTDLL.dll beyond exceptions (`seh.rs`): the native functions programs
 //! and runtimes call directly. Written from Microsoft's documentation of
 //! the native API (winternl.h, the WDK's `Rtl*` and `Zw*` pages).
+//! Functions Microsoft does not document (`RtlGetNtVersionNumbers`) follow
+//! the behaviour programs rely on, as described in public write-ups; no
+//! other implementation's source was used.
 //!
 //! Status codes are NTSTATUS values: 0 for success, 0xC... for errors.
 
