@@ -197,6 +197,10 @@ release moves it under its version when `develop` is merged into `main`.
   and UXTHEME basics.
 
 ### Fixed
+- The update test could fail when the installed system restarted into the
+  update within a second of printing its last expected line;
+  `tools/qemu-test.sh` now accepts a system that ends by itself once every
+  expected line is in its log.
 - The registry's lock between Windows programs never locked when its
   mutex was the first named object (id 0 was taken for "none"), and the
   named-object server let only 32 processes hold one object; with more
