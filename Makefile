@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -172,6 +172,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -952,7 +953,32 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
+	@$(MAKE) --no-print-directory test-readonly
 	@echo "==> all boot tests passed"
+
+# The hardware test session (`readonlydisks`, ADR-0049): a live boot with a
+# SATA disk kept writable at the QEMU level; FoddiOS reads it, refuses the
+# file checks' writes, and the image must come out byte for byte unchanged.
+# Under UEFI, OVMF (with no variable store of its own in these tests) saves
+# its variables as NvVars on the FAT volume before FoddiOS starts, so there
+# the files are compared instead, without NvVars.
+test-readonly: $(DISK)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ro-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-ro-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/readonlytest.iso $$fw timeout \
+	    "devmgr: hardware test session: the disks are read only" "devmgr: 1 disk(s) on 1 disk controllers, read only" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write check '" "fs-check: done" || exit 1; \
+	  if [ $$fw = bios ]; then \
+	    cmp -s $(DISK) build/disk-ro-$$fw.img || { echo "FAIL: the read-only session changed the disk"; exit 1; }; \
+	    echo "    $$fw: the disk is byte for byte unchanged"; \
+	  else \
+	    rm -rf build/ro-before build/ro-after; mkdir -p build/ro-before build/ro-after; \
+	    mcopy -s -i $(DISK) ::/ build/ro-before/ && mcopy -s -i build/disk-ro-$$fw.img ::/ build/ro-after/ && rm -f build/ro-after/NvVars; \
+	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
+	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
+	  fi; \
+	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
 # 82540EM (VirtualBox's default card is the same family), 82574L and

@@ -744,13 +744,14 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
 }
 
 fn main() -> i32 {
-    let [mode, summary, ..] = libfoddi::start_args();
+    let [mode, summary, readonly, _] = libfoddi::start_args();
     if mode == NO_DEVICE {
         return serve_no_device();
     }
     if mode == DISK_MUX {
-        return blkmux::serve(summary as usize);
+        return blkmux::serve(summary as usize, readonly != 0);
     }
+    let readonly = readonly != 0;
     // In text mode the log is read on the screen: list only what matters
     // for running FoddiOS (storage, network, display, USB).
     let summary = summary != 0;
@@ -843,7 +844,7 @@ fn main() -> i32 {
         disk_controllers.rotate_right(1);
         disk_controllers[0] = Some(DiskController::Ahci(bus, dev, func));
     }
-    start_disks(&disk_controllers);
+    start_disks(&disk_controllers, readonly);
     // One driver serves the NIC endpoint: virtio-net if there is one,
     // otherwise the first Intel gigabit card.
     if !NIC_STARTED.load(Ordering::Relaxed)
@@ -883,8 +884,10 @@ const MAX_DISK_CONTROLLERS: usize = 4;
 const DISK_MUX: u64 = 0x6d75_7864_6973_6b73;
 
 /// Starts a driver for each disk controller: the only one serves the
-/// block endpoint, several are joined by the multiplexer.
-fn start_disks(controllers: &[Option<DiskController>]) {
+/// block endpoint, several are joined by the multiplexer. With `readonly`
+/// (the hardware test session, ADR-0049) the multiplexer always stands in
+/// front, even of one driver, and refuses every write.
+fn start_disks(controllers: &[Option<DiskController>], readonly: bool) {
     let list = || controllers.iter().flatten();
     let n = list().count();
     let start = |c: &DiskController, ep: Handle| match *c {
@@ -893,7 +896,13 @@ fn start_disks(controllers: &[Option<DiskController>]) {
         DiskController::Nvme(b, d, f) => start_nvme(b, d, f, ep),
         DiskController::Megaraid(b, d, f) => start_megaraid(b, d, f, ep),
     };
-    if n <= 1 {
+    if n == 0 {
+        return;
+    }
+    if readonly {
+        println!("devmgr: hardware test session: the disks are read only");
+    }
+    if n == 1 && !readonly {
         if let Some(c) = list().next() {
             start(c, BLOCK_ENDPOINT);
         }
@@ -907,7 +916,11 @@ fn start_disks(controllers: &[Option<DiskController>]) {
         drivers += 1;
         grants[drivers] = Grant::only(ep, rights::SEND | rights::GRANT);
     }
-    match process::spawn("devmgr", &grants[..1 + drivers], [DISK_MUX, drivers as u64, 0, 0]) {
+    match process::spawn(
+        "devmgr",
+        &grants[..1 + drivers],
+        [DISK_MUX, drivers as u64, u64::from(readonly), 0],
+    ) {
         Ok(p) => println!("devmgr: {drivers} disk controllers, joined by pid {}", process::pid(p)),
         Err(e) => println!("devmgr: cannot start the disk multiplexer: error {e}"),
     }

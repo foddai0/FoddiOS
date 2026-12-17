@@ -120,9 +120,18 @@ FoddiOS booted from a USB stick on a PC with a Turing or later card. On
 Valerio's PC that means choosing the USB stick in the boot menu. The live
 system is meant not to write to the internal disks, but today it can mount a
 FAT32 volume it finds (ADR-0018) and run automatic optimization (ADR-0031).
-Before the first hardware test, G1 adds a live-session mode where internal
-disks are opened read only and automatic optimization is off, checked by
-`make test`. The hardware test is the one step only he can do, and he decides
+For the hardware tests the ISO's boot menu has a third entry, "FoddiOS:
+hardware test (internal disks are read only)", which boots with
+`readonlydisks`: devmgr puts the disk multiplexer in front of every disk
+controller (SATA, NVMe, RAID, virtio), even a single one, and it refuses
+every write and TRIM with `EROFS`, whoever asks (files, the journal, the
+installer, disk optimization). `make test-readonly` boots it with a writable
+disk image and checks that the image comes out byte for byte unchanged.
+USB disks are not covered: they are served by the xHCI driver, not by the
+multiplexer, so the USB stick FoddiOS boots from stays writable. The mode
+covers what FoddiOS writes; it does not cover the disks' own firmware (for
+example SMART counters) or the PC's firmware settings. The QEMU test covers
+SATA; NVMe, RAID and virtio go through the same multiplexer code. The hardware test is the one step only he can do, and he decides
 when.
 
 ## Consequences
@@ -138,3 +147,11 @@ when.
   works on real hardware.
 - The work also prepares Intel and AMD drivers: the display-server side, the
   firmware fetch and the hardware-test routine are shared.
+- FoddiOS runs on one processor core today; SMP comes with M20. G1 (the GSP
+  boot) and G2 (modesetting) do not need it. G3 does: GPU composition is
+  worth measuring only once the display server and the driver can run on
+  their own cores, so G3 starts after M20's SMP.
+- A virtio-gpu 3D milestone (G0, planned on the virtual machines side) builds
+  the generic pieces a GPU driver needs: GPU memory shared with programs,
+  command queues and fences. G3 reuses them instead of making NVIDIA-only
+  ones.

@@ -120,7 +120,11 @@ fn main() -> i32 {
     let vm_net_test = shifts >> 57 & 1 != 0;
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
-    let shifts = shifts & !(0x1ff << 55);
+    // `readonlydisks`: the hardware test session (ADR-0049). devmgr refuses
+    // every write and TRIM to the disks, whoever asks (files, the installer,
+    // disk optimization).
+    let readonly_disks = shifts >> 54 & 1 != 0;
+    let shifts = shifts & !(0x3ff << 54);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -329,7 +333,7 @@ fn main() -> i32 {
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
             ],
-            [0, u64::from(text_mode), 0, 0],
+            [0, u64::from(text_mode), u64::from(readonly_disks), 0],
             false,
         ),
         Service::new(

@@ -12,6 +12,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
   NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
   G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
+- Hardware test session (ADR-0049): a third boot menu entry, "FoddiOS:
+  hardware test (internal disks are read only)", where every write and TRIM
+  to the internal disks (SATA, NVMe, RAID, virtio) is refused; USB disks
+  stay writable; `make test-readonly` checks that a SATA disk image comes
+  out unchanged.
 - `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
   controllers; it reads the boot registers and logs the chip (for example
   GA104, Ampere) without touching the screen. Register definitions are
