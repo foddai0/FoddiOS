@@ -802,7 +802,7 @@ impl<'a> Desktop<'a> {
         }
         cal.set_open(d, self.fonts, self.lang, open);
         if open {
-            let (y, m) = cal.month();
+            let (_, y, m) = cal.month();
             println!("shell: calendar open, {y}-{m:02}");
         }
         self.draw_bar(d);
@@ -818,6 +818,12 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::Dismissed) {
             cal.open = false;
             self.draw_bar(d);
+            return true;
+        }
+        if e.is(EventKind::Scroll) {
+            cal.scroll(d, f, lang, e.code as i32);
+            let (view, y, m) = cal.month();
+            println!("shell: calendar scrolled, {y}-{m:02} ({view:?})");
             return true;
         }
         let part = cal.part_at(f, lang, e.x, e.y);
@@ -839,8 +845,8 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 Some(p) => {
-                    let (y, m) = cal.month();
-                    println!("shell: calendar {p:?}, {y}-{m:02}");
+                    let (view, y, m) = cal.month();
+                    println!("shell: calendar {p:?}, {y}-{m:02} ({view:?})");
                 }
                 None => {}
             }
