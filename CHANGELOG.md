@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
+  references, digests, image indexes, manifests and configurations, registry
+  token challenges, and applies tar layers with whiteouts onto a file tree,
+  refusing paths that would leave it.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

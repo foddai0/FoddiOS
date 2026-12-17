@@ -11,7 +11,7 @@
 - **AI (main line from 2026-12-17)**: Valerio's goal (ADR-0031): a system with Claude in everything, "like Jarvis", on top of the familiar basics of today's systems. It keeps itself healthy and secure with Claude, knows the user's home network, remembers what the user worked on and, later, listens to their voice. Order of importance as he gave it. Every step keeps Claude inside the agent's permission model (ADR-0012): read freely, changes logged, destructive or security-relevant actions only after a confirmation or a rule the user set. Only the official API with the user's Console key (ADR-0011).
   Coordination: the disk manager's daily report and optimization rules use A1–A3; themes (light and dark) apply to every new app; the Dell PowerEdge R710 work brings real-hardware drivers whose failures A1 reports.
 - **Server/NAS (ADR-0020)**: Requested by Valerio on 2026-12-12 so that FoddiOS runs on servers and NAS boxes as well as desktops (ADR-0020). It runs alongside the main roadmap and builds on M19's installer (GPT, disk drivers) and the USB work.
-- **VM (ADR-0015)**: Valerio asked for virtual machines inside FoddiOS, like Hyper-V, each with its own IP address (ADR-0015). This work runs as its own track so it does not renumber the milestones above.
+- **VM (ADR-0015)**: Valerio asked for virtual machines inside FoddiOS, like Hyper-V, each with its own IP address (ADR-0015). This work runs as its own track so it does not renumber the milestones above. Containers (V7, V8) belong to this track: Linux images run in a small Linux VM, native FoddiOS images run directly (ADR-0056).
 
 ## In progress (in order of priority)
 
@@ -31,6 +31,7 @@
 | S6 | Server/NAS | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | In progress | 8–12 days |
 | V3 | VM | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | In progress | 10–15 days |
 | V4 | VM | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | In progress | 7–10 days |
+| V7 | VM | **Containers** | Linux container images (OCI image format, pulled from public registries over HTTPS) run in one lightweight Linux VM, the container host, with our own guest agent; `foddi-oci` (references, digests, manifests, layers with whiteouts), `containersd` with a content-addressed image store, a `containers` command in the Terminal, published ports and folders, then a Containers app and Claude tools (ADR-0056) | An image pulled from a test registry starts in the container host and its output and a published port reach FoddiOS in the boot test | In progress | 15–20 days |
 
 ## To do (in planned order)
 
@@ -56,6 +57,7 @@
 | V2 | VM | **Intel VT-x** | VMX with EPT behind the same interface | `vm-check` passes on an Intel machine | To do | 5–7 days |
 | V5 | VM | **Virtual machines app** | `vmmd` and a Hyper-V-Manager-style app: create, start, stop, show a VM; settings saved | A VM created in the app survives a reboot | To do | 7–10 days |
 | V6 | VM | **Bigger guests** | Multiprocessor guests (needs SMP), per-VM ASIDs/VPIDs, snapshots | A 2-vCPU guest runs | To do | 7–10 days |
+| V8 | VM | **Native FoddiOS containers** | FoddiOS programs packaged as OCI images for the `foddios` platform, run without a VM: a vfs rooted at the container's own tree, a network badge with its own firewall rules, memory and CPU quotas per process group in the kernel (ADR-0056) | A native image runs isolated: it cannot see the user's files and only reaches the ports it was given | To do | 8–12 days |
 
 ## Done
 
