@@ -17,6 +17,7 @@
 #![no_std]
 
 pub mod kev;
+pub mod nvd;
 
 use core::fmt;
 
