@@ -1,6 +1,6 @@
 # ADR-0059: Calls and chat between devices
 
-- Status: accepted (2026-12-17; milestone A11, asked by Valerio)
+- Status: accepted (2026-12-17; milestone A11, asked by Valerio). Paused the same day after step 1: Valerio put calls aside for now; the steps below stay the plan when the work resumes.
 
 ## Context
 Valerio asked for a communication system of our own, built into FoddiOS, with the features people know from team chat and meeting apps: chat, and audio and video calls between several devices. He asked whether Microsoft Teams has a public repository to learn from.
