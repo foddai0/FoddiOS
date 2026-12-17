@@ -377,6 +377,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "srvcon"
+version = "0.1.0"
+dependencies = [
+ "foddi-accounts",
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "storaged"
 version = "0.1.0"
 dependencies = [

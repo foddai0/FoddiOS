@@ -113,6 +113,8 @@ impl Auth {
                         migrated = true;
                     }
                 }
+                // No disk: nothing can be stored, the setup code still works.
+                Err(libfoddi::syscall::ENODEV) => {}
                 Err(e) => println!("webadmin: cannot read {ACCOUNTS_FILE}: error {e}"),
             }
             if migrated {

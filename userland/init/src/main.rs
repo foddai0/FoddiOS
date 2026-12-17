@@ -6,7 +6,8 @@
 //! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
 //! Start argument 3 carries flags in its top bits (63 crash test, 62
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
-//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
+//! the update test; 58 text mode; 54 the server console instead of the
+//! desktop). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -120,7 +121,10 @@ fn main() -> i32 {
     let vm_net_test = shifts >> 57 & 1 != 0;
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
-    let shifts = shifts & !(0x1ff << 55);
+    // `server` on the command line: the server console (`srvcon`) takes
+    // the screen instead of the desktop shell.
+    let server_mode = shifts >> 54 & 1 != 0;
+    let shifts = shifts & !(0x3ff << 54);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -516,6 +520,14 @@ fn main() -> i32 {
             [slot, 0, 0, 0],
             true,
         ),
+        // The screen of a server without a desktop (in place of the
+        // shell with `server` on the command line).
+        Service::new(
+            "srvcon",
+            &[Grant::only(display_shell, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            true,
+        ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         // Checks disk management on a scratch disk (only tests attach one).
         Service::new(
@@ -748,13 +760,20 @@ fn main() -> i32 {
         ),
     ];
     // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "shell";
+    let graphical = |name: &str| name == "display" || name == "shell" || name == "srvcon";
     for (i, s) in services.iter_mut().enumerate() {
         if width == 0 && graphical(s.name) {
             s.keep_alive = false;
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // One of the two takes the screen; a server runs no Windows demos.
+        if (server_mode && matches!(s.name, "shell" | "winrun"))
+            || (!server_mode && s.name == "srvcon")
+        {
+            s.keep_alive = false;
             continue;
         }
         // The health test watches one leaking program: the Windows test
