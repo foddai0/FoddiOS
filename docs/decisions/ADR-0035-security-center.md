@@ -38,6 +38,15 @@ The Security Center is built in steps, each one useful and tested on its own:
 4. **Vulnerability feeds**: NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog,
    fetched over HTTPS by claude-d's or a new fetcher's TLS stack, matched against the inventory;
    vendor advisories later. The boot test serves stand-in feeds from `tools/nethelper.py`.
+   First part done (2026-12-17): securityd itself fetches CISA's KEV catalog (public, no key) with
+   `foddi-tls` and the bundled roots, once a day after the home network was probed (ADR-0036),
+   and reads it as it arrives (`foddi_scan::kev::Splitter`, entries up to 4 KiB, host-tested). The
+   watch terms are the devices' makers (not virtual cards) and the products their banners name
+   (`OpenSSH`, `Boa`, ...); matches become tagged warnings (`securityd: warning: known exploited
+   vulnerability CVE-... may affect A [term]`) and a part of the security report. securityd shares
+   one netd connection between probes and feeds (netd keeps one buffer per badge). The NVD API
+   comes next, with its required notice ("This product uses the NVD API but is not endorsed or
+   certified by the NVD.", ADR-0042).
 5. **The Security app** with a score and the findings, and Claude's analysis with proposed fixes,
    under the agent permission model (ADR-0012): every change is confirmed by the user.
 

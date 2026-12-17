@@ -15,15 +15,12 @@ use foddi_lan::probe::{self, Banner, PORTS};
 use foddi_lan::{Device, MAX_DEVICES, RECORD_SIZE};
 use foddi_locale::time;
 use libfoddi::fs::Mount;
-use libfoddi::ipc::Handle;
 use libfoddi::net::{IpAddr, Ipv4, Net};
 use libfoddi::println;
 use libfoddi::syscall::{self, EAGAIN};
 
 use crate::Out;
 
-const NET: Handle = 2;
-const NET_BUF: u64 = 0x2800_0000;
 /// The first pass waits for the desktop; then one every 10 minutes.
 const FIRST_MS: u64 = 20_000;
 const EVERY_MS: u64 = 600_000;
@@ -45,7 +42,7 @@ struct Host {
 }
 
 pub struct Map {
-    net: Option<Net>,
+    connected: bool,
     next_connect_ms: u64,
     next_pass_ms: u64,
     hosts: [Option<Host>; MAX_DEVICES],
@@ -65,7 +62,7 @@ pub struct Map {
 impl Map {
     pub const fn new() -> Map {
         Map {
-            net: None,
+            connected: false,
             next_connect_ms: 0,
             next_pass_ms: 0,
             hosts: [None; MAX_DEVICES],
@@ -80,13 +77,13 @@ impl Map {
     }
 
     pub fn tick(&mut self, now: u64, start: u64, disk: Option<&mut Mount>) {
-        if self.net.is_none() {
+        if !self.connected {
             if now < self.next_connect_ms {
                 return;
             }
             self.next_connect_ms = now + RETRY_MS;
             // Fails with "no device" on a computer without a network card.
-            self.net = Net::connect(NET, NET_BUF).ok();
+            self.connected = crate::net().is_ok();
             self.next_pass_ms = start + FIRST_MS;
             return;
         }
@@ -106,7 +103,7 @@ impl Map {
     }
 
     fn start_pass(&mut self, now: u64) {
-        let Some(net) = self.net.as_mut() else { return };
+        let Ok(net) = crate::net() else { return };
         self.next_pass_ms = now + RETRY_MS;
         let Ok((n, allowed, records)) = net.devices() else { return };
         if !allowed || n == 0 {
@@ -157,7 +154,7 @@ impl Map {
         if self.host >= MAX_DEVICES {
             return false;
         }
-        let (Some(net), Some(h)) = (self.net.as_mut(), self.hosts[self.host].as_mut()) else {
+        let (Ok(net), Some(h)) = (crate::net(), self.hosts[self.host].as_mut()) else {
             return false;
         };
         let (port, service) = PORTS[self.port];
@@ -226,6 +223,25 @@ impl Map {
             }
         }
         (open, risks)
+    }
+
+    /// Whether a probe pass has ended.
+    pub fn probed(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// Calls `each` with the watch terms of the advisories (A4 step 4):
+    /// each device's maker and the products its banners name, with the
+    /// device's address.
+    pub fn watch(&self, mut each: impl FnMut(&str, u32)) {
+        for h in self.hosts.iter().flatten().filter(|h| h.listed) {
+            if let Some(v) = foddi_lan::vendor(h.dev.mac) {
+                each(foddi_scan::kev::maker_term(v), h.dev.ip);
+            }
+            for b in h.open.iter().flatten() {
+                each(foddi_scan::kev::banner_product(b.as_str()), h.dev.ip);
+            }
+        }
     }
 
     /// The map as text: each device, its open ports and their risks.

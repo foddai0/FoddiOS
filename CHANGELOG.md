@@ -53,6 +53,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Security Center: once a day it reads CISA's catalog of known exploited
+  vulnerabilities and warns when one is about a device on the home
+  network (its maker or the product its banner names).
 - Privacy (ADR-0042): before system data goes to Claude, MAC addresses
   are masked (the maker part stays), the user's name and the paths of
   personal files are removed; the Settings switches say what is sent.
