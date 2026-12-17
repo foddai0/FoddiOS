@@ -286,7 +286,7 @@ extern "win64" fn OutputDebugStringW(text: *const u16) {
 
 // ---- Modules ---------------------------------------------------------------
 
-fn load_library(name: &[u8]) -> u64 {
+pub(super) fn load_library(name: &[u8]) -> u64 {
     if let Some(i) = super::find(name) {
         return super::module_handle(i);
     }
@@ -390,7 +390,7 @@ extern "win64" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut u64
     )
 }
 
-extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
+pub(super) extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
     use foddi_pe::ImportName;
     // Values below 64 Ki are ordinals; built-in DLLs export by name only.
     let wanted = if (name as u64) < 0x1_0000 {

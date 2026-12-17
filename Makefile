@@ -30,7 +30,7 @@ RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.e
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
-DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
@@ -130,6 +130,17 @@ build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixt
 
 build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
+
+# COM: comserver.dll, an in-process server that registers itself, and
+# com.exe, which uses it through the COM runtime.
+COM_DIR := userland/win/fixtures/mingw/com
+build/win/comserver.dll: $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def -o $@ -loleaut32 -ladvapi32 -luuid
+
+build/win/com.exe: $(COM_DIR)/com.c $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(COM_DIR)/com.c -o $@ -lole32 -loleaut32 -luuid
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -607,8 +618,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "sysinfo.exe: asctime: Thu Dec 17 14:05:09 2026" "sysinfo.exe: C runtime time functions work" \
 	      "sysinfo.exe: processors, caches and memory agree" "sysinfo.exe: host name foddios, Windows in C:\\Windows" \
 	      "sysinfo.exe: known folders work, documents in <profile>\\Documents" \
-	      "sysinfo.exe: All time, system and folder checks passed" "winrun: sysinfo.exe exited with code 60" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "sysinfo.exe: All time, system and folder checks passed" "winrun: sysinfo.exe exited with code 60" \
+	      "com.exe: the counter from comserver.dll counts 42, its name is Counter (7 characters)" \
+	      "com.exe: COM objects from a DLL server, the program and the global interface table work" \
+	      "com.exe: CLSID {F0DD1000-0001-4F0D-8D10-000000000001}" "com.exe: 3.5 as text: 3.5 in English, 3,5 in Italian" \
+	      "com.exe: array 1..8, sum 150, element 5 still 50, type 3" "com.exe: BSTR, VARIANT and SAFEARRAY work" \
+	      "com.exe: All COM checks passed" "winrun: com.exe exited with code 61" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

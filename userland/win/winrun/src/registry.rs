@@ -5,9 +5,10 @@
 //! for HKEY_LOCAL_MACHINE), so programs see their settings again after a
 //! restart and other processes see them too. A hive is read again from
 //! its file before each operation and written back after each change
-//! (the whole file): simple, and correct as long as two processes do not
-//! change the same hive at the same instant. Without a disk the registry
-//! lives in memory, per process.
+//! (the whole file). Processes take turns through a named mutex of the
+//! winobj server (`hive_lock`), so a change is never lost to another
+//! process writing the same hive, and nobody reads a hive half written.
+//! Without a disk the registry lives in memory, per process.
 //!
 //! A few values that programs commonly read about the system are built
 //! in (see `defaults`); they can be read but not changed.
@@ -267,6 +268,60 @@ fn write(hive: Hive, root: &Key) {
     }
 }
 
+// ---- Taking turns between processes ---------------------------------------------
+
+/// The winobj mutex of the registry (0: not opened yet, or no winobj).
+static LOCK_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// How deep this process is inside `hive_lock` (calls nest).
+static LOCK_DEPTH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Holds the registry's cross-process mutex until dropped. Callers hold
+/// the winrun lock, so one thread of the process at a time gets here and
+/// a depth count makes nested calls cheap.
+pub struct Turn {
+    id: u64,
+}
+
+pub fn hive_lock() -> Turn {
+    use core::sync::atomic::Ordering::Relaxed;
+    if LOCK_DEPTH.fetch_add(1, Relaxed) > 0 {
+        return Turn { id: LOCK_ID.load(Relaxed) };
+    }
+    let mut id = LOCK_ID.load(Relaxed);
+    if id == 0 {
+        id = crate::named::create(libfoddi::winobj::KIND_MUTEX, "FoddiOS registry", [0; 3], None)
+            .map_or(0, |f| f.id);
+        LOCK_ID.store(id, Relaxed);
+    }
+    if id != 0 {
+        let me = crate::threads::current_id();
+        // Wait for the other process's change (a few milliseconds).
+        let mut pause = 1;
+        loop {
+            match crate::named::try_wait(&[id], false, me) {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    // Keeps the winrun lock: other threads of this process
+                    // would only queue behind this one.
+                    libfoddi::syscall::sleep_ms(pause);
+                    pause = (pause * 2).min(16);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    Turn { id }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        if LOCK_DEPTH.fetch_sub(1, Relaxed) == 1 && self.id != 0 {
+            crate::named::release_mutex(self.id, crate::threads::current_id());
+        }
+    }
+}
+
 // ---- Operations --------------------------------------------------------------
 
 /// Registry errors (Windows error codes).
@@ -275,6 +330,7 @@ pub const ACCESS_DENIED: u32 = 5;
 
 /// The hive with its built-in values, for reading.
 pub fn view(hive: Hive) -> Key {
+    let _turn = hive_lock();
     let mut root = read(hive);
     merge(&mut root, &defaults(hive));
     root
@@ -288,6 +344,7 @@ pub fn change<R>(
     create: bool,
     f: impl FnOnce(&mut Key) -> Result<R, u32>,
 ) -> Result<R, u32> {
+    let _turn = hive_lock();
     let mut root = read(hive);
     let mut k = &mut root;
     for part in path {
@@ -342,6 +399,7 @@ pub fn delete_key(hive: Hive, path: &[String], tree: bool) -> Result<(), u32> {
     if built_in(hive, path, None) {
         return Err(ACCESS_DENIED);
     }
+    let _turn = hive_lock();
     let mut root = read(hive);
     let p = root.find_mut(parent).ok_or(NOT_FOUND)?;
     let i = p.subkeys.iter().position(|k| k.name.eq_ignore_ascii_case(last)).ok_or(NOT_FOUND)?;

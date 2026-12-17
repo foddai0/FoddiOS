@@ -264,6 +264,8 @@ fn main() -> i32 {
     let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
     const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
     let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
+    const COM_EXE: &[u8] = b"/boot/com.exe";
+    let com_exe = text_object(COM_EXE, 0x5001_b000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -673,6 +675,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
             [SYSINFO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The COM runtime with an in-process server, BSTR, VARIANT, SAFEARRAY.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(com_exe, rights::READ)],
+            [COM_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

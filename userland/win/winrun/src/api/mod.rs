@@ -5,6 +5,7 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod com;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
@@ -21,6 +22,7 @@ pub mod msvcrt;
 pub mod nls;
 pub mod ntdll;
 pub mod ole32;
+pub mod oleaut32;
 pub mod printf;
 pub mod procapi;
 pub mod rsrc;
@@ -66,7 +68,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
     Dll { name: "shell32.dll", lookup: shell32_lookup },
-    Dll { name: "ole32.dll", lookup: ole32::lookup },
+    Dll { name: "ole32.dll", lookup: ole32_lookup },
+    Dll { name: "combase.dll", lookup: ole32_lookup },
+    Dll { name: "oleaut32.dll", lookup: oleaut32::lookup },
     Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
     Dll { name: "version.dll", lookup: version::dll::lookup },
 ];
@@ -74,6 +78,11 @@ pub static DLLS: &[Dll] = &[
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
 fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
     msvcrt::lookup(name).or_else(|| ctime::lookup(name))
+}
+
+/// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).
+fn ole32_lookup(name: &[u8]) -> Option<usize> {
+    ole32::lookup(name).or_else(|| com::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.

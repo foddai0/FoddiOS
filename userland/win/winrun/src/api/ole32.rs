@@ -1,7 +1,7 @@
-//! OLE32.dll: the COM task allocator for now (`CoTaskMemAlloc`,
+//! OLE32.dll: the COM task allocator (`CoTaskMemAlloc`,
 //! `CoTaskMemRealloc`, `CoTaskMemFree`), which shell functions such as
-//! `SHGetKnownFolderPath` hand their results in. The COM runtime itself
-//! comes with day 10 of the Windows plan (ADR-0040).
+//! `SHGetKnownFolderPath` hand their results in. The COM runtime is in
+//! `com.rs`.
 
 #![allow(non_snake_case)]
 
@@ -23,7 +23,7 @@ pub extern "win64" fn CoTaskMemFree(p: *mut u8) {
     }
 }
 
-extern "win64" fn CoTaskMemRealloc(p: *mut u8, size: usize) -> *mut u8 {
+pub extern "win64" fn CoTaskMemRealloc(p: *mut u8, size: usize) -> *mut u8 {
     if p.is_null() {
         return CoTaskMemAlloc(size);
     }

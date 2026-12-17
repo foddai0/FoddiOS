@@ -156,6 +156,12 @@ release moves it under its version when `develop` is merged into `main`.
   (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
   profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
 
+- Windows programs, day 10: the COM runtime (`CoInitializeEx`,
+  `CoCreateInstance` with in-process servers registered under
+  `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
+  table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
+  (copies and type conversions) and SAFEARRAY.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
@@ -167,6 +173,9 @@ release moves it under its version when `develop` is merged into `main`.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
+- Two Windows programs changing the registry at the same time could lose
+  one of the changes: the hives are now changed in turn, under a named
+  mutex shared by all Windows programs.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it
