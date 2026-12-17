@@ -191,6 +191,7 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
 - The frame allocator keeps memory below 4 GiB for DMA buffers on machines

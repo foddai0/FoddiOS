@@ -1,6 +1,6 @@
 # ADR-0045: Network time, time zones and the taskbar calendar
 
-- Status: accepted (2026-12-17; backlog item D9, asked by Valerio)
+- Status: accepted (2026-12-17; backlog item D9, asked by Valerio); default servers amended by ADR-0046
 
 ## Context
 The clock came from the CMOS real-time clock, read once at boot, and was shown in Central European Time only (`foddi_locale::time::local`). A PC whose CMOS clock is wrong, or a virtual machine started from a saved state, showed the wrong time forever, and nobody outside Central Europe could see their own time. Valerio asked that the time is never typed by hand but comes automatically from the time servers on the internet, that the time zone follows the user, and that a click on the taskbar clock opens a small calendar with a way into the date and time settings.
@@ -20,7 +20,7 @@ The clock came from the CMOS real-time clock, read once at boot, and was shown i
 - *The tz database*: thousands of historical rules for a list a user picks from once; the current rules of the zones people actually live in fit in one table, and a zone whose rules change is one line.
 
 ## Consequences
-- **`pool.ntp.org` is a placeholder.** The NTP Pool asks operating systems and vendors not to use the plain `pool.ntp.org` names as their default but a vendor zone of their own (`0.<vendor>.pool.ntp.org` ... `3.<vendor>.pool.ntp.org`, https://www.ntppool.org/vendors). Before a release the default must become the FoddiOS vendor zone (BACKLOG LEG4; applying needs Valerio's account). The other servers in Settings are choices for the user, never automatic fallbacks; `time.google.com` smears leap seconds, so one server is used at a time.
+- **`pool.ntp.org` was a placeholder.** The NTP Pool asks operating systems and vendors not to use the plain `pool.ntp.org` names as their default (https://www.ntppool.org/vendors); ADR-0046 replaced it with `time.cloudflare.com` and `time.google.com`. The other servers in Settings are choices for the user; one server is used at a time.
 - Asking a time server shows it the machine's IP address; the README's privacy section and the Settings text say so.
 - The time is right after the first sync on any machine with internet access; the stand-in time server of `tools/nethelper.py` (UDP 10123, 300 s ahead of the host) lets the boot test check it.
 - Programs must use `time::local(syscall::time_zone(), ms)`; a zone change shows on the taskbar at the next minute.

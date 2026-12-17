@@ -23,11 +23,12 @@ const SERVER_CARD: Rect = Rect::new(CONTENT_X, 288, CONTENT_W, 116);
 const SERVER_SEG: Rect = Rect::new(CONTENT_X + 20, 288 + 62, CONTENT_W - 40, 34);
 pub const ZONE_ROW: Rect = Rect::new(CONTENT_X, 416, CONTENT_W, 64);
 /// Servers offered (any other name can be put in `FoddiOS/time.conf`).
-/// Only the first is a default; the others are the user's choice and
-/// never automatic fallbacks (`time.google.com` smears leap seconds, so
-/// it must not be mixed with other servers). ADR-0045.
+/// The first is the default, which falls back to `time.google.com` when
+/// it does not answer; the others are the user's choice (ADR-0046).
+/// Cloudflare and INRiM step leap seconds, Google smears them; one
+/// server is used at a time.
 pub const SERVERS: [&str; 4] =
-    ["pool.ntp.org", "ntp1.inrim.it", "time.google.com", "time.windows.com"];
+    ["time.cloudflare.com", "time.google.com", "ntp1.inrim.it", "time.windows.com"];
 /// The time zone list.
 const LIST: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 520);
 const LIST_ROW_H: i32 = 36;
