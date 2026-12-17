@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-deps test-host test-boot test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -448,8 +448,25 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+# The whole suite, one part after the other. The parts only read what
+# test-deps builds, so tools/docker-gate.sh can run them side by side, each
+# in its own container (its own copy of build/ and its own network ports).
+test: test-deps
+	@$(MAKE) --no-print-directory test-host
+	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-nics
+	@echo "==> all boot tests passed"
+
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+
+# The host-side unit tests of the libc crates.
+test-host:
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
+
+# The boot tests, with each firmware in TEST_FW (default: bios uefi).
+test-boot: test-deps
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
@@ -846,10 +863,6 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
-	@$(MAKE) --no-print-directory test-install
-	@$(MAKE) --no-print-directory test-install-disks
-	@$(MAKE) --no-print-directory test-nics
-	@echo "==> all boot tests passed"
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
 # 82540EM (VirtualBox's default card is the same family), 82574L and

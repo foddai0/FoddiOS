@@ -20,8 +20,17 @@ Run it from Git Bash in the repository. It needs only Docker Desktop (WSL 2 back
    - uncommitted changes are not checked (it says so): commit first;
    - line endings are Linux ones even with `core.autocrlf=true`;
    - several GB of build output stay inside Docker, not in a synced folder (OneDrive).
-3. Runs `tools/local-gate.sh` there. The last line names the commit and the minutes taken:
-   paste it into the pull request.
+3. Runs `tools/check-private.sh` on the host (ADR-0043), then in the container `make lint`,
+   `make test-deps` (everything the tests boot) and `make test-host`.
+4. Runs the five parts of `make test` side by side, each in its own container with its own copy
+   of the tree and its own network ports: `test-boot` with BIOS, `test-boot` with UEFI,
+   `test-install`, `test-install-disks` and `test-nics`. They are the same targets, with the
+   same commands, that `make test` runs one after the other.
+5. The last line names the commit and the minutes taken: paste it into the pull request. When a
+   part fails, its last lines are printed and the full logs stay in a temporary folder.
+
+`FODDIOS_GATE_PARALLEL=0` runs `tools/local-gate.sh` in one container instead (one part after
+the other), and so does a commit whose Makefile has no `test-deps` target yet.
 
 The volumes `foddios-gate-work`, `foddios-gate-cargo` and `foddios-gate-rustup` keep the Rust
 toolchain, cargo downloads, the cargo `target/` dirs and the Limine build between runs, so later

@@ -10,6 +10,10 @@
 # Linux ones whatever core.autocrlf says, and build outputs stay out of
 # synced folders. The volumes keep the Rust toolchain, cargo downloads and
 # build caches between runs.
+#
+# By default the parts of `make test` (see the Makefile) run side by side,
+# each in its own container with its own copy of the tree and its own
+# network ports; FODDIOS_GATE_PARALLEL=0 runs tools/local-gate.sh instead.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -19,9 +23,14 @@ if [[ "$REF" == HEAD && -n "$(git status --porcelain --untracked-files=no)" ]]; 
     echo "docker-gate: note: uncommitted changes are not checked, only $COMMIT" >&2
 fi
 
+# No keys and no personal e-mail (ADR-0043), checked here on the host, where
+# the remote-tracking branches are.
+tools/check-private.sh "$COMMIT" --not --remotes
+
 GIT_DIR_ABS="$(cd "$(git rev-parse --git-common-dir)" && { pwd -W 2>/dev/null || pwd; })"
 IMAGE="${FODDIOS_IMAGE:-foddios-build}"
 PREFIX="${FODDIOS_GATE_VOLUME:-foddios-gate}"
+START="$(date +%s)"
 
 # Git Bash on Windows rewrites arguments that look like paths; Docker needs
 # them as written.
@@ -38,22 +47,67 @@ else
     echo "docker-gate: no /dev/kvm in Docker, QEMU emulates the CPU (slower; see docs/LOCAL-GATE.md)"
 fi
 
-docker run --rm --init "${ACCEL_ARGS[@]}" \
-    --mount "type=bind,src=$GIT_DIR_ABS,dst=/repo.git,readonly" \
-    --mount "type=volume,src=$PREFIX-work,dst=/work" \
-    --mount "type=volume,src=$PREFIX-cargo,dst=/opt/cargo" \
-    --mount "type=volume,src=$PREFIX-rustup,dst=/opt/rustup" \
-    -e COMMIT="$COMMIT" -e TEST_FW \
-    -w /work "$IMAGE" bash -euo pipefail -c '
-        git config --global --add safe.directory "*"
-        git config --global advice.detachedHead false
-        if [[ ! -d /work/foddios/.git ]]; then
-            git clone --quiet --no-checkout /repo.git /work/foddios
-        fi
-        cd /work/foddios
-        git fetch --quiet /repo.git "$COMMIT"
-        git checkout --quiet --force --detach "$COMMIT"
-        # Fresh tree, but keep the cargo target dirs and the Limine build.
-        git clean -ffdxq -e target/ -e /build/limine/
-        tools/local-gate.sh
-    '
+# Runs a bash script in the container, with the work volume and caches.
+in_container() {
+    docker run --rm --init "${ACCEL_ARGS[@]}" \
+        --mount "type=bind,src=$GIT_DIR_ABS,dst=/repo.git,readonly" \
+        --mount "type=volume,src=$PREFIX-work,dst=/work" \
+        --mount "type=volume,src=$PREFIX-cargo,dst=/opt/cargo" \
+        --mount "type=volume,src=$PREFIX-rustup,dst=/opt/rustup" \
+        -e COMMIT="$COMMIT" -e TEST_FW \
+        -w /work "$IMAGE" bash -euo pipefail -c "$1"
+}
+
+CHECKOUT='
+    git config --global --add safe.directory "*"
+    git config --global advice.detachedHead false
+    if [[ ! -d /work/foddios/.git ]]; then
+        git clone --quiet --no-checkout /repo.git /work/foddios
+    fi
+    cd /work/foddios
+    git fetch --quiet /repo.git "$COMMIT"
+    git checkout --quiet --force --detach "$COMMIT"
+    # Fresh tree, but keep the cargo target dirs and the Limine build.
+    git clean -ffdxq -e target/ -e /build/limine/
+'
+
+# Commits from before the Makefile had test-deps can only run in sequence.
+if [[ "${FODDIOS_GATE_PARALLEL:-1}" != 1 ]] \
+    || ! git show "$COMMIT:Makefile" | grep -q '^test-deps:'; then
+    in_container "$CHECKOUT tools/local-gate.sh"
+    exit
+fi
+
+# 1. Lint, build everything the tests use, and the host tests.
+in_container "$CHECKOUT"'
+    make lint
+    make test-deps
+    make test-host
+    for i in 1 2 3 4 5; do rm -rf /work/part-$i; cp -a /work/foddios /work/part-$i; done
+'
+
+# 2. The boot tests, side by side. -o test-deps: each part uses what step 1
+# built and remakes nothing.
+PARTS=("test-boot TEST_FW=bios" "test-boot TEST_FW=uefi" test-install test-install-disks test-nics)
+LOGS="$(mktemp -d)"
+PIDS=()
+for i in "${!PARTS[@]}"; do
+    in_container "cd /work/part-$((i + 1)) && make --no-print-directory -o test-deps ${PARTS[$i]}" \
+        >"$LOGS/$i.log" 2>&1 &
+    PIDS+=($!)
+done
+FAILED=0
+for i in "${!PARTS[@]}"; do
+    if wait "${PIDS[$i]}"; then
+        echo "docker-gate: passed: make ${PARTS[$i]}"
+    else
+        echo "docker-gate: FAILED: make ${PARTS[$i]}; its last lines:"
+        tail -n 40 "$LOGS/$i.log" | sed 's/^/    /'
+        FAILED=1
+    fi
+done
+echo "docker-gate: full logs in $LOGS"
+if [[ "$FAILED" != 0 ]]; then
+    exit 1
+fi
+echo "docker-gate: make lint and every part of make test (BIOS + UEFI) passed on $COMMIT in $(( ($(date +%s) - START) / 60 )) min"
