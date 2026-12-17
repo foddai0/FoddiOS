@@ -61,6 +61,6 @@ network discovery should be a conscious choice.
   `network_devices` (discovery off there).
 - The first `healthtest` boot also expects the probes: the test network's helper plays an old
   camera with Telnet on port 2323 (reached at 10.0.2.2), which must be flagged as a high risk and
-  written into the network map; its web server on 8080 must be found with its banner.
+  written into the network map; its web server on 8080 must be found with its banner (`BaseHTTP/...`).
 - The desktop test's stand-in agent names the QEMU gateway "Router di casa" with `name_device`;
   the test checks `FoddiOS/device-names` on the disk.
