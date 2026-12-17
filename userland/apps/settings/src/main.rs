@@ -25,6 +25,7 @@ mod appearance;
 mod datetime;
 mod devices;
 mod health;
+mod security;
 mod storage;
 
 use core::fmt::Write;
@@ -65,7 +66,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 11] = [
+const NAV: [(&str, Icon); 12] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.appearance", icons::PALETTE),
@@ -77,6 +78,7 @@ const NAV: [(&str, Icon); 11] = [
     ("settings.nav.optimization", icons::SLIDERS_HORIZONTAL),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
+    ("settings.nav.security", icons::LOCK),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
@@ -104,6 +106,7 @@ const OPT_EVERY: Rect = Rect::new(CONTENT_X + 20, OPT_PLAN.y + 44, 320, 34);
 const OPT_MODE: Rect = Rect::new(CONTENT_X + 360, OPT_PLAN.y + 44, CONTENT_W - 380, 34);
 /// The choices of "How often", in days.
 const OPT_DAYS: [u8; 3] = [1, 3, 7];
+const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
@@ -418,6 +421,7 @@ struct Settings<'a> {
     opt_waiting: Option<u64>,
     health: health::Page,
     devices: devices::Page,
+    security: security::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -707,6 +711,7 @@ impl Settings<'_> {
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
+            Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -2018,6 +2023,18 @@ impl Settings<'_> {
                 }
                 "connection"
             }
+            Page::Section(NAV_SECURITY) => {
+                self.security.reload();
+                match self.security.summary {
+                    Some(s) => println!(
+                        "settings: security: score {}, {} finding(s)",
+                        foddi_scan::score::score(&s),
+                        s.findings()
+                    ),
+                    None => println!("settings: security: securityd not reachable"),
+                }
+                "security"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -2352,6 +2369,7 @@ fn main() -> i32 {
         opt_waiting: None,
         health: health::Page::new(),
         devices: devices::Page::new(),
+        security: security::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
