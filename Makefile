@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check llm-check devmgr \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -511,11 +511,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS) $(LLM_FIXTURES)
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
+	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
+	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
+	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
+	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llm-check: done" \
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \

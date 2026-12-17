@@ -534,6 +534,9 @@ fn main() -> i32 {
         ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
+        // Checks the local model engine on the tiny test models, when the
+        // disk has them (only tests put them there; ADR-0055).
+        Service::new("llm-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.

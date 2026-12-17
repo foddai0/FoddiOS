@@ -162,6 +162,10 @@ name = "foddi-lan"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-llm"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-locale"
 version = "0.1.0"
 
@@ -414,6 +418,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-llm",
  "foddi-tls",
  "libfoddi",
 ]

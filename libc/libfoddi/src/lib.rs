@@ -15,6 +15,7 @@ pub mod device;
 pub mod display;
 pub mod fs;
 pub mod health;
+pub mod heap;
 pub mod ipc;
 pub mod net;
 pub mod optimize;
