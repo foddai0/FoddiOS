@@ -1,0 +1,11 @@
+/* Resources of comctl.exe: a toolbar bitmap (three 16x16 images on light
+   gray) and a string. */
+#include <windows.h>
+#include "comctl.h"
+
+IDB_TOOLBAR BITMAP "toolbar.bmp"
+
+STRINGTABLE
+BEGIN
+    IDS_TIP "Save the file"
+END

@@ -22,6 +22,7 @@ use foddi_gfx::Rect;
 use libfoddi::println;
 
 exports! {
+    TrackMouseEvent,
     EnableScrollBar, GetScrollInfo, GetScrollPos, GetScrollRange, ScrollWindow, ScrollWindowEx,
     SetScrollInfo, SetScrollPos, SetScrollRange, ShowScrollBar,
     AppendMenuA, AppendMenuW, CheckMenuItem, CheckMenuRadioItem, CreateAcceleratorTableA,
@@ -555,6 +556,11 @@ extern "win64" fn ReleaseCapture() -> BOOL {
         user::send(old, wm::CAPTURECHANGED, 0, 0, u);
     }
     TRUE
+}
+
+extern "win64" fn TrackMouseEvent(p: *mut u8) -> BOOL {
+    // SAFETY: the program passes a TRACKMOUSEEVENT.
+    unsafe { crate::comctl::track_mouse(p) as BOOL }
 }
 
 extern "win64" fn GetCapture() -> u64 {

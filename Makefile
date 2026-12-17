@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -97,6 +97,14 @@ build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixt
 	mkdir -p build/win
 	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
+
+# Common controls: toolbar, status bar, tooltips, progress bar, trackbar,
+# up-down, image lists (one from a bitmap resource) and subclassing.
+COMCTL_DIR := userland/win/fixtures/mingw/comctl
+build/win/comctl.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && x86_64-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl-res.o -o $@ -lcomctl32 -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -623,8 +631,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "com.exe: COM objects from a DLL server, the program and the global interface table work" \
 	      "com.exe: CLSID {F0DD1000-0001-4F0D-8D10-000000000001}" "com.exe: 3.5 as text: 3.5 in English, 3,5 in Italian" \
 	      "com.exe: array 1..8, sum 150, element 5 still 50, type 3" "com.exe: BSTR, VARIANT and SAFEARRAY work" \
-	      "com.exe: All COM checks passed" "winrun: com.exe exited with code 61" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "com.exe: All COM checks passed" "winrun: com.exe exited with code 61" \
+	      "comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl.exe: All common control checks passed" "winrun: comctl.exe exited with code 62" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

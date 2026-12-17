@@ -6,6 +6,7 @@ use foddi_pe::ImportName;
 
 pub mod advapi32;
 pub mod com;
+pub mod comctl32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
@@ -66,6 +67,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
     Dll { name: "user32.dll", lookup: user32::lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
+    Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
     Dll { name: "shell32.dll", lookup: shell32_lookup },
     Dll { name: "ole32.dll", lookup: ole32_lookup },
@@ -300,7 +302,11 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
     let index = find(dll)?;
     match name {
         ImportName::Name { name, .. } => export(index, name),
-        // Built-in DLLs export by name only.
+        // Built-in DLLs export by name, and COMCTL32 also by the
+        // ordinals programs import some of its functions with.
+        ImportName::Ordinal(n) if DLLS[index].name == "comctl32.dll" => {
+            export(index, comctl32::by_ordinal(n)?)
+        }
         ImportName::Ordinal(_) => None,
     }
 }

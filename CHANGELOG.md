@@ -161,6 +161,10 @@ release moves it under its version when `develop` is merged into `main`.
   `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
   table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
   (copies and type conversions) and SAFEARRAY.
+- Windows programs, day 11: the common controls of COMCTL32, part 1:
+  image lists, the toolbar (images, text, check buttons, drop-downs,
+  tooltips), the status bar, tooltips, the progress bar, the trackbar and
+  the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
 
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
@@ -173,6 +177,10 @@ release moves it under its version when `develop` is merged into `main`.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
+- Many programs starting at once could find a filesystem server with no
+  free client slot, and a Windows program then failed to start: winrun
+  now waits for a slot, and a refused connection no longer leaves its
+  buffer mapped.
 - Two Windows programs changing the registry at the same time could lose
   one of the changes: the hives are now changed in turn, under a named
   mutex shared by all Windows programs.

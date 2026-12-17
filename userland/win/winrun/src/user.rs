@@ -915,6 +915,7 @@ pub fn destroy(h: u64) -> bool {
         destroy(o);
     }
     deliver(h, wm::NCDESTROY, 0, 0, unicode);
+    crate::comctl::forget(h);
     let s = state();
     for q in s.queues.iter_mut() {
         q.timers.retain(|t| t.hwnd != h);
@@ -1473,9 +1474,11 @@ pub fn dispatch(m: &Msg, unicode: bool) -> i64 {
     if m.message == wm::PAINT {
         paint_frame(m.hwnd);
     }
+    crate::comctl::relay(m);
     let r = deliver(m.hwnd, m.message, m.wparam, m.lparam, unicode);
     if m.message == wm::PAINT {
         crate::lists::repaint_over(m.hwnd);
+        crate::comctl::repaint_over(m.hwnd);
         // A procedure that did not validate the window would get WM_PAINT
         // again and again; Windows erases it only for... none here.
         if window(m.hwnd).is_some_and(|w| w.update.is_some()) {
