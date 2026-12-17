@@ -25,7 +25,8 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"delete","description":"Deletes a file, or a folder with everything in it, from the user's disk. Asks the user first unless they gave Claude full control.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#,
     r#"{"name":"open_app","description":"Opens a FoddiOS app, or brings its window to the front.","input_schema":{"type":"object","properties":{"app":{"type":"string","enum":["files","settings","about","welcome"]}},"required":["app"]}},"#,
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
-    r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}"#,
+    r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
+    r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
 
 /// Apps Claude may open.
@@ -67,6 +68,82 @@ impl Path {
         p.len += sep + name.len();
         Some(p)
     }
+}
+
+/// A fixed text as a [`Path`].
+fn text_path(s: &str) -> Path {
+    let mut p = Path { b: [0; 256], len: s.len().min(256) };
+    p.b[..p.len].copy_from_slice(&s.as_bytes()[..p.len]);
+    p
+}
+
+/// The event journal kept by eventd (ADR-0032).
+const EVENTS_PATH: &str = "FoddiOS/journal/events.log";
+/// How much of its end `system_events` reads.
+const EVENTS_TAIL: usize = 24 * 1024;
+
+/// Writes the lines of the event journal at `min` severity or above (and
+/// containing `contains`, if not empty), newest last, as many as fit.
+fn system_events(disk: &mut Mount, min: &str, contains: &str, out: &mut Out) -> Result<(), i64> {
+    let min = foddi_events::Severity::from_name(min).unwrap_or(foddi_events::Severity::Notice);
+    let f = match disk.open(EVENTS_PATH) {
+        Ok(f) => f,
+        Err(ENOENT) => {
+            let _ = write!(out, "the system journal is empty (no events recorded yet)");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    // The journal's tail goes at the end of the output buffer; the kept
+    // lines are then copied to its start, which never overtakes them.
+    let cap = out.buf.len();
+    let room = EVENTS_TAIL.min(cap / 2);
+    let tail = cap - room;
+    let from = f.size.saturating_sub(room as u64);
+    let mut n = 0;
+    while n < room {
+        let got = disk.read(&f, from + n as u64, &mut out.buf[tail + n..])?;
+        if got == 0 {
+            break;
+        }
+        n += got;
+    }
+    disk.close(f);
+    let mut start = tail;
+    if from > 0 {
+        // Skip the first, partial line.
+        match out.buf[tail..tail + n].iter().position(|&b| b == b'\n') {
+            Some(i) => start = tail + i + 1,
+            None => start = tail + n,
+        }
+    }
+    let end = tail + n;
+    let mut at = 0;
+    let mut kept = 0;
+    let mut i = start;
+    while i < end {
+        let j = out.buf[i..end].iter().position(|&b| b == b'\n').map_or(end, |k| i + k);
+        let line = &out.buf[i..j];
+        let text = core::str::from_utf8(line).unwrap_or("");
+        let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
+            || text.contains(" notice eventd: boot");
+        let matches = contains.is_empty()
+            || line.windows(contains.len()).any(|w| w.eq_ignore_ascii_case(contains.as_bytes()));
+        let len = line.len();
+        if severe && matches && at + len < i {
+            out.buf.copy_within(i..j, at);
+            at += len;
+            out.buf[at] = b'\n';
+            at += 1;
+            kept += 1;
+        }
+        i = j + 1;
+    }
+    out.len = at;
+    if kept == 0 {
+        let _ = write!(out, "no matching events in the system journal");
+    }
+    Ok(())
 }
 
 /// Reads the path argument `key` of a call.
@@ -175,9 +252,18 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         }
         b"list_windows" => (ACTION_LIST_WINDOWS, none, none),
         b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
+        b"system_events" => {
+            let min =
+                Path::text(call.input, "min_severity").unwrap_or_else(|_| text_path("notice"));
+            if foddi_events::Severity::from_name(min.as_str()).is_none() {
+                return Err("min_severity must be notice, warning, error or critical");
+            }
+            let contains = Path::text(call.input, "contains").unwrap_or(none);
+            (ACTION_SYSTEM_EVENTS, min, contains)
+        }
         _ => return Err("unknown tool"),
     };
-    let needs_target = !matches!(action, ACTION_LIST | ACTION_LIST_WINDOWS);
+    let needs_target = !matches!(action, ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_EVENTS);
     if needs_target && a.len == 0 {
         return Err("this tool cannot act on the disk root");
     }
@@ -339,6 +425,7 @@ pub fn run(
             })(),
             None => Err(EIO),
         },
+        ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
         _ => Ok(()),
     };
     match result {

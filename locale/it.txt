@@ -295,6 +295,7 @@ settings.claude.log = Tutto ciò che Claude modifica sul disco è elencato in Fo
 claude.action.open_app = Ha aperto {}
 claude.action.list_windows = Ha guardato le finestre aperte
 claude.action.focus = Ha portato in primo piano "{}"
+claude.action.system_events = Ha letto gli eventi del sistema
 
 installer.window = Installa FoddiOS
 installer.title = Installa FoddiOS su questo computer

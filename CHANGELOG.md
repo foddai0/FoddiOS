@@ -8,6 +8,17 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
+  health and self-repair with Claude, a security center, a home network
+  manager, activity memory and voice.
+- System journal (A1, ADR-0032): the kernel keeps its log in a 64 KiB ring
+  (`log_read`, system call 52); the new `eventd` service writes every line to
+  `FoddiOS/journal/<date>.log` and the events that matter (crashes,
+  restarts, errors, warnings) to `FoddiOS/journal/events.log`, kept 14 days,
+  and reports at start what the previous boot recorded. Claude reads them
+  with its new `system_events` tool.
+
 ## [0.2.1] — 2026-12-16
 
 ### Changed

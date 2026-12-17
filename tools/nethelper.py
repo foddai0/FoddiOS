@@ -252,9 +252,12 @@ AGENT_STEPS = [
 
 # Asked to open something: it opens About, lists the windows and brings
 # Claude's window back to the front.
+# Then it reads the system's events (ADR-0032): the result must hold the
+# boot mark eventd wrote.
 APP_STEPS = [
     ("open_app", {"app": "about"}),
     ("list_windows", {}),
+    ("system_events", {"min_severity": "warning"}),
     ("focus_window", {"title": "Claude"}),
 ]
 
@@ -370,6 +373,13 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             if ids != [f"toolu_{j}"]:
                 return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                        "message": f"round {j}: tool results for {ids}"}})
+            if steps[j][0] == "system_events":
+                content = result["content"][0].get("content")
+                if isinstance(content, list):
+                    content = " ".join(b.get("text", "") for b in content)
+                if "notice eventd: boot" not in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"system_events returned {content!r}"}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")

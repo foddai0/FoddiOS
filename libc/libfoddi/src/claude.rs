@@ -60,6 +60,8 @@ pub const ACTION_OPEN_APP: u64 = 8;
 pub const ACTION_LIST_WINDOWS: u64 = 9;
 /// Brought a window to the front (first path: its title).
 pub const ACTION_FOCUS: u64 = 10;
+/// Read the system's events (first path: the lowest severity asked for).
+pub const ACTION_SYSTEM_EVENTS: u64 = 11;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

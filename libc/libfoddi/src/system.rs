@@ -146,3 +146,25 @@ pub fn power_off(control: Handle) -> i64 {
 pub fn restart(control: Handle) -> i64 {
     syscall2(POWER, control as u64, 1)
 }
+
+/// Size of the kernel's log ring: older bytes are gone.
+pub const LOG_RING_SIZE: u64 = 64 * 1024;
+
+/// Reads kernel log bytes (everything written to the serial port) from
+/// position `from` into `buf` (at most 16 KiB minus 8 are filled). Returns
+/// the position of the first byte copied, which is later than `from` when
+/// bytes were lost, and the number of bytes. Needs the system control
+/// capability (ADR-0032).
+pub fn log_read(system: Handle, from: u64, buf: &mut [u8]) -> Result<(u64, usize), i64> {
+    let mut raw = [0u8; 4096];
+    let cap = buf.len().min(raw.len() - 8);
+    raw[..8].copy_from_slice(&from.to_le_bytes());
+    let r = syscall3(LOG_READ, system as u64, raw.as_mut_ptr() as u64, (cap + 8) as u64);
+    if r < 0 {
+        return Err(r);
+    }
+    let n = r as usize;
+    let start = u64::from_le_bytes(raw[..8].try_into().unwrap());
+    buf[..n].copy_from_slice(&raw[8..8 + n]);
+    Ok((start, n))
+}

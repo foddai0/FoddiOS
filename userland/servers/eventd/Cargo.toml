@@ -1,0 +1,11 @@
+[package]
+name = "eventd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS event service: the system journal and its events (ADR-0032)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-events = { path = "../../../libc/events" }
+foddi-locale = { path = "../../../libc/locale" }

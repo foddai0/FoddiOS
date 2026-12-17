@@ -356,6 +356,14 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // The system journal (ADR-0032): reads the kernel's log ring and
+        // keeps the lines and events on the disk.
+        Service::new(
+            "eventd",
+            &[Grant::all(SYSTEM), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            true,
+        ),
         // Installs updates on an installed system (exits when live).
         Service::new(
             "updated",
