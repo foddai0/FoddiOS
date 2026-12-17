@@ -45,8 +45,10 @@ if [[ -n "${QEMU_COM2:-}" ]]; then
 fi
 # QEMU_ACCEL=kvm runs the guest on the host CPU's virtualization instead of
 # emulating it (tools/docker-gate.sh sets it when /dev/kvm is usable). The
-# default stays TCG, which every machine has.
-if [[ -n "${QEMU_ACCEL:-}" ]]; then
+# default stays TCG, which every machine has. The R710 machine stays on TCG:
+# its Intel Westmere CPU model is not faithful under KVM on an AMD host, and
+# there the first boot of the installed system shows nothing (BACKLOG.md).
+if [[ -n "${QEMU_ACCEL:-}" && -z "${QEMU_R710:-}" ]]; then
     QEMU_ARGS+=(-accel "$QEMU_ACCEL")
 fi
 if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then

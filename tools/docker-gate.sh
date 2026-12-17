@@ -74,6 +74,9 @@ CHECKOUT='
 # The boot test parts: the targets that the commit's `make test` recipe
 # runs after test-host (test-boot once for each firmware), so a part added
 # there is gated here too.
+# The Makefile is read once into a variable: `git show | grep -q` under
+# pipefail fails at random when grep exits before git has written it all.
+MAKEFILE="$(git show "$COMMIT:Makefile")"
 PARTS=()
 while read -r target; do
     case "$target" in
@@ -81,12 +84,12 @@ while read -r target; do
         test-boot) PARTS+=("test-boot TEST_FW=bios" "test-boot TEST_FW=uefi") ;;
         *) PARTS+=("$target") ;;
     esac
-done < <(git show "$COMMIT:Makefile" | sed -n '/^test: /,/^$/p' \
+done < <(printf '%s\n' "$MAKEFILE" | sed -n '/^test: /,/^$/p' \
     | sed -n 's/^\t@\$(MAKE) --no-print-directory \([a-z0-9-]*\)$/\1/p')
 
 # Commits from before the Makefile had test-deps can only run in sequence.
 if [[ "${FODDIOS_GATE_PARALLEL:-1}" != 1 ]] || [[ "${#PARTS[@]}" == 0 ]] \
-    || ! git show "$COMMIT:Makefile" | grep -q '^test-deps:'; then
+    || ! grep -q '^test-deps:' <<<"$MAKEFILE"; then
     in_container "$CHECKOUT tools/local-gate.sh"
     exit
 fi
