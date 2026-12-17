@@ -12,6 +12,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
   NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
   G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
+- `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
+  controllers; it reads the boot registers and logs the chip (for example
+  GA104, Ampere) without touching the screen. Register definitions are
+  generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

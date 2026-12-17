@@ -61,6 +61,7 @@ const VIRTIO_BLK_LEGACY: u32 = 0x1001;
 const VIRTIO_NET_LEGACY: u32 = 0x1000;
 /// Modern (virtio 1.x) GPU: 0x1040 + device type 16.
 const VIRTIO_GPU: u32 = 0x1050;
+const NVIDIA_VENDOR: u32 = 0x10de;
 const CONFIG_ADDRESS: u16 = 0xcf8;
 const CONFIG_DATA: u16 = 0xcfc;
 
@@ -537,6 +538,38 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
     }
 }
 
+/// Starts the NVIDIA driver (ADR-0049) with the first 64 KiB of BAR0, where
+/// the boot registers are. The BAR is not sized (that would turn memory
+/// decoding off while the firmware framebuffer in another BAR is on the
+/// screen): every NVIDIA card's BAR0 is at least 16 MiB.
+fn start_nvgpu(bus: u8, dev: u8, func: u8, device: u32) {
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: nvgpu: card without a register BAR, skipped");
+        return;
+    };
+    let size = 0x10000u64;
+    // Memory decoding on (it already is when the card drives the screen).
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    if command & 0x2 == 0 {
+        write(bus, dev, func, 0x04, command | 0x2);
+    }
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map nvgpu registers: error {e}");
+            return;
+        }
+    };
+    let address = (bus as u64) << 8 | (dev as u64) << 3 | func as u64;
+    match process::spawn("nvgpu", &[Grant::all(mem)], [size, device as u64, address, 0]) {
+        Ok(p) => println!(
+            "devmgr: started nvgpu (pid {}) for {bus:02x}:{dev:02x}.{func}",
+            process::pid(p)
+        ),
+        Err(e) => println!("devmgr: cannot start nvgpu: error {e}"),
+    }
+}
+
 /// Sets up plain MSI (for devices without MSI-X): one message, the
 /// vector's address and data, INTx off. Returns the interrupt capability.
 fn enable_msi(bus: u8, dev: u8, func: u8) -> Option<Handle> {
@@ -696,6 +729,9 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
             " (Broadcom NetXtreme II: no driver yet; use an Intel gigabit card)"
         }
         (0x02, _) => " (no driver yet)",
+        (0x03, _) if vendor == NVIDIA_VENDOR => {
+            " (NVIDIA: nvgpu identifies Turing and later cards; the screen stays on the firmware framebuffer)"
+        }
         (0x0c, 0x03) => match interface {
             0x00 => " (UHCI, USB 1: no driver yet)",
             0x10 => " (OHCI, USB 1: no driver yet)",
@@ -787,6 +823,9 @@ fn main() -> i32 {
                 }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_GPU {
                     start_virtio_gpu(bus, dev, func);
+                }
+                if id & 0xffff == NVIDIA_VENDOR && c == 0x03 {
+                    start_nvgpu(bus, dev, func, id >> 16);
                 }
                 // xHCI: serial bus, USB, programming interface 0x30.
                 if (c, sc, (class >> 8) as u8) == (0x0c, 0x03, 0x30) {
