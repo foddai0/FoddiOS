@@ -14,6 +14,7 @@ rename and delete.
 import http.client
 import os
 import random
+import shutil
 import socket
 import struct
 import subprocess
@@ -138,6 +139,30 @@ def libnfs(args, port, cwd=None):
     return p.returncode, p.stdout + p.stderr
 
 
+def check_kernel_mount(nfs_port):
+    """Linux's own NFS client mounts the shared folder Foto, reads a file
+    and writes one. Needs root and an NFS-capable kernel (a container may
+    have neither): then it is skipped, not failed."""
+    if os.geteuid() != 0 or not shutil.which("mount.nfs"):
+        print("skip: Linux kernel mount (needs root and mount.nfs)")
+        return
+    with tempfile.TemporaryDirectory() as where:
+        opts = f"vers=3,proto=tcp,nolock,port={nfs_port},mountport={nfs_port},mountproto=tcp,soft,timeo=50,retrans=2"
+        p = subprocess.run(["mount", "-t", "nfs", "-o", opts, "127.0.0.1:/Foto", where],
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            print("skip: Linux kernel mount not possible here: " + (p.stderr or p.stdout).strip())
+            return
+        try:
+            data = open(os.path.join(where, "mare.txt"), "rb").read()
+            check(b"Foto del mare" in data, "Linux kernel mount reads a file")
+            with open(os.path.join(where, "da-linux.txt"), "w") as f:
+                f.write("Scritto da Linux con mount -t nfs\n")
+            check("da-linux.txt" in os.listdir(where), "Linux kernel mount writes a file")
+        finally:
+            subprocess.run(["umount", "-f", where], capture_output=True, timeout=60)
+
+
 def check_volume(nfs_port):
     rpc = Rpc(nfs_port)
     r = rpc.call(MOUNT, 3, 5, b"")
@@ -252,6 +277,7 @@ def main():
         check(b"<h2>Disks</h2>" in page and b"FoddiOS scratch" in page and b"FoddiOS runs from it" in page
               and b'class="ok">Healthy' in page and b"\xc2\xb0C" in page, "panel lists the disks and their health")
         check_volume(nfs_port)
+        check_kernel_mount(nfs_port)
     else:
         check(False, "disk-check finished")
 

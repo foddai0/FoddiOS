@@ -9,6 +9,15 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Users, groups and shared folders (S6, ADR-0050): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it.
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
