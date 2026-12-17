@@ -114,6 +114,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-accounts"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-claude"
 version = "0.1.0"
 dependencies = [
@@ -460,6 +464,7 @@ dependencies = [
 name = "webadmin"
 version = "0.1.0"
 dependencies = [
+ "foddi-accounts",
  "foddi-crypto",
  "foddi-http",
  "foddi-locale",

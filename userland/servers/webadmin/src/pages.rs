@@ -2,6 +2,7 @@
 //! (`web.*` keys); everything taken from requests or the disk is escaped.
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 use foddi_http::Out;
 use foddi_locale::{Lang, tr};
 
@@ -22,6 +23,8 @@ button{background:#ec7a32;color:#fff;border:0;border-radius:999px;padding:8px 18
 button.ghost{background:#3a3940}button.small{padding:3px 12px;font-size:13px}\
 input{background:#1c1b1f;color:inherit;border:1px solid #3a3940;border-radius:10px;padding:8px 12px;font:inherit}\
 input[type=password],input.wide{width:100%;box-sizing:border-box}\
+select{background:#1c1b1f;color:inherit;border:1px solid #3a3940;border-radius:10px;padding:8px 10px;font:inherit}\
+label.check{display:inline;margin:0 10px 0 0;color:inherit}td input[type=password]{width:9em}.row input[type=password]{width:auto}\
 .err{background:#4a1f1a;color:#ffb4a6;padding:10px 14px;border-radius:10px;margin-bottom:14px}\
 .narrow{max-width:440px;margin:70px auto}label{display:block;margin:14px 0 4px;color:#a9a7b0}\
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}form.inline{display:inline;margin:0}\
@@ -32,6 +35,17 @@ input[type=password],input.wide{width:100%;box-sizing:border-box}\
 pub enum Tab {
     Overview,
     Files,
+    Shares,
+    Users,
+    Manage,
+}
+
+/// The signed-in user of the request being answered is an
+/// administrator: the navigation bar shows every tab.
+static NAV_ADMIN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_nav_admin(admin: bool) {
+    NAV_ADMIN.store(admin, Ordering::Relaxed);
 }
 
 /// Starts a page. `nav` shows the navigation bar (signed in).
@@ -46,9 +60,17 @@ pub fn start(o: &mut Out, lang: Lang, nav: Option<Tab>) {
     );
     let Some(tab) = nav else { return };
     o.str("<header><div class=\"brand\">Foddi<b>OS</b> Server</div><nav>");
-    for (t, href, key) in
-        [(Tab::Overview, "/", "web.nav.overview"), (Tab::Files, "/files/", "web.nav.files")]
-    {
+    let admin = NAV_ADMIN.load(Ordering::Relaxed);
+    for (t, href, key) in [
+        (Tab::Overview, "/", "web.nav.overview"),
+        (Tab::Files, "/files/", "web.nav.files"),
+        (Tab::Shares, "/shares/", "web.nav.shares"),
+        (Tab::Manage, "/manage/", "web.nav.manage"),
+        (Tab::Users, "/users", "web.nav.users"),
+    ] {
+        if !admin && t != Tab::Shares {
+            continue;
+        }
         let class = if t == tab { " class=\"on\"" } else { "" };
         let _ = write!(o, "<a href=\"{href}\"{class}>{}</a>", tr(lang, key));
     }
@@ -58,6 +80,72 @@ pub fn start(o: &mut Out, lang: Lang, nav: Option<Tab>) {
          <button class=\"ghost small\">{}</button></form></header>",
         tr(lang, "web.signout")
     );
+}
+
+/// One shared folder on the Shares page.
+#[derive(Clone, Copy)]
+pub struct ShareRow {
+    pub name: foddi_accounts::Name,
+    pub write: bool,
+    /// Its disk or volume is mounted.
+    pub available: bool,
+}
+
+pub struct ShareList {
+    pub rows: [Option<ShareRow>; foddi_accounts::MAX_SHARES],
+    pub address: Option<libfoddi::net::Ipv4>,
+    pub user: foddi_accounts::Name,
+}
+
+/// The shared folders the signed-in user may open, and the form to
+/// change their own password.
+pub fn shares(o: &mut Out, lang: Lang, list: &ShareList) {
+    start(o, lang, Some(Tab::Shares));
+    let _ = write!(o, "<main><h1>{}</h1><div class=\"card\">", tr(lang, "web.nav.shares"));
+    let mut any = false;
+    o.str("<table>");
+    for row in list.rows.iter().flatten() {
+        any = true;
+        let name = row.name.as_str();
+        let _ = write!(o, "<tr><td>📁 <a href=\"/shares/{name}/\">{name}</a></td><td>");
+        o.str(tr(lang, if row.write { "web.shares.read_write" } else { "web.shares.read" }));
+        if !row.available {
+            let _ =
+                write!(o, " · <span class=\"warn\">{}</span>", tr(lang, "web.shares.unavailable"));
+        }
+        o.str("</td><td class=\"muted\">");
+        if let Some(ip) = list.address {
+            let _ = write!(o, "\\\\{ip}\\{name}");
+        }
+        o.str("</td></tr>");
+    }
+    o.str("</table>");
+    if !any {
+        let _ = write!(o, "<p class=\"muted\">{}</p>", tr(lang, "web.shares.none"));
+    }
+    let _ = write!(
+        o,
+        "<p class=\"muted\">{} <b>{}</b></p></div>",
+        tr(lang, "web.shares.smb_hint"),
+        list.user.as_str()
+    );
+    let _ = write!(
+        o,
+        "<div class=\"card\"><h2>{}</h2><form method=\"post\" action=\"/password\">\
+         <label for=\"p0\">{}</label><input id=\"p0\" type=\"password\" name=\"current\" \
+         autocomplete=\"current-password\" required>\
+         <label for=\"p1\">{}</label><input id=\"p1\" type=\"password\" name=\"password\" \
+         autocomplete=\"new-password\" minlength=\"8\" required>\
+         <label for=\"p2\">{}</label><input id=\"p2\" type=\"password\" name=\"password2\" \
+         autocomplete=\"new-password\" minlength=\"8\" required>\
+         <div class=\"row\"><button>{}</button></div></form></div></main>",
+        tr(lang, "web.password.change"),
+        tr(lang, "web.password.current"),
+        tr(lang, "web.password.new"),
+        tr(lang, "web.password.again"),
+        tr(lang, "web.save")
+    );
+    end(o);
 }
 
 pub fn end(o: &mut Out) {
@@ -110,9 +198,12 @@ pub fn login(o: &mut Out, lang: Lang, error: Option<&'static str>) {
     let _ = write!(
         o,
         "<form method=\"post\" action=\"/login\">\
+         <label for=\"u\">{}</label><input id=\"u\" name=\"user\" class=\"wide\" \
+         autocomplete=\"username\" autocapitalize=\"none\" value=\"admin\" required>\
          <label for=\"p\">{}</label><input id=\"p\" type=\"password\" name=\"password\" \
          autocomplete=\"current-password\" autofocus required>\
          <div class=\"row\"><button>{}</button></div></form></div></main>",
+        tr(lang, "web.user"),
         tr(lang, "web.password"),
         tr(lang, "web.login.button")
     );
@@ -121,7 +212,7 @@ pub fn login(o: &mut Out, lang: Lang, error: Option<&'static str>) {
 
 /// A simple message page with a link back.
 pub fn message(o: &mut Out, lang: Lang, key: &'static str, back: &str, signed_in: bool) {
-    start(o, lang, signed_in.then_some(Tab::Files));
+    start(o, lang, signed_in.then_some(Tab::Shares));
     let _ =
         write!(o, "<main><div class=\"card\"><div class=\"err\">{}</div><a href=\"", tr(lang, key));
     o.url(back);
@@ -147,6 +238,8 @@ pub struct Status {
     pub disks: [Option<DiskRow>; MAX_DISKS],
     /// The HTTPS address and the certificate's fingerprint.
     pub secure: Option<([u8; 32], usize, [u8; 95])>,
+    /// Plain HTTP only redirects to HTTPS.
+    pub https_only: bool,
 }
 
 pub const MAX_DISKS: usize = 4;
@@ -252,6 +345,26 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
             "<br>{}: <a href=\"{url}/\">{url}</a><br><span class=\"muted\">{} {fp}</span>",
             tr(lang, "web.overview.secure"),
             tr(lang, "web.overview.fingerprint")
+        );
+        let (value, key) = if s.https_only {
+            ("off", "web.overview.https_only.turn_off")
+        } else {
+            ("on", "web.overview.https_only.turn_on")
+        };
+        let _ = write!(
+            o,
+            "<br>{} <form class=\"inline\" method=\"post\" action=\"/security\">\
+             <input type=\"hidden\" name=\"https_only\" value=\"{value}\">\
+             <button class=\"ghost small\">{}</button></form>",
+            tr(
+                lang,
+                if s.https_only {
+                    "web.overview.https_only.on"
+                } else {
+                    "web.overview.https_only.off"
+                }
+            ),
+            tr(lang, key)
         );
     }
     o.str("</dd></dl></div>");
