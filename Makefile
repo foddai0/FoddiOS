@@ -951,25 +951,37 @@ test: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS)
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
-	    "netd: switch port for 02:fd:00:00:00:01" "netd: switch port for 02:fd:00:00:00:02" \
+	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
 	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
 	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
-	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" || exit 1; \
+	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" \
+	    "netd: NAT switch port for 02:fd:00:00:00:03" "netd: internal switch port for 02:fd:00:00:00:05" \
+	    "vm3: guest: DHCP lease 192.168.137.103, gateway 192.168.137.1" \
+	    "vm4: guest: DHCP lease 192.168.137.104, gateway 192.168.137.1" \
+	    "vm5: guest: DHCP lease 192.168.138.105, gateway 0.0.0.0" \
+	    "vm3: guest: ping 192.168.137.1: reply" "vm4: guest: ping 192.168.137.1: reply" \
+	    "vm3: guest: ping 10.0.2.2: reply" "vm4: guest: ping 10.0.2.2: reply" \
+	    "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	    "vm5: guest: ping 10.0.2.2: no ARP reply" "vm5: guest: ping 192.168.137.103: no ARP reply" \
+	    "vm3: guest halted" "vm4: guest halted" "vm5: guest halted" || exit 1; \
 	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
+	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
 	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
 	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
 	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
 	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
 	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
-	    "vm1: udhcpc: eth0 has 10.0.2." "vm1: 64 bytes from 10.0.2.2" "vm1: guest halted" \
-	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" || exit 1; \
+	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
+	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
+	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest halted" \
+	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
 	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
 	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
-	  grep -h "vm1: Linux version\|vm1: 64 bytes\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
+	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 	@$(MAKE) --no-print-directory test-install

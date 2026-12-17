@@ -4,4 +4,6 @@ head -c 21 /dev/vda; echo
 echo Linux wrote this | dd of=/dev/vda bs=512 seek=1 conv=sync; sync
 ip link set eth0 up; udhcpc -i eth0 -n -q -t 5 -s /usr/share/udhcpc/default.script
 ping -c 2 10.0.2.2
+wget -q -O - http://10.0.2.2:47610/
+nslookup nat-test.foddios 10.0.2.2:47610
 poweroff -f

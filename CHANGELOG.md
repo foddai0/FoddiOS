@@ -17,6 +17,13 @@ release moves it under its version when `develop` is merged into `main`.
   800x600 framebuffer. The boot test starts a small Linux with BusyBox in
   a VM: it reaches its shell, reads and writes its disk, gets an address
   by DHCP, pings the gateway and draws its console on the screen.
+- Internal and NAT virtual switches (V4, ADR-0015): besides the external
+  switch, a virtual machine can join an internal network with FoddiOS
+  only (192.168.138.0/24) or the NAT network (192.168.137.0/24), where
+  FoddiOS gives addresses by DHCP and carries the machines' TCP, UDP and
+  ping traffic out from its own address. The boot tests ping between
+  machines and FoddiOS on every switch, and the Linux guest reaches a
+  server on the host through the NAT switch.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

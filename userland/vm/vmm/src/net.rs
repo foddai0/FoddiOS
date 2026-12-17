@@ -30,9 +30,16 @@ pub struct Port {
 }
 
 impl Port {
-    /// Attaches a buffer at `buf_at` and opens a switch port for `mac`;
-    /// netd signals `wake` when frames wait.
-    pub fn open(netd: Handle, buf_at: u64, mac: [u8; 6], wake: Handle) -> Option<Port> {
+    /// Attaches a buffer at `buf_at` and opens a port for `mac` on switch
+    /// `switch` (0 external, 1 internal, 2 NAT); netd signals `wake` when
+    /// frames wait.
+    pub fn open(
+        netd: Handle,
+        buf_at: u64,
+        mac: [u8; 6],
+        switch: u64,
+        wake: Handle,
+    ) -> Option<Port> {
         let mem = ipc::mem_create(BUF_SIZE as u64).ok()?;
         ipc::mem_map(mem, buf_at).ok()?;
         let mut msg = Message::new(proto::NET_ATTACH);
@@ -42,6 +49,7 @@ impl Port {
         let signal = ipc::cap_dup(wake, rights::SEND | rights::GRANT).ok()?;
         let mut msg = Message::new(proto::PORT_OPEN);
         msg.data[0] = mac.iter().enumerate().fold(0, |a, (i, &b)| a | (b as u64) << (8 * i));
+        msg.data[1] = switch;
         msg.cap = signal as u64;
         ipc::call(netd, &mut msg).ok()?;
         let _ = ipc::cap_close(signal);

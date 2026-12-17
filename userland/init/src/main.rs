@@ -779,11 +779,29 @@ fn main() -> i32 {
         }
     }
     if vm_net_test {
-        start_test_vms(HYPERVISOR, vfs_ep, netd_ep, &[(1, 0), (2, 0)]);
+        // vm1 and vm2 on the external switch; vm3 and vm4 on the NAT
+        // switch, pinging the network above and each other; vm5 alone on
+        // the internal switch, which reaches neither.
+        const OUTSIDE: u64 = 0x0a00_0202; // 10.0.2.2
+        const NAT_VM3: u64 = 0xc0a8_8967; // 192.168.137.103
+        const NAT_VM4: u64 = 0xc0a8_8968; // 192.168.137.104
+        start_test_vms(
+            HYPERVISOR,
+            vfs_ep,
+            netd_ep,
+            &[
+                [1, 0, 0, 0],
+                [2, 0, 0, 0],
+                [3, 0, 2, OUTSIDE | NAT_VM4 << 32],
+                [4, 0, 2, OUTSIDE | NAT_VM3 << 32],
+                [5, 0, 1, OUTSIDE | NAT_VM3 << 32],
+            ],
+        );
     }
     if vm_linux_test {
-        // One Linux guest from /disk/vms/linux (V3).
-        start_test_vms(HYPERVISOR, vfs_ep, netd_ep, &[(1, 1)]);
+        // One Linux guest from /disk/vms/linux (V3), on the NAT switch
+        // (V4).
+        start_test_vms(HYPERVISOR, vfs_ep, netd_ep, &[[1, 1, 2, 0]]);
     }
     if text_mode {
         // Give the drivers time to find their devices and the network.
@@ -827,10 +845,13 @@ fn main() -> i32 {
 
 /// A memory object holding `text`, for programs that take a path. It is
 /// mapped at `at` in init to fill it.
-/// Starts virtual machines (number, monitor mode: 0 the test guest, 1
-/// Linux), each with its own port on netd's virtual switch (ADR-0015).
-fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle, vms: &[(u64, u64)]) {
-    for &(vm, mode) in vms {
+/// Starts a monitor for each of `vms`, with its start arguments: machine
+/// number, guest (0 the test guest, 1 Linux), switch (0 external, 1
+/// internal, 2 NAT) and the test guest's addresses to ping. Each machine
+/// gets its own port on netd's virtual switch (ADR-0015).
+fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle, vms: &[[u64; 4]]) {
+    for &args in vms {
+        let vm = args[0];
         let Ok(port) = ipc::cap_mint(netd, rights::SEND | rights::GRANT, 0x100 + vm) else {
             continue;
         };
@@ -839,7 +860,7 @@ fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle, vms: &[(u64, u6
             Grant::only(vfs, rights::SEND),
             Grant::only(port, rights::SEND),
         ];
-        match process::spawn("vmm", &grants, [vm, mode, 0, 0]) {
+        match process::spawn("vmm", &grants, args) {
             Ok(p) => println!("init: started vmm for vm{vm} (pid {})", process::pid(p)),
             Err(e) => println!("init: cannot start vmm: error {e}"),
         }

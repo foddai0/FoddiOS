@@ -29,7 +29,6 @@
 | S2 | Server/NAS | **Network services and remote administration** | Listening TCP sockets in netd; web administration panel (setup code, password, overview, files); console screen for servers without a desktop | From the host's browser the user sets the password with the setup code, signs in and uploads and downloads files | In progress | 4–6 days |
 | S3 | Server/NAS | **File sharing** | NFSv3 and SMB 2/3 servers from the public specifications; shares configured in the panel | Linux mounts an NFS share and Windows (smbclient in the test) opens an SMB share, both reading and writing files | In progress | 15–20 days |
 | S6 | Server/NAS | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | In progress | 8–12 days |
-| V4 | VM | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | In progress | 7–10 days |
 
 ## To do (in planned order)
 
@@ -80,6 +79,7 @@
 | M17 | AI | **Claude agent** | OS tools for Claude (files, apps, windows, settings), confirmations for destructive actions, activity log, "full control" switch in Settings | Asked in words, Claude reorganizes a folder of files; deleting asks for confirmation | Done | 6–8 days |
 | V1 | VM | **Hypervisor core (AMD-V)** | VM and vCPU kernel objects, nested paging, world switch, exits to a user-space monitor | A 32-bit and a 64-bit guest run in QEMU under `make test` | Done | 3–5 days |
 | V3 | VM | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | Done | 10–15 days |
+| V4 | VM | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | Done | 7–10 days |
 | S1 | Server/NAS | **Disks** | `storaged`: every block driver registers its disks; partitions (GPT and MBR) listed, created and deleted; FAT32 formatting; mounts that come and go at run time; Settings > Disks | On a second empty virtual disk the user creates two partitions in Settings, formats them and finds both in Files | Done | 6–8 days |
 | S4 | Server/NAS | **NAS disks** | Disk hot-plug, RAID1 mirroring, SMART health | A mirrored volume keeps working when one virtual disk is removed and rebuilds when it is added back | Done | 8–12 days |
 | D9 | Desktop | **Date and time** | Network time (SNTP through `timed` and netd UDP), time zones with daylight saving rules, a calendar flyout from the taskbar clock, a Date & time page in Settings (time server, zone, automatic time) (ADR-0045) | The clock sets itself from a time server at first boot; clicking the clock opens the calendar, whose button opens Date & time where the zone is changed | Done | 2–3 days |

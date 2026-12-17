@@ -86,8 +86,8 @@ fn main() -> i32 {
     let args = libfoddi::start_args();
     let id = args[0].clamp(1, 255);
     let result = match args[1] {
-        1 => run_linux(id),
-        _ => run_test_guest(id),
+        1 => run_linux(id, args[2]),
+        _ => run_test_guest(id, args[2], args[3]),
     };
     match result {
         Ok(()) => 0,
@@ -335,10 +335,11 @@ fn make_ram(vm_h: Handle, size: u64) -> Result<Memory, &'static str> {
     Ok(unsafe { Memory::new(RAM_AT as *mut u8, size as usize) })
 }
 
-/// The switch port and the network card for VM `id`.
-fn make_nic(id: u64, wake: Handle, queue_size: u16) -> net::Nic {
+/// The switch port and the network card for VM `id`, on switch `switch`
+/// (0 external, 1 internal, 2 NAT: docs/abi/net.md).
+fn make_nic(id: u64, wake: Handle, queue_size: u16, switch: u64) -> net::Nic {
     let mac = [0x02, 0xfd, 0, 0, 0, id as u8];
-    let port = net::Port::open(NETD, NET_BUF_AT, mac, wake);
+    let port = net::Port::open(NETD, NET_BUF_AT, mac, switch, wake);
     if port.is_none() {
         println!("vm{id}: no virtual switch, the guest runs without network");
     }
@@ -357,7 +358,7 @@ fn nic_function() -> pci::Function {
     }
 }
 
-fn run_test_guest(id: u64) -> Result<(), &'static str> {
+fn run_test_guest(id: u64, switch: u64, targets: u64) -> Result<(), &'static str> {
     const RAM_SIZE: u64 = 16 << 20;
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, RAM_SIZE)?;
@@ -365,9 +366,14 @@ fn run_test_guest(id: u64) -> Result<(), &'static str> {
     guest::identity_map(&mut mem);
 
     let wake = ipc::notify_create().map_err(|_| "no notification")?;
-    let mut nic = make_nic(id, wake, 16);
-    // FoddiOS's own address, which the test guest pings.
-    let host_ip = nic.host_address();
+    let mut nic = make_nic(id, wake, 16, switch);
+    // The addresses the test guest pings besides its gateway: given in
+    // `targets` (two IPv4 addresses, low half first), or else FoddiOS's
+    // own address on the network above.
+    let (first, second) = match targets {
+        0 => (nic.host_address() as u64, 0),
+        t => (t & 0xffff_ffff, t >> 32),
+    };
     let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
     vm::vcpu_set_state(cpu, &long_mode_state(0x08, 0x10, 0x18, 0, 0))
         .map_err(|_| "bad CPU state")?;
@@ -375,7 +381,8 @@ fn run_test_guest(id: u64) -> Result<(), &'static str> {
 
     let mut run = Run { rip: entry, rflags: 2, ..Run::default() };
     run.gprs[reg::RSP] = RAM_SIZE - 8;
-    run.gprs[reg::RDI] = host_ip as u64;
+    run.gprs[reg::RDI] = first;
+    run.gprs[reg::RSI] = second;
     let mut pci = pci::Pci::new();
     pci.slots[NET_SLOT] = Some(nic_function());
     nic.deliver(&mut mem);
@@ -446,7 +453,7 @@ fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
     done
 }
 
-fn run_linux(id: u64) -> Result<(), &'static str> {
+fn run_linux(id: u64, switch: u64) -> Result<(), &'static str> {
     const RAM_SIZE: u64 = 128 << 20;
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, RAM_SIZE)?;
@@ -494,7 +501,7 @@ fn run_linux(id: u64) -> Result<(), &'static str> {
     ipc::mem_map(fb_obj, FB_AT).map_err(|_| "cannot map the screen")?;
 
     let wake = ipc::notify_create().map_err(|_| "no notification")?;
-    let nic = make_nic(id, wake, 256);
+    let nic = make_nic(id, wake, 256, switch);
     vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
     let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
     let state = long_mode_state(
