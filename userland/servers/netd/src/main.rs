@@ -37,6 +37,7 @@ mod switch;
 mod tcp;
 mod wire;
 
+use core::fmt::Write;
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
 use ipv6::Fmt6;
 use libfoddi::fs::{BUF_SIZE, Clients, Mount};
@@ -55,6 +56,8 @@ const VFS: Handle = 3;
 /// The firewall's saved rules, on the disk.
 const FW_DIR: &str = "FoddiOS";
 const FW_CONF: &str = "FoddiOS/firewall.conf";
+/// The IPv4 address set by hand, if any (`docs/abi/net.md`).
+const NET_CONF: &str = "FoddiOS/network.conf";
 const DISK_BUF_ADDR: u64 = 0x2000_0000;
 /// Rules in force until the user changes them (no `firewall.conf` yet):
 /// the system's own servers, reachable from the local network only. A
@@ -112,6 +115,8 @@ enum DhcpState {
     Bound,
     Renewing,
     Rebinding,
+    /// The address was set by hand (`NET_IPV4_SET`): no DHCP.
+    Manual,
 }
 
 #[derive(Clone, Copy)]
@@ -309,7 +314,10 @@ impl Stack {
     }
 
     pub fn has_v4_lease(&self) -> bool {
-        matches!(self.dhcp, DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding)
+        matches!(
+            self.dhcp,
+            DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding | DhcpState::Manual
+        )
     }
 
     /// IPv4 UDP datagram from our address (or 0.0.0.0 while DHCP runs).
@@ -820,6 +828,99 @@ impl Stack {
         }
     }
 
+    // ------------------------------------------------- manual IPv4 address
+
+    /// Uses an address set by hand instead of DHCP.
+    fn set_manual(&mut self, c: proto::Config) {
+        self.ip = c.address.0;
+        self.mask = c.netmask.0;
+        self.gateway = c.gateway.0;
+        self.dns4 = [c.dns.0, 0, 0];
+        self.dhcp = DhcpState::Manual;
+        self.lease = u32::MAX;
+        self.lease_start = uptime_ms();
+        self.fw.set_address(self.ip, self.mask);
+        println!(
+            "netd: manual IPv4 address {}/{}, gateway {}, DNS {}",
+            proto::Ipv4(self.ip),
+            self.mask.count_ones(),
+            proto::Ipv4(self.gateway),
+            proto::Ipv4(self.dns4[0])
+        );
+        if self.gateway != 0 {
+            self.arp_request(self.gateway);
+        }
+    }
+
+    /// The manual address saved on the disk, if there is one. Format:
+    /// `ipv4=manual`, then `address=a.b.c.d/prefix`, `gateway=a.b.c.d` and
+    /// `dns=a.b.c.d` lines (`ipv4=dhcp`, or no file, means DHCP).
+    fn ipv4_load(&mut self) -> Option<proto::Config> {
+        let m = self.disk.as_mut()?;
+        let f = m.open(NET_CONF).ok()?;
+        let mut text = [0u8; 256];
+        let n = m.read(&f, 0, &mut text).unwrap_or(0);
+        m.close(f);
+        parse_ipv4_conf(core::str::from_utf8(&text[..n]).ok()?)
+    }
+
+    fn ipv4_save(&mut self, manual: Option<proto::Config>) {
+        let Some(m) = self.disk.as_mut() else { return };
+        let mut text = Line::new();
+        match manual {
+            Some(c) => {
+                let _ = write!(
+                    text,
+                    "ipv4=manual\naddress={}/{}\ngateway={}\ndns={}\n",
+                    c.address,
+                    c.netmask.0.count_ones(),
+                    c.gateway,
+                    c.dns
+                );
+            }
+            None => {
+                let _ = write!(text, "ipv4=dhcp\n");
+            }
+        }
+        if let Ok(f) = m.create(FW_DIR, true) {
+            m.close(f);
+        }
+        if let Err(e) = m.save(NET_CONF, text.as_bytes()) {
+            println!("netd: cannot save the IPv4 settings: error {e}");
+        }
+    }
+
+    /// `NET_IPV4_SET` (administrators only).
+    fn ipv4_request(&mut self, msg: &Message, pending: Pending) {
+        if !proto::is_admin(pending.badge) {
+            return reply_err(pending, EPERM);
+        }
+        let d = &msg.data;
+        match d[0] {
+            0 => {
+                self.ipv4_save(None);
+                println!("netd: IPv4 address from DHCP again");
+                self.dhcp_restart();
+            }
+            1 => {
+                let word = |v: u64| u32::try_from(v).ok().map(proto::Ipv4);
+                let c = (|| {
+                    Some(proto::Config {
+                        address: word(d[1])?,
+                        netmask: word(d[2])?,
+                        gateway: word(d[3])?,
+                        dns: word(d[4])?,
+                    })
+                })();
+                let Some(c) = c.filter(valid_manual) else { return reply_err(pending, EINVAL) };
+                self.ipv4_save(Some(c));
+                self.set_manual(c);
+            }
+            _ => return reply_err(pending, EINVAL),
+        }
+        reply_ok(pending, &[]);
+    }
+
     // ----------------------------------------------------------- firewall
 
     /// Loads the rules saved on the disk, if there is one.
@@ -1110,6 +1211,9 @@ impl Stack {
         if (proto::FW_STATUS..=proto::FW_SET_PING).contains(&msg.label) {
             return self.firewall_request(msg, pending, buf);
         }
+        if msg.label == proto::NET_IPV4_SET {
+            return self.ipv4_request(msg, pending);
+        }
         // IPv4 (DHCP) or IPv6 (a global address) must be up.
         if !self.has_v4_lease() && self.v6.global().is_none() {
             return reply_err(pending, ENETDOWN);
@@ -1263,9 +1367,17 @@ fn main() -> i32 {
     }
     // The saved rules apply before the computer has an address.
     stack.firewall_load();
-    println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
+    match stack.ipv4_load() {
+        Some(c) => {
+            println!("netd: ready, firewall on (inbound closed), IPv4 address set by hand");
+            stack.set_manual(c);
+        }
+        None => {
+            println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
+            stack.dhcp_send(1);
+        }
+    }
     println!("netd: IPv6 link-local {} (being checked)", Fmt6(&stack.v6.link_local));
-    stack.dhcp_send(1);
     stack.ipv6_start();
     let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);
     // Frames may have arrived before the bind.
@@ -1290,5 +1402,70 @@ fn main() -> i32 {
         stack.request(&mut clients, &msg, Pending { token, badge });
         // A request (a send, a close) can make other sockets ready.
         stack.check_waits(uptime_ms());
+    }
+}
+
+/// A manual IPv4 setting that can work: a unicast address, a netmask of
+/// contiguous ones (/1 to /32), a gateway (if any) inside the network.
+fn valid_manual(c: &proto::Config) -> bool {
+    let (a, m, g) = (c.address.0, c.netmask.0, c.gateway.0);
+    let contiguous = m != 0 && (!m).wrapping_add(1) & !m == 0;
+    let unicast = a != 0 && a >> 28 < 14 && a >> 24 != 127;
+    contiguous && unicast && (g == 0 || (g & m == a & m && g != a))
+}
+
+/// Reads `FoddiOS/network.conf` (see `Stack::ipv4_load`).
+fn parse_ipv4_conf(text: &str) -> Option<proto::Config> {
+    let mut manual = false;
+    let mut c = proto::Config {
+        address: proto::Ipv4(0),
+        netmask: proto::Ipv4(0),
+        gateway: proto::Ipv4(0),
+        dns: proto::Ipv4(0),
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "ipv4" => manual = v == "manual",
+            "address" => {
+                let (a, p) = v.split_once('/')?;
+                c.address = proto::Ipv4::parse(a)?;
+                c.netmask = proto::Ipv4::mask(p.parse().ok().filter(|p| (1..=32).contains(p))?);
+            }
+            "gateway" => c.gateway = proto::Ipv4::parse(v)?,
+            "dns" => c.dns = proto::Ipv4::parse(v)?,
+            _ => {}
+        }
+    }
+    (manual && valid_manual(&c)).then_some(c)
+}
+
+/// A short text line built with `write!`.
+struct Line {
+    buf: [u8; 192],
+    len: usize,
+}
+
+impl Line {
+    fn new() -> Line {
+        Line { buf: [0; 192], len: 0 }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        let end = self.len + b.len();
+        if end > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(b);
+        self.len = end;
+        Ok(())
     }
 }
