@@ -139,6 +139,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Desktop: windows that can be maximized can also be resized by dragging
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
+- Network: a manual IPv4 address (address and prefix, gateway, DNS server)
+  in Settings > Network & internet > Connection, next to Automatic
+  (DHCP). netd keeps it on the disk and uses it from the next start;
+  Settings pings the gateway after saving (backlog item NET5).
 
 - Windows programs, day 4: environment variables (the variables of a
   Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
