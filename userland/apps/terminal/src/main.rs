@@ -1,0 +1,751 @@
+//! Terminal: a command line for files, processes and the network.
+//!
+//! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = vfs
+//! endpoint (SEND), 2 = system control (the process list, ending
+//! processes), 3 = netd with a badge of its own (SEND; absent when the
+//! shell could not make one). Start argument 0: the language.
+//!
+//! Paths start at `/`, whose entries are the mounted file systems
+//! (`/disk`, `/boot`, `/vol1`...). Commands: `help`, `ls`, `cd`, `pwd`,
+//! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`. The
+//! words a command prints are in the user's language; command names stay
+//! English, as on other systems. Every command and every line it prints go
+//! to the serial log too ("terminal: $ ..." and "terminal: > ..."), so the
+//! boot tests can follow it.
+
+#![no_std]
+#![no_main]
+
+use core::fmt::Write;
+
+use foddi_gfx::fonts::Fonts;
+use foddi_gfx::ui::color;
+use foddi_gfx::{Canvas, Font, Rect};
+use foddi_locale::{Lang, Text, tr};
+use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, key};
+use libfoddi::fs::{self, Mount};
+use libfoddi::ipc::Handle;
+use libfoddi::net::{Ipv4, Net};
+use libfoddi::system::{self, Process};
+use libfoddi::{println, syscall};
+
+libfoddi::entry!(main);
+
+const VFS: Handle = 1;
+const SYSTEM: Handle = 2;
+const NETD: Handle = 3;
+
+static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
+
+const W: i32 = 760;
+const H: i32 = 460;
+const PAD: i32 = 12;
+const LINE_H: i32 = 20;
+/// Characters per line.
+const COLS: usize = 86;
+/// Bytes a line holds (UTF-8).
+const LINE_BYTES: usize = 120;
+/// Lines kept for scrolling back.
+const KEEP: usize = 120;
+/// Lines that fit in the window (the last one is the prompt).
+const VISIBLE: usize = ((H - 2 * PAD) / LINE_H) as usize;
+const HISTORY: usize = 16;
+/// Mounted file systems the terminal connects to, and where their buffers go.
+const MOUNTS: usize = 6;
+const MOUNT_BUF: u64 = 0x1000_0000;
+const NET_BUF: u64 = 0x1800_0000;
+/// The most bytes `cat` shows.
+const CAT_MAX: usize = 16 * 1024;
+
+#[derive(Clone, Copy)]
+struct Line {
+    bytes: [u8; LINE_BYTES],
+    len: usize,
+}
+
+impl Line {
+    const EMPTY: Line = Line { bytes: [0; LINE_BYTES], len: 0 };
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+
+    fn chars(&self) -> usize {
+        self.as_str().chars().count()
+    }
+
+    /// Appends `c` if it fits; returns false otherwise.
+    fn push(&mut self, c: char) -> bool {
+        let n = c.len_utf8();
+        if self.len + n > LINE_BYTES {
+            return false;
+        }
+        c.encode_utf8(&mut self.bytes[self.len..]);
+        self.len += n;
+        true
+    }
+
+    fn pop(&mut self) {
+        if let Some(c) = self.as_str().chars().next_back() {
+            self.len -= c.len_utf8();
+        }
+    }
+
+    fn set(&mut self, s: &str) {
+        self.len = 0;
+        for c in s.chars() {
+            if !self.push(c) {
+                break;
+            }
+        }
+    }
+}
+
+/// A path of at most 160 bytes, always absolute and without `.` or `..`.
+type PathText = Text<160>;
+
+struct Term<'a> {
+    lang: Lang,
+    mono: &'a Font,
+    /// The output, a ring of `KEEP` lines; `first` is the oldest.
+    lines: [Line; KEEP],
+    first: usize,
+    count: usize,
+    /// Lines scrolled back from the bottom.
+    back: usize,
+    input: Line,
+    history: [Line; HISTORY],
+    history_len: usize,
+    /// While browsing the history with the arrows: how far back.
+    history_at: Option<usize>,
+    cwd: PathText,
+    mounts: [Option<(Text<16>, Mount)>; MOUNTS],
+    net: Option<Net>,
+    done: bool,
+}
+
+impl<'a> Term<'a> {
+    // ---- output ---------------------------------------------------------
+
+    fn new_line(&mut self) -> &mut Line {
+        let i = if self.count < KEEP {
+            self.count += 1;
+            (self.first + self.count - 1) % KEEP
+        } else {
+            let i = self.first;
+            self.first = (self.first + 1) % KEEP;
+            i
+        };
+        self.lines[i] = Line::EMPTY;
+        &mut self.lines[i]
+    }
+
+    /// Prints `text` (may hold newlines), wrapping long lines.
+    fn print(&mut self, text: &str) {
+        for part in text.split('\n') {
+            println!("terminal: > {part}");
+            let mut line = self.new_line();
+            let mut n = 0;
+            for c in part.chars() {
+                if n == COLS || !line.push(c) {
+                    line = self.new_line();
+                    n = 0;
+                    line.push(c);
+                }
+                n += 1;
+            }
+        }
+        self.back = 0;
+    }
+
+    fn line(&self, i: usize) -> &Line {
+        &self.lines[(self.first + i) % KEEP]
+    }
+
+    fn prompt(&self) -> PathText {
+        let mut p = PathText::new();
+        let _ = write!(p, "{} $ ", self.cwd.as_str());
+        p
+    }
+
+    // ---- input ----------------------------------------------------------
+
+    fn key(&mut self, d: &Display, code: u32) {
+        match code {
+            key::ENTER => self.enter(),
+            key::BACKSPACE => self.input.pop(),
+            c if c == key::CTRL | 'l' as u32 => self.clear(),
+            c if c == key::CTRL | 'v' as u32 => {
+                let mut buf = [0u8; LINE_BYTES];
+                if let Ok((len, _)) = d.clipboard(&mut buf) {
+                    let text = core::str::from_utf8(&buf[..len.min(LINE_BYTES)]).unwrap_or("");
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        if !self.input.push(c) {
+                            break;
+                        }
+                    }
+                }
+            }
+            c if c == key::CTRL | 'c' as u32 => {
+                let mut l = self.prompt();
+                let _ = write!(l, "{}^C", self.input.as_str());
+                self.print(l.as_str());
+                self.input.len = 0;
+            }
+            _ => match key::plain(code) {
+                key::UP => self.recall(1),
+                key::DOWN => self.recall(-1),
+                key::PAGE_UP => self.back = (self.back + VISIBLE - 2).min(self.max_back()),
+                key::PAGE_DOWN => self.back = self.back.saturating_sub(VISIBLE - 2),
+                c => {
+                    if let Some(ch) = char::from_u32(c).filter(|c| !c.is_control())
+                        && self.input.chars() < COLS - 8
+                    {
+                        self.input.push(ch);
+                    }
+                }
+            },
+        }
+    }
+
+    fn max_back(&self) -> usize {
+        self.count.saturating_sub(VISIBLE - 1)
+    }
+
+    fn scroll(&mut self, lines: i32) {
+        let b = self.back as i32 - lines;
+        self.back = b.clamp(0, self.max_back() as i32) as usize;
+    }
+
+    /// Up (1) and down (-1) through the commands typed before.
+    fn recall(&mut self, step: i32) {
+        if self.history_len == 0 {
+            return;
+        }
+        let at = match (self.history_at, step) {
+            (None, 1) => Some(0),
+            (None, _) => None,
+            (Some(i), 1) => Some((i + 1).min(self.history_len - 1)),
+            (Some(0), _) => None,
+            (Some(i), _) => Some(i - 1),
+        };
+        self.history_at = at;
+        match at {
+            Some(i) => self.input = self.history[(self.history_len - 1 - i) % HISTORY],
+            None => self.input.len = 0,
+        }
+    }
+
+    fn enter(&mut self) {
+        let input = self.input;
+        self.input.len = 0;
+        self.history_at = None;
+        let mut l = self.prompt();
+        let _ = l.write_str(input.as_str());
+        let echo = l.as_str();
+        // The prompt line goes to the screen, the command to the log.
+        let line = self.new_line();
+        line.set(echo);
+        self.back = 0;
+        let command = input.as_str().trim();
+        println!("terminal: $ {command}");
+        if command.is_empty() {
+            return;
+        }
+        if self.history_len == 0
+            || self.history[(self.history_len - 1) % HISTORY].as_str() != command
+        {
+            self.history[self.history_len % HISTORY].set(command);
+            self.history_len += 1;
+        }
+        self.run(command);
+    }
+
+    // ---- commands -------------------------------------------------------
+
+    fn run(&mut self, command: &str) {
+        let mut words = command.split_whitespace();
+        let name = words.next().unwrap_or("");
+        let arg = words.next();
+        match name {
+            "help" => self.print(tr(self.lang, "term.help")),
+            "clear" | "cls" => self.clear(),
+            "echo" => {
+                let rest = command[name.len()..].trim_start();
+                self.print(rest);
+            }
+            "pwd" => {
+                let mut cwd = PathText::new();
+                let _ = cwd.write_str(self.cwd.as_str());
+                self.print(cwd.as_str());
+            }
+            "cd" => self.cd(arg.unwrap_or("/")),
+            "ls" | "dir" => self.ls(arg.unwrap_or(".")),
+            "cat" | "type" => match arg {
+                Some(a) => self.cat(a),
+                None => self.say_usage("cat"),
+            },
+            "ps" => self.ps(),
+            "kill" => match arg.and_then(|a| a.parse::<u64>().ok()) {
+                Some(pid) => self.kill(pid),
+                None => self.say_usage("kill"),
+            },
+            "ping" => match arg {
+                Some(a) => self.ping(a),
+                None => self.say_usage("ping"),
+            },
+            "uptime" => self.uptime(),
+            "exit" => self.done = true,
+            _ => {
+                let mut t = Text::<200>::new();
+                let _ = write!(t, "{}: {name}", tr(self.lang, "term.not_found"));
+                self.print(t.as_str());
+            }
+        }
+    }
+
+    fn say_usage(&mut self, command: &str) {
+        let mut t = Text::<120>::new();
+        let usage = match command {
+            "cat" => "cat <file>",
+            "kill" => "kill <pid>",
+            _ => "ping <address or name>",
+        };
+        let _ = write!(t, "{}: {usage}", tr(self.lang, "term.usage"));
+        self.print(t.as_str());
+    }
+
+    fn error(&mut self, what: &str, e: i64) {
+        let key = match e {
+            syscall::ENOENT => "term.error.missing",
+            syscall::EPERM => "term.error.denied",
+            _ => "term.error.other",
+        };
+        let mut t = Text::<220>::new();
+        let _ = write!(t, "{what}: {}", tr(self.lang, key));
+        if key == "term.error.other" {
+            let _ = write!(t, " ({e})");
+        }
+        self.print(t.as_str());
+    }
+
+    fn clear(&mut self) {
+        self.first = 0;
+        self.count = 0;
+        self.back = 0;
+    }
+
+    /// `arg` as an absolute path, from the current folder.
+    fn resolve(&self, arg: &str) -> PathText {
+        let mut parts: [&str; 24] = [""; 24];
+        let mut n: usize = 0;
+        let start = if arg.starts_with('/') { "" } else { self.cwd.as_str() };
+        for part in start.split('/').chain(arg.split('/')) {
+            match part {
+                "" | "." => {}
+                ".." => n = n.saturating_sub(1),
+                p if n < parts.len() => {
+                    parts[n] = p;
+                    n += 1;
+                }
+                _ => {}
+            }
+        }
+        let mut out = PathText::new();
+        if n == 0 {
+            let _ = out.write_str("/");
+        }
+        for p in &parts[..n] {
+            let _ = write!(out, "/{p}");
+        }
+        out
+    }
+
+    /// The mount and the path inside it of an absolute path (`None` for `/`).
+    fn mount_of<'p>(&mut self, path: &'p str) -> Result<Option<(usize, &'p str)>, i64> {
+        let rest = path.trim_start_matches('/');
+        if rest.is_empty() {
+            return Ok(None);
+        }
+        let (name, inside) = rest.split_once('/').unwrap_or((rest, ""));
+        if let Some(i) =
+            self.mounts.iter().position(|m| m.as_ref().is_some_and(|(n, _)| n.as_str() == name))
+        {
+            return Ok(Some((i, inside)));
+        }
+        let free = self.mounts.iter().position(|m| m.is_none()).ok_or(syscall::ENOMEM)?;
+        let m = Mount::connect(VFS, name, MOUNT_BUF + free as u64 * 0x100_0000)
+            .map_err(|_| syscall::ENOENT)?;
+        let mut n = Text::new();
+        let _ = n.write_str(name);
+        self.mounts[free] = Some((n, m));
+        Ok(Some((free, inside)))
+    }
+
+    fn mount(&mut self, i: usize) -> &mut Mount {
+        &mut self.mounts[i].as_mut().unwrap().1
+    }
+
+    fn cd(&mut self, arg: &str) {
+        let path = self.resolve(arg);
+        let ok = match self.mount_of(path.as_str()) {
+            Ok(None) => Ok(()),
+            Ok(Some((m, inside))) => match self.mount(m).open(inside) {
+                Ok(f) => {
+                    let is_dir = f.is_dir;
+                    self.mount(m).close(f);
+                    if is_dir { Ok(()) } else { Err(1) }
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match ok {
+            Ok(()) => self.cwd = path,
+            Err(1) => {
+                let mut t = Text::<220>::new();
+                let _ = write!(t, "{arg}: {}", tr(self.lang, "term.error.not_dir"));
+                self.print(t.as_str());
+            }
+            Err(e) => self.error(arg, e),
+        }
+    }
+
+    fn ls(&mut self, arg: &str) {
+        let path = self.resolve(arg);
+        let (m, inside) = match self.mount_of(path.as_str()) {
+            Ok(Some(x)) => x,
+            Ok(None) => {
+                let mut names: [Text<20>; 12] = Default::default();
+                let mut n = 0;
+                let _ = fs::list_mounts(VFS, |name| {
+                    if n < names.len() {
+                        let _ = write!(names[n], "{name}/");
+                        n += 1;
+                    }
+                });
+                for name in &names[..n] {
+                    self.print(name.as_str());
+                }
+                return;
+            }
+            Err(e) => return self.error(arg, e),
+        };
+        let dir = match self.mount(m).open(inside) {
+            Ok(f) => f,
+            Err(e) => return self.error(arg, e),
+        };
+        if !dir.is_dir {
+            self.mount(m).close(dir);
+            let name = path.as_str().rsplit('/').next().unwrap_or("");
+            let mut t = Text::<200>::new();
+            let _ = write!(t, "{name}  {}", Size(dir.size));
+            return self.print(t.as_str());
+        }
+        let mut index = 0;
+        let mut shown = 0;
+        loop {
+            match self.mount(m).read_dir(&dir, index) {
+                Ok(Some(e)) => {
+                    index += 1;
+                    if e.name() == "." || e.name() == ".." {
+                        continue;
+                    }
+                    let mut t = Text::<200>::new();
+                    if e.is_dir {
+                        let _ = write!(t, "{}/", e.name());
+                    } else {
+                        let _ = write!(t, "{:<40} {:>10}", e.name(), Size(e.size));
+                    }
+                    self.print(t.as_str());
+                    shown += 1;
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    self.error(arg, e);
+                    break;
+                }
+            }
+        }
+        self.mount(m).close(dir);
+        if shown == 0 {
+            self.print(tr(self.lang, "term.empty"));
+        }
+    }
+
+    fn cat(&mut self, arg: &str) {
+        let path = self.resolve(arg);
+        let (m, inside) = match self.mount_of(path.as_str()) {
+            Ok(Some(x)) => x,
+            Ok(None) => return self.cat_dir(arg),
+            Err(e) => return self.error(arg, e),
+        };
+        let file = match self.mount(m).open(inside) {
+            Ok(f) => f,
+            Err(e) => return self.error(arg, e),
+        };
+        if file.is_dir {
+            self.mount(m).close(file);
+            return self.cat_dir(arg);
+        }
+        let mut buf = [0u8; CAT_MAX];
+        let mut got = 0;
+        while got < buf.len() && (got as u64) < file.size {
+            match self.mount(m).read(&file, got as u64, &mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) => {
+                    self.mount(m).close(file);
+                    return self.error(arg, e);
+                }
+            }
+        }
+        self.mount(m).close(file);
+        let text = match core::str::from_utf8(&buf[..got]) {
+            Ok(t) => t,
+            // Cut in the middle of a character at the end of the buffer.
+            Err(e) if e.error_len().is_none() => {
+                core::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or("")
+            }
+            Err(_) => return self.print(tr(self.lang, "term.binary")),
+        };
+        if text.bytes().any(|b| b == 0) {
+            return self.print(tr(self.lang, "term.binary"));
+        }
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        for line in text.split('\n') {
+            self.print(line.trim_end_matches('\r'));
+        }
+        if (got as u64) < file.size {
+            self.print(tr(self.lang, "term.cut"));
+        }
+    }
+
+    fn cat_dir(&mut self, arg: &str) {
+        let mut t = Text::<220>::new();
+        let _ = write!(t, "{arg}: {}", tr(self.lang, "term.error.is_dir"));
+        self.print(t.as_str());
+    }
+
+    fn ps(&mut self) {
+        let mut list = [Process::EMPTY; 64];
+        let n = match system::processes(SYSTEM, &mut list) {
+            Ok(n) => n.min(list.len()),
+            Err(e) => return self.error("ps", e),
+        };
+        let mut t = Text::<120>::new();
+        let _ = write!(
+            t,
+            "{:>5}  {:<20} {:>10}",
+            "PID",
+            tr(self.lang, "term.ps.name"),
+            tr(self.lang, "term.ps.memory")
+        );
+        self.print(t.as_str());
+        for p in &list[..n] {
+            let mut t = Text::<120>::new();
+            let _ = write!(t, "{:>5}  {:<20} {:>10}", p.pid, p.name(), Size(p.memory));
+            self.print(t.as_str());
+        }
+    }
+
+    fn kill(&mut self, pid: u64) {
+        match system::kill(SYSTEM, pid) {
+            Ok(()) => {
+                let mut t = Text::<120>::new();
+                let _ = write!(t, "{} {pid}", tr(self.lang, "term.killed"));
+                self.print(t.as_str());
+            }
+            Err(e) => {
+                let mut t = Text::<16>::new();
+                let _ = write!(t, "{pid}");
+                self.error(t.as_str(), e);
+            }
+        }
+    }
+
+    fn ping(&mut self, host: &str) {
+        if self.net.is_none() {
+            self.net = Net::connect(NETD, NET_BUF).ok();
+        }
+        let lang = self.lang;
+        let Some(net) = self.net.as_mut() else {
+            return self.print(tr(lang, "term.ping.no_network"));
+        };
+        let to = match parse_ipv4(host) {
+            Some(a) => a,
+            None => match net.resolve(host, None) {
+                Ok(a) => a,
+                Err(_) => {
+                    let mut t = Text::<200>::new();
+                    let _ = write!(t, "{host}: {}", tr(lang, "term.ping.unknown"));
+                    return self.print(t.as_str());
+                }
+            },
+        };
+        let mut answers = [None; 3];
+        for a in answers.iter_mut() {
+            *a = self.net.as_mut().and_then(|n| n.ping(to).ok());
+        }
+        for a in answers {
+            let mut t = Text::<200>::new();
+            match a {
+                Some(ms) => {
+                    let _ = write!(t, "{} {to}: {ms} ms", tr(lang, "term.ping.reply"));
+                }
+                None => {
+                    let _ = write!(t, "{to}: {}", tr(lang, "term.ping.silent"));
+                }
+            }
+            self.print(t.as_str());
+        }
+    }
+
+    fn uptime(&mut self) {
+        let s = syscall::uptime_ms() / 1000;
+        let mut t = Text::<80>::new();
+        let _ = write!(
+            t,
+            "{} {}:{:02}:{:02}",
+            tr(self.lang, "term.uptime"),
+            s / 3600,
+            s % 3600 / 60,
+            s % 60
+        );
+        self.print(t.as_str());
+    }
+
+    // ---- drawing --------------------------------------------------------
+
+    fn draw(&self, c: &mut Canvas) {
+        c.fill_rect(Rect::new(0, 0, W, H), color::surface());
+        // The rows: the last lines of the output, then the prompt.
+        let rows = VISIBLE;
+        let total = self.count + 1;
+        let last = total.saturating_sub(self.back);
+        let top = last.saturating_sub(rows);
+        let base = PAD + self.mono.baseline();
+        let prompt = self.prompt();
+        for (row, i) in (top..last).enumerate() {
+            let y = base + row as i32 * LINE_H;
+            if i < self.count {
+                self.mono.draw(c, PAD, y, self.line(i).as_str(), color::foreground());
+            } else {
+                let x = self.mono.draw(c, PAD, y, prompt.as_str(), color::primary());
+                let x = self.mono.draw(c, x, y, self.input.as_str(), color::foreground());
+                let cursor = Rect::new(x + 1, y - self.mono.baseline() + 2, 8, LINE_H - 4);
+                c.fill_rect(cursor, color::muted());
+            }
+        }
+    }
+}
+
+/// A dotted IPv4 address (`10.0.2.2`).
+fn parse_ipv4(text: &str) -> Option<Ipv4> {
+    let mut b = [0u8; 4];
+    let mut parts = text.split('.');
+    for x in b.iter_mut() {
+        *x = parts.next()?.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(Ipv4::new(b[0], b[1], b[2], b[3]))
+}
+
+/// A size in bytes, short (B, KB, MB, GB).
+struct Size(u64);
+
+impl core::fmt::Display for Size {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let mut t = Text::<16>::new();
+        let n = self.0;
+        let _ = match n {
+            0..1024 => write!(t, "{n} B"),
+            1024..1_048_576 => write!(t, "{} KB", n.div_ceil(1024)),
+            1_048_576..1_073_741_824 => {
+                write!(t, "{}.{} MB", n >> 20, ((n % (1 << 20)) * 10) >> 20)
+            }
+            _ => write!(t, "{}.{} GB", n >> 30, ((n % (1 << 30)) * 10) >> 30),
+        };
+        f.pad(t.as_str())
+    }
+}
+
+fn main() -> i32 {
+    let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
+    let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
+    let _fonts = Fonts::load();
+    let mono = Font::parse(MONO);
+    let Ok(mut win) = d.create(
+        W,
+        H,
+        PLACE_AUTO,
+        PLACE_AUTO,
+        LAYER_NORMAL | FLAG_DECORATED,
+        tr(lang, "app.terminal"),
+    ) else {
+        return 1;
+    };
+    let mut cwd = PathText::new();
+    let _ = cwd.write_str("/disk");
+    let mut term = Term {
+        lang,
+        mono: &mono,
+        lines: [Line::EMPTY; KEEP],
+        first: 0,
+        count: 0,
+        back: 0,
+        input: Line::EMPTY,
+        history: [Line::EMPTY; HISTORY],
+        history_len: 0,
+        history_at: None,
+        cwd,
+        mounts: [const { None }; MOUNTS],
+        net: None,
+        done: false,
+    };
+    if term.mount_of("/disk").is_err() {
+        term.cwd = PathText::new();
+        let _ = term.cwd.write_str("/");
+    }
+    term.print(tr(lang, "term.welcome"));
+    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, term: &Term| {
+        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+        term.draw(&mut c);
+        let _ = d.present_all(win);
+    };
+    redraw(&mut win, &d, &term);
+    let _ = d.show(&win, true);
+    println!("terminal: ready in {}", term.cwd.as_str());
+    loop {
+        if d.wait().is_err() {
+            return 1;
+        }
+        let mut dirty = false;
+        while let Some(e) = d.next_event() {
+            if e.is(EventKind::Close) {
+                println!("terminal: closed");
+                return 0;
+            }
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                dirty = true;
+            } else if e.is(EventKind::Key) {
+                term.key(&d, e.code);
+                dirty = true;
+            } else if e.is(EventKind::Scroll) {
+                term.scroll(e.code as i32 * 3);
+                dirty = true;
+            }
+        }
+        if term.done {
+            println!("terminal: closed");
+            return 0;
+        }
+        if dirty {
+            redraw(&mut win, &d, &term);
+        }
+    }
+}

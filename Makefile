@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+USER_PROGRAMS := init display ps2 shell welcome about taskmgr terminal settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated eventd healthd securityd leak e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -361,7 +361,11 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   move:-2000,-2000 move:372,298 press release wait:1 \
   move:-2000,-2000 move:392,430 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
-  wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted
+  wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
+  wait:1 move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,668 press release until:terminal:_ready wait:1 \
+  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
+  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 dump:build/screen-terminal-$$fw.ppm
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -391,12 +395,12 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
 
 # Task Manager and power (no disk, so the first-boot setup runs; on a
 # processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
-# Start menu and the Task Manager from it (last row), select the welcome
+# Start menu and the Task Manager from it (next to last row), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  move:-2000,-2000 move:600,668 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  move:-2000,-2000 move:600,628 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
@@ -614,7 +618,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" || exit 1; \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
+	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat nota.txt" "terminal: $$ ps" "terminal: >     1  init" || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \

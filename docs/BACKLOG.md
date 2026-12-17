@@ -71,7 +71,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D1 | M19 installer and updates: merge PR #32, publish releases to Valerio's update server (he is setting up the domain) | An installed system updates from the real server | M | doing (PR #32; release URL waits on Valerio) |
 | D2 | Clipboard (copy/paste between text fields and apps), then drag and drop in Files | The test pastes the API key into the Claude field | S | todo |
 | D3 | Italian keyboard layout and layout switch in the taskbar | Typing `è` and `@` with the Italian layout in the test | S | done (branch `d3-italian-keyboard`, ADR-0041) |
-| D4 | M29 Terminal and shell (`ls`, `cat`, `ps`, `kill`, `ping`, natural-language commands through Claude); replaces the boot demos | The test lists a folder and pings the gateway from the terminal | M | todo |
+| D4 | M29 Terminal and shell (`ls`, `cat`, `ps`, `kill`, `ping`, natural-language commands through Claude); replaces the boot demos | The test lists a folder and pings the gateway from the terminal | M | doing (branch `d4-terminal`: the app with ls, cd, cat, ps, kill and ping; natural-language commands next) |
 | D5 | Display server crash recovery; `ipc_call` timeouts; desktop log saved for the next boot (from `docs/AUDIT-2026-12.md` in PR #33) | Killing the display server in a test brings the desktop back | M | todo |
 | D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |
 | D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |

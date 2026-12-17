@@ -90,6 +90,8 @@ enum Service {
     System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
+    /// The vfs, system control and a netd badge of its own (the terminal).
+    Terminal,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -115,7 +117,7 @@ fn tile_color(c: Color) -> Color {
     if c == BRAND_TILE { color::primary() } else { c }
 }
 
-const APPS: [App; 7] = [
+const APPS: [App; 8] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -171,6 +173,14 @@ const APPS: [App; 7] = [
         color: Color::hex(0x8b5cf6),
         system: false,
         service: Service::System,
+    },
+    App {
+        program: "terminal",
+        title: "app.terminal",
+        glyph: icons::TERMINAL,
+        color: Color::hex(0x475569),
+        system: false,
+        service: Service::Terminal,
     },
 ];
 
@@ -808,6 +818,8 @@ impl<'a> Desktop<'a> {
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         let mut net_cap = None;
         let net_grants;
+        let terminal_grants;
+        let terminal_plain;
         let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
@@ -856,6 +868,30 @@ impl<'a> Desktop<'a> {
                 }
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Terminal => {
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        terminal_grants = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                            Grant::only(h, rights::SEND),
+                        ];
+                        &terminal_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        terminal_plain = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                        ];
+                        &terminal_plain[..]
+                    }
+                }
+            }
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.

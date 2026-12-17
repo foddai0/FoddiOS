@@ -550,3 +550,26 @@ settings.devices.unknown = Produttore sconosciuto
 settings.devices.ports = porte aperte: {}
 settings.devices.risk_high = rischio alto
 settings.devices.risk_medium = da controllare
+
+# Terminal (backlog D4)
+app.terminal = Terminale
+term.welcome = Terminale di FoddiOS. Scrivi help per l'elenco dei comandi.
+term.help = Comandi:\n  ls [cartella]    elenca una cartella (/ elenca i dischi)\n  cd <cartella>    va in una cartella (.. torna su)\n  pwd              mostra la cartella attuale\n  cat <file>       mostra un file di testo\n  echo <testo>     scrive un testo\n  ps               elenca i programmi in esecuzione\n  kill <pid>       chiude un programma\n  ping <indirizzo> controlla che un computer risponda\n  uptime           tempo dall'accensione\n  clear            pulisce lo schermo (Ctrl+L)\n  exit             chiude il terminale\nSu e Giù richiamano i comandi precedenti; Ctrl+V incolla.
+term.not_found = comando sconosciuto
+term.usage = uso
+term.error.missing = file o cartella inesistente
+term.error.denied = accesso negato
+term.error.other = impossibile aprirlo
+term.error.not_dir = non è una cartella
+term.error.is_dir = è una cartella
+term.empty = (cartella vuota)
+term.binary = (non è un file di testo)
+term.cut = (il resto del file non è mostrato)
+term.ps.name = NOME
+term.ps.memory = MEMORIA
+term.killed = Processo chiuso
+term.ping.no_network = Nessuna rete.
+term.ping.unknown = nome sconosciuto
+term.ping.reply = Risposta da
+term.ping.silent = nessuna risposta
+term.uptime = Acceso da

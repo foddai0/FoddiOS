@@ -550,3 +550,26 @@ settings.devices.unknown = Unknown maker
 settings.devices.ports = {} open port(s)
 settings.devices.risk_high = high risk
 settings.devices.risk_medium = worth a look
+
+# Terminal (backlog D4)
+app.terminal = Terminal
+term.welcome = FoddiOS Terminal. Type help for the list of commands.
+term.help = Commands:\n  ls [folder]      list a folder (/ lists the disks)\n  cd <folder>      go to a folder (.. goes up)\n  pwd              show the current folder\n  cat <file>       show a text file\n  echo <text>      print text\n  ps               list the running programs\n  kill <pid>       end a program\n  ping <address>   check that a computer answers\n  uptime           time since the computer started\n  clear            clear the screen (Ctrl+L)\n  exit             close the terminal\nUp and Down recall earlier commands; Ctrl+V pastes.
+term.not_found = command not found
+term.usage = usage
+term.error.missing = no such file or folder
+term.error.denied = access denied
+term.error.other = cannot open it
+term.error.not_dir = not a folder
+term.error.is_dir = is a folder
+term.empty = (empty folder)
+term.binary = (not a text file)
+term.cut = (the rest of the file is not shown)
+term.ps.name = NAME
+term.ps.memory = MEMORY
+term.killed = Ended process
+term.ping.no_network = No network.
+term.ping.unknown = unknown name
+term.ping.reply = Answer from
+term.ping.silent = no answer
+term.uptime = Up for
