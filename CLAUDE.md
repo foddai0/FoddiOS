@@ -3,8 +3,7 @@
 These rules apply to every contributor, human or AI.
 
 ## Languages
-- **Chat with Valerio: always in Italian.**
-- **Everything in the repository is in English**: documentation, code comments, commit messages, PR titles and descriptions, ADRs, log and panic messages. The project will be open source.
+- **Everything in the repository is in English**: documentation, code comments, commit messages, PR titles and descriptions, ADRs, log and panic messages.
 - **The OS user interface is bilingual: English (default) and Italian.** User-visible strings are never hard-coded; they go through the localization catalogs in `locale/` (from milestone M10).
 
 ## Project rules
