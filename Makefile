@@ -208,7 +208,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # with the wheel, then
 # make another folder and delete it with the Delete key and the dialog.
 # Last, maximize the window with its button (at 983,81) and put it back
-# with a double click on the title bar.
+# with a double click on the title bar; then make it larger by dragging its
+# bottom-right corner (just outside the frame) and smaller again.
 # Inside Progetti, nota.txt is copied and pasted (as "nota (2).txt"), the
 # copy is cut and pasted again at the top of the disk.
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
@@ -231,6 +232,9 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
   move:-2000,-2000 move:983,81 press release until:files:_resized_to_1278x713 wait:0.5 \
   move:-2000,-2000 move:1100,300 wait:0.3 dump:build/screen-maximized-$$fw.ppm \
   move:-2000,-2000 move:400,19 dclick until:files:_resized_to_980x600 wait:0.5 \
+  move:-2000,-2000 move:1054,702 press move:100,40 release until:'File'_resized_to_1080x640 wait:0.5 \
+  move:-2000,-2000 move:1200,300 wait:0.3 dump:build/screen-files-resized-$$fw.ppm \
+  move:-2000,-2000 move:1154,742 press move:-100,-40 release until:'File'_resized_to_980x600 wait:0.5 \
   $(CLAUDE_SCRIPT)
 
 # Claude (part of the desktop test, against the stand-in API of
@@ -459,6 +463,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
 	      "files: viewer at line 16" "files: deleted 'Nuova cartella'" "files: copied 'nota.txt'" "files: pasted 'Progetti/nota.txt' as 'Progetti/nota (2).txt'" "files: cut 'nota (2).txt'" "files: moved 'Progetti/nota (2).txt' as 'nota (2).txt'" \
 	      "display: window 'File' maximized at 1,38 size 1278x713" "display: window 'File' restored at 72,100 size 980x600" \
+	      "display: window 'File' resized to 1080x640 at 72,100" "display: window 'File' resized to 980x600 at 72,100" \
 	      "claude-d: ready, API at foddios.test:8445, no key yet" "shell: Ctrl+Space, opening Claude" "claude: ready, not connected yet" \
 	      "claude-d: key check answered 401" "claude: key not accepted (-13)" "claude-d: key check answered 200" "claude-d: key saved" \
 	      "claude: key accepted" "claude-d: asking (1 turns, web search on, round 0)" "claude: searching the web" "claude: answer done" \
@@ -571,6 +576,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-maximized-$$fw.ppm 300,10=242328 1270,400=1c1b1f 5,700=1c1b1f 900,745=1c1b1f || exit 1; \
+	  python3 tools/check-screen.py build/screen-files-resized-$$fw.ppm 1100,450=1c1b1f 1140,735=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=d97757 || exit 1; \

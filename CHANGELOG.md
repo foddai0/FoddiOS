@@ -41,6 +41,10 @@ release moves it under its version when `develop` is merged into `main`.
   (ADR-0041, backlog item D3). Keyboard drivers now report key positions
   and the display server applies the layout.
 
+- Desktop: windows that can be maximized can also be resized by dragging
+  their edges and corners, with double-arrow pointers over them; programs
+  keep their own minimum size (backlog item UI2).
+
 ### Fixed
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
