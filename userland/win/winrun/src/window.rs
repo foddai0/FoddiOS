@@ -96,13 +96,14 @@ pub fn open(cap: Handle, lang: Lang, title: &str, screen: &mut Screen) -> Result
 }
 
 /// The colour of console colour `index` in this window: the window's own
-/// background, text and note colours for black, grey and dark grey, the
+/// background, text and note colours for black, grey and dark grey (a
+/// console stays dark in both modes, ADR-0031), the
 /// Windows console's colours for the others.
 fn colour(index: u16) -> Color {
     match index & 0xf {
         0 => BACKGROUND,
-        7 => TEXT,
-        8 => NOTE,
+        7 => Color::hex(0xf2f1f4),
+        8 => Color::hex(0x9d9ba3),
         i => Color::hex(PALETTE[i as usize]),
     }
 }
