@@ -65,8 +65,9 @@ const BLINK_MS: u64 = 530;
 /// Redraw a streaming answer at most this often.
 const STREAM_REDRAW_MS: u64 = 50;
 
-/// Claude's colour, for its mark.
-const CLAUDE: Color = Color::hex(0xd97757);
+/// The colour of the assistant mark: FoddiOS's own indigo, deliberately not
+/// Anthropic's brand colour, so the app never looks like an Anthropic product.
+const CLAUDE: Color = Color::hex(0x6366f1);
 
 /// Where the QR code leads: the page of the Anthropic console where keys
 /// are made.

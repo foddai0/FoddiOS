@@ -73,7 +73,7 @@ BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
 
-TEST_KEY = "sk-ant-api03-foddios-test"
+TEST_KEY = "foddios-test-key-not-real"
 
 def test_png():
     """A 160x40 PNG for the browser test: violet with a teal band on the

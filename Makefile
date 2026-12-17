@@ -54,7 +54,7 @@ userland: $(TEST_KEYS)
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt
 
 # The update server built into the image (ADR-0018), such as
 # https://updates.example.org/stable; empty: none (installed systems then
@@ -70,6 +70,7 @@ initrd: userland kernel limine $(WIN_FIXTURES)
 	tools/mkbootcode.sh build/initrd >/dev/null
 	tools/version.sh > build/initrd/version
 	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
+	tools/mknotices.sh build/initrd/notices.txt
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
 WIN_LIBS := build/win/kernel32.lib build/win/user32.lib build/win/msvcrt.lib
@@ -194,8 +195,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
-  move:-2000,-2000 move:415,169 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:913,269 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:415,127 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:913,227 press release until:about_exited wait:1 \
   move:-2000,-2000 move:605,185 press release until:Benvenuto'_minimized wait:0.5 \
   move:-2000,-2000 move:552,776 press release until:Benvenuto'_shown wait:0.5 \
   move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
@@ -255,7 +256,7 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
-  s k minus a n t minus a p i 0 3 minus f o d d i o s minus t e s t ret until:claude:_key_accepted wait:1 \
+  f o d d i o s minus t e s t minus k e y minus n o t minus r e a l ret until:claude:_key_accepted wait:1 \
   dump:build/screen-claude-empty-$$fw.ppm \
   c e r c a spc s u l spc w e b spc l e spc n o t i z i e spc d i spc o g g i ret until:claude:_answer_done wait:0.5 \
   g r a z i e shift-1 ret until:claude:_answer_done wait:1 dump:build/screen-claude-chat-$$fw.ppm \
@@ -457,7 +458,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
-	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,150" \
+	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
@@ -577,14 +578,14 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-maximized-$$fw.ppm 300,10=242328 1270,400=1c1b1f 5,700=1c1b1f 900,745=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-files-resized-$$fw.ppm 1100,450=1c1b1f 1140,735=1c1b1f || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=d97757 has=ffffff || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=d97757 has=3f2b20 || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=d97757 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=6366f1 has=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=6366f1 has=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=6366f1 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "foddios-test-key-not-real" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=bb5214 has=f3f3f6 has=ffffff || exit 1; \
@@ -593,7 +594,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
@@ -621,7 +622,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,256=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 723,762=14b8a6 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \

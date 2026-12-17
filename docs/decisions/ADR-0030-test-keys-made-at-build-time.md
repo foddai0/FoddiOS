@@ -22,6 +22,11 @@ flag them and they look like leaked keys.
 - The keys never leave the build machine. The only key file left in the
   repository is `tools/keys/release-update.pub`, a public key.
 - The history was rewritten once to drop the old key files from every commit.
+  GitHub keeps the head of every pull request as a read-only ref
+  (`refs/pull/N/head`) that the owner cannot delete: the heads of PRs 16 to
+  55 still hold the old test keys (checked on 2026-12-17). They are test keys
+  for `foddios.test` and `updatetest` only and open nothing real; GitHub
+  Support can remove those refs on request if wanted.
 
 ## Consequences
 

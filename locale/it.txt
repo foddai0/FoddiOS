@@ -24,6 +24,7 @@ about.kernel.value = Microkernel scritto in Rust
 about.screen = Schermo
 about.uptime = Acceso da
 about.language = Lingua
+about.trademarks = FoddiOS è un progetto indipendente, non affiliato né approvato da Anthropic o Microsoft. Claude è un marchio di Anthropic, PBC. Windows è un marchio di Microsoft.
 about.ok = OK
 
 app.settings = Impostazioni
@@ -250,7 +251,7 @@ claude.key.malformed = Questa non sembra una chiave API.
 claude.key.unreachable = Anthropic non è raggiungibile. Controlla la connessione di rete.
 claude.key.no_network = Nessuna scheda di rete. In VirtualBox usa la scheda virtio-net.
 claude.key.unsaved = Non c'è un disco dove salvare la chiave: funziona fino al riavvio.
-claude.key.note = La chiave resta su questo computer e la legge solo claude-d. L'uso dell'API è addebitato sul tuo account Anthropic.
+claude.key.note = Ciò che scrivi e i file, le cartelle e le finestre che Claude consulta vanno ad Anthropic (USA), secondo i suoi termini e la sua informativa privacy. La chiave resta su questo disco. Claude può sbagliare: verifica ciò che conta. L'uso è addebitato al tuo account Anthropic.
 claude.connect = Collega
 claude.new = Nuova chat
 claude.disconnect = Scollega

@@ -61,7 +61,7 @@ The key is saved in `/disk/FoddiOS/claude-key`. When
 API of `tools/nethelper.py` (`foddios.test`, port 8445, DNS on the QEMU
 host) and trusts the test root made by `tools/mktestkeys.sh`; the boot tests put that
 file on their copy of the disk. The stand-in accepts only the key
-`sk-ant-api03-foddios-test`.
+`foddios-test-key-not-real`.
 
 Requests use the model `claude-opus-5-5`, stream the answer, enable the
 `web_search_20260318` server tool (at most 5 searches) when asked, and turn

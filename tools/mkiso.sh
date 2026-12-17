@@ -36,6 +36,8 @@ cp "$LIMINE/share/limine/limine-bios.sys" \
    "$LIMINE/share/limine/limine-bios-cd.bin" \
    "$LIMINE/share/limine/limine-uefi-cd.bin" "$STAGE/boot/limine/"
 cp "$LIMINE/share/limine/BOOTX64.EFI" "$STAGE/EFI/BOOT/"
+# Licence notices of FoddiOS and of the third-party code in the image.
+"$ROOT/tools/mknotices.sh" "$STAGE/NOTICES.txt"
 
 mkdir -p "$(dirname "$OUT")"
 xorriso -as mkisofs -R -r -J -V FODDIOS \

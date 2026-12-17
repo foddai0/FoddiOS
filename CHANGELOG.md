@@ -9,6 +9,13 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Legal review: a `legal-reviewer` agent for Claude Code
+  (`.claude/agents/legal-reviewer.md`) checks every change before it is
+  pushed for licences, copyright, trademarks, privacy and the legal side of
+  security (ADR-0042). After its first full audit: `NOTICES.txt` with every
+  licence text in the ISO and the update package, `SECURITY.md`, privacy,
+  security and trademark sections in the README, a trademark notice in the
+  About window and a privacy note on the Claude connect screen.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved
@@ -46,12 +53,17 @@ release moves it under its version when `develop` is merged into `main`.
   keep their own minimum size (backlog item UI2).
 
 ### Fixed
+- Windows programs can no longer read FoddiOS's system folder (the API key,
+  password hashes and the panel's private key); only `C:\FoddiOS\Registry`
+  stays visible to them.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it
   when a program ends.
 
 ### Changed
+- The Claude app's mark uses its own indigo instead of a colour close to
+  Anthropic's brand; the test API key no longer looks like a real key.
 - Dark mode buttons and accent fills have dark text on the accent (white
   on the orange was below AA contrast).
 - `CLAUDE.md` keeps only the technical rules for contributors; personal

@@ -59,6 +59,38 @@ FoddiOS is open source and anyone who wants to take part is welcome: try it,
 open an issue, suggest an idea or send a pull request. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Privacy
+
+FoddiOS has no telemetry and sends nothing anywhere by itself. When you
+connect Claude, what you write to it, and the files and folders Claude reads
+for you, are sent to Anthropic with your own API key and handled under your
+agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
+Updates are checked only against an update server named when the image is
+built or on the installed system (none by default).
+
+## Security
+
+FoddiOS contains its own, unaudited implementations of cryptography (TLS,
+AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+protect real data. Please report vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md).
+
+The source code, including the cryptography, is publicly available.
+Publicly available open-source encryption is generally excluded from EU
+dual-use export controls (Regulation (EU) 2021/821) and is not subject to the
+US Export Administration Regulations (15 CFR 742.15(b); FoddiOS uses only
+standard, published algorithms, so no notification under 742.15(b)(2) is
+needed). Check your own
+country's rules before redistributing it.
+
+## Trademarks
+
+FoddiOS is an independent project. It is not affiliated with, endorsed or
+sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
+are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
+group of companies. Other names are trademarks of their owners and are used
+only to describe compatibility.
+
 ## Disclaimer
 
 FoddiOS is an experimental learning project. The code can and will have bugs,
@@ -69,4 +101,5 @@ responsibility for any damage or loss that comes from using it.
 ## License
 
 [MIT](LICENSE). Third-party components (bootloader, fonts, icons) keep their own
-licenses, listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+licenses, listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md); every ISO and
+update package carries their notices in `NOTICES.txt`.

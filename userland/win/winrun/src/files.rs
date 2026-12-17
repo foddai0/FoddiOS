@@ -122,7 +122,20 @@ pub fn resolve(path: &str) -> Result<Resolved, u32> {
         _ => return Err(werr::PATH_NOT_FOUND),
     };
     let rest: Vec<&str> = parts.collect();
+    if mount == "disk" && is_private(&rest) {
+        return Err(werr::ACCESS_DENIED);
+    }
     Ok(Resolved { mount, path: rest.join("/") })
+}
+
+/// Whether a path on the disk is inside FoddiOS's system folder: the API key,
+/// the password hashes and the panel's private key live there, so Windows
+/// programs only get the registry hives (`C:\FoddiOS\Registry`), like
+/// the file servers, which do not share the folder at all.
+fn is_private(rest: &[&str]) -> bool {
+    rest.len() >= 2
+        && rest[0].eq_ignore_ascii_case("FoddiOS")
+        && !rest[1].eq_ignore_ascii_case("Registry")
 }
 
 /// The Windows path of a FoddiOS path ("/disk/a/b" -> "C:\a\b").
@@ -474,7 +487,8 @@ pub fn list(dir: &str, mask: &str) -> Result<Vec<FoundEntry>, u32> {
     let mut i = 0;
     while let Ok(Some(e)) = m.read_dir(&d, i) {
         i += 1;
-        if wildcard(mask.as_bytes(), e.name().as_bytes()) {
+        let hidden = r.mount == "disk" && is_private(&[r.path.as_str(), e.name()]);
+        if !hidden && wildcard(mask.as_bytes(), e.name().as_bytes()) {
             entries.push(FoundEntry {
                 name: e.name().into(),
                 size: e.size,

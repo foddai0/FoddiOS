@@ -15,6 +15,7 @@ These rules apply to every contributor, human or AI.
 - Every milestone extends `make test` so the local gate checks the new behaviour by booting the ISO in QEMU.
 - `unsafe` blocks need a `// SAFETY:` comment explaining why they are sound.
 - `make lint` (rustfmt + clippy with `-D warnings` on the kernel and userland workspaces) must pass.
+- **Legal review before pushing.** Before every `git push` (to any branch), run the `legal-reviewer` agent (`.claude/agents/legal-reviewer.md`) on the change being pushed (`git diff origin/develop...HEAD`, plus the commits not yet on the remote). Apply every BLOCKER and HIGH finding before the push, and the MEDIUM and LOW ones in the same change when they touch the files it changes (otherwise add them to `docs/BACKLOG.md`); re-run the agent if the fixes are large. Findings marked LAWYER go to Valerio. Say in the PR description that the legal review ran and what it changed. The agent is a careful automated review, not legal advice: it does not replace a lawyer. See ADR-0042.
 - **Verify before pushing.** CI on GitHub runs only by hand now (free plan), so nothing else catches a broken commit. Before each `git push`, `make lint` and the full `make test` (BIOS and UEFI) must pass locally on the exact commit being pushed. Push work in progress only when it passes too; otherwise keep it in local commits. `tools/pre-push` (install with `ln -s ../../tools/pre-push .git/hooks/pre-push`) runs `make lint` and refuses the push if it fails.
 
 ## Working in short sessions

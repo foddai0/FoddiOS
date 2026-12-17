@@ -22,6 +22,7 @@ libfoddi::entry!(main);
 const W: i32 = 420;
 const PAD: i32 = 28;
 const ROW: i32 = 36;
+const NOTICE_LINE: i32 = 19;
 const TICK: u64 = 2;
 
 fn uptime() -> Text<32> {
@@ -38,7 +39,12 @@ fn main() -> i32 {
     foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let rows_y = PAD + 48 + 24;
-    let h = rows_y + 5 * ROW + 24 + size::CONTROL_HEIGHT + PAD;
+    // The trademark notice under the rows: FoddiOS is independent of the
+    // companies whose products it works with.
+    let notice = tr(lang, "about.trademarks");
+    let notice_top = rows_y + 5 * ROW + 16;
+    let notice_h = f.regular14.line_count(notice, W - 2 * PAD) * NOTICE_LINE;
+    let h = notice_top + notice_h + 16 + size::CONTROL_HEIGHT + PAD;
     let Ok(mut win) = d.create(
         W,
         h,
@@ -79,6 +85,15 @@ fn main() -> i32 {
             let r = Rect::new(PAD, rows_y + i as i32 * ROW, W - 2 * PAD, ROW);
             ui::property_row(&mut c, &f.regular14, &f.medium14, r, label, value);
         }
+        f.regular14.draw_wrapped(
+            &mut c,
+            PAD,
+            notice_top + f.regular14.baseline(),
+            W - 2 * PAD,
+            NOTICE_LINE,
+            notice,
+            color::muted(),
+        );
         ui::button(&mut c, &f.medium14, button, ok, ButtonKind::Secondary, state);
     };
     draw(&mut win, State::Normal);

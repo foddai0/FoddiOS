@@ -143,7 +143,7 @@ const APPS: [App; 7] = [
         program: "claude",
         title: "app.claude",
         glyph: icons::SPARKLES,
-        color: Color::hex(0xd97757),
+        color: Color::hex(0x6366f1),
         system: false,
         service: Service::Claude,
     },
@@ -544,7 +544,7 @@ impl<'a> Desktop<'a> {
             claude.x + (claude.w - s) / 2,
             claude.y + (claude.h - s) / 2,
             s,
-            Color::hex(0xd97757),
+            Color::hex(0x6366f1),
         );
         hover_pill(&mut c, lang_r, layout_state);
         let code = tr(lang, layout_label(layout));
