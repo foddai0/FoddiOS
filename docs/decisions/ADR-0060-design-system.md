@@ -26,9 +26,10 @@ Two constraints shape every choice below:
   than real hardware. Every effect has to be cheap or degrade gracefully.
 - **Our own look.** We learn from how other systems behave, but copy none of their assets:
   no Microsoft, Apple or Anthropic icons, logos, wallpapers, sounds or fonts, and no
-  pixel-for-pixel imitation of their layouts. Behaviour (a centred taskbar, a Start menu with a
-  search field, a quick settings flyout) is not protected and users already know it; the
-  drawings, colours and wording are ours.
+  pixel-for-pixel imitation of their layouts. Common behaviour (a centred taskbar, a Start
+  menu with a search field, a quick settings flyout) is functional and familiar to users, so we
+  reuse the idea; the drawings, colours, layouts and wording are ours, and the overall look
+  must not be mistaken for Windows or macOS.
 
 ## Decision
 
@@ -138,9 +139,10 @@ A small animation module in `foddi_gfx` (`anim`) gives every program the same ti
 - **App icons** get one consistent FoddiOS style (step 5): a rounded square tile (radius 28% of
   the size, close to a squircle), filled with a diagonal two-stop gradient of the app's own
   hue, a soft top highlight and a white glyph centred at 55% of the tile. Each app keeps a
-  fixed hue so it is recognisable in every theme (Files amber, Settings slate, Claude coral,
+  fixed hue so it is recognisable in every theme (Files amber, Settings slate, Claude indigo,
   Browser cyan, Task Manager violet, Disk Manager green, Terminal graphite, About teal). The
-  Claude app's tile uses a generic sparkle glyph and our own coral, never Anthropic's logo.
+  Claude app's tile uses FoddiOS's own indigo and a neutral glyph (a chat bubble), never
+  Anthropic's logo, its spark mark or a look-alike, and never Anthropic's brand colours.
 - System icons in the taskbar tray (network, sound, language, Claude) are monochrome glyphs in
   `foreground`, never tiles.
 
@@ -174,13 +176,16 @@ A full-screen flow over the aurora, one question per page, on a centred sheet (*
    the disk (PNG or JPEG, cropped to a circle); can be changed later in Settings.
 5. **Appearance**: theme (Maestrale, Orange, Violet) and mode (dark, light) with a live
    preview: the aurora behind the sheet changes colour as the user picks.
-6. **Claude**: what Claude can do on FoddiOS, "Connect now" (the existing key flow) or "Later".
-   FoddiOS works fully without a key.
+6. **Claude**: what Claude can do on FoddiOS, and a short notice that, once connected, what the
+   user writes and the files Claude reads are sent to Anthropic (a US company) with the user's
+   own key, under Anthropic's terms and privacy policy; "Connect now" (the existing key flow)
+   or "Later". Nothing is sent until a key is connected. FoddiOS works fully without a key.
 7. **All set**: a checkmark, then the sheet fades away and the desktop rises in.
 
 Back works on every page (button and Escape); Enter continues; Tab moves between controls. The
 profile (`FoddiOS/profile`) gains `picture=<id>` (a colour index or `file`) and the picture
-itself is saved as `FoddiOS/avatar.png`, 256 x 256 px.
+itself is saved as `FoddiOS/avatar.png`, 256 x 256 px. The picture stays on the local disk: it
+is never sent to Claude or shown by the web admin panel unless the user signs in there.
 
 ### 10. Delivery
 In steps, each a pull request to `develop` that passes the local gate:
