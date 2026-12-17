@@ -879,7 +879,7 @@ impl Stack {
                 );
             }
             None => {
-                let _ = write!(text, "ipv4=dhcp\n");
+                let _ = writeln!(text, "ipv4=dhcp");
             }
         }
         if let Ok(f) = m.create(FW_DIR, true) {
