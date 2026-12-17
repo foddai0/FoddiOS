@@ -745,7 +745,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
 	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:0.5 \
-	      move:-2000,-2000 move:998,599 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm" \
+	      move:-2000,-2000 move:918,600 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
