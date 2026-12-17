@@ -154,6 +154,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
   stays visible to them.
+- The boot tests ran out of memory under UEFI with all the Windows test
+  programs starting at once: the test machines now have 512 MiB (the
+  health test keeps 256 MiB and starts no Windows programs), and the
+  crash test types its sign-in keys once the lock screen is up.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
