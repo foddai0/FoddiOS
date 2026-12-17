@@ -1012,6 +1012,7 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
+  move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
@@ -1061,9 +1062,11 @@ test-install: $(TEST_KEYS)
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
 	    "updated: app browser 1.0.1" "(installed)" "settings: page updates" "updated: check asked by the user" \
 	    "settings: updates: UpToDate, 0.2.2" "settings: updates: app browser 1.0.1" "updated on its own" \
+	    "updated: restart into updates at night by itself" \
 	    "shell: browser runs its update" "browser: ready" || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
-	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1
+	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;

@@ -109,6 +109,8 @@ const OPT_DAYS: [u8; 3] = [1, 3, 7];
 const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
+/// The Updates page's "restart by itself at night" switch (for servers).
+const UPDATE_AUTO: Rect = Rect::new(CONTENT_X, 80 + 108 + 16, CONTENT_W, 72);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
 /// The update service's endpoint.
 const UPDATES: libfoddi::ipc::Handle = 3;
@@ -285,6 +287,8 @@ enum Target {
     RemoveRule(usize),
     /// "Check now" or "Restart now" on the Updates page.
     UpdateButton,
+    /// The Updates page's switch for restarting by itself at night.
+    AutoRestart,
     /// The Optimization page: "Run now", switch n, how often, what to do.
     OptRun,
     OptSwitch(usize),
@@ -648,9 +652,14 @@ impl Settings<'_> {
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
-            Page::Section(NAV_UPDATES) => (self.update_action().is_some()
-                && UPDATE_BUTTON.contains(x, y))
-            .then_some(Target::UpdateButton),
+            Page::Section(NAV_UPDATES) => {
+                if self.update_action().is_some() && UPDATE_BUTTON.contains(x, y) {
+                    Some(Target::UpdateButton)
+                } else {
+                    (self.update_status.is_some() && UPDATE_AUTO.contains(x, y))
+                        .then_some(Target::AutoRestart)
+                }
+            }
             Page::Section(_) => None,
         }
     }
@@ -1439,8 +1448,21 @@ impl Settings<'_> {
                 self.state(Target::UpdateButton),
             );
         }
+        // Restarting by itself at night: off unless turned on (servers).
+        if let Some(s) = self.update_status {
+            Self::card(c, UPDATE_AUTO, State::Normal);
+            self.toggle_row(
+                c,
+                UPDATE_AUTO,
+                "settings.updates.auto",
+                "settings.updates.auto.desc",
+                s.auto_restart,
+                Target::AutoRestart,
+                false,
+            );
+        }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 188);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 208);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,
@@ -2231,6 +2253,19 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the ping policy: error {e}"),
                     }
                     self.load_network();
+                }
+            }
+            Target::AutoRestart => {
+                let on = !self.update_status.is_some_and(|s| s.auto_restart);
+                match self.updates.set_auto_restart(on) {
+                    Ok(s) => {
+                        println!(
+                            "settings: updates: restart at night {}",
+                            if on { "on" } else { "off" }
+                        );
+                        self.update_status = Some(s);
+                    }
+                    Err(e) => println!("settings: cannot change the restart setting: error {e}"),
                 }
             }
             Target::UpdateButton => match self.update_status.map(|s| s.state) {

@@ -8,8 +8,11 @@
 //! network is up and every few hours, it fetches the signed manifest from
 //! the update server; a newer version is downloaded into the other slot,
 //! checked (size, SHA-256, Ed25519 signature of the manifest) and made the
-//! slot to boot next, on trial. The machine restarts into it at night
-//! (03:00-04:59 local time), or at once in the boot tests.
+//! slot to boot next, on trial. The machine never restarts by itself: the
+//! user restarts from Settings when it suits them. Only when automatic
+//! restarts are turned on (`night` in `/system/foddios/restart`, for
+//! servers) does it restart at night, 03:00-04:59 local time; the boot
+//! tests restart at once.
 //!
 //! The server is `https://host[:port]/path` (one line) in
 //! `/system/foddios/server`, which overrides the built-in address in
@@ -42,7 +45,8 @@ use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
 use libfoddi::update::{
-    State as UpdateState, Status, UPDATE_APP_INFO, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS,
+    State as UpdateState, Status, UPDATE_APP_INFO, UPDATE_AUTO_RESTART, UPDATE_CHECK,
+    UPDATE_RESTART, UPDATE_STATUS,
 };
 use libfoddi::{println, system};
 
@@ -60,6 +64,8 @@ const BOOT_BUF: u64 = 0x1100_0000;
 const NET_BUF: u64 = 0x1200_0000;
 
 const SERVER_PATH: &str = "/foddios/server";
+/// `night`: restart into a waiting update at night by itself.
+const RESTART_PATH: &str = "/foddios/restart";
 static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 /// Delays, in milliseconds: (confirm a trial boot, check again, retry
@@ -583,7 +589,7 @@ impl Updater {
                 println!("updated: cannot confirm the trial boot: error {e}");
             }
         }
-        if self.status.state == UpdateState::Pending {
+        if self.status.state == UpdateState::Pending && self.status.auto_restart {
             let hour = foddi_locale::time::local(syscall::time_zone(), syscall::time_now_ms()).hour;
             if (3..5).contains(&hour) {
                 println!("updated: restarting into the update ({hour}:00)");
@@ -605,7 +611,7 @@ impl Updater {
     }
 
     /// Answers a request from Settings; returns the reply label.
-    fn request(&mut self, label: u64) -> i64 {
+    fn request(&mut self, label: u64, msg_on: bool) -> i64 {
         match label {
             UPDATE_STATUS => 0,
             UPDATE_CHECK => {
@@ -614,6 +620,21 @@ impl Updater {
                     self.run_check();
                 }
                 0
+            }
+            UPDATE_AUTO_RESTART => {
+                let on = msg_on;
+                let text: &[u8] = if on { b"night\n" } else { b"ask\n" };
+                match self.sys.save(RESTART_PATH, text) {
+                    Ok(()) => {
+                        self.status.auto_restart = on;
+                        println!(
+                            "updated: restart into updates {}",
+                            if on { "at night by itself" } else { "when the user asks" }
+                        );
+                        0
+                    }
+                    Err(e) => e,
+                }
             }
             UPDATE_RESTART if self.status.state == UpdateState::Pending => {
                 println!("updated: restarting into the update (asked by the user)");
@@ -736,6 +757,11 @@ fn installed(
     let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
     let next_check = server.as_ref().map(|_| 0);
     let bundled = apps::load(boot, Some(&mut sys), current.build);
+    status.auto_restart =
+        read_text::<16>(&mut sys, RESTART_PATH).is_ok_and(|b| b.as_str().trim() == "night");
+    if status.auto_restart {
+        println!("updated: restarts into updates at night by itself");
+    }
     for b in bundled.iter().flatten() {
         match b.installed {
             Some(v) => {
@@ -807,7 +833,7 @@ fn main() -> i32 {
             continue;
         }
         let label = match updater.as_mut() {
-            Some(u) => u.request(msg.label),
+            Some(u) => u.request(msg.label, msg.data[0] == 1),
             None if msg.label == UPDATE_STATUS || msg.label == UPDATE_CHECK => 0,
             None => EINVAL,
         };

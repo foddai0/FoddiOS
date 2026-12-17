@@ -3,8 +3,8 @@
 Installed FoddiOS systems update themselves (ADR-0018): every six hours
 `updated` fetches `<server>/manifest`, and when it names a newer build it
 downloads the package, checks its size, SHA-256 and the Ed25519 signature of
-the manifest, installs it into the spare system slot and restarts into it at
-night. A version that does not start is rolled back automatically.
+the manifest, installs it into the spare system slot; the user restarts into it from
+Settings > Updates (servers can turn on a restart at night there). A version that does not start is rolled back automatically.
 
 FoddiOS trusts the signature, not the server: any static HTTPS host works
 (a web server, an object store, Vercel, GitHub Pages...).

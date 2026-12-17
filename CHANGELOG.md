@@ -17,6 +17,9 @@ release moves it under its version when `develop` is merged into `main`.
   systems install newer apps from the release without a system update, the
   shell starts the newest copy, and Settings > Updates lists the apps. New
   system call `proc_spawn_image` (56).
+- Settings > Updates: "Restart by itself at night", for servers (off by
+  default).
+
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
@@ -204,6 +207,9 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0051).
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
 - The frame allocator keeps memory below 4 GiB for DMA buffers on machines
