@@ -73,6 +73,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
+  PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
+  log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
+  report entry uses it), `make test-r710` on an emulated R710, and an
+  installation guide in `docs/hardware/dell-poweredge-r710.md`.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved
@@ -121,6 +126,8 @@ release moves it under its version when `develop` is merged into `main`.
 ### Changed
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
+- The frame allocator keeps memory below 4 GiB for DMA buffers on machines
+  with more memory.
 - Dark mode buttons and accent fills have dark text on the accent (white
   on the orange was below AA contrast).
 - `CLAUDE.md` keeps only the technical rules for contributors; personal

@@ -253,6 +253,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "megaraid"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "mirror"
 version = "0.1.0"
 dependencies = [

@@ -16,8 +16,13 @@ struct Bitmap {
     bits: &'static mut [u64],
     frames: usize,
     free: usize,
-    /// Search hint: index of a word that may contain a free bit.
+    /// Search hints: index of a word that may contain a free bit, above
+    /// and below 4 GiB.
     next: usize,
+    next_low: usize,
+    /// Bitmap words that cover the first 4 GiB (memory that 32-bit DMA
+    /// can reach), at most all of them.
+    low_words: usize,
     /// Frames of usable RAM (free or not).
     usable: usize,
     /// Frames kept back for the kernel: user requests fail below this.
@@ -40,7 +45,11 @@ impl Bitmap {
         if self.bits[w] & (1 << b) != 0 {
             self.bits[w] &= !(1 << b);
             self.free += 1;
-            self.next = self.next.min(w);
+            if w < self.low_words {
+                self.next_low = self.next_low.min(w);
+            } else {
+                self.next = self.next.min(w);
+            }
         }
     }
 
@@ -65,18 +74,33 @@ impl Bitmap {
         None
     }
 
+    /// One frame, from above 4 GiB while there is memory there: the
+    /// memory below is kept for devices that can only reach 32-bit
+    /// addresses (and for contiguous DMA buffers, see `alloc_run`). On a
+    /// server with hundreds of GiB, ordinary allocations would otherwise
+    /// use up the low memory first.
     fn alloc(&mut self) -> Option<usize> {
         let words = self.bits.len();
-        for i in 0..words {
-            let w = (self.next + i) % words;
+        if let Some(f) = self.alloc_in(self.next.max(self.low_words), words) {
+            self.next = f / 64;
+            return Some(f);
+        }
+        self.next = words;
+        let f = self.alloc_in(self.next_low, self.low_words)?;
+        self.next_low = f / 64;
+        Some(f)
+    }
+
+    /// The first free frame in bitmap words `from..to`.
+    fn alloc_in(&mut self, from: usize, to: usize) -> Option<usize> {
+        for w in from..to {
             if self.bits[w] != u64::MAX {
                 let b = (!self.bits[w]).trailing_zeros() as usize;
                 let frame = w * 64 + b;
                 if frame >= self.frames {
-                    continue;
+                    return None;
                 }
                 self.set_used(frame);
-                self.next = w;
                 return Some(frame);
             }
         }
@@ -107,7 +131,9 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     let bits =
         unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, words) };
     bits.fill(u64::MAX);
-    let mut bitmap = Bitmap { bits, frames, free: 0, next: 0, usable: 0, reserve: 0 };
+    let low_words = words.min(((1u64 << 32) / PAGE_SIZE / 64) as usize);
+    let mut bitmap =
+        Bitmap { bits, frames, free: 0, next: 0, next_low: 0, low_words, usable: 0, reserve: 0 };
 
     for e in usable {
         let start = align_up(e.base, PAGE_SIZE) / PAGE_SIZE;
@@ -122,7 +148,8 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     // Never hand out physical page 0: a null physical address is too useful
     // as a sentinel.
     bitmap.set_used(0);
-    bitmap.next = 0;
+    bitmap.next = low_words;
+    bitmap.next_low = 0;
     bitmap.usable = (usable_bytes / PAGE_SIZE) as usize;
     bitmap.reserve = (bitmap.usable / 64).clamp(MIN_RESERVE, MAX_RESERVE);
 
@@ -161,7 +188,9 @@ pub fn alloc() -> Option<u64> {
 }
 
 /// Allocates `count` physically consecutive frames filled with zeros (for
-/// device DMA rings). Returns the address of the first one.
+/// device DMA rings). Returns the address of the first one. The search
+/// starts at the bottom of memory, so the frames are below 4 GiB whenever
+/// a run fits there (drivers of 32-bit controllers need that).
 pub fn alloc_contiguous_zeroed(count: usize) -> Option<u64> {
     let phys = ALLOCATOR.lock().as_mut()?.alloc_run(count)? as u64 * PAGE_SIZE;
     // SAFETY: the frames were just allocated and are mapped in the direct map.

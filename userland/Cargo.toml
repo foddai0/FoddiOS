@@ -19,6 +19,7 @@ members = [
     "drivers/virtio-blk",
     "drivers/ahci",
     "drivers/nvme",
+    "drivers/megaraid",
     "drivers/r8169",
     "drivers/xhci",
     "drivers/virtio-net",
