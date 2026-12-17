@@ -218,6 +218,7 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_SYSTEM_EVENTS, _) => "claude.action.system_events",
         (ACTION_SYSTEM_HEALTH, _) => "claude.action.system_health",
         (ACTION_SECURITY_STATUS, _) => "claude.action.security_status",
+        (ACTION_NETWORK_DEVICES, _) => "claude.action.network_devices",
         _ => "claude.action.other",
     }
 }

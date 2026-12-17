@@ -10,7 +10,7 @@ network discovery should be a conscious choice.
 
 ## Decision
 - **Consent first.** Nothing is swept unless `FoddiOS/network-discovery` holds `on` (written by
-  Settings in a later step; off when missing). netd reads it before every sweep.
+  Settings, step 1b; off when missing). netd reads it before every sweep.
 - **Own private network only.** `foddi_lan::sweep_range` accepts only RFC 1918 and link-local
   addresses, and never more than the /24 around this computer, whatever the netmask.
 - **Step 1, ARP sweep in netd** (`servers/netd/src/lan.rs`, `libc/lan` host-tested): 3 s after
@@ -19,11 +19,17 @@ network discovery should be a conscious choice.
   MAC, first and last seen). New devices are logged (`netd: lan: found A (MAC, maker)`), the
   maker coming from a short OUI list; randomised MACs (phones) are named as such. Programs read
   the table with `NET_DEVICES` (19).
+- **Step 1b, consent and list in Settings, Claude's tool**: Network & internet > Devices has the
+  switch "Find the devices on my network" (`NET_SET_DISCOVERY` 20, administrators only), which
+  netd saves to `FoddiOS/network-discovery` and acts on at once (a sweep starts; off stops the
+  current one). The page lists the devices found (address, maker, MAC) and refreshes while open.
+  claude-d's read-only `network_devices` tool gives Claude the same table, or tells it that
+  discovery is off and where the user turns it on; Claude cannot turn discovery on itself.
 - **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); gentle TCP
   probes of common ports with banners (HTTP, RTSP, Telnet, SSH), rate-limited and only on
   discovered devices; names and groups chosen by the user and saved; risk rules (open Telnet,
   default panels, versions against advisories, shared with the Security Center, ADR-0035); the
-  network map app; Claude's `network_devices` tool and explanations.
+  network map app; Claude's explanations.
 
 ## Alternatives
 - *A separate discovery service*: it would need raw frames, which only netd has; ARP belongs in
@@ -33,3 +39,6 @@ network discovery should be a conscious choice.
 ## Consequences
 - The first `healthtest` boot turns discovery on and expects QEMU's gateway and DNS addresses
   (10.0.2.2 and 10.0.2.3) to be found; the other boots, without consent, sweep nothing.
+- The second `healthtest` boot opens Settings > Network & internet > Devices, turns discovery on
+  and expects the sweep and the saved choice; the desktop test's stand-in agent calls
+  `network_devices` (discovery off there).

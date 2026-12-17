@@ -45,6 +45,9 @@ release moves it under its version when `develop` is merged into `main`.
   (`FoddiOS/network-discovery`), netd asks every address of its own private
   network who is there (ARP) every 10 minutes and remembers the devices with
   their maker; programs read them with `NET_DEVICES`.
+- Settings > Network & internet > Devices: a switch to allow network
+  discovery and the list of devices found (address, maker, MAC). Claude's
+  new `network_devices` tool reads the same list.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved

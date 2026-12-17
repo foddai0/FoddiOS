@@ -260,6 +260,7 @@ APP_STEPS = [
     ("system_events", {"min_severity": "warning"}),
     ("system_health", {}),
     ("security_status", {}),
+    ("network_devices", {}),
     ("focus_window", {"title": "Claude"}),
 ]
 
@@ -383,7 +384,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                 return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                        "message": f"round {j}: tool results for {ids}"}})
             want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
-                    "security_status": "FoddiOS security report"}
+                    "security_status": "FoddiOS security report",
+                    "network_devices": "network discovery is off"}
             if steps[j][0] in want:
                 content = result["content"][0].get("content")
                 if isinstance(content, list):

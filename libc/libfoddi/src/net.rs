@@ -140,6 +140,9 @@ pub const NET_STATUS: u64 = 15;
 /// as `foddi_lan` records of 16 bytes (address, MAC, seconds since seen).
 /// Reply: `data[0]` how many, `data[1]` 1 when the user allowed discovery.
 pub const NET_DEVICES: u64 = 19;
+/// netd: allows (`data[0]` = 1) or stops network discovery and saves the
+/// choice (administrators only). Allowing starts a sweep at once.
+pub const NET_SET_DISCOVERY: u64 = 20;
 /// Length of the `NET_STATUS` record.
 pub const STATUS_SIZE: usize = 240;
 
@@ -794,6 +797,22 @@ impl Net {
         let mut msg = Message::new(FW_REMOVE);
         msg.data[0] = proto as u64;
         msg.data[1] = port as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// The devices of the home network map, as `foddi_lan` records in the
+    /// buffer: how many, and whether the user allowed discovery.
+    pub fn devices(&mut self) -> Result<(usize, bool, &[u8]), i64> {
+        let mut msg = Message::new(NET_DEVICES);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(self.buf.len() / 16);
+        Ok((n, msg.data[1] == 1, &self.buf[..n * 16]))
+    }
+
+    /// Allows or stops network discovery (administrators only).
+    pub fn set_discovery(&mut self, on: bool) -> Result<(), i64> {
+        let mut msg = Message::new(NET_SET_DISCOVERY);
+        msg.data[0] = u64::from(on);
         call(self.server, &mut msg)
     }
 

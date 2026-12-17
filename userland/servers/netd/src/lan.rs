@@ -66,6 +66,29 @@ impl Stack {
         core::str::from_utf8(&b[..n]).is_ok_and(|s| s.trim() == "on")
     }
 
+    /// The user's choice from Settings: saved, and a sweep starts at once
+    /// when allowed.
+    pub fn lan_set_consent(&mut self, on: bool) -> Result<(), i64> {
+        let disk = self.disk.as_mut().ok_or(libfoddi::syscall::ENODEV)?;
+        if let Ok(f) = disk.create("FoddiOS", true) {
+            disk.close(f);
+        }
+        disk.save(CONSENT, if on { b"on\n" } else { b"off\n" })?;
+        self.lan.next_sweep_ms = libfoddi::syscall::uptime_ms();
+        if on != self.lan.consent {
+            println!(
+                "netd: lan: network discovery {} in Settings",
+                if on { "allowed by the user" } else { "turned off" }
+            );
+        }
+        self.lan.consent = on;
+        if !on {
+            self.lan.next = 0;
+            self.lan.done_ms = None;
+        }
+        Ok(())
+    }
+
     /// Periodic work of the map: starts sweeps, sends their requests.
     pub fn lan_tick(&mut self, now: u64) {
         if !self.has_v4_lease() {
