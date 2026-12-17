@@ -243,6 +243,8 @@ fn main() -> i32 {
     let filedlg_exe = text_object(FILEDLG_EXE, 0x5001_1000);
     const CONSOLE_EXE: &[u8] = b"/boot/console.exe";
     let console_exe = text_object(CONSOLE_EXE, 0x5001_2000);
+    const CONIN_EXE: &[u8] = b"/boot/conin.exe";
+    let conin_exe = text_object(CONIN_EXE, 0x5001_3000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -587,6 +589,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(console_exe, rights::READ)],
             [CONSOLE_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Console input: key records, input modes, _getch, Ctrl+C handlers.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(conin_exe, rights::READ)],
+            [CONIN_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

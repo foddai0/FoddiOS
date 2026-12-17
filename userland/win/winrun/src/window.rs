@@ -20,14 +20,12 @@ use foddi_gfx::font::Font;
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr};
-use libfoddi::display::{
-    Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
-};
+use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 
 use crate::screen::{
-    COLS, COMMON_LVB_REVERSE_VIDEO, COMMON_LVB_UNDERSCORE, Cell, DEFAULT_ATTR, DEFAULT_OUTPUT_MODE,
+    COLS, COMMON_LVB_REVERSE_VIDEO, COMMON_LVB_UNDERSCORE, DEFAULT_ATTR, DEFAULT_OUTPUT_MODE,
     PALETTE, ROWS, Screen,
 };
 
@@ -54,6 +52,8 @@ pub struct Window {
     height: i32,
     /// The cursor is shown while the program reads typed input.
     reading: bool,
+    /// Keys typed and not read yet.
+    typed: Vec<u32>,
     lang: Lang,
     /// The program name, for the log.
     name: String,
@@ -84,8 +84,18 @@ pub fn open(cap: Handle, lang: Lang, title: &str, screen: &mut Screen) -> Result
     let height = 2 * PAD + ROWS as i32 * LINE_H;
     let s =
         d.create(width, height, PLACE_AUTO, PLACE_AUTO, LAYER_NORMAL | FLAG_DECORATED, title)?;
-    let mut w =
-        Window { d, s, font, advance, width, height, reading: false, lang, name: title.into() };
+    let mut w = Window {
+        d,
+        s,
+        font,
+        advance,
+        width,
+        height,
+        reading: false,
+        typed: Vec::new(),
+        lang,
+        name: title.into(),
+    };
     screen.mark_all();
     w.draw(screen);
     let _ = w.d.present_all(&w.s);
@@ -180,78 +190,35 @@ impl Window {
         }
     }
 
+    /// Reads the display's events: keys are kept for [`Window::keys`],
+    /// closing the window ends the program.
     fn pump(&mut self) {
         while let Some(e) = self.d.next_event() {
             if e.is(EventKind::Close) {
                 self.closed();
             }
+            if e.is(EventKind::Key) && self.typed.len() < 256 {
+                self.typed.push(e.code);
+            }
         }
     }
 
-    /// Reads a line typed by the user, with echo into `screen`, ending
-    /// with "\r\n" like the Windows console. `None` means end of input
-    /// (Ctrl+Z, then Enter).
-    pub fn read_line(&mut self, screen: &mut Screen) -> Option<Vec<u8>> {
-        let mut line: Vec<char> = Vec::new();
-        self.set_reading(screen, true);
-        loop {
-            // Other threads of the program run while this one waits for a
-            // key (see `threads`).
-            let d = &mut self.d;
-            let Ok(_) = crate::threads::call_out(|| d.wait()) else { self.closed() };
-            while let Some(e) = self.d.next_event() {
-                if e.is(EventKind::Close) {
-                    self.closed();
-                }
-                if !e.is(EventKind::Key) {
-                    continue;
-                }
-                match e.code {
-                    key::ENTER => {
-                        self.set_reading(screen, false);
-                        screen.put('\r');
-                        screen.put('\n');
-                        self.present(screen);
-                        if line.first() == Some(&'\u{1a}') {
-                            return None;
-                        }
-                        let mut out: Vec<u8> = Vec::new();
-                        let mut buf = [0u8; 4];
-                        for c in &line {
-                            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                        }
-                        out.extend_from_slice(b"\r\n");
-                        return Some(out);
-                    }
-                    key::BACKSPACE => {
-                        if let Some(c) = line.pop() {
-                            let width = if c == '\u{1a}' { 2 } else { 1 };
-                            for _ in 0..width {
-                                erase_back(screen);
-                            }
-                        }
-                    }
-                    code if code == key::CTRL | 'c' as u32 => {
-                        screen.write(b"^C\r\n");
-                        self.present(screen);
-                        self.closed();
-                    }
-                    code if code == key::CTRL | 'z' as u32 => {
-                        line.push('\u{1a}');
-                        screen.write(b"^Z");
-                    }
-                    code => {
-                        let Some(c) = char::from_u32(code) else { continue };
-                        if c.is_control() || line.len() >= 1024 {
-                            continue;
-                        }
-                        line.push(c);
-                        screen.put(c);
-                    }
-                }
-                self.present(screen);
+    /// The keys typed since the last call (display key codes). With
+    /// `block`, waits for at least one, showing the cursor meanwhile.
+    pub fn keys(&mut self, screen: &mut Screen, block: bool) -> Vec<u32> {
+        self.pump();
+        if block && self.typed.is_empty() {
+            self.set_reading(screen, true);
+            while self.typed.is_empty() {
+                // Other threads of the program run while this one waits
+                // for a key (see `threads`).
+                let d = &mut self.d;
+                let Ok(_) = crate::threads::call_out(|| d.wait()) else { self.closed() };
+                self.pump();
             }
+            self.set_reading(screen, false);
         }
+        core::mem::take(&mut self.typed)
     }
 
     fn set_reading(&mut self, screen: &mut Screen, on: bool) {
@@ -263,9 +230,10 @@ impl Window {
     /// The user closed the window (or pressed Ctrl+C): the program ends at
     /// once, as on Windows. This does not touch the process state, which
     /// the caller may be using.
-    fn closed(&self) -> ! {
+    pub fn closed(&self) -> ! {
         println!("winrun: console window closed while the program runs");
         println!("winrun: {} exited with code {CONTROL_C_EXIT}", self.name);
+        crate::files::detach_all();
         libfoddi::syscall::exit(CONTROL_C_EXIT as i32)
     }
 
@@ -293,14 +261,4 @@ impl Window {
             }
         }
     }
-}
-
-/// Erases the character before the cursor (line editing).
-fn erase_back(screen: &mut Screen) {
-    if screen.cx == 0 && screen.cy == 0 {
-        return;
-    }
-    screen.back();
-    let attr = screen.attr;
-    screen.set_cell(screen.cx, screen.cy, Cell { c: ' ', attr });
 }

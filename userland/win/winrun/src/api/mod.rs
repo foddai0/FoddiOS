@@ -7,6 +7,7 @@ use foddi_pe::ImportName;
 pub mod advapi32;
 pub mod comdlg32;
 pub mod conapi;
+pub mod conio;
 pub mod cxx;
 pub mod fileapi;
 pub mod gdi32;
