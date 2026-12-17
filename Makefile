@@ -260,6 +260,10 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # click on Claude's title bar then maximizes the chat.
 # The Network page's connection card opens the Connection page (IPv4 and
 # IPv6 in detail) before the ping switch is used.
+# On the Connection page the test switches IPv4 to Manual (the fields are
+# filled from the DHCP lease), types the address again and saves with
+# Enter; Settings then pings the gateway. The address stays manual on the
+# disk, so the second boot starts without DHCP.
 # Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
@@ -274,6 +278,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-settings-network-$$fw.ppm \
   move:-2000,-2000 move:773,200 press release until:settings:_page_connection wait:0.5 \
   dump:build/screen-settings-connection-$$fw.ppm \
+  move:-2000,-2000 move:1016,185 press release wait:0.5 \
+  backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace 1 0 dot 0 dot 2 dot 1 5 slash 2 4 ret until:settings:_gateway_10.0.2.2_answered wait:0.5 \
+  dump:build/screen-settings-manual-$$fw.ppm \
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
@@ -552,6 +559,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
+	      "settings: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
+	      "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "settings: gateway 10.0.2.2 answered in" \
 	      "winrun: running hello.exe" "hello.exe: Hello from a Windows program!" "hello.exe: Unicode text: perché così, città" \
 	      "hello.exe: Command line: hello.exe" "hello.exe: Relocated table: red, green, blue" "hello.exe: Heap sum: 500500" \
 	      "hello.exe: VirtualAlloc: 1 MiB ok" "hello.exe: GetProcAddress: ok" "hello.exe: Missing DLL reported: error 126" \
@@ -694,7 +703,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
@@ -715,6 +724,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineè@'.encode() in d or 'fineè@'.encode('cp1252') in d else 1)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/keyboard | grep -qx it || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
@@ -866,7 +876,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
@@ -885,7 +898,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
-	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" || exit 1; \
+	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=3f2b20 || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \

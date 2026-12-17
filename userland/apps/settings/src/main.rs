@@ -26,6 +26,7 @@ mod appearance;
 mod datetime;
 mod devices;
 mod health;
+mod security;
 mod storage;
 
 use core::fmt::Write;
@@ -66,7 +67,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 11] = [
+const NAV: [(&str, Icon); 12] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.appearance", icons::PALETTE),
@@ -78,6 +79,7 @@ const NAV: [(&str, Icon); 11] = [
     ("settings.nav.optimization", icons::SLIDERS_HORIZONTAL),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
+    ("settings.nav.security", icons::LOCK),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
@@ -105,6 +107,7 @@ const OPT_EVERY: Rect = Rect::new(CONTENT_X + 20, OPT_PLAN.y + 44, 320, 34);
 const OPT_MODE: Rect = Rect::new(CONTENT_X + 360, OPT_PLAN.y + 44, CONTENT_W - 380, 34);
 /// The choices of "How often", in days.
 const OPT_DAYS: [u8; 3] = [1, 3, 7];
+const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
@@ -209,9 +212,23 @@ struct NetState {
     status: Option<Status>,
 }
 
-/// The Connection page: an IPv4 card, then an IPv6 card below it.
+/// The Connection page: an IPv4 card, then (manual address) a card with
+/// the address fields, then an IPv6 card.
 const V4_CARD_Y: i32 = 80;
 const V4_ROWS: usize = 5;
+/// Automatic (DHCP) or manual, at the right of the IPv4 card's title.
+const V4_MODE_SEG: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 260, V4_CARD_Y + 10, 260, 30);
+const V4_CARD_H: i32 = 44 + V4_ROWS as i32 * LIST_ROW_H + 8;
+const MANUAL_CARD: Rect = Rect::new(CONTENT_X, V4_CARD_Y + V4_CARD_H + 12, CONTENT_W, 132);
+/// Address with prefix, gateway, DNS server, then the save button.
+const MANUAL_FIELDS: [Rect; 3] = [
+    Rect::new(CONTENT_X + 20, MANUAL_CARD.y + 48, 190, 34),
+    Rect::new(CONTENT_X + 222, MANUAL_CARD.y + 48, 150, 34),
+    Rect::new(CONTENT_X + 384, MANUAL_CARD.y + 48, 150, 34),
+];
+const MANUAL_SAVE: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, MANUAL_CARD.y + 48, 100, 34);
+const MANUAL_PLACEHOLDERS: [&str; 3] =
+    ["settings.net.manual.address", "settings.net.gateway", "settings.net.manual.dns"];
 const V6_ROWS_MAX: usize = 8;
 
 /// Rows of the System page: title and description keys and icon. Only
@@ -273,6 +290,11 @@ enum Target {
     FirewallRules,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
+    /// The Connection page: automatic (0) or manual (1) IPv4 address, a
+    /// field of the manual address, its save button.
+    V4Mode(usize),
+    V4Field(usize),
+    V4Save,
     PortField,
     /// TCP (0) or UDP (1) for a new rule.
     RuleProto(usize),
@@ -392,6 +414,12 @@ struct Settings<'a> {
     net_state: Option<NetState>,
     /// The rule being made on the Firewall page.
     port: Text<5>,
+    /// The Connection page: the manual address form is shown, its fields
+    /// (address/prefix, gateway, DNS), the focused one and a note.
+    v4_manual: bool,
+    v4_fields: [Text<18>; 3],
+    v4_focus: usize,
+    v4_note: Option<(&'static str, bool)>,
     rule_proto: Proto,
     rule_scope: Scope,
     /// What happened to the last rule change (catalog key, is an error).
@@ -419,6 +447,7 @@ struct Settings<'a> {
     opt_waiting: Option<u64>,
     health: health::Page,
     devices: devices::Page,
+    security: security::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -578,7 +607,24 @@ impl Settings<'_> {
                 }
                 RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
             }
-            Page::Connection => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::Connection => {
+                if self.crumb_rect().contains(x, y) {
+                    return Some(Target::Crumb);
+                }
+                self.net_state?.status?;
+                if let Some(i) =
+                    ui::segments::<2>(V4_MODE_SEG).iter().position(|r| r.contains(x, y))
+                {
+                    return Some(Target::V4Mode(i));
+                }
+                if !self.v4_manual {
+                    return None;
+                }
+                if MANUAL_SAVE.contains(x, y) {
+                    return Some(Target::V4Save);
+                }
+                MANUAL_FIELDS.iter().position(|r| r.contains(x, y)).map(Target::V4Field)
+            }
             Page::Devices => self
                 .devices_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -708,6 +754,7 @@ impl Settings<'_> {
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
+            Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -1112,9 +1159,12 @@ impl Settings<'_> {
             ui::property_row(c, &f.regular14, &f.medium14, r, label, value);
         };
         // IPv4.
-        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, 44 + V4_ROWS as i32 * LIST_ROW_H + 8);
+        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, V4_CARD_H);
         Self::card(c, v4, State::Normal);
         f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::foreground());
+        let modes = [tr(lang, "settings.net.auto"), tr(lang, "settings.net.manual")];
+        let hover = (0..2).find(|&i| self.hover == Some(Target::V4Mode(i)));
+        ui::segmented(c, &f.medium14, V4_MODE_SEG, modes, usize::from(self.v4_manual), hover);
         let mut v = Text::<64>::new();
         let m = st.mac;
         let _ = write!(
@@ -1155,10 +1205,14 @@ impl Settings<'_> {
             let _ = write!(dns, "{none}");
         }
         prop(c, row(v4, 3), "DNS", dns.as_str());
+        let mut y = v4.bottom() + 12;
+        if self.v4_manual {
+            self.draw_manual(c);
+            y = MANUAL_CARD.bottom() + 12;
+        }
         // IPv6: link-local, the addresses, router, DNS.
         let globals = st.ipv6.iter().flatten().count();
         let rows = 3 + globals.max(1);
-        let y = v4.bottom() + 12;
         let v6 =
             Rect::new(CONTENT_X, y, CONTENT_W, 44 + rows.min(V6_ROWS_MAX) as i32 * LIST_ROW_H + 8);
         Self::card(c, v6, State::Normal);
@@ -1204,6 +1258,153 @@ impl Settings<'_> {
             let _ = write!(dns, "{none}");
         }
         prop(c, row(v6, i + 1), "DNS", dns.as_str());
+    }
+
+    /// The manual IPv4 address card of the Connection page.
+    fn draw_manual(&self, c: &mut Canvas) {
+        let (f, lang) = (self.f, self.lang);
+        let r = MANUAL_CARD;
+        Self::card(c, r, State::Normal);
+        let title = tr(lang, "settings.net.manual.title");
+        f.medium14.draw(c, r.x + 20, r.y + 30, title, color::foreground());
+        for (i, field) in MANUAL_FIELDS.iter().enumerate() {
+            let focused = self.v4_focus == i;
+            let text = self.v4_fields[i].as_str();
+            let placeholder = tr(lang, MANUAL_PLACEHOLDERS[i]);
+            ui::text_field(c, &f.regular14, *field, text, placeholder, focused, focused);
+        }
+        let label = tr(lang, "settings.net.manual.save");
+        let state = self.state(Target::V4Save);
+        ui::button(c, &f.medium14, MANUAL_SAVE, label, ButtonKind::Primary, state);
+        let (note, col) = match self.v4_note {
+            Some((k, true)) => (tr(lang, k), color::danger()),
+            Some((k, false)) => (tr(lang, k), color::muted()),
+            None => (tr(lang, "settings.net.manual.hint"), color::muted()),
+        };
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
+    }
+
+    /// Fills the manual address fields from the address in use.
+    fn fill_manual(&mut self) {
+        let Some(cfg) = self.net_state.and_then(|n| n.status).and_then(|s| s.ipv4) else { return };
+        let mut t = [Text::<18>::new(), Text::new(), Text::new()];
+        let _ = write!(t[0], "{}/{}", cfg.address, cfg.netmask.0.count_ones());
+        let _ = write!(t[1], "{}", cfg.gateway);
+        let _ = write!(t[2], "{}", cfg.dns);
+        self.v4_fields = t;
+    }
+
+    /// Automatic (DHCP) or manual IPv4 address on the Connection page.
+    fn set_v4_mode(&mut self, manual: bool) {
+        if manual {
+            if !self.v4_manual {
+                self.v4_manual = true;
+                self.v4_focus = 0;
+                self.v4_note = None;
+                if self.v4_fields[0].as_str().is_empty() {
+                    self.fill_manual();
+                }
+            }
+            return;
+        }
+        self.v4_manual = false;
+        let was_manual = self.net_state.and_then(|n| n.status).map(|s| s.dhcp_state)
+            == Some(libfoddi::net::DHCP_MANUAL);
+        if let (true, Some(net)) = (was_manual, self.net.as_mut()) {
+            match net.set_ipv4(None) {
+                Ok(()) => println!("settings: IPv4 address from DHCP"),
+                Err(e) => println!("settings: cannot switch to DHCP: error {e}"),
+            }
+            self.load_network();
+        }
+    }
+
+    /// Checks the manual address fields and hands them to netd, then
+    /// pings the gateway to tell whether the network answers.
+    fn save_manual(&mut self) {
+        let parsed = (|| {
+            let (a, p) = self.v4_fields[0].as_str().split_once('/')?;
+            let prefix: u32 = p.parse().ok().filter(|p| (1..=32).contains(p))?;
+            let field = |i: usize| {
+                let t = self.v4_fields[i].as_str();
+                if t.is_empty() { Some(Ipv4(0)) } else { Ipv4::parse(t) }
+            };
+            Some(Config {
+                address: Ipv4::parse(a)?,
+                netmask: Ipv4::mask(prefix),
+                gateway: field(1)?,
+                dns: field(2)?,
+            })
+        })();
+        let Some(cfg) = parsed else {
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        };
+        let Some(net) = self.net.as_mut() else { return };
+        if let Err(e) = net.set_ipv4(Some(cfg)) {
+            println!("settings: manual IPv4 address refused: error {e}");
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        }
+        println!(
+            "settings: manual IPv4 address {}/{}, gateway {}, DNS {}",
+            cfg.address,
+            cfg.netmask.0.count_ones(),
+            cfg.gateway,
+            cfg.dns
+        );
+        self.v4_note = if cfg.gateway.0 == 0 {
+            Some(("settings.net.manual.saved", false))
+        } else {
+            match net.ping(cfg.gateway) {
+                Ok(ms) => {
+                    println!("settings: gateway {} answered in {ms} ms", cfg.gateway);
+                    Some(("settings.net.manual.answers", false))
+                }
+                Err(e) => {
+                    println!("settings: gateway {} does not answer: error {e}", cfg.gateway);
+                    Some(("settings.net.manual.silent", true))
+                }
+            }
+        };
+        self.load_network();
+    }
+
+    /// A key typed on the Connection page goes into the focused field of
+    /// the manual address.
+    fn manual_key(&mut self, k: u32) -> bool {
+        if self.page != Page::Connection || !self.v4_manual {
+            return false;
+        }
+        let field = &mut self.v4_fields[self.v4_focus];
+        if k == key::ENTER {
+            self.save_manual();
+        } else if k == key::TAB {
+            self.v4_focus = (self.v4_focus + 1) % MANUAL_FIELDS.len();
+        } else if k == key::TAB | key::SHIFT {
+            self.v4_focus = (self.v4_focus + MANUAL_FIELDS.len() - 1) % MANUAL_FIELDS.len();
+        } else if k == key::BACKSPACE {
+            let len = field.as_str().len();
+            if len == 0 {
+                return false;
+            }
+            let mut shorter = Text::<18>::new();
+            let _ = shorter.write_str(&field.as_str()[..len - 1]);
+            *field = shorter;
+        } else if let Some(ch) =
+            char::from_u32(k).filter(|c| c.is_ascii_digit() || *c == '.' || *c == '/')
+        {
+            if field.as_str().len() >= 18 {
+                return false;
+            }
+            let _ = field.write_char(ch);
+        } else {
+            return false;
+        }
+        if k != key::ENTER {
+            self.v4_note = None;
+        }
+        true
     }
 
     fn draw_firewall(&self, c: &mut Canvas) {
@@ -1995,7 +2196,15 @@ impl Settings<'_> {
             }
             Page::Connection => {
                 self.load_network();
-                if let Some(st) = self.net_state.and_then(|n| n.status) {
+                let status = self.net_state.and_then(|n| n.status);
+                self.v4_manual = status.is_some_and(|s| s.dhcp_state == libfoddi::net::DHCP_MANUAL);
+                self.v4_note = None;
+                self.v4_focus = 0;
+                self.v4_fields = [Text::new(), Text::new(), Text::new()];
+                if self.v4_manual {
+                    self.fill_manual();
+                }
+                if let Some(st) = status {
                     let mut v4 = Text::<24>::new();
                     match st.ipv4 {
                         Some(cfg) => {
@@ -2018,6 +2227,18 @@ impl Settings<'_> {
                     }
                 }
                 "connection"
+            }
+            Page::Section(NAV_SECURITY) => {
+                self.security.reload();
+                match self.security.summary {
+                    Some(s) => println!(
+                        "settings: security: score {}, {} finding(s)",
+                        foddi_scan::score::score(&s),
+                        s.findings()
+                    ),
+                    None => println!("settings: security: securityd not reachable"),
+                }
+                "security"
             }
             Page::Section(_) => "soon",
         };
@@ -2119,6 +2340,9 @@ impl Settings<'_> {
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
+            Target::V4Mode(i) => self.set_v4_mode(i == 1),
+            Target::V4Field(i) => self.v4_focus = i,
+            Target::V4Save => self.save_manual(),
             Target::PortField => {}
             Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
             Target::RuleScope(i) => {
@@ -2234,7 +2458,7 @@ impl Settings<'_> {
             return true;
         }
         if e.is(EventKind::Key) {
-            return self.key_event(e.code) || self.port_key(e.code);
+            return self.key_event(e.code) || self.port_key(e.code) || self.manual_key(e.code);
         }
         if e.is(EventKind::Scroll) {
             return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
@@ -2343,6 +2567,10 @@ fn main() -> i32 {
         net: None,
         net_state: None,
         port: Text::new(),
+        v4_manual: false,
+        v4_fields: [Text::new(), Text::new(), Text::new()],
+        v4_focus: 0,
+        v4_note: None,
         rule_proto: Proto::Tcp,
         rule_scope: Scope::Local,
         rule_note: None,
@@ -2353,6 +2581,7 @@ fn main() -> i32 {
         opt_waiting: None,
         health: health::Page::new(),
         devices: devices::Page::new(),
+        security: security::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
