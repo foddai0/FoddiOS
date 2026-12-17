@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
+  NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
+  G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
