@@ -22,7 +22,7 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -569,8 +569,12 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "vcxx4.exe: caught 42" "vcxx4.exe: caught B* with b = 2" "vcxx4.exe: longjmp returned 7" "vcxx4.exe: objects destroyed: 19" \
 	      "vcxx4.exe: All C++ exception checks passed" "vcxx4.exe: Ending with a fast fail" \
 	      "winrun: vcxx4.exe: fast fail (code 2)" "winrun: vcxx4.exe exited with code 3221226505" \
-	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" \
+	      "envs.exe: expanded: uno-%NOPE%-%%" "envs.exe: argument 3 is d\\e, argument 5 is h\"i" \
+	      "envs.exe: the child sees FODDI_TEST=uno" "envs.exe: child returned 61" \
+	      "envs.exe: child with its own environment returned 62" "envs.exe: the child wrote: written by the child" \
+	      "envs.exe: All environment checks passed" "winrun: envs.exe exited with code 55" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

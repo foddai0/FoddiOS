@@ -174,6 +174,9 @@ pub fn mount(name: &str) -> Result<&'static mut Mount, u32> {
 /// An open file.
 pub struct OpenFile {
     pub mount: &'static str,
+    /// The full Windows path it was opened by (handed to child processes
+    /// that inherit the handle).
+    pub path: String,
     pub info: FileInfo,
     pub pos: u64,
     pub can_read: bool,
@@ -301,8 +304,15 @@ pub fn open(path: &str, read: bool, write: bool, disposition: u32) -> Result<(u6
         m.close(info);
         return Err(win_error(e));
     }
-    let f =
-        OpenFile { mount: r.mount, info, pos: 0, can_read: read, can_write: write, append: false };
+    let f = OpenFile {
+        mount: r.mount,
+        path: full_path(path).unwrap_or_else(|_| path.into()),
+        info,
+        pos: 0,
+        can_read: read,
+        can_write: write,
+        append: false,
+    };
     Ok((insert(Object::File(f)), existed))
 }
 

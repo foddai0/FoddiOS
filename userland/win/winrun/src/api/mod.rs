@@ -9,6 +9,7 @@ pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
 pub mod cxx;
+pub mod envapi;
 pub mod fileapi;
 pub mod gdi32;
 pub mod kernel32;
@@ -17,6 +18,7 @@ pub mod printf;
 pub mod procapi;
 pub mod rsrc;
 pub mod seh;
+pub mod shell32;
 pub mod synch;
 pub mod ucrt;
 pub mod user32;
@@ -26,6 +28,7 @@ pub mod error {
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_PARAMETER: u32 = 87;
+    pub const BUFFER_OVERFLOW: u32 = 111;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
@@ -50,16 +53,22 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "user32.dll", lookup: user32::lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
+    Dll { name: "shell32.dll", lookup: shell32::lookup },
 ];
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name)
+    advapi32::lookup(name).or(match name {
+        b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
+        b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
+        _ => None,
+    })
 }
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
         .or_else(|| conapi::lookup(name))
+        .or_else(|| envapi::lookup(name))
         .or_else(|| fileapi::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))

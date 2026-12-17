@@ -22,7 +22,7 @@ exports! {
     GlobalUnlock, LocalAlloc, LocalFree, LocalLock, LocalReAlloc, LocalSize, LocalUnlock,
     GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
-    GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
+    GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
     GetModuleHandleExW, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
@@ -67,33 +67,61 @@ extern "win64" fn GetCommandLineA() -> *const u8 {
     process::get().command_line.as_ptr()
 }
 
-/// `GetStartupInfo`: nothing was asked of the program's window or
-/// standard handles (`STARTUPINFO` is 104 bytes, `cb` first).
-extern "win64" fn GetStartupInfoA(info: *mut u8) {
+const STARTF_USESHOWWINDOW: u32 = 0x1;
+const STARTF_USESTDHANDLES: u32 = 0x100;
+
+/// `GetStartupInfo`: what the parent passed in its `STARTUPINFO` (the
+/// flags, `wShowWindow`, the title, else the program's path), and the
+/// standard handles when they are not the console. `STARTUPINFOA` and
+/// `STARTUPINFOW` are 104 bytes, `cb` first; the strings are kept for
+/// the program's lifetime.
+fn startup_info(info: *mut u8, title: u64, desktop: u64) {
     if info.is_null() {
         return;
     }
+    let p = process::get();
+    let mut flags = p.startup.flags & STARTF_USESHOWWINDOW;
+    if p.std.iter().any(|h| h.is_some()) {
+        flags |= STARTF_USESTDHANDLES;
+    }
+    let std: [u64; 3] = core::array::from_fn(|i| p.std[i].unwrap_or(STD_HANDLE_VALUES[i]));
     // SAFETY: the program's STARTUPINFO.
     unsafe {
         core::ptr::write_bytes(info, 0, 104);
         (info as *mut u32).write_unaligned(104);
+        (info.add(16) as *mut u64).write_unaligned(desktop);
+        (info.add(24) as *mut u64).write_unaligned(title);
+        (info.add(60) as *mut u32).write_unaligned(flags);
+        (info.add(64) as *mut u16).write_unaligned(p.startup.show);
+        for (i, h) in std.iter().enumerate() {
+            (info.add(80 + 8 * i) as *mut u64)
+                .write_unaligned(if flags & STARTF_USESTDHANDLES != 0 { *h } else { 0 });
+        }
     }
 }
 
+/// The values `GetStdHandle` gives for the console's standard handles.
+const STD_HANDLE_VALUES: [u64; 3] = [STDIN, STDOUT, STDERR];
+
+fn startup_title() -> alloc::string::String {
+    let p = process::get();
+    p.startup.title.clone().unwrap_or_else(|| p.path.clone())
+}
+
+extern "win64" fn GetStartupInfoA(info: *mut u8) {
+    let title = alloc::ffi::CString::new(startup_title()).unwrap_or_default();
+    let desktop = c"WinSta0\\Default";
+    startup_info(info, title.into_raw() as u64, desktop.as_ptr() as u64);
+}
+
 extern "win64" fn GetStartupInfoW(info: *mut u8) {
-    GetStartupInfoA(info)
+    let title: alloc::vec::Vec<u16> = startup_title().encode_utf16().chain(Some(0)).collect();
+    let desktop: alloc::vec::Vec<u16> = "WinSta0\\Default".encode_utf16().chain(Some(0)).collect();
+    startup_info(info, title.leak().as_ptr() as u64, desktop.leak().as_ptr() as u64);
 }
 
 extern "win64" fn GetCommandLineW() -> *const u16 {
     process::get().command_line_w.as_ptr()
-}
-
-extern "win64" fn GetEnvironmentVariableA(_name: *const u8, _buf: *mut u8, _size: u32) -> u32 {
-    fail(error::ENVVAR_NOT_FOUND, 0)
-}
-
-extern "win64" fn GetEnvironmentVariableW(_name: *const u16, _buf: *mut u16, _size: u32) -> u32 {
-    fail(error::ENVVAR_NOT_FOUND, 0)
 }
 
 extern "win64" fn IsDebuggerPresent() -> BOOL {

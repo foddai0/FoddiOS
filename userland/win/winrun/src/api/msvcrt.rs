@@ -20,8 +20,8 @@ use core::cell::UnsafeCell;
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp;
-    data: __initenv, __mb_cur_max, __winitenv, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
+    data: __initenv, __mb_cur_max, __winitenv, _environ, _wenviron, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
 /// A static the program may write to (a C global it imports).
@@ -46,6 +46,11 @@ pub(super) static _fmode: Global<i32> = Global::new(0);
 pub(super) static _commode: Global<i32> = Global::new(0);
 static __mb_cur_max: Global<i32> = Global::new(1);
 pub(super) static __initenv: Global<u64> = Global::new(0);
+/// The C runtime's `environ` arrays, rebuilt from `crate::env` when it
+/// changes (old arrays stay valid: a program may still hold them).
+pub(super) static _environ: Global<u64> = Global::new(0);
+pub(super) static _wenviron: Global<u64> = Global::new(0);
+static ENVIRON_GENERATION: Global<[u64; 2]> = Global::new([u64::MAX; 2]);
 pub(super) static __winitenv: Global<u64> = Global::new(0);
 /// The command line, as `GetCommandLineA`/`W` return it (the start-up
 /// code of GUI programs reads these to find `WinMain`'s argument).
@@ -185,7 +190,7 @@ extern "win64" fn __getmainargs(
     _info: u64,
 ) -> i32 {
     let (n, list) = leak_array(arguments());
-    let (_, envp) = leak_array::<u8>(Vec::new());
+    let envp = narrow_environ();
     // SAFETY: the start-up code passes pointers to its variables.
     unsafe {
         put(argc, n as i32);
@@ -208,7 +213,7 @@ extern "win64" fn __wgetmainargs(
         .map(|a| alloc::string::String::from_utf8_lossy(&a).encode_utf16().collect())
         .collect();
     let (n, list) = leak_array(args);
-    let (_, envp) = leak_array::<u16>(Vec::new());
+    let envp = wide_environ();
     // SAFETY: as above.
     unsafe {
         put(argc, n as i32);
@@ -999,9 +1004,241 @@ extern "win64" fn fflush(_file: *const IoBuf) -> i32 {
     0
 }
 
-/// No environment variables yet.
-extern "win64" fn getenv(_name: *const u8) -> *const u8 {
-    core::ptr::null()
+// ---- Environment -----------------------------------------------------------
+
+/// The narrow `environ` array, up to date.
+pub(super) fn narrow_environ() -> u64 {
+    let generation = crate::env::generation();
+    // SAFETY: under the winrun lock.
+    unsafe {
+        if (*ENVIRON_GENERATION.ptr())[0] != generation {
+            let items = crate::env::strings().into_iter().map(|s| s.into_bytes()).collect();
+            *_environ.ptr() = leak_array::<u8>(items).1;
+            (*ENVIRON_GENERATION.ptr())[0] = generation;
+        }
+        *_environ.ptr()
+    }
+}
+
+/// The wide `_wenviron` array, up to date.
+pub(super) fn wide_environ() -> u64 {
+    let generation = crate::env::generation();
+    // SAFETY: under the winrun lock.
+    unsafe {
+        if (*ENVIRON_GENERATION.ptr())[1] != generation {
+            let items = crate::env::strings().iter().map(|s| s.encode_utf16().collect()).collect();
+            *_wenviron.ptr() = leak_array::<u16>(items).1;
+            (*ENVIRON_GENERATION.ptr())[1] = generation;
+        }
+        *_wenviron.ptr()
+    }
+}
+
+/// The value part of the `environ` entry for `name`, if any.
+fn find_env<T: Copy + Into<u32>>(list: u64, name: &str) -> *const T {
+    let name: Vec<u32> = name.chars().map(|c| c.to_ascii_uppercase() as u32).collect();
+    let mut i = 0;
+    loop {
+        // SAFETY: a NUL-terminated array of NUL-terminated strings built by
+        // `narrow_environ` or `wide_environ`.
+        let entry = unsafe { *(list as *const *const T).add(i) };
+        if entry.is_null() {
+            return core::ptr::null();
+        }
+        let mut j = 0;
+        loop {
+            // SAFETY: inside the entry, which has its NUL.
+            let c: u32 = unsafe { *entry.add(j) }.into();
+            if j == name.len() {
+                if c == '=' as u32 {
+                    // SAFETY: as above.
+                    return unsafe { entry.add(j + 1) };
+                }
+                break;
+            }
+            let upper = char::from_u32(c).map_or(c, |ch| ch.to_ascii_uppercase() as u32);
+            if c == 0 || upper != name[j] {
+                break;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+pub(super) extern "win64" fn getenv(name: *const u8) -> *const u8 {
+    // SAFETY: the program passes a NUL-terminated name.
+    let name = alloc::string::String::from_utf8_lossy(unsafe { super::cstr(name) }).into_owned();
+    find_env::<u8>(narrow_environ(), &name)
+}
+
+pub(super) extern "win64" fn _wgetenv(name: *const u16) -> *const u16 {
+    // SAFETY: as above.
+    let name = super::utf16_to_string(unsafe { super::wstr(name) });
+    find_env::<u16>(wide_environ(), &name)
+}
+
+/// `NAME=value`; an empty value removes the variable. 0 or -1.
+fn putenv(item: &str) -> i32 {
+    let Some((name, value)) = item.split_once('=') else {
+        set_errno(22);
+        return -1;
+    };
+    let value = (!value.is_empty()).then_some(value);
+    if crate::env::set(name, value) {
+        0
+    } else {
+        set_errno(22); // EINVAL
+        -1
+    }
+}
+
+pub(super) extern "win64" fn _putenv(item: *const u8) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    putenv(&alloc::string::String::from_utf8_lossy(unsafe { super::cstr(item) }))
+}
+
+pub(super) extern "win64" fn _wputenv(item: *const u16) -> i32 {
+    // SAFETY: as above.
+    putenv(&super::utf16_to_string(unsafe { super::wstr(item) }))
+}
+
+fn putenv_s(name: alloc::string::String, value: alloc::string::String) -> i32 {
+    let value = (!value.is_empty()).then_some(value.as_str());
+    if crate::env::set(&name, value) { 0 } else { 22 }
+}
+
+pub(super) extern "win64" fn _putenv_s(name: *const u8, value: *const u8) -> i32 {
+    // SAFETY: NUL-terminated strings.
+    let (n, v) = unsafe { (super::cstr(name), super::cstr(value)) };
+    putenv_s(
+        alloc::string::String::from_utf8_lossy(n).into_owned(),
+        alloc::string::String::from_utf8_lossy(v).into_owned(),
+    )
+}
+
+pub(super) extern "win64" fn _wputenv_s(name: *const u16, value: *const u16) -> i32 {
+    // SAFETY: as above.
+    let (n, v) = unsafe { (super::wstr(name), super::wstr(value)) };
+    putenv_s(super::utf16_to_string(n), super::utf16_to_string(v))
+}
+
+/// Copies a found value into `buf` (`size` characters): errno 34
+/// (ERANGE) when it does not fit; `len` gets the size needed, NUL
+/// included, or 0 when the variable does not exist.
+fn copy_env_value<T: Copy + Default + PartialEq>(
+    len: *mut usize,
+    buf: *mut T,
+    size: usize,
+    value: *const T,
+) -> i32 {
+    let n = if value.is_null() {
+        0
+    } else {
+        let mut n = 0;
+        // SAFETY: a NUL-terminated value inside an environ entry.
+        while unsafe { *value.add(n) } != T::default() {
+            n += 1;
+        }
+        n + 1
+    };
+    // SAFETY: the program passes valid pointers.
+    unsafe {
+        put(len, n);
+        if n == 0 {
+            if !buf.is_null() && size > 0 {
+                buf.write(T::default());
+            }
+            return 0;
+        }
+        if buf.is_null() || size < n {
+            return 34;
+        }
+        core::ptr::copy_nonoverlapping(value, buf, n);
+    }
+    0
+}
+
+pub(super) extern "win64" fn getenv_s(
+    len: *mut usize,
+    buf: *mut u8,
+    size: usize,
+    name: *const u8,
+) -> i32 {
+    getenv_s_generic(len, buf, size, getenv(name))
+}
+
+pub(super) extern "win64" fn _wgetenv_s(
+    len: *mut usize,
+    buf: *mut u16,
+    size: usize,
+    name: *const u16,
+) -> i32 {
+    getenv_s_generic(len, buf, size, _wgetenv(name))
+}
+
+fn getenv_s_generic<T: Copy + Default + PartialEq>(
+    len: *mut usize,
+    buf: *mut T,
+    size: usize,
+    value: *const T,
+) -> i32 {
+    copy_env_value(len, buf, size, value)
+}
+
+/// A `malloc`ed copy of the value (null when the variable does not exist).
+fn dupenv<T: Copy + Default + PartialEq>(
+    out: *mut *mut T,
+    len: *mut usize,
+    value: *const T,
+) -> i32 {
+    let mut n = 0;
+    if !value.is_null() {
+        // SAFETY: as in `getenv_s`.
+        while unsafe { *value.add(n) } != T::default() {
+            n += 1;
+        }
+        n += 1;
+    }
+    let copy = if n == 0 {
+        core::ptr::null_mut()
+    } else {
+        let p = malloc(n * core::mem::size_of::<T>()) as *mut T;
+        if p.is_null() {
+            return 12;
+        }
+        // SAFETY: a fresh block of `n` characters.
+        unsafe { core::ptr::copy_nonoverlapping(value, p, n) };
+        p
+    };
+    // SAFETY: the program passes valid pointers.
+    unsafe {
+        put(out, copy);
+        put(len, n);
+    }
+    0
+}
+
+pub(super) extern "win64" fn _dupenv_s(out: *mut *mut u8, len: *mut usize, name: *const u8) -> i32 {
+    dupenv(out, len, getenv(name))
+}
+
+pub(super) extern "win64" fn _wdupenv_s(
+    out: *mut *mut u16,
+    len: *mut usize,
+    name: *const u16,
+) -> i32 {
+    dupenv(out, len, _wgetenv(name))
+}
+
+pub(super) extern "win64" fn __p__environ() -> *mut u64 {
+    narrow_environ();
+    _environ.ptr()
+}
+
+pub(super) extern "win64" fn __p__wenviron() -> *mut u64 {
+    wide_environ();
+    _wenviron.ptr()
 }
 
 /// Low-level read: only descriptor 0 (standard input) exists.

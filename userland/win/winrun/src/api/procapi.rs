@@ -3,13 +3,18 @@
 //!
 //! A new Windows process is a new winrun process. winrun hands it a
 //! "launch block": a memory object holding the program's FoddiOS path,
-//! its command line and its current directory, separated by NUL bytes
-//! (see `main::launch_block`). The new process gets the filesystem
-//! service and no console window: its output goes to the system log,
-//! prefixed with its name, unless its standard handles are pipes: those
-//! are passed on as capabilities (`STARTUPINFO.hStd*` with
-//! `STARTF_USESTDHANDLES`, else the parent's own redirections). Other
-//! handles, environment blocks and console sharing are not inherited yet.
+//! its command line, its current directory, its environment and what
+//! `STARTUPINFO` asked, separated by NUL bytes (see `main::launch_block`).
+//! The new process gets the filesystem service. Its standard handles are
+//! those of `STARTUPINFO.hStd*` (with `STARTF_USESTDHANDLES`), else the
+//! parent's own: pipes are passed on as capabilities, files by path and
+//! position (the child opens the file again, so the two do not share the
+//! file position afterwards). Where they are the parent's console, the
+//! child writes into a pipe that a thread of the parent copies to its
+//! console: parent and child share the console window, as on Windows,
+//! unless `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS` is given (the child's
+//! output then goes to the system log). The child does not read the
+//! parent's console input yet.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
@@ -20,10 +25,11 @@ use super::{cstr, utf16_to_string, wstr};
 use crate::files::{self, Object, werr};
 use crate::layout::{LAUNCH_BUFFER, page_up};
 use crate::pipe;
-use crate::process::{CURRENT_PROCESS, set_last_error};
+use crate::process::{CURRENT_PROCESS, Startup, set_last_error};
 use crate::sync::{Kind, STILL_ACTIVE, Waitable};
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use libfoddi::ipc::{self, rights};
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
@@ -78,6 +84,11 @@ fn program_file(application: Option<&str>, command_line: &str) -> Result<String,
     if exists(&name) {
         return Ok(name);
     }
+    if application.is_none()
+        && let Some(found) = super::envapi::search(None, &name, None)
+    {
+        return Ok(found);
+    }
     let relative = !name.contains(':') && !name.starts_with(['\\', '/']);
     if relative {
         let own = &crate::process::get().path;
@@ -98,6 +109,8 @@ fn launch(
     command_line: &str,
     cwd: &str,
     std: [Option<u64>; 3],
+    env: &[String],
+    startup: &Startup,
 ) -> Result<(ipc::Handle, u32), u32> {
     let r = files::resolve(path)?;
     let foddi_path = alloc::format!("/{}/{}", r.mount, r.path);
@@ -107,6 +120,28 @@ fn launch(
     block.extend_from_slice(command_line.as_bytes());
     block.push(0);
     block.extend_from_slice(cwd.as_bytes());
+    let mut part = |text: &str| {
+        block.push(0);
+        block.extend_from_slice(text.as_bytes());
+    };
+    part("env");
+    for v in env {
+        part(&alloc::format!("env={v}"));
+    }
+    part(&alloc::format!("flags={}", startup.flags));
+    part(&alloc::format!("show={}", startup.show));
+    if let Some(t) = &startup.title {
+        part(&alloc::format!("title={t}"));
+    }
+    for (i, h) in std.iter().enumerate() {
+        if let Some(Object::File(f)) = h.and_then(files::get) {
+            let (r, w) = (f.can_read as u8, f.can_write as u8);
+            part(&alloc::format!("stdfile={i}|{r}|{w}|{}|{}", f.pos, f.path));
+        }
+    }
+    if block.len() as u64 > MAX_LAUNCH {
+        return Err(error::INVALID_PARAMETER);
+    }
     let size = page_up(block.len() as u64);
     let mem = ipc::mem_create(size).map_err(|_| error::NOT_ENOUGH_MEMORY)?;
     if ipc::mem_map(mem, LAUNCH_BUFFER).is_err() {
@@ -148,13 +183,29 @@ fn launch(
     Ok((child, process::pid(child) as u32))
 }
 
+/// The largest launch block a child reads (see `main::MAX_LAUNCH`).
+const MAX_LAUNCH: u64 = 128 << 10;
+
+/// `CreateProcess` flags.
+const DETACHED_PROCESS: u32 = 0x8;
+const CREATE_NEW_CONSOLE: u32 = 0x10;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
+
+/// Offsets in `STARTUPINFOA/W`.
+const STARTUP_TITLE: usize = 24;
+const STARTUP_SHOW: usize = 64;
+
 /// The shared part of `CreateProcessA/W`, with the strings decoded.
+#[allow(clippy::too_many_arguments)]
 fn create_process(
     application: Option<String>,
     command_line: Option<String>,
     cwd: Option<String>,
     inherit: BOOL,
+    flags: u32,
+    environment: Option<Vec<String>>,
     startup: *const u8,
+    title: Option<String>,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let line = match (&command_line, &application) {
@@ -180,8 +231,48 @@ fn create_process(
         Ok(full) => full,
         Err(e) => return fail(e, FALSE),
     };
-    let std = std_handles(inherit, startup);
-    let (child, pid) = match launch(&full, &line, &cwd, std) {
+    let mut std = std_handles(inherit, startup);
+    // Console handles (or anything that is not a pipe or file) stand for
+    // the console.
+    for s in std.iter_mut() {
+        if s.is_some_and(|h| !matches!(files::get(h), Some(Object::Pipe(_) | Object::File(_)))) {
+            *s = None;
+        }
+    }
+    let mut startup_data = Startup { title, ..Startup::default() };
+    if !startup.is_null() {
+        // SAFETY: a STARTUPINFO from the program.
+        unsafe {
+            startup_data.flags = (startup.add(STARTUP_FLAGS) as *const u32).read_unaligned();
+            startup_data.show = (startup.add(STARTUP_SHOW) as *const u16).read_unaligned();
+        }
+    }
+    // The child shares the parent's console: its output reaches it
+    // through a pipe that a thread of the parent empties.
+    let mut pump = None;
+    if flags & (DETACHED_PROCESS | CREATE_NEW_CONSOLE) == 0
+        && (std[1].is_none() || std[2].is_none())
+        && let Some((read, write)) = pipe::create()
+    {
+        let w = files::insert(Object::Pipe(write));
+        for s in &mut std[1..] {
+            s.get_or_insert(w);
+        }
+        pump = Some((files::insert(Object::Pipe(read)), w));
+    }
+    let env = environment.unwrap_or_else(crate::env::strings);
+    let launched = launch(&full, &line, &cwd, std, &env, &startup_data);
+    if let Some((read, write)) = pump {
+        // The child holds its own write end now (or failed to start).
+        files::close(write);
+        match launched {
+            Ok(_) => share_console(read),
+            Err(_) => {
+                files::close(read);
+            }
+        }
+    }
+    let (child, pid) = match launched {
         Ok(c) => c,
         Err(e) => return fail(e, FALSE),
     };
@@ -206,6 +297,37 @@ fn create_process(
     }
     set_last_error(0);
     TRUE
+}
+
+/// Starts the thread that copies a child's output from the pipe `read`
+/// to this process's console, until every writer has closed it.
+fn share_console(read: u64) {
+    if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false).is_none() {
+        files::close(read);
+    }
+}
+
+/// The body of that thread. It runs like a thread of the program, so it
+/// takes the winrun lock itself (the pipe read releases it while it
+/// waits). Only this thread uses the handle.
+extern "win64" fn console_pump(read: u64) -> u32 {
+    let mut buf = [0u8; 512];
+    loop {
+        crate::threads::ensure_locked();
+        let r = match files::get(read) {
+            Some(Object::Pipe(end)) => end.read(&mut buf),
+            _ => Err(pipe::Error::Ended),
+        };
+        match r {
+            Ok(n) => crate::process::get().console.write(&buf[..n]),
+            Err(_) => {
+                files::close(read);
+                crate::threads::unlock();
+                return 0;
+            }
+        }
+        crate::threads::unlock();
+    }
 }
 
 /// `STARTUPINFO.dwFlags`: the `hStd*` fields are set.
@@ -311,14 +433,36 @@ extern "win64" fn CreateProcessA(
     _process_attributes: u64,
     _thread_attributes: u64,
     inherit_handles: BOOL,
-    _flags: u32,
-    _environment: u64,
+    flags: u32,
+    environment: u64,
     cwd: *const u8,
     startup_info: *const u8,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let (a, l, c) = (narrow(application), narrow(command_line), narrow(cwd));
-    create_process(a, l, c, inherit_handles, startup_info, info)
+    let env = environment_block(environment, flags);
+    // SAFETY: null or a STARTUPINFOA.
+    let title = (!startup_info.is_null())
+        .then(|| {
+            narrow(unsafe {
+                (startup_info.add(STARTUP_TITLE) as *const *const u8).read_unaligned()
+            })
+        })
+        .flatten();
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
+}
+
+/// The `lpEnvironment` block: UTF-16 with `CREATE_UNICODE_ENVIRONMENT`,
+/// else ANSI; `None` (the parent's environment) when null.
+fn environment_block(environment: u64, flags: u32) -> Option<Vec<String>> {
+    if environment == 0 {
+        return None;
+    }
+    Some(if flags & CREATE_UNICODE_ENVIRONMENT != 0 {
+        super::envapi::read_block_w(environment as *const u16)
+    } else {
+        super::envapi::read_block_a(environment as *const u8)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -328,14 +472,21 @@ extern "win64" fn CreateProcessW(
     _process_attributes: u64,
     _thread_attributes: u64,
     inherit_handles: BOOL,
-    _flags: u32,
-    _environment: u64,
+    flags: u32,
+    environment: u64,
     cwd: *const u16,
     startup_info: *const u8,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
-    create_process(a, l, c, inherit_handles, startup_info, info)
+    let env = environment_block(environment, flags);
+    // SAFETY: null or a STARTUPINFOW.
+    let title = (!startup_info.is_null())
+        .then(|| {
+            wide(unsafe { (startup_info.add(STARTUP_TITLE) as *const *const u16).read_unaligned() })
+        })
+        .flatten();
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
 }
 
 fn process_object(handle: u64) -> Option<Arc<Waitable>> {

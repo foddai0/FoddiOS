@@ -109,6 +109,15 @@ release moves it under its version when `develop` is merged into `main`.
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
 
+- Windows programs, day 4: environment variables (the variables of a
+  Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
+  `GetEnvironmentStrings`, `ExpandEnvironmentStrings`, `getenv`, `_putenv`),
+  environment blocks and `STARTUPINFO` passed to child processes, child
+  processes writing into their parent's console, files as inherited
+  standard handles, `GetStartupInfo`, `CommandLineToArgvW`, temporary files
+  (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
+  `GetComputerName`.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
