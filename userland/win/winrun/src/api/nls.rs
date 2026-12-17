@@ -980,7 +980,10 @@ struct Time {
 /// the date is not valid.
 fn time_arg(p: *const u16) -> Option<Time> {
     let (year, month, day, hour, minute, second) = if p.is_null() {
-        let t = foddi_locale::time::local(libfoddi::syscall::time_now_ms());
+        let t = foddi_locale::time::local(
+            libfoddi::syscall::time_zone(),
+            libfoddi::syscall::time_now_ms(),
+        );
         (t.year, t.month, t.day, t.hour, t.minute, t.second)
     } else {
         // SAFETY: the program passed a SYSTEMTIME (8 WORDs).
