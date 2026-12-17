@@ -690,7 +690,7 @@ fn mark(c: &mut Canvas, f: &Fonts, x: i32, y: i32, d: i32) {
     c.fill_circle(x + d / 2, y + d / 2, d / 2, CLAUDE);
     let font = if d >= 40 { &f.medium20 } else { &f.medium14 };
     let gw = font.width("C");
-    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::on_primary());
+    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::on_tile());
 }
 
 fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
