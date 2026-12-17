@@ -155,6 +155,9 @@ release moves it under its version when `develop` is merged into `main`.
   process whose name starts with all of them, as in Windows lists.
 
 ### Fixed
+- The boot test's check that `mem_unmap` gives memory back measures the
+  test program's own memory instead of the system's free memory, which
+  dozens of Windows test programs change at the same time.
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
   stays visible to them.
