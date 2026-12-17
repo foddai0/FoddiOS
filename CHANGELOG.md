@@ -41,6 +41,14 @@ release moves it under its version when `develop` is merged into `main`.
   (`fattura.pdf.exe`) and scripts in downloads folders are reported.
 - Claude's new `security_status` tool reads the Security Center's report:
   findings, quarantine, the firewall's open ports and recent port scans.
+- Windows programs: the 30-day Windows compatibility program
+  (`docs/WINDOWS_COMPAT_PLAN.md`, ADR-0040). Day 1: a real console screen
+  buffer with text attributes, the console cell functions of kernel32
+  (`SetConsoleTextAttribute`, `SetConsoleCursorPosition`,
+  `GetConsoleScreenBufferInfo(Ex)`, `Fill/Write/ReadConsoleOutput*`,
+  `ScrollConsoleScreenBuffer`, cursor info, titles, `CONOUT$`) and virtual
+  terminal sequences (cursor movement, erasing, SGR colours, the title);
+  the console window shows the 16 console colours.
 
 ## [0.2.1] — 2026-12-16
 

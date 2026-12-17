@@ -2,9 +2,10 @@
  * Test program for the FoddiOS console window: an interactive console
  * program built with MinGW-w64 GCC. It asks for a name on standard input
  * (fgets, through msvcrt.dll), then for a word with ReadConsoleW (UTF-16,
- * kernel32.dll), and answers. It runs unchanged on Windows. The boot test
- * opens it from Files, types into its window and checks the answers and
- * its exit code (5).
+ * kernel32.dll), and answers, ending with a line in colours (a text
+ * attribute and a virtual terminal sequence). It runs unchanged on
+ * Windows. The boot test opens it from Files, types into its window and
+ * checks the answers, the colours on the screen and its exit code (5).
  */
 
 #include <stdio.h>
@@ -35,5 +36,18 @@ int main(void) {
     while (n > 0 && (word[n - 1] == L'\n' || word[n - 1] == L'\r')) n--;
     word[n] = 0;
     printf("You typed: %ls (%lu characters)\n", word, (unsigned long)n);
+    fflush(stdout);
+
+    /* Green cells from a text attribute, red ones from a VT sequence. */
+    SetConsoleTextAttribute(out, BACKGROUND_GREEN | BACKGROUND_INTENSITY);
+    printf("                    ");
+    fflush(stdout);
+    SetConsoleTextAttribute(out, FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE);
+    DWORD mode = 0;
+    GetConsoleMode(out, &mode);
+    SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    printf(" \x1b[41m                    \x1b[0m\n");
+    fflush(stdout);
+    SetConsoleMode(out, mode);
     return 5;
 }
