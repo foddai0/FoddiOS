@@ -12,11 +12,16 @@
 //! `ask <question>`: anything else that reads like a sentence (two words
 //! or more) goes to Claude as well, which answers in the terminal and may
 //! use its tools (files, apps, system state); a destructive step waits
-//! for y or n. The
+//! for y or n (s or n in Italian). A sentence that is not a command is sent
+//! only after the user said yes once in this session, since it may be a
+//! mistyped command. The
 //! words a command prints are in the user's language; command names stay
-//! English, as on other systems. Every command and every line it prints go
-//! to the serial log too ("terminal: $ ..." and "terminal: > ..."), so the
-//! boot tests can follow it.
+//! English, as on other systems. Commands and what they print go to the
+//! system log too ("terminal: $ ..." and "terminal: > ..."), so the boot
+//! tests can follow them, except what may be private: the contents of
+//! files (`cat`), `echo`, and questions to Claude and its answers, which
+//! are logged only as counts. (The log ends up in the journal, which Claude
+//! may read for a diagnosis.)
 
 #![no_std]
 #![no_main]
@@ -58,6 +63,11 @@ const KEEP: usize = 120;
 /// Lines that fit in the window (the last one is the prompt).
 const VISIBLE: usize = ((H - 2 * PAD) / LINE_H) as usize;
 const HISTORY: usize = 16;
+/// Commands whose whole line may go to the log.
+const KNOWN: [&str; 14] = [
+    "help", "clear", "cls", "pwd", "cd", "ls", "dir", "cat", "type", "ps", "kill", "ping",
+    "uptime", "exit",
+];
 /// Mounted file systems the terminal connects to, and where their buffers go.
 const MOUNTS: usize = 6;
 const MOUNT_BUF: u64 = 0x1000_0000;
@@ -133,6 +143,12 @@ struct Term<'a> {
     claude: Option<Claude>,
     /// A question for Claude, asked after the next redraw.
     question: Option<Line>,
+    /// The question came from a sentence, not from `ask`.
+    implicit: bool,
+    /// The user agreed to send sentences to Claude in this session.
+    sentences_ok: bool,
+    /// While set, printed text stays out of the log; counts the lines.
+    private: Option<usize>,
     done: bool,
 }
 
@@ -155,7 +171,7 @@ impl<'a> Term<'a> {
     /// Prints `text` (may hold newlines), wrapping long lines.
     fn print(&mut self, text: &str) {
         for part in text.split('\n') {
-            println!("terminal: > {part}");
+            self.log(part);
             let mut line = self.new_line();
             let mut n = 0;
             for c in part.chars() {
@@ -179,12 +195,12 @@ impl<'a> Term<'a> {
         for c in text.chars() {
             let last = (self.first + self.count - 1) % KEEP;
             if c == '\n' {
-                println!("terminal: > {}", self.lines[last].as_str());
+                self.log_line(last);
                 self.new_line();
                 continue;
             }
             if self.lines[last].chars() >= COLS || !self.lines[last].push(c) {
-                println!("terminal: > {}", self.lines[last].as_str());
+                self.log_line(last);
                 self.new_line().push(c);
             }
         }
@@ -192,9 +208,22 @@ impl<'a> Term<'a> {
     }
 
     /// Logs the last line (the end of an answer).
-    fn log_last(&self) {
+    fn log_last(&mut self) {
         if self.count > 0 {
-            println!("terminal: > {}", self.line(self.count - 1).as_str());
+            self.log_line((self.first + self.count - 1) % KEEP);
+        }
+    }
+
+    fn log_line(&mut self, i: usize) {
+        let line = self.lines[i];
+        self.log(line.as_str());
+    }
+
+    /// Logs a printed line, or only counts it while the output is private.
+    fn log(&mut self, text: &str) {
+        match self.private.as_mut() {
+            Some(n) => *n += 1,
+            None => println!("terminal: > {text}"),
         }
     }
 
@@ -288,7 +317,16 @@ impl<'a> Term<'a> {
         line.set(echo);
         self.back = 0;
         let command = input.as_str().trim();
-        println!("terminal: $ {command}");
+        let name = command.split_whitespace().next().unwrap_or("");
+        match name {
+            "echo" | "ask" | "claude" => {
+                println!("terminal: $ {name} ({} characters)", command.chars().count())
+            }
+            _ if KNOWN.contains(&name) || command.split_whitespace().nth(1).is_none() => {
+                println!("terminal: $ {command}")
+            }
+            _ => println!("terminal: $ (a sentence of {} characters)", command.chars().count()),
+        }
         if command.is_empty() {
             return;
         }
@@ -312,7 +350,9 @@ impl<'a> Term<'a> {
             "clear" | "cls" => self.clear(),
             "echo" => {
                 let rest = command[name.len()..].trim_start();
+                self.private = Some(0);
                 self.print(rest);
+                self.private = None;
             }
             "pwd" => {
                 let mut cwd = PathText::new();
@@ -344,12 +384,14 @@ impl<'a> Term<'a> {
                     let mut q = Line::EMPTY;
                     q.set(rest);
                     self.question = Some(q);
+                    self.implicit = false;
                 }
             }
             _ if arg.is_some() && !name.contains('/') => {
                 let mut q = Line::EMPTY;
                 q.set(command);
                 self.question = Some(q);
+                self.implicit = true;
             }
             _ => {
                 let mut t = Text::<200>::new();
@@ -568,9 +610,12 @@ impl<'a> Term<'a> {
             return self.print(tr(self.lang, "term.binary"));
         }
         let text = text.strip_suffix('\n').unwrap_or(text);
+        self.private = Some(0);
         for line in text.split('\n') {
             self.print(line.trim_end_matches('\r'));
         }
+        let shown = self.private.take().unwrap_or(0);
+        println!("terminal: cat showed {shown} line(s)");
         if (got as u64) < file.size {
             self.print(tr(self.lang, "term.cut"));
         }
@@ -675,6 +720,16 @@ impl<'a> Term<'a> {
     fn ask(&mut self, d: &mut Display, win: &mut Surface) {
         let Some(q) = self.question.take() else { return };
         let lang = self.lang;
+        if self.implicit && !self.sentences_ok {
+            self.print(tr(lang, "term.claude.send_sentence"));
+            self.present(d, win);
+            if !wait_yes_no(d, lang) {
+                println!("terminal: sentence not sent");
+                return self.print(tr(lang, "term.claude.not_sent"));
+            }
+            println!("terminal: sentences go to Claude in this session");
+            self.sentences_ok = true;
+        }
         if self.claude.is_none() {
             self.claude = Claude::connect(CLAUDE, CLAUDE_BUF).ok();
         }
@@ -682,6 +737,8 @@ impl<'a> Term<'a> {
         if !connected {
             return self.print(tr(lang, "term.claude.no_key"));
         }
+        // A fixed instruction goes in front of the question, so the answer
+        // suits a terminal; nothing else is added.
         let mut text = Text::<200>::new();
         let _ = write!(
             text,
@@ -696,6 +753,7 @@ impl<'a> Term<'a> {
         }
         self.print("Claude:");
         self.new_line();
+        self.private = Some(0);
         let mut confirm: Option<bool> = None;
         loop {
             self.present(d, win);
@@ -722,11 +780,16 @@ impl<'a> Term<'a> {
                     false
                 }
                 Some(Ok(Piece::Confirm(_, a, _))) => {
-                    let _ = write!(line, "{} {a} (y/n)", tr(lang, "term.claude.confirm"));
+                    let _ = write!(
+                        line,
+                        "{} {a} {}",
+                        tr(lang, "term.claude.confirm"),
+                        tr(lang, "term.yes_no")
+                    );
                     self.log_last();
                     self.print(line.as_str());
                     self.present(d, win);
-                    confirm = Some(wait_yes_no(d));
+                    confirm = Some(wait_yes_no(d, lang));
                     self.new_line();
                     false
                 }
@@ -746,7 +809,8 @@ impl<'a> Term<'a> {
                 }
             };
             if finished {
-                println!("terminal: answer done");
+                let lines = self.private.take().unwrap_or(0);
+                println!("terminal: answer done ({lines} line(s))");
                 return;
             }
         }
@@ -783,8 +847,9 @@ impl<'a> Term<'a> {
     }
 }
 
-/// Waits for y (or s, sì) or n; Escape counts as n.
-fn wait_yes_no(d: &mut Display) -> bool {
+/// Waits for y and n (s and n in Italian); Escape counts as no.
+fn wait_yes_no(d: &mut Display, lang: Lang) -> bool {
+    let yes = if lang == Lang::Italian { 's' } else { 'y' };
     loop {
         if d.wait().is_err() {
             return false;
@@ -795,7 +860,7 @@ fn wait_yes_no(d: &mut Display) -> bool {
             }
             if e.is(EventKind::Key) {
                 match e.code {
-                    c if c == 'y' as u32 || c == 's' as u32 || c == 'Y' as u32 => return true,
+                    c if c == yes as u32 || c == yes.to_ascii_uppercase() as u32 => return true,
                     c if c == 'n' as u32 || c == 'N' as u32 || c == key::ESCAPE => return false,
                     _ => {}
                 }
@@ -870,6 +935,9 @@ fn main() -> i32 {
         net: None,
         claude: None,
         question: None,
+        implicit: false,
+        sentences_ok: false,
+        private: None,
         done: false,
     };
     if term.mount_of("/disk").is_err() {

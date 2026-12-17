@@ -553,8 +553,8 @@ settings.devices.risk_medium = worth a look
 
 # Terminal (backlog D4)
 app.terminal = Terminal
-term.welcome = FoddiOS Terminal. Type help for the list of commands.
-term.help = Commands:\n  ls [folder]      list a folder (/ lists the disks)\n  cd <folder>      go to a folder (.. goes up)\n  pwd              show the current folder\n  cat <file>       show a text file\n  echo <text>      print text\n  ps               list the running programs\n  kill <pid>       end a program\n  ping <address>   check that a computer answers\n  uptime           time since the computer started\n  clear            clear the screen (Ctrl+L)\n  ask <question>   ask Claude (a sentence works too)\n  exit             close the terminal\nUp and Down recall earlier commands; Ctrl+V pastes.
+term.welcome = FoddiOS Terminal. Type help for the list of commands. Questions for Claude (ask) are sent to Anthropic under its terms.
+term.help = Commands:\n  ls [folder]      list a folder (/ lists the disks)\n  cd <folder>      go to a folder (.. goes up)\n  pwd              show the current folder\n  cat <file>       show a text file\n  echo <text>      print text\n  ps               list the running programs\n  kill <pid>       end a program\n  ping <address>   check that a computer answers\n  uptime           time since the computer started\n  clear            clear the screen (Ctrl+L)\n  ask <question>   ask Claude (the text goes to Anthropic)\n  exit             close the terminal\nUp and Down recall earlier commands; Ctrl+V pastes.
 term.not_found = command not found
 term.usage = usage
 term.error.missing = no such file or folder
@@ -581,3 +581,6 @@ term.claude.action_failed = not done
 term.claude.confirm = Claude asks to change or delete
 term.claude.refused = Claude declined to answer.
 term.claude.cut = (the answer was cut short)
+term.claude.send_sentence = This is not a command. Send it to Claude (Anthropic) as a question? (y/n)
+term.claude.not_sent = Not sent.
+term.yes_no = (y/n)

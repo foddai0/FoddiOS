@@ -553,8 +553,8 @@ settings.devices.risk_medium = da controllare
 
 # Terminal (backlog D4)
 app.terminal = Terminale
-term.welcome = Terminale di FoddiOS. Scrivi help per l'elenco dei comandi.
-term.help = Comandi:\n  ls [cartella]    elenca una cartella (/ elenca i dischi)\n  cd <cartella>    va in una cartella (.. torna su)\n  pwd              mostra la cartella attuale\n  cat <file>       mostra un file di testo\n  echo <testo>     scrive un testo\n  ps               elenca i programmi in esecuzione\n  kill <pid>       chiude un programma\n  ping <indirizzo> controlla che un computer risponda\n  uptime           tempo dall'accensione\n  clear            pulisce lo schermo (Ctrl+L)\n  ask <domanda>    chiede a Claude (basta anche una frase)\n  exit             chiude il terminale\nSu e Giù richiamano i comandi precedenti; Ctrl+V incolla.
+term.welcome = Terminale di FoddiOS. Scrivi help per l'elenco dei comandi. Le domande per Claude (ask) vanno ad Anthropic secondo i suoi termini.
+term.help = Comandi:\n  ls [cartella]    elenca una cartella (/ elenca i dischi)\n  cd <cartella>    va in una cartella (.. torna su)\n  pwd              mostra la cartella attuale\n  cat <file>       mostra un file di testo\n  echo <testo>     scrive un testo\n  ps               elenca i programmi in esecuzione\n  kill <pid>       chiude un programma\n  ping <indirizzo> controlla che un computer risponda\n  uptime           tempo dall'accensione\n  clear            pulisce lo schermo (Ctrl+L)\n  ask <domanda>    chiede a Claude (il testo va ad Anthropic)\n  exit             chiude il terminale\nSu e Giù richiamano i comandi precedenti; Ctrl+V incolla.
 term.not_found = comando sconosciuto
 term.usage = uso
 term.error.missing = file o cartella inesistente
@@ -581,3 +581,6 @@ term.claude.action_failed = non fatto
 term.claude.confirm = Claude chiede di modificare o eliminare
 term.claude.refused = Claude ha preferito non rispondere.
 term.claude.cut = (la risposta è stata interrotta)
+term.claude.send_sentence = Questo non è un comando. Lo invio a Claude (Anthropic) come domanda? (s/n)
+term.claude.not_sent = Non inviato.
+term.yes_no = (s/n)
