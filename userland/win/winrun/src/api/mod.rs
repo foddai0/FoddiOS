@@ -16,6 +16,7 @@ pub mod filemap;
 pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
+pub mod nls;
 pub mod ntdll;
 pub mod printf;
 pub mod procapi;
@@ -88,6 +89,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         // (api-ms-win-core-version), and kernel32 forwards some Rtl*.
         .or_else(|| version::dll::lookup(name))
         .or_else(|| ntdll::kernel32_lookup(name))
+        .or_else(|| nls::lookup(name))
 }
 
 /// NTDLL.dll: exceptions, the native API, and `VerSetConditionMask`.

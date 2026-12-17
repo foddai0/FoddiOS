@@ -141,6 +141,12 @@ release moves it under its version when `develop` is merged into `main`.
   gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
   and the process, system and object queries.
 
+- Windows programs, day 8: English and Italian locales following the
+  FoddiOS language, with dates, times, numbers and currency formatted as on
+  Windows (`GetDateFormatEx`, `GetNumberFormatEx`, ...), locale-aware
+  string comparison and case mapping, the code pages 1252, 437 and 850,
+  and `setlocale`/`localeconv` in the C runtimes.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`

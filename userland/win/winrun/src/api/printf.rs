@@ -215,7 +215,7 @@ fn float(o: &mut Out, s: &Spec, conv: u8, v: f64) {
         return;
     }
     let p = s.precision.unwrap_or(6);
-    let body = match conv.to_ascii_lowercase() {
+    let mut body = match conv.to_ascii_lowercase() {
         b'f' => {
             let mut b = Buf::new();
             let _ = write!(b, "{:.*}", p, a);
@@ -252,6 +252,16 @@ fn float(o: &mut Out, s: &Spec, conv: u8, v: f64) {
             b
         }
     };
+    // The decimal point of the C runtime's LC_NUMERIC locale.
+    let point = super::nls::c_decimal_point();
+    if point != b'.' {
+        let n = body.n;
+        for c in &mut body.b[..n] {
+            if *c == b'.' {
+                *c = point;
+            }
+        }
+    }
     o.field(s, sign, body.bytes(), true);
 }
 

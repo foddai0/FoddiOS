@@ -343,7 +343,7 @@ extern "win64" fn RtlCopyUnicodeString(dst: *mut u8, src: *const u8) {
     set_counted(dst, n, max, buffer);
 }
 
-fn upcase(c: u16) -> u16 {
+pub(super) fn upcase(c: u16) -> u16 {
     char::from_u32(c as u32)
         .and_then(|ch| {
             let mut up = ch.to_uppercase();

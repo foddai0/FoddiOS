@@ -911,8 +911,9 @@ extern "win64" fn lstrlenW(text: *const u16) -> i32 {
 
 const MB_ERR_INVALID_CHARS: u32 = 0x8;
 
-/// Converts UTF-8 (every code page is treated as UTF-8, except 1252 and
-/// 28591 which map bytes to the first 256 code points) to UTF-16.
+/// Converts text of a code page to UTF-16: the single-byte code pages in
+/// `nls` (1252, 28591, 437, 850, 20127) through their tables, everything
+/// else (the ANSI and OEM code pages included) as UTF-8.
 extern "win64" fn MultiByteToWideChar(
     cp: u32,
     flags: u32,
@@ -935,8 +936,8 @@ extern "win64" fn MultiByteToWideChar(
         }
     };
     let mut out = alloc::vec::Vec::new();
-    if cp == 1252 || cp == 28591 {
-        out.extend(bytes.iter().map(|&b| b as u16));
+    if let Some(units) = super::nls::decode(cp, bytes) {
+        out = units;
     } else {
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -970,8 +971,8 @@ extern "win64" fn MultiByteToWideChar(
     out.len() as i32
 }
 
-/// Converts UTF-16 to UTF-8 (or to Latin-1 for code pages 1252 and 28591,
-/// with '?' for characters outside it).
+/// Converts UTF-16 to a code page: the single-byte ones in `nls` with the
+/// default character (or '?') for characters they lack, others as UTF-8.
 extern "win64" fn WideCharToMultiByte(
     cp: u32,
     _flags: u32,
@@ -979,7 +980,7 @@ extern "win64" fn WideCharToMultiByte(
     len: i32,
     dst: *mut u8,
     cap: i32,
-    _default: *const u8,
+    default: *const u8,
     used_default: *mut i32,
 ) -> i32 {
     if src.is_null() || len == 0 || cap < 0 {
@@ -994,22 +995,17 @@ extern "win64" fn WideCharToMultiByte(
             core::slice::from_raw_parts(src, len as usize)
         }
     };
-    let mut out = alloc::vec::Vec::new();
-    let mut defaulted = false;
-    for c in core::char::decode_utf16(units.iter().copied()) {
-        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-        if cp == 1252 || cp == 28591 {
-            if (c as u32) < 256 {
-                out.push(c as u8);
-            } else {
-                out.push(b'?');
-                defaulted = true;
-            }
-        } else {
+    // SAFETY: null or a pointer to the replacement byte.
+    let default = if default.is_null() { b'?' } else { unsafe { *default } };
+    let (out, defaulted) = super::nls::encode(cp, units, default).unwrap_or_else(|| {
+        let mut out = alloc::vec::Vec::new();
+        for c in core::char::decode_utf16(units.iter().copied()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
             let mut b = [0u8; 4];
             out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
         }
-    }
+        (out, false)
+    });
     if !used_default.is_null() {
         // SAFETY: a pointer to a BOOL.
         unsafe { used_default.write_unaligned(defaulted as i32) };

@@ -22,7 +22,7 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
@@ -594,8 +594,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "osver.exe: RtlGetVersion: 10.0.19045" "osver.exe: GetVersionEx: 10.0.19045, workstation 1" \
 	      "osver.exe: GetVersion: 10.0.19045" "osver.exe: registry: 10.0.19045" \
 	      "osver.exe: IsWindows10OrGreater: yes, IsWindowsServer: no" "osver.exe: an event's type is Event" \
-	      "osver.exe: All version checks passed" "winrun: osver.exe exited with code 58" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "osver.exe: All version checks passed" "winrun: osver.exe exited with code 58" \
+	      "locales.exe: en-US: short date M/d/yyyy = 12/17/2026, Thu 17 December 2026, 2:05:09 PM" \
+	      "locales.exe: it-IT: short date dd/MM/yyyy = 17/12/2026, gio 17 dicembre 2026, 14:05:09" \
+	      "locales.exe: en-US: numbers 1,234,567.89 and -1,234.50" "locales.exe: it-IT: numbers 1.234.567,89 and -1.234,50" \
+	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
+	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
+	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
+	      "winrun: locales.exe exited with code 59" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

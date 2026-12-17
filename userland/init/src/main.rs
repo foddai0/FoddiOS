@@ -260,6 +260,8 @@ fn main() -> i32 {
     let named_exe = text_object(NAMED_EXE, 0x5001_7000);
     const OSVER_EXE: &[u8] = b"/boot/osver.exe";
     let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
+    const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
+    let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -655,6 +657,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(osver_exe, rights::READ)],
             [OSVER_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Locales, formats, comparison, code pages, the C runtime's locale.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(locales_exe, rights::READ)],
+            [LOCALES_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
