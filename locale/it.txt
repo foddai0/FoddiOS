@@ -327,6 +327,7 @@ claude.action.system_events = Ha letto gli eventi del sistema
 claude.action.system_health = Ha controllato la salute del computer
 claude.action.security_status = Ha controllato il Centro sicurezza
 claude.action.network_devices = Ha guardato i dispositivi della rete
+claude.action.name_device = Ha dato un nome a un dispositivo della rete
 
 installer.window = Installa FoddiOS
 installer.title = Installa FoddiOS su questo computer
@@ -542,3 +543,6 @@ settings.devices.found = Dispositivi trovati: {}
 settings.devices.none = Sto cercando i dispositivi...
 settings.devices.off = Attiva la ricerca per vedere i dispositivi della tua rete.
 settings.devices.unknown = Produttore sconosciuto
+settings.devices.ports = porte aperte: {}
+settings.devices.risk_high = rischio alto
+settings.devices.risk_medium = da controllare

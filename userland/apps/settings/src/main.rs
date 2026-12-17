@@ -105,10 +105,10 @@ const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 1
 const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
-const VFS: libfoddi::ipc::Handle = 2;
+pub const VFS: libfoddi::ipc::Handle = 2;
 /// Disk management (`storaged`).
 const STORAGE: libfoddi::ipc::Handle = 4;
-const DISK_BUF: u64 = 0x2000_0000;
+pub const DISK_BUF: u64 = 0x2000_0000;
 /// The display notification's bit that storaged signals when disks change.
 const DISKS_CHANGED: u64 = 1 << 4;
 
@@ -1720,6 +1720,7 @@ impl Settings<'_> {
             }
             Page::Devices => {
                 self.reload_devices();
+                self.load_device_files();
                 let d = self.devices;
                 println!(
                     "settings: devices: discovery {}, {} device(s)",

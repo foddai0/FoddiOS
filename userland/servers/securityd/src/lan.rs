@@ -54,6 +54,10 @@ pub struct Map {
     host: usize,
     port: usize,
     passing: bool,
+    /// The user's names for devices (`foddi_lan::names`), read after
+    /// each pass.
+    names: [u8; 2048],
+    names_len: usize,
     /// When the last pass ended (local hour, minute).
     last: Option<(u32, u32)>,
 }
@@ -69,6 +73,8 @@ impl Map {
             host: 0,
             port: 0,
             passing: false,
+            names: [0; 2048],
+            names_len: 0,
             last: None,
         }
     }
@@ -179,10 +185,19 @@ impl Map {
         self.last = Some((t.hour, t.minute));
         let (open, risks) = self.counts();
         let mut text = [0u8; 8192];
-        let mut out = Out { buf: &mut text, len: 0 };
-        self.write_map(&mut out);
-        let n = out.len;
+        let mut n = 0;
         let saved = disk.is_some_and(|d| {
+            self.names_len = match d.open(foddi_lan::names::PATH) {
+                Ok(f) => {
+                    let n = d.read(&f, 0, &mut self.names).unwrap_or(0);
+                    d.close(f);
+                    n
+                }
+                Err(_) => 0,
+            };
+            let mut out = Out { buf: &mut text, len: 0 };
+            self.write_map(&mut out);
+            n = out.len;
             if let Ok(f) = d.create("FoddiOS", true) {
                 d.close(f);
             }
@@ -219,9 +234,10 @@ impl Map {
             "FoddiOS network map: {} device(s), common ports probed at {h:02}:{m:02}",
             self.count
         );
+        let names = core::str::from_utf8(&self.names[..self.names_len]).unwrap_or("");
         for host in self.hosts.iter().flatten().filter(|h| h.listed) {
             let mac = host.dev.mac;
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}",
                 Ipv4(host.dev.ip),
@@ -233,6 +249,10 @@ impl Map {
                 mac[5],
                 foddi_lan::vendor(mac).unwrap_or("unknown maker")
             );
+            let _ = match foddi_lan::names::lookup(names, mac) {
+                Some(name) => writeln!(out, ", named '{name}' by the user"),
+                None => writeln!(out),
+            };
             let mut any = false;
             for (i, b) in host.open.iter().enumerate() {
                 let Some(b) = b else { continue };

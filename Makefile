@@ -477,7 +477,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: answer finished (0, 7 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -595,6 +595,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/journal/events.log | grep -q " notice eventd: boot" || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/FoddiOS/journal | grep -q "20[0-9][0-9]-[01][0-9]-[0-3][0-9]" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \

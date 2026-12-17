@@ -12,6 +12,7 @@
 
 #![no_std]
 
+pub mod names;
 pub mod probe;
 
 /// Whether an IPv4 address (host order) is on a private network: 10/8,

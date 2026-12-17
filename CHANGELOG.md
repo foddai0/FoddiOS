@@ -53,6 +53,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Devices on the home network can be named by asking Claude ("call the
+  camera Ingresso"); Settings > Devices shows the names, the open ports and
+  the risk of each device.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved

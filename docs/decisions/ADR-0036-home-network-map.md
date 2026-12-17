@@ -38,7 +38,13 @@ network discovery should be a conscious choice.
   goes to `FoddiOS/network-map`, into the security report and into Claude's `network_devices`
   tool. securityd gets its own netd capability (badge 7). No password is ever tried and nothing
   beyond the listed devices is touched.
-- **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); names and groups chosen by the user and saved; risk rules (open Telnet,
+- **Step 3, names**: the user names devices by asking Claude (`name_device` tool, by IPv4 or
+  MAC address, logged in the activity log like any change). Names are kept by MAC in
+  `FoddiOS/device-names` (`aa:bb:cc:dd:ee:ff Name`, `foddi_lan::names`, host-tested), so a name
+  follows a device whose address changes. Settings > Devices shows each device's name (else its
+  maker) with the probes' open ports and worst risk; the network map and `network_devices` show
+  the names too. Renaming and grouping inside the Settings page come with the network map app.
+- **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); groups chosen by the user; risk rules (open Telnet,
   default panels, versions against advisories, shared with the Security Center, ADR-0035); the
   network map app; Claude's explanations.
 
@@ -56,3 +62,5 @@ network discovery should be a conscious choice.
 - The first `healthtest` boot also expects the probes: the test network's helper plays an old
   camera with Telnet on port 2323 (reached at 10.0.2.2), which must be flagged as a high risk and
   written into the network map; its web server on 8080 must be found with its banner.
+- The desktop test's stand-in agent names the QEMU gateway "Router di casa" with `name_device`;
+  the test checks `FoddiOS/device-names` on the disk.

@@ -12,8 +12,9 @@ use foddi_json as json;
 use libfoddi::claude::*;
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
+use libfoddi::net::IpAddr;
 use libfoddi::shell;
-use libfoddi::syscall::{EEXIST, EIO, ENOENT, ENOTEMPTY};
+use libfoddi::syscall::{EEXIST, EINVAL, EIO, ENOENT, ENOTEMPTY};
 
 /// The tool definitions sent with each request.
 pub const DEFINITIONS: &str = concat!(
@@ -27,6 +28,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
     r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"name_device","description":"Gives a device of the user's home network the name the user chose (shown in Settings and in the network map), or removes its name when the name is empty. The device is given by its IPv4 address or its MAC address, as network_devices lists them.","input_schema":{"type":"object","properties":{"device":{"type":"string","description":"IPv4 address (e.g. 192.168.1.20) or MAC address (aa:bb:cc:dd:ee:ff)"},"name":{"type":"string","description":"The new name, at most 40 characters; empty to remove the name"}},"required":["device","name"]}},"#,
     r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen; then the Security Center's probe of common ports: open ports, service banners and risks such as an open Telnet or an old camera web server.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
@@ -136,12 +138,22 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
         return Ok(());
     }
     let _ = writeln!(out, "home network map: {n} device(s)");
+    let mut names = [0u8; 2048];
+    let len = match disk.open(foddi_lan::names::PATH) {
+        Ok(f) => {
+            let len = disk.read(&f, 0, &mut names).unwrap_or(0);
+            disk.close(f);
+            len
+        }
+        Err(_) => 0,
+    };
+    let names = core::str::from_utf8(&names[..len]).unwrap_or("");
     for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
         let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
         let m = d.mac;
         let _ = writeln!(
             out,
-            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {} (seen {ago} s ago)",
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}{}{}{} (seen {ago} s ago)",
             libfoddi::net::Ipv4(d.ip),
             m[0],
             m[1],
@@ -149,7 +161,10 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
             m[3],
             m[4],
             m[5],
-            foddi_lan::vendor(m).unwrap_or("unknown maker")
+            foddi_lan::vendor(m).unwrap_or("unknown maker"),
+            if foddi_lan::names::lookup(names, m).is_some() { ", named '" } else { "" },
+            foddi_lan::names::lookup(names, m).unwrap_or(""),
+            if foddi_lan::names::lookup(names, m).is_some() { "'" } else { "" },
         );
     }
     // The Security Center's port probes (A5 step 2): open ports, banners
@@ -171,6 +186,55 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
     }
     disk.close(f);
     out.len += n;
+    Ok(())
+}
+
+/// Saves the user's name for a device, found by MAC or by IPv4 address in
+/// netd's table (A5 step 3).
+fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Result<(), i64> {
+    let mac = match foddi_lan::names::parse_mac(device) {
+        Some(m) => m,
+        None => {
+            let Some(IpAddr::V4(ip)) = IpAddr::parse(device.trim()) else {
+                return Err(EINVAL);
+            };
+            let net = crate::net()?;
+            let (_, _, records) = net.devices()?;
+            let found = records
+                .chunks_exact(foddi_lan::RECORD_SIZE)
+                .filter_map(foddi_lan::Device::decode)
+                .find(|(d, _)| d.ip == ip.0);
+            let Some((d, _)) = found else { return Err(ENOENT) };
+            d.mac
+        }
+    };
+    let mut old = [0u8; 4096];
+    let n = match disk.open(foddi_lan::names::PATH) {
+        Ok(f) => {
+            let n = disk.read(&f, 0, &mut old).unwrap_or(0);
+            disk.close(f);
+            n
+        }
+        Err(_) => 0,
+    };
+    let text = core::str::from_utf8(&old[..n]).unwrap_or("");
+    let mut new = [0u8; 4096];
+    let len = foddi_lan::names::set(text, mac, name, &mut new).ok_or(EINVAL)?;
+    if let Ok(f) = disk.create("FoddiOS", true) {
+        disk.close(f);
+    }
+    disk.save(foddi_lan::names::PATH, &new[..len])?;
+    let m = mac;
+    let _ = write!(
+        out,
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} is now ",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    );
+    let _ = if name.trim().is_empty() {
+        write!(out, "without a name")
+    } else {
+        write!(out, "named '{}'", name.trim())
+    };
     Ok(())
 }
 
@@ -360,6 +424,19 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         b"system_health" => (ACTION_SYSTEM_HEALTH, none, none),
         b"security_status" => (ACTION_SECURITY_STATUS, none, none),
         b"network_devices" => (ACTION_NETWORK_DEVICES, none, none),
+        b"name_device" => {
+            let name = Path::text(call.input, "name")?;
+            if !foddi_lan::names::valid(name.as_str()) {
+                return Err("the name must be one line of at most 40 characters");
+            }
+            let device = Path::text(call.input, "device")?;
+            let d = device.as_str().trim();
+            let is_v4 = matches!(IpAddr::parse(d), Some(IpAddr::V4(_)));
+            if foddi_lan::names::parse_mac(d).is_none() && !is_v4 {
+                return Err("device must be an IPv4 address or a MAC address");
+            }
+            (ACTION_NAME_DEVICE, device, name)
+        }
         b"system_events" => {
             let min =
                 Path::text(call.input, "min_severity").unwrap_or_else(|_| text_path("notice"));
@@ -545,6 +622,7 @@ pub fn run(
         ACTION_SYSTEM_HEALTH => system_health(out),
         ACTION_SECURITY_STATUS => security_status(out),
         ACTION_NETWORK_DEVICES => network_devices(disk, out),
+        ACTION_NAME_DEVICE => name_device(disk, a, b, out),
         _ => Ok(()),
     };
     match result {
