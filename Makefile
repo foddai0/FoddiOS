@@ -715,10 +715,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  printf 'memory-growth=auto\ncpu-hog=ask\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  QEMU_DISK=build/disk-health-$$fw.img QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask" \
-	    "init: started leak (pid" "leak: taking 1 MiB every 500 ms" "healthd: warning: incident memory-growth: leak (pid" \
+	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: notice: incident over: memory-growth: leak" || exit 1; \
-	  ! grep -q "leak: holding 40 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
+	  ! grep -q "leak: holding 64 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; \
 	  QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \

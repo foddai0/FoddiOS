@@ -12,7 +12,7 @@ a system that notices such problems and repairs them with Claude, within rules h
   free memory, the disk's free space (`FS_STATFS`) and every process's memory and processor time
   (`proc_list`, so it holds the system control capability).
 - **The judgement is plain code** in `foddi-health` (host-tested): a process whose memory never
-  went down over the last 6 samples and grew by 8 MiB or more; a process above 90% of the
+  went down over the last 6 samples and grew by 8 MiB or more, after a warm-up of 20 s from when it was first seen (a desktop program maps its windows at start); a process above 90% of the
   processor for 30 seconds; less than 8% of memory or 5% of the disk free (with hysteresis: fine
   again at twice the limit). Each incident is reported once when it starts and once when it ends,
   as tagged lines (`healthd: warning: incident memory-growth: ...`), so eventd journals them.
@@ -40,6 +40,6 @@ a system that notices such problems and repairs them with Claude, within rules h
   which healthd saves (only Settings' badge may change them).
 - Shared memory counts in full for every process that maps it, so a program that maps a growing
   shared buffer can look like a leak.
-- A test image `healthtest` starts `leak`, a program that takes 1 MiB every half second; with
+- A test image `healthtest` starts `leak`, a program that takes 1 MiB every second; with
   `memory-growth=auto` on the disk the boot test checks that healthd finds it and ends it before
-  it reaches 40 MiB.
+  it reaches 64 MiB.

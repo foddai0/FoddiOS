@@ -33,6 +33,9 @@ pub struct Limits {
     /// Free disk space below this share (percent) is low; fine again
     /// above twice that.
     pub low_disk_percent: u64,
+    /// Memory growth of a program younger than this (since it was first
+    /// seen) is its start-up, not a leak.
+    pub warm_up_ms: u64,
 }
 
 impl Limits {
@@ -42,6 +45,7 @@ impl Limits {
         hog_ms: 30_000,
         low_memory_percent: 8,
         low_disk_percent: 5,
+        warm_up_ms: 20_000,
     };
 }
 
@@ -180,6 +184,8 @@ struct Track {
     mem: [(u64, u64); WINDOW],
     len: usize,
     last_cpu: (u64, u64),
+    /// When it was first seen.
+    first_ms: u64,
     /// Since when it has been above the processor limit.
     busy_since: Option<u64>,
     growing: bool,
@@ -194,6 +200,7 @@ impl Track {
         mem: [(0, 0); WINDOW],
         len: 0,
         last_cpu: (0, 0),
+        first_ms: 0,
         busy_since: None,
         growing: false,
         hogging: false,
@@ -260,6 +267,7 @@ impl Monitor {
                             pid: p.pid,
                             name: p.name,
                             last_cpu: (s.t_ms, p.cpu_us),
+                            first_ms: s.t_ms,
                             ..Track::EMPTY
                         };
                         i
@@ -270,7 +278,11 @@ impl Monitor {
             let limits = self.limits;
             let t = &mut self.tracks[slot];
             t.seen = true;
-            t.push(s.t_ms, p.memory);
+            // Start-up memory is not kept: the window only begins after
+            // the warm-up.
+            if s.t_ms.saturating_sub(t.first_ms) >= limits.warm_up_ms {
+                t.push(s.t_ms, p.memory);
+            }
             let incident =
                 |t: &Track, kind, started| Incident { kind, pid: t.pid, name: t.name, started };
 
@@ -377,7 +389,7 @@ mod tests {
     fn memory_growth_once_then_over() {
         let mut m = Monitor::new(Limits::DEFAULT);
         let mut all = Vec::new();
-        for k in 0..10u64 {
+        for k in 0..20u64 {
             let p = [Proc::new(7, "leak", (4 + 2 * k) * MIB, 0), Proc::new(8, "calm", 5 * MIB, 0)];
             all.extend(run(&mut m, k * 2000, 200 * MIB, None, &p));
         }
@@ -386,15 +398,27 @@ mod tests {
         let line = all[0].to_string();
         assert_eq!(
             line,
-            "warning: incident memory-growth: leak (pid 7) grew from 4 to 14 MiB in 10 s"
+            "warning: incident memory-growth: leak (pid 7) grew from 24 to 34 MiB in 10 s"
         );
         assert_eq!(m.active().count(), 1);
         // It ends.
-        let over = run(&mut m, 30_000, 200 * MIB, None, &[Proc::new(8, "calm", 5 * MIB, 0)]);
+        let over = run(&mut m, 50_000, 200 * MIB, None, &[Proc::new(8, "calm", 5 * MIB, 0)]);
         assert_eq!(over.len(), 1);
         assert!(!over[0].started);
         assert!(over[0].to_string().starts_with("notice: incident over: memory-growth: leak"));
         assert_eq!(m.active().count(), 0);
+    }
+
+    #[test]
+    fn start_up_is_not_a_leak() {
+        let mut m = Monitor::new(Limits::DEFAULT);
+        let mut all = Vec::new();
+        // A desktop program maps its windows in its first seconds, then stays.
+        for k in 0..30u64 {
+            let mem = (k * MIB).min(10 * MIB);
+            all.extend(run(&mut m, k * 2000, 200 * MIB, None, &[Proc::new(16, "shell", mem, 0)]));
+        }
+        assert!(all.is_empty(), "{all:?}");
     }
 
     #[test]
