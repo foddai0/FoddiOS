@@ -19,6 +19,7 @@
 #![no_std]
 #![no_main]
 
+mod appearance;
 mod storage;
 
 use core::fmt::Write;
@@ -27,7 +28,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
@@ -62,7 +63,7 @@ const SNAP: i32 = 64;
 const NAV: [(&str, Icon); 10] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
-    ("settings.nav.personalization", icons::PAINTBRUSH),
+    ("settings.nav.appearance", icons::PALETTE),
     ("settings.nav.network", icons::WIFI),
     ("settings.nav.apps", icons::LAYOUT_GRID),
     ("settings.nav.accounts", icons::USER),
@@ -73,6 +74,7 @@ const NAV: [(&str, Icon); 10] = [
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
+const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
 const NAV_CLAUDE: usize = 7;
 const NAV_UPDATES: usize = 8;
@@ -247,6 +249,9 @@ enum Target {
     DiskTab(usize),
     Item(usize),
     Storage(storage::Action),
+    /// The Appearance page: light (0) or dark (1), and a theme.
+    Mode(usize),
+    Theme(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -437,10 +442,10 @@ impl Settings<'_> {
         let crumb = self.crumb_rect();
         let system = tr(self.lang, "settings.nav.system");
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
     }
 
     fn crumb_rect(&self) -> Rect {
@@ -535,6 +540,7 @@ impl Settings<'_> {
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Storage => self.storage_target(x, y),
+            Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -584,11 +590,12 @@ impl Settings<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(c.bounds(), color::CANVAS);
+        c.fill_rect(c.bounds(), color::canvas());
         self.draw_sidebar(c);
         match self.page {
             Page::Section(NAV_HOME) => self.draw_home(c),
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
+            Page::Section(NAV_APPEARANCE) => self.draw_appearance(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(NAV_NETWORK) => self.draw_network(c),
@@ -604,12 +611,12 @@ impl Settings<'_> {
     fn draw_sidebar(&self, c: &mut Canvas) {
         let f = self.f;
         // The user, as on the start of desktop settings apps.
-        c.fill_circle(24 + 28, 24 + 28, 28, color::PRIMARY);
+        c.fill_circle(24 + 28, 24 + 28, 28, color::primary());
         let initial = self.name.as_str().get(..1).unwrap_or("?");
         let iw = f.medium20.width(initial);
-        f.medium20.draw_centered_v(c, 52 - iw / 2, 24, 56, initial, color::ON_PRIMARY);
-        f.semibold16.draw(c, 92, 48, self.name.as_str(), color::FOREGROUND);
-        f.regular14.draw(c, 92, 68, tr(self.lang, "settings.account"), color::MUTED);
+        f.medium20.draw_centered_v(c, 52 - iw / 2, 24, 56, initial, color::on_primary());
+        f.semibold16.draw(c, 92, 48, self.name.as_str(), color::foreground());
+        f.regular14.draw(c, 92, 68, tr(self.lang, "settings.account"), color::muted());
 
         let current = match self.page {
             Page::Section(i) => i,
@@ -621,11 +628,11 @@ impl Settings<'_> {
             let r = Self::nav_rect(i);
             let state = self.state(Target::Nav(i));
             if i == current {
-                c.fill_round_rect(r, r.h / 2, color::NAV_ACTIVE);
+                c.fill_round_rect(r, r.h / 2, color::nav_active());
             } else if state != State::Normal {
-                c.fill_round_rect(r, r.h / 2, color::NAV_HOVER);
+                c.fill_round_rect(r, r.h / 2, color::nav_hover());
             }
-            let text = if i == current { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+            let text = if i == current { color::nav_active_text() } else { color::foreground() };
             icon::draw(c, *glyph, r.x + 14, r.y + (r.h - 18) / 2, 18, text);
             let font = if i == current { &f.medium14 } else { &f.regular14 };
             font.draw_centered_v(c, r.x + 44, r.y, r.h, tr(self.lang, key), text);
@@ -633,24 +640,24 @@ impl Settings<'_> {
     }
 
     fn title(&self, c: &mut Canvas, text: &str) {
-        self.f.medium28.draw(c, CONTENT_X, 52, text, color::FOREGROUND);
+        self.f.medium28.draw(c, CONTENT_X, 52, text, color::foreground());
     }
 
     fn card(c: &mut Canvas, r: Rect, state: State) {
         let fill = match state {
-            State::Hover => Color::hex(0x2d2c32),
-            State::Pressed => color::CONTROL_HOVER,
-            _ => color::SURFACE,
+            State::Hover => color::card_hover(),
+            State::Pressed => color::control_hover(),
+            _ => color::surface(),
         };
-        c.fill_round_rect(r, CARD_RADIUS, color::SEPARATOR);
+        c.fill_round_rect(r, CARD_RADIUS, color::separator());
         c.fill_round_rect(r.inset(1), CARD_RADIUS - 1, fill);
     }
 
     /// A row icon: the Lucide glyph on a soft rounded tile.
     fn icon(&self, c: &mut Canvas, x: i32, y: i32, glyph: Icon, ready: bool) {
         let t = Rect::new(x, y, 32, 32);
-        c.fill_round_rect(t, 8, if ready { color::NAV_FILL } else { color::CANVAS });
-        let tint = if ready { color::FOREGROUND } else { color::MUTED };
+        c.fill_round_rect(t, 8, if ready { color::nav_fill() } else { color::canvas() });
+        let tint = if ready { color::foreground() } else { color::muted() };
         icon::draw(c, glyph, t.x + 7, t.y + 7, 18, tint);
     }
 
@@ -659,26 +666,22 @@ impl Settings<'_> {
     fn device_header(&self, c: &mut Canvas) {
         let f = self.f;
         let pic = Rect::new(CONTENT_X, 80, 112, 68);
-        c.fill_round_rect(pic, 8, color::CONTROL_BORDER);
+        c.fill_round_rect(pic, 8, color::control_border());
         let inner = pic.inset(2);
-        c.fill_gradient(inner, Color::hex(0x6b3a1c), Color::hex(0x24140e));
-        c.fill_circle(
-            inner.x + inner.w * 3 / 4,
-            inner.y + inner.h * 3 / 4,
-            14,
-            Color::hex(0xb8602a),
-        );
-        c.fill_rect(Rect::new(inner.x, inner.y, inner.w, 5), Color::hex(0x141317));
+        // The wallpaper of the current theme, with the taskbar.
+        ui::wallpaper(c, inner);
+        let bar = Rect::new(inner.x, inner.bottom() - 9, inner.w, 9);
+        c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
         c.fill_round_rect(
-            Rect::new(inner.x + inner.w / 2 - 18, inner.bottom() - 9, 36, 6),
-            3,
-            Color::hex(0x3a3034),
+            Rect::new(inner.x + inner.w / 2 - 4, bar.y + 2, 8, 5),
+            2,
+            color::primary(),
         );
-        f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::FOREGROUND);
+        f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::foreground());
         let mut vbuf = [0u8; 64];
         let version =
             tr_fmt(self.lang, "settings.device.version", self.version_text().as_str(), &mut vbuf);
-        f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::MUTED);
+        f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::muted());
         // Quick status on the right: screens and Claude.
         let mut n = Text::<4>::new();
         let _ = write!(n, "{}", self.count());
@@ -697,9 +700,9 @@ impl Settings<'_> {
         for (glyph, title, value) in items.iter().rev() {
             let w = f.medium14.width(title).max(f.regular14.width(value)) + 30;
             x -= w + 12;
-            icon::draw(c, *glyph, x, pic.y + 16, 20, color::PRIMARY);
-            f.medium14.draw(c, x + 30, pic.y + 28, title, color::FOREGROUND);
-            f.regular14.draw(c, x + 30, pic.y + 48, value, color::MUTED);
+            icon::draw(c, *glyph, x, pic.y + 16, 20, color::primary());
+            f.medium14.draw(c, x + 30, pic.y + 28, title, color::foreground());
+            f.regular14.draw(c, x + 30, pic.y + 48, value, color::muted());
         }
     }
 
@@ -714,44 +717,44 @@ impl Settings<'_> {
             HOME_LEFT.x + 20,
             HOME_LEFT.y + 34,
             tr(self.lang, "settings.home.recommended"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         f.regular14.draw(
             c,
             HOME_LEFT.x + 20,
             HOME_LEFT.y + 56,
             tr(self.lang, "settings.home.recommended.desc"),
-            color::MUTED,
+            color::muted(),
         );
         for (i, (key, glyph, _)) in HOME_ROWS.iter().enumerate() {
             let r = Self::home_row(i);
             if self.state(Target::HomeRow(i)) != State::Normal {
-                c.fill_round_rect(r, 8, color::CONTROL_HOVER);
+                c.fill_round_rect(r, 8, color::control_hover());
             }
-            c.fill_rect(Rect::new(r.x + 12, r.y, r.w - 24, 1), color::SEPARATOR);
-            icon::draw(c, *glyph, r.x + 12, r.y + (r.h - 18) / 2, 18, color::FOREGROUND);
+            c.fill_rect(Rect::new(r.x + 12, r.y, r.w - 24, 1), color::separator());
+            icon::draw(c, *glyph, r.x + 12, r.y + (r.h - 18) / 2, 18, color::foreground());
             f.regular14.draw_centered_v(
                 c,
                 r.x + 42,
                 r.y,
                 r.h,
                 tr(self.lang, key),
-                color::FOREGROUND,
+                color::foreground(),
             );
-            ui::chevron(c, r.right() - 20, r.y + r.h / 2 - 5, color::MUTED);
+            ui::chevron(c, r.right() - 20, r.y + r.h / 2 - 5, color::muted());
         }
         // Claude.
         let r = HOME_RIGHT;
         Self::card(c, r, State::Normal);
         let t = Rect::new(r.x + 20, r.y + 20, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         f.semibold16.draw(
             c,
             r.x + 20,
             r.y + 90,
             tr(self.lang, "settings.home.claude"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let text =
             if self.connected() { "settings.home.claude.on" } else { "settings.home.claude.off" };
@@ -762,7 +765,7 @@ impl Settings<'_> {
             r.w - 40,
             20,
             tr(self.lang, text),
-            color::MUTED,
+            color::muted(),
         );
         let b = self.home_button();
         let kind = if self.connected() { ButtonKind::Secondary } else { ButtonKind::Primary };
@@ -786,14 +789,14 @@ impl Settings<'_> {
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
-            f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, title), color::FOREGROUND);
-            f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, desc), color::MUTED);
+            f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, title), color::foreground());
+            f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, desc), color::muted());
             if ready {
-                ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
+                ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
             } else {
                 let soon = tr(self.lang, "settings.soon");
                 let w = f.regular14.width(soon);
-                f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::MUTED);
+                f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::muted());
             }
         }
         // The web administration panel: its address and, until the
@@ -802,11 +805,17 @@ impl Settings<'_> {
         Self::card(c, r, State::Normal);
         let ready = self.remote.is_some();
         self.icon(c, r.x + 18, r.y + 16, icons::SERVER, ready);
-        f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, "settings.remote"), color::FOREGROUND);
+        f.medium14.draw(
+            c,
+            r.x + 66,
+            r.y + 28,
+            tr(self.lang, "settings.remote"),
+            color::foreground(),
+        );
         match &self.remote {
             Some(remote) => {
                 let desc = tr(self.lang, "settings.remote.open");
-                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
                 let mut code = [0u8; 64];
                 let (right, accent) = if remote.code.as_str().is_empty() {
                     (tr(self.lang, "settings.remote.ready"), false)
@@ -818,14 +827,14 @@ impl Settings<'_> {
                 };
                 let url = remote.url.as_str();
                 let w = f.medium14.width(url);
-                f.medium14.draw(c, r.right() - 20 - w, r.y + 28, url, color::NAV_ACTIVE_TEXT);
+                f.medium14.draw(c, r.right() - 20 - w, r.y + 28, url, color::nav_active_text());
                 let w = f.regular14.width(right);
-                let tint = if accent { color::FOREGROUND } else { color::MUTED };
+                let tint = if accent { color::foreground() } else { color::muted() };
                 f.regular14.draw(c, r.right() - 20 - w, r.y + 48, right, tint);
             }
             None => {
                 let desc = tr(self.lang, "settings.remote.none");
-                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
             }
         }
     }
@@ -836,9 +845,9 @@ impl Settings<'_> {
         Self::card(c, r, State::Normal);
         self.icon(c, r.x + 20, r.y + 20, NAV[section].1, false);
         let f = self.f;
-        f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
+        f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::foreground());
         let text = tr(self.lang, "settings.soon.text");
-        f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::MUTED);
+        f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::muted());
     }
 
     /// A card's head: a tinted icon tile, a title and a description.
@@ -850,10 +859,10 @@ impl Settings<'_> {
     fn head_in(&self, c: &mut Canvas, r: Rect, state: State, glyph: Icon, title: &str, desc: &str) {
         Self::card(c, r, state);
         let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
-        self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::FOREGROUND);
-        self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::MUTED);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::nav_active_text());
+        self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
+        self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
     }
 
     fn draw_network(&self, c: &mut Canvas) {
@@ -893,7 +902,7 @@ impl Settings<'_> {
                 self.head_in(c, NET_HEAD, state, icons::WIFI_OFF, title, text);
             }
         }
-        ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::MUTED);
+        ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::muted());
         // Firewall: always on; the number of packets it dropped.
         let (title, text) = (tr(lang, "settings.fw.on"), tr(lang, "settings.fw.on.desc"));
         self.head(c, FW_HEAD, icons::SHIELD_CHECK, title, text);
@@ -908,7 +917,7 @@ impl Settings<'_> {
             FW_HEAD.y,
             FW_HEAD.h,
             blocked,
-            color::FOREGROUND,
+            color::foreground(),
         );
         // Ping.
         Self::card(c, PING_ROW, State::Normal);
@@ -929,7 +938,13 @@ impl Settings<'_> {
         let r = RULES_ROW;
         Self::card(c, r, self.state(Target::FirewallRules));
         self.icon(c, r.x + 18, r.y + 16, icons::SHIELD, true);
-        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        f.medium14.draw(
+            c,
+            r.x + 66,
+            r.y + 28,
+            tr(lang, "settings.fw.allowed"),
+            color::foreground(),
+        );
         let mut count = Text::<8>::new();
         let _ = write!(count, "{}", n.firewall.rules);
         let mut buf = [0u8; 96];
@@ -937,15 +952,15 @@ impl Settings<'_> {
             0 => tr(lang, "settings.fw.allowed.none"),
             _ => tr_fmt(lang, "settings.fw.allowed.count", count.as_str(), &mut buf),
         };
-        f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
-        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
+        f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // Blocked senders.
         Self::card(c, BLOCKED_CARD, State::Normal);
         let r = BLOCKED_CARD;
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::FOREGROUND);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::foreground());
         if n.blocked[0].is_none() {
             let none = tr(lang, "settings.fw.recent.none");
-            f.regular14.draw(c, r.x + 20, r.y + 56, none, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 56, none, color::muted());
         }
         for (i, b) in n.blocked.iter().flatten().enumerate() {
             let mut from = Text::<24>::new();
@@ -965,11 +980,11 @@ impl Settings<'_> {
         let lang = self.lang;
         let crumb = self.crumb_rect();
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
         let page = tr(lang, "settings.net.details");
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
         let Some(st) = self.net_state.and_then(|n| n.status) else {
             let (title, desc) = (tr(lang, "settings.net.none"), tr(lang, "settings.net.none.desc"));
             return self.head(c, NET_HEAD, icons::WIFI_OFF, title, desc);
@@ -984,7 +999,7 @@ impl Settings<'_> {
         // IPv4.
         let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, 44 + V4_ROWS as i32 * LIST_ROW_H + 8);
         Self::card(c, v4, State::Normal);
-        f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::FOREGROUND);
+        f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::foreground());
         let mut v = Text::<64>::new();
         let m = st.mac;
         let _ = write!(
@@ -1032,7 +1047,7 @@ impl Settings<'_> {
         let v6 =
             Rect::new(CONTENT_X, y, CONTENT_W, 44 + rows.min(V6_ROWS_MAX) as i32 * LIST_ROW_H + 8);
         Self::card(c, v6, State::Normal);
-        f.medium14.draw(c, v6.x + 20, v6.y + 30, "IPv6", color::FOREGROUND);
+        f.medium14.draw(c, v6.x + 20, v6.y + 30, "IPv6", color::foreground());
         let mut v = Text::<64>::new();
         match st.link_local {
             Some(a) => {
@@ -1082,16 +1097,16 @@ impl Settings<'_> {
         // Title with breadcrumb: "Network & internet > Firewall".
         let crumb = self.crumb_rect();
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(c, crumb.right() + 32, 52, "Firewall", color::FOREGROUND);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
+        f.medium28.draw(c, crumb.right() + 32, 52, "Firewall", color::foreground());
         let Some(n) = self.net_state else { return };
 
         // A new rule: port, protocol, who may connect.
         let r = ADD_CARD;
         Self::card(c, r, State::Normal);
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.add"), color::FOREGROUND);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.add"), color::foreground());
         let placeholder = tr(lang, "settings.fw.port");
         ui::text_field(c, &f.regular14, PORT_FIELD, self.port.as_str(), placeholder, true, true);
         let hover = |t: fn(usize) -> Target| (0..2).find(|&i| self.hover == Some(t(i)));
@@ -1108,24 +1123,30 @@ impl Settings<'_> {
         let label = tr(lang, "settings.fw.allow");
         ui::button(c, &f.medium14, ADD_BUTTON, label, ButtonKind::Primary, state);
         let (note, col) = match self.rule_note {
-            Some((k, true)) => (tr(lang, k), color::DANGER),
-            Some((k, false)) => (tr(lang, k), color::MUTED),
-            None => (tr(lang, "settings.fw.add.hint"), color::MUTED),
+            Some((k, true)) => (tr(lang, k), color::danger()),
+            Some((k, false)) => (tr(lang, k), color::muted()),
+            None => (tr(lang, "settings.fw.add.hint"), color::muted()),
         };
         f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
 
         // The rules.
         let r = RULES_CARD;
         Self::card(c, r, State::Normal);
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        f.medium14.draw(
+            c,
+            r.x + 20,
+            r.y + 30,
+            tr(lang, "settings.fw.allowed"),
+            color::foreground(),
+        );
         if n.firewall.rules == 0 {
             let none = tr(lang, "settings.fw.allowed.none");
-            f.regular14.draw(c, r.x + 20, r.y + 60, none, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 60, none, color::muted());
         }
         for (i, rule) in n.rules.iter().flatten().take(RULES_SHOWN).enumerate() {
             let y = r.y + 44 + i as i32 * RULE_ROW_H;
             if i > 0 {
-                c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::SEPARATOR);
+                c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::separator());
             }
             let mut key = Text::<48>::new();
             let name = match rule.name().strip_prefix('@') {
@@ -1137,7 +1158,7 @@ impl Settings<'_> {
                 None if rule.name().is_empty() => "\u{2014}",
                 None => rule.name(),
             };
-            f.regular14.draw_centered_v(c, r.x + 20, y, RULE_ROW_H, name, color::FOREGROUND);
+            f.regular14.draw_centered_v(c, r.x + 20, y, RULE_ROW_H, name, color::foreground());
             let mut value = Text::<48>::new();
             port_text(rule.proto, rule.port, &mut value);
             let scope = if rule.scope == Scope::Local {
@@ -1152,13 +1173,13 @@ impl Settings<'_> {
                 y,
                 RULE_ROW_H,
                 value.as_str(),
-                color::FOREGROUND,
+                color::foreground(),
             );
             let b = Self::remove_rect(i);
             if self.hover == Some(Target::RemoveRule(i)) {
-                c.fill_round_rect(b, 6, color::NAV_HOVER);
+                c.fill_round_rect(b, 6, color::nav_hover());
             }
-            icon::draw(c, icons::TRASH_2, b.x + 6, b.y + 6, 18, color::MUTED);
+            icon::draw(c, icons::TRASH_2, b.x + 6, b.y + 6, 18, color::muted());
         }
     }
 
@@ -1245,34 +1266,38 @@ impl Settings<'_> {
         let r = UPDATE_CARD;
         Self::card(c, r, State::Normal);
         let (glyph, tint, title) = match self.update_status.map(|s| s.state) {
-            _ if self.checking => (icons::REFRESH_CW, color::PRIMARY, "settings.updates.checking"),
-            None => (icons::CIRCLE_ALERT, color::MUTED, "settings.updates.unavailable"),
-            Some(Live) => (icons::INFO, color::MUTED, "settings.updates.live"),
-            Some(NoServer) => (icons::INFO, color::MUTED, "settings.updates.no_server"),
-            Some(NotChecked) => (icons::REFRESH_CW, color::MUTED, "settings.updates.not_checked"),
-            Some(UpToDate) => (icons::CIRCLE_CHECK, color::SUCCESS, "settings.updates.up_to_date"),
-            Some(Pending) => (icons::DOWNLOAD, color::PRIMARY, "settings.updates.pending"),
-            Some(Failed) => (icons::CIRCLE_ALERT, color::WARNING, "settings.updates.failed"),
+            _ if self.checking => {
+                (icons::REFRESH_CW, color::primary(), "settings.updates.checking")
+            }
+            None => (icons::CIRCLE_ALERT, color::muted(), "settings.updates.unavailable"),
+            Some(Live) => (icons::INFO, color::muted(), "settings.updates.live"),
+            Some(NoServer) => (icons::INFO, color::muted(), "settings.updates.no_server"),
+            Some(NotChecked) => (icons::REFRESH_CW, color::muted(), "settings.updates.not_checked"),
+            Some(UpToDate) => {
+                (icons::CIRCLE_CHECK, color::success(), "settings.updates.up_to_date")
+            }
+            Some(Pending) => (icons::DOWNLOAD, color::primary(), "settings.updates.pending"),
+            Some(Failed) => (icons::CIRCLE_ALERT, color::warning(), "settings.updates.failed"),
         };
         let t = Rect::new(r.x + 20, r.y + 34, 40, 40);
-        c.fill_round_rect(t, 10, color::NAV_FILL);
+        c.fill_round_rect(t, 10, color::nav_fill());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, tint);
         let mut buf = [0u8; 96];
         let pending = self.update_status.as_ref().map_or("", |s| s.pending_name());
         let title = tr_fmt(l, title, pending, &mut buf);
-        f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::FOREGROUND);
+        f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::foreground());
         // "FoddiOS 0.19.0 (build ...)", then "Last checked at 14:05".
         let mut vbuf = [0u8; 80];
         let version = self.version_text();
         let running = tr_fmt(l, "settings.updates.running", version.as_str(), &mut vbuf);
-        f.regular14.draw(c, r.x + 76, r.y + 64, running, color::MUTED);
+        f.regular14.draw(c, r.x + 76, r.y + 64, running, color::muted());
         if let Some(s) = self.update_status.filter(|s| s.checked_ms != 0) {
             let at = foddi_locale::time::local(s.checked_ms);
             let mut hm = Text::<8>::new();
             let _ = write!(hm, "{:02}:{:02}", at.hour, at.minute);
             let mut cbuf = [0u8; 48];
             let checked = tr_fmt(l, "settings.updates.checked", hm.as_str(), &mut cbuf);
-            f.regular14.draw(c, r.x + 76, r.y + 84, checked, color::MUTED);
+            f.regular14.draw(c, r.x + 76, r.y + 84, checked, color::muted());
         }
         if let Some(label) = self.update_action() {
             let kind = if label == "settings.updates.restart" {
@@ -1297,7 +1322,7 @@ impl Settings<'_> {
             info.x + 20,
             info.y + 34,
             tr(l, "settings.updates.how"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         f.regular14.draw_wrapped(
             c,
@@ -1306,7 +1331,7 @@ impl Settings<'_> {
             info.w - 40,
             20,
             tr(l, "settings.updates.how.text"),
-            color::MUTED,
+            color::muted(),
         );
     }
 
@@ -1327,8 +1352,8 @@ impl Settings<'_> {
         let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
         let t = Rect::new(head.x + 20, head.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let (title, desc) = match self.claude_status {
             Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),
             Some((false, _)) => {
@@ -1336,8 +1361,8 @@ impl Settings<'_> {
             }
             None => ("settings.claude.unavailable", "settings.claude.unavailable.desc"),
         };
-        f.medium14.draw(c, head.x + 76, head.y + 32, tr(self.lang, title), color::FOREGROUND);
-        f.regular14.draw(c, head.x + 76, head.y + 52, tr(self.lang, desc), color::MUTED);
+        f.medium14.draw(c, head.x + 76, head.y + 32, tr(self.lang, title), color::foreground());
+        f.regular14.draw(c, head.x + 76, head.y + 52, tr(self.lang, desc), color::muted());
         if self.connected() {
             let label = tr(self.lang, "claude.disconnect");
             let state = self.state(Target::Disconnect);
@@ -1358,7 +1383,7 @@ impl Settings<'_> {
                 r.x + 20,
                 r.y + 30,
                 tr(self.lang, "claude.key.label"),
-                color::FOREGROUND,
+                color::foreground(),
             );
             let mut shown = [0u8; KEY_MAX];
             let n = self.key_len.min(48);
@@ -1385,9 +1410,9 @@ impl Settings<'_> {
                 state,
             );
             let (note, col) = match self.key_note {
-                Some((k, true)) => (tr(self.lang, k), color::DANGER),
-                Some((k, false)) => (tr(self.lang, k), color::MUTED),
-                None => (tr(self.lang, "settings.claude.key.where"), color::MUTED),
+                Some((k, true)) => (tr(self.lang, k), color::danger()),
+                Some((k, false)) => (tr(self.lang, k), color::muted()),
+                None => (tr(self.lang, "settings.claude.key.where"), color::muted()),
             };
             f.regular14.draw_wrapped(c, r.x + 20, r.y + 104, r.w - 40, 19, note, col);
         }
@@ -1412,7 +1437,7 @@ impl Settings<'_> {
             CONTENT_W - 8,
             20,
             note,
-            color::MUTED,
+            color::muted(),
         );
     }
 
@@ -1422,9 +1447,9 @@ impl Settings<'_> {
         let head = Rect::new(CONTENT_X, 80, CONTENT_W, 88);
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
-        f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
+        f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::foreground());
         let version = self.version_text();
-        f.regular14.draw(c, head.x + 84, head.y + 64, version.as_str(), color::MUTED);
+        f.regular14.draw(c, head.x + 84, head.y + 64, version.as_str(), color::muted());
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -1461,7 +1486,7 @@ impl Settings<'_> {
             ARRANGE.w - 40,
             20,
             tr(self.lang, hint),
-            color::MUTED,
+            color::muted(),
         );
         let view = self.drag.map_or(View::fit(&self.outputs), |d| d.view);
         let old = c.set_clip(ARRANGE.inset(1));
@@ -1488,7 +1513,7 @@ impl Settings<'_> {
         let heading = tr_fmt(self.lang, "settings.display.n", num.as_str(), &mut n);
         let mut heading_buf = Text::<40>::new();
         let _ = heading_buf.write_str(heading);
-        f.medium16.draw(c, CONTENT_X, 328, heading_buf.as_str(), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 328, heading_buf.as_str(), color::foreground());
         let card = self.display_card();
         Self::card(c, card, State::Normal);
         let mut res = Text::<24>::new();
@@ -1498,10 +1523,17 @@ impl Settings<'_> {
         let rows = [("settings.resolution", res.as_str()), ("settings.position", pos.as_str())];
         for (i, (label, value)) in rows.iter().enumerate() {
             let r = Rect::new(card.x + 20, card.y + i as i32 * 44, card.w - 40, 44);
-            f.regular14.draw_centered_v(c, r.x, r.y, r.h, tr(self.lang, label), color::FOREGROUND);
+            f.regular14.draw_centered_v(
+                c,
+                r.x,
+                r.y,
+                r.h,
+                tr(self.lang, label),
+                color::foreground(),
+            );
             let w = f.medium14.width(value);
-            f.medium14.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::MUTED);
-            c.fill_rect(Rect::new(card.x + 1, r.bottom() - 1, card.w - 2, 1), color::SEPARATOR);
+            f.medium14.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::muted());
+            c.fill_rect(Rect::new(card.x + 1, r.bottom() - 1, card.w - 2, 1), color::separator());
         }
         let main = self.main_row();
         self.toggle_row(
@@ -1514,7 +1546,7 @@ impl Settings<'_> {
             false,
         );
 
-        f.medium16.draw(c, CONTENT_X, 524, tr(self.lang, "settings.pointer"), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 524, tr(self.lang, "settings.pointer"), color::foreground());
         let ease = self.ease_row();
         Self::card(c, ease, State::Normal);
         self.toggle_row(
@@ -1547,13 +1579,21 @@ impl Settings<'_> {
             r.x + 20,
             r.y + 26,
             foddi_locale::tr_dyn(self.lang, title),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let desc = foddi_locale::tr_dyn(self.lang, desc);
         if wrap {
-            f.regular14.draw_wrapped(c, r.x + 20, r.y + 46, tx - r.x - 40, 18, desc, color::MUTED);
+            f.regular14.draw_wrapped(
+                c,
+                r.x + 20,
+                r.y + 46,
+                tx - r.x - 40,
+                18,
+                desc,
+                color::muted(),
+            );
         } else {
-            f.regular14.draw(c, r.x + 20, r.y + 46, desc, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 46, desc, color::muted());
         }
         ui::toggle(c, tx, ty, on, self.state(t));
     }
@@ -1563,16 +1603,16 @@ impl Settings<'_> {
         let r = r.inset(2);
         let selected = i == self.selected;
         let (fill, text) = if selected {
-            (color::PRIMARY, color::ON_PRIMARY)
+            (color::primary(), color::on_primary())
         } else if self.hover == Some(Target::Monitor(i)) {
-            (color::NAV_ACTIVE, color::NAV_ACTIVE_TEXT)
+            (color::nav_active(), color::nav_active_text())
         } else {
-            (color::NAV_FILL, color::FOREGROUND)
+            (color::nav_fill(), color::foreground())
         };
         c.fill_round_rect(
             r,
             6,
-            if selected { color::PRIMARY_PRESSED } else { color::CONTROL_BORDER },
+            if selected { color::primary_pressed() } else { color::control_border() },
         );
         c.fill_round_rect(r.inset(1), 5, fill);
         let mut n = Text::<4>::new();
@@ -1602,6 +1642,7 @@ impl Settings<'_> {
             }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
+            Page::Section(NAV_APPEARANCE) => "appearance",
             Page::Section(NAV_ABOUT) => "about",
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
@@ -1731,6 +1772,11 @@ impl Settings<'_> {
                     let _ = cl.forget();
                     println!("settings: Claude disconnected");
                     self.claude_status = cl.status().ok();
+                }
+            }
+            Target::Mode(_) | Target::Theme(_) => {
+                if let Some(a) = appearance::chosen(t) {
+                    self.set_appearance(d, a);
                 }
             }
             Target::Row(0) => self.open(Page::Displays),
@@ -1931,6 +1977,7 @@ fn main() -> i32 {
     let _ = name.write_str(core::str::from_utf8(&name_bytes[..len]).unwrap_or(""));
 
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let Ok(mut win) = d.create(
         W,
@@ -2004,6 +2051,11 @@ fn main() -> i32 {
             if e.is(EventKind::Close) {
                 println!("settings: closed");
                 return 0;
+            }
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                dirty = true;
+                continue;
             }
             if e.is(EventKind::Resize) {
                 // Maximized or restored: draw at the new size, then show it.

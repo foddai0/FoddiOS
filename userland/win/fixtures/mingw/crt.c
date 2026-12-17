@@ -9,12 +9,27 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <setjmp.h>
 
 static __thread int counter = 41;
 static int exit_ran;
 
 static void at_exit(void) {
     printf("atexit handler ran\n");
+}
+
+static jmp_buf jump;
+static volatile int depth_reached;
+
+static void __attribute__((noinline)) jump_from(int depth) {
+    depth_reached = depth;
+    if (depth < 0)
+        return;
+    if (depth == 0)
+        longjmp(jump, 5);
+    else
+        jump_from(depth - 1);
+    depth_reached = -1;
 }
 
 static int compare(const void *a, const void *b) {
@@ -48,6 +63,14 @@ int main(int argc, char **argv) {
 
     counter++;
     printf("Thread-local counter: %d\n", counter);
+
+    int jumped = setjmp(jump);
+    if (jumped == 0) {
+        jump_from(3);
+        printf("longjmp: FAILED, jump_from returned\n");
+    } else {
+        printf("longjmp: back with %d from depth %d\n", jumped, depth_reached);
+    }
 
     fprintf(stderr, "This line goes to stderr\n");
     atexit(at_exit);

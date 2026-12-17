@@ -1,8 +1,12 @@
 //! C++ exceptions of Visual C++ programs: the exception support of
-//! `vcruntime140.dll` (`_CxxThrowException`, `__CxxFrameHandler3`), written
+//! `vcruntime140.dll` (`_CxxThrowException`, `__CxxFrameHandler3`) and
+//! `vcruntime140_1.dll` (`__CxxFrameHandler4`), written
 //! from the publicly documented x64 exception model and the published
 //! descriptions of the Visual C++ exception data (`FuncInfo`, try block
-//! map, IP-to-state map, `ThrowInfo` and catchable types).
+//! map, IP-to-state map, `ThrowInfo` and catchable types). Visual C++ 2019
+//! and later write the same tables in a compressed form (`FuncInfo4`,
+//! handled by `__CxxFrameHandler4`); both are decoded into one
+//! [`FuncInfo`], so the rest of the code does not see the difference.
 //!
 //! How it works: `throw` calls `_CxxThrowException(object, throw_info)`,
 //! which raises exception 0xE06D7363 with the object, its `ThrowInfo` and
@@ -32,6 +36,8 @@ use super::seh::{
     NONCONTINUABLE, STATUS_UNWIND_CONSOLIDATE, TARGET_UNWIND, UNWINDING,
 };
 use crate::threads::{self, call_out};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// The exception code of C++ exceptions ("msc" with a high bit).
 pub const CXX_EXCEPTION: u32 = 0xe06d_7363;
@@ -44,6 +50,27 @@ const FUNC_MAGIC_MAX: u32 = 0x1993_0522;
 /// `FuncInfo` flag: compiled with /EHs, so `catch (...)` does not catch
 /// structured (non-C++) exceptions.
 const FI_EHS: u32 = 1;
+/// `FuncInfo` flag: the function is `noexcept`.
+const FI_NOEXCEPT: u32 = 4;
+
+// `FuncInfo4` header flags.
+const FI4_IS_CATCH: u8 = 0x01;
+const FI4_SEPARATED: u8 = 0x02;
+const FI4_BBT: u8 = 0x04;
+const FI4_UNWIND_MAP: u8 = 0x08;
+const FI4_TRY_MAP: u8 = 0x10;
+const FI4_EHS: u8 = 0x20;
+const FI4_NOEXCEPT: u8 = 0x40;
+// `UnwindMapEntry4` types (the low two bits of its first word).
+const UW4_NONE: u32 = 0;
+const UW4_DTOR_OBJ: u32 = 1;
+const UW4_DTOR_PTR: u32 = 2;
+// `HandlerType4` header flags.
+const HT4_ADJECTIVES: u8 = 0x01;
+const HT4_TYPE: u8 = 0x02;
+const HT4_CATCH_OBJ: u8 = 0x04;
+const HT4_CONT_RVA: u8 = 0x08;
+const HT4_CONT_COUNT: u8 = 0x30;
 
 // Catch handler adjectives.
 const HT_CONST: u32 = 0x1;
@@ -59,70 +86,26 @@ const CT_VIRTUAL_BASE: u32 = 0x4;
 
 // ---- The exception data of a function --------------------------------------
 
-/// A function's `FuncInfo` (all addresses made absolute).
-struct FuncInfo {
-    max_state: i32,
-    unwind_map: u64,
-    try_count: u32,
-    try_map: u64,
-    ip_count: u32,
-    ip_map: u64,
-    flags: u32,
+/// What leaving a state runs.
+#[derive(Clone, Copy)]
+enum Action {
+    None,
+    /// A cleanup funclet, called with the parent frame.
+    Funclet(u64),
+    /// A destructor, called on the object at this offset in the parent
+    /// frame (`__CxxFrameHandler4` only).
+    Dtor(u64, u32),
+    /// A destructor, called on the object a pointer at this offset in the
+    /// parent frame points to (`__CxxFrameHandler4` only).
+    DtorPtr(u64, u32),
 }
 
-impl FuncInfo {
-    fn read(base: u64, at: u64) -> Option<FuncInfo> {
-        let magic = seh::read::<u32>(at) & 0x1fff_ffff;
-        if !(FUNC_MAGIC_MIN..=FUNC_MAGIC_MAX).contains(&magic) {
-            return None;
-        }
-        let rva = |off: u64| match seh::read::<u32>(at + off) {
-            0 => 0,
-            r => base + r as u64,
-        };
-        Some(FuncInfo {
-            max_state: seh::read(at + 4),
-            unwind_map: rva(8),
-            try_count: seh::read(at + 12),
-            try_map: rva(16),
-            ip_count: seh::read(at + 20),
-            ip_map: rva(24),
-            flags: if magic >= 0x1993_0522 { seh::read(at + 36) } else { 0 },
-        })
-    }
-
-    /// The state a state unwinds to (its enclosing scope), and the cleanup
-    /// funclet that leaves it (0 if none).
-    fn unwind_entry(&self, state: i32) -> (i32, u32) {
-        let at = self.unwind_map + state as u64 * 8;
-        (seh::read(at), seh::read(at + 4))
-    }
-
-    fn try_block(&self, i: u32) -> TryBlock {
-        let at = self.try_map + i as u64 * 20;
-        TryBlock {
-            low: seh::read(at),
-            high: seh::read(at + 4),
-            catch_high: seh::read(at + 8),
-            count: seh::read(at + 12),
-            handlers: seh::read::<u32>(at + 16) as u64,
-        }
-    }
-
-    /// The state at instruction `pc`: the last IP-to-state entry at or
-    /// before it.
-    fn ip_state(&self, base: u64, pc: u64) -> i32 {
-        let rva = pc.wrapping_sub(base);
-        let mut state = -1;
-        for i in 0..self.ip_count as u64 {
-            let ip = seh::read::<u32>(self.ip_map + i * 8) as u64;
-            if ip > rva {
-                break;
-            }
-            state = seh::read(self.ip_map + i * 8 + 4);
-        }
-        state
-    }
+/// An entry of the unwind map: the state a state unwinds to (its
+/// enclosing scope) and what leaving it runs.
+#[derive(Clone, Copy)]
+struct Unwind {
+    next: i32,
+    action: Action,
 }
 
 #[derive(Clone, Copy)]
@@ -130,9 +113,9 @@ struct TryBlock {
     low: i32,
     high: i32,
     catch_high: i32,
-    count: u32,
-    /// Image offset of the handler array.
-    handlers: u64,
+    /// Its catch clauses: `FuncInfo::handlers[first..first + count]`.
+    first: usize,
+    count: usize,
 }
 
 /// A catch clause (`HandlerType`).
@@ -145,19 +128,301 @@ struct Handler {
     catch_obj: i32,
     /// The catch funclet.
     funclet: u64,
-    /// Where the funclet keeps the parent's frame, from its own frame.
+    /// Where the funclet keeps the parent's frame, from its own frame
+    /// (`__CxxFrameHandler3`; version 4 keeps it in the funclet's
+    /// `FuncInfo4`).
     frame_offset: u32,
 }
 
-fn handler(base: u64, t: &TryBlock, i: u32) -> Handler {
-    let at = base + t.handlers + i as u64 * 20;
-    let type_rva = seh::read::<u32>(at + 4);
-    Handler {
-        adjectives: seh::read(at),
-        type_desc: if type_rva == 0 { 0 } else { base + type_rva as u64 },
-        catch_obj: seh::read(at + 8),
-        funclet: base + seh::read::<u32>(at + 12) as u64,
-        frame_offset: seh::read(at + 16),
+/// A function's exception data, decoded from either format (all
+/// addresses made absolute).
+struct FuncInfo {
+    unwind: Vec<Unwind>,
+    tries: Vec<TryBlock>,
+    handlers: Vec<Handler>,
+    /// The IP-to-state map: from each address on, the state.
+    ip: Vec<(u64, i32)>,
+    /// Compiled with /EHs: `catch (...)` does not catch structured
+    /// (non-C++) exceptions.
+    ehs: bool,
+    /// The function is `noexcept`: an exception leaving it terminates.
+    noexcept: bool,
+    /// For a catch funclet described by a `FuncInfo4`: where it keeps the
+    /// parent's frame.
+    catch_frame: Option<u32>,
+}
+
+/// More entries than any real table has: a sign of bad data.
+const MAX_ENTRIES: u32 = 1 << 16;
+
+/// The image offset at `at`, made absolute (0 stays 0).
+fn rva(base: u64, at: u64) -> u64 {
+    match seh::read::<u32>(at) {
+        0 => 0,
+        r => base + r as u64,
+    }
+}
+
+impl FuncInfo {
+    /// The `__CxxFrameHandler3` format: fixed-size records.
+    fn read3(base: u64, at: u64) -> Option<FuncInfo> {
+        let magic = seh::read::<u32>(at) & 0x1fff_ffff;
+        if !(FUNC_MAGIC_MIN..=FUNC_MAGIC_MAX).contains(&magic) {
+            return None;
+        }
+        let max_state = seh::read::<i32>(at + 4).clamp(0, MAX_ENTRIES as i32) as u64;
+        let unwind_map = rva(base, at + 8);
+        let try_count = seh::read::<u32>(at + 12).min(MAX_ENTRIES) as u64;
+        let try_map = rva(base, at + 16);
+        let ip_count = seh::read::<u32>(at + 20).min(MAX_ENTRIES) as u64;
+        let ip_map = rva(base, at + 24);
+        let flags = if magic >= 0x1993_0522 { seh::read(at + 36) } else { 0 };
+        let mut fi = FuncInfo {
+            unwind: Vec::new(),
+            tries: Vec::new(),
+            handlers: Vec::new(),
+            ip: Vec::new(),
+            ehs: flags & FI_EHS != 0,
+            noexcept: flags & FI_NOEXCEPT != 0,
+            catch_frame: None,
+        };
+        if unwind_map != 0 {
+            for i in 0..max_state {
+                let e = unwind_map + i * 8;
+                let action = match seh::read::<u32>(e + 4) {
+                    0 => Action::None,
+                    r => Action::Funclet(base + r as u64),
+                };
+                fi.unwind.push(Unwind { next: seh::read(e), action });
+            }
+        }
+        if try_map != 0 {
+            for i in 0..try_count {
+                let t = try_map + i * 20;
+                let count = seh::read::<u32>(t + 12).min(MAX_ENTRIES) as u64;
+                let array = rva(base, t + 16);
+                let first = fi.handlers.len();
+                for j in 0..count {
+                    let h = array + j * 20;
+                    fi.handlers.push(Handler {
+                        adjectives: seh::read(h),
+                        type_desc: rva(base, h + 4),
+                        catch_obj: seh::read(h + 8),
+                        funclet: base + seh::read::<u32>(h + 12) as u64,
+                        frame_offset: seh::read(h + 16),
+                    });
+                }
+                fi.tries.push(TryBlock {
+                    low: seh::read(t),
+                    high: seh::read(t + 4),
+                    catch_high: seh::read(t + 8),
+                    first,
+                    count: count as usize,
+                });
+            }
+        }
+        if ip_map != 0 {
+            for i in 0..ip_count {
+                let e = ip_map + i * 8;
+                fi.ip.push((base + seh::read::<u32>(e) as u64, seh::read(e + 4)));
+            }
+        }
+        Some(fi)
+    }
+
+    /// The `__CxxFrameHandler4` format (Visual C++ 2019 and later):
+    /// variable-length records of compressed integers. `begin` is the
+    /// image offset of the function (or funclet) the data belongs to,
+    /// which the IP-to-state map counts from.
+    fn read4(base: u64, at: u64, begin: u32) -> Option<FuncInfo> {
+        let mut r = Reader(at);
+        let header = r.byte();
+        if header & FI4_BBT != 0 {
+            // Profile-guided layout data: not needed to handle exceptions.
+            r.unsigned();
+        }
+        let unwind_map = if header & FI4_UNWIND_MAP != 0 { r.rva(base) } else { 0 };
+        let try_map = if header & FI4_TRY_MAP != 0 { r.rva(base) } else { 0 };
+        let mut ip_map = r.rva(base);
+        let catch_frame = (header & FI4_IS_CATCH != 0).then(|| r.unsigned());
+        let mut fi = FuncInfo {
+            unwind: Vec::new(),
+            tries: Vec::new(),
+            handlers: Vec::new(),
+            ip: Vec::new(),
+            ehs: header & FI4_EHS != 0,
+            noexcept: header & FI4_NOEXCEPT != 0,
+            catch_frame,
+        };
+        if unwind_map != 0 {
+            // Each entry names the one it unwinds to by how many bytes
+            // back it starts; collect the offsets to number the states.
+            let mut r = Reader(unwind_map);
+            let count = r.unsigned().min(MAX_ENTRIES);
+            let mut offsets = Vec::new();
+            let mut back = Vec::new();
+            for _ in 0..count {
+                offsets.push(r.0 - unwind_map);
+                let word = r.unsigned();
+                let action = match word & 3 {
+                    UW4_NONE => Action::None,
+                    UW4_DTOR_OBJ => {
+                        let f = r.rva(base);
+                        Action::Dtor(f, r.unsigned())
+                    }
+                    UW4_DTOR_PTR => {
+                        let f = r.rva(base);
+                        Action::DtorPtr(f, r.unsigned())
+                    }
+                    _ => Action::Funclet(r.rva(base)),
+                };
+                back.push(word >> 2);
+                fi.unwind.push(Unwind { next: -1, action });
+            }
+            for i in 0..fi.unwind.len() {
+                let target = offsets[i].wrapping_sub(back[i] as u64);
+                fi.unwind[i].next = if back[i] == 0 {
+                    -1
+                } else {
+                    offsets.iter().position(|&o| o == target).map_or(-1, |s| s as i32)
+                };
+            }
+        }
+        if try_map != 0 {
+            let mut r = Reader(try_map);
+            let count = r.unsigned().min(MAX_ENTRIES);
+            for _ in 0..count {
+                let low = r.unsigned() as i32;
+                let high = r.unsigned() as i32;
+                let catch_high = r.unsigned() as i32;
+                let array = r.rva(base);
+                let first = fi.handlers.len();
+                let mut h = Reader(array);
+                let n = if array == 0 { 0 } else { h.unsigned().min(MAX_ENTRIES) };
+                for _ in 0..n {
+                    let flags = h.byte();
+                    let adjectives = if flags & HT4_ADJECTIVES != 0 { h.unsigned() } else { 0 };
+                    let type_desc = if flags & HT4_TYPE != 0 { h.rva(base) } else { 0 };
+                    let catch_obj =
+                        if flags & HT4_CATCH_OBJ != 0 { h.unsigned() as i32 } else { 0 };
+                    let funclet = h.rva(base);
+                    // Continuation addresses: winrun takes the one the
+                    // funclet returns.
+                    for _ in 0..(flags & HT4_CONT_COUNT) >> 4 {
+                        if flags & HT4_CONT_RVA != 0 {
+                            h.rva(base);
+                        } else {
+                            h.unsigned();
+                        }
+                    }
+                    fi.handlers.push(Handler {
+                        adjectives,
+                        type_desc,
+                        catch_obj,
+                        funclet,
+                        frame_offset: 0,
+                    });
+                }
+                fi.tries.push(TryBlock {
+                    low,
+                    high,
+                    catch_high,
+                    first,
+                    count: fi.handlers.len() - first,
+                });
+            }
+        }
+        if header & FI4_SEPARATED != 0 && ip_map != 0 {
+            // One map per funclet: pick this one's.
+            let mut r = Reader(ip_map);
+            let count = r.unsigned().min(MAX_ENTRIES);
+            ip_map = 0;
+            for _ in 0..count {
+                let start = seh::read::<u32>(r.0);
+                let map = rva(base, r.0 + 4);
+                r.0 += 8;
+                if start == begin {
+                    ip_map = map;
+                    break;
+                }
+            }
+        }
+        if ip_map != 0 {
+            let mut r = Reader(ip_map);
+            let count = r.unsigned().min(MAX_ENTRIES);
+            let mut ip = base + begin as u64;
+            for _ in 0..count {
+                ip += r.unsigned() as u64;
+                // States are stored plus one, so that -1 is 0.
+                fi.ip.push((ip, r.unsigned() as i32 - 1));
+            }
+        }
+        Some(fi)
+    }
+
+    /// The state a state unwinds to (its enclosing scope).
+    fn next(&self, state: i32) -> i32 {
+        usize::try_from(state).ok().and_then(|s| self.unwind.get(s)).map_or(-1, |u| u.next)
+    }
+
+    fn try_handlers(&self, t: &TryBlock) -> &[Handler] {
+        self.handlers.get(t.first..t.first + t.count).unwrap_or(&[])
+    }
+
+    /// The state at instruction `pc`: the last IP-to-state entry at or
+    /// before it.
+    fn ip_state(&self, pc: u64) -> i32 {
+        let mut state = -1;
+        for &(ip, s) in &self.ip {
+            if ip > pc {
+                break;
+            }
+            state = s;
+        }
+        state
+    }
+}
+
+/// Reads the compressed integers of `FuncInfo4` data.
+struct Reader(u64);
+
+impl Reader {
+    fn byte(&mut self) -> u8 {
+        let b = seh::read::<u8>(self.0);
+        self.0 += 1;
+        b
+    }
+
+    /// A compressed unsigned integer: the low bits of the first byte say
+    /// how many bytes it takes (`xxx0` one, `xx01` two, `x011` three,
+    /// `0111` four); the value is the little-endian bytes shifted right by
+    /// that count. `1111` is followed by the value in four plain bytes.
+    fn unsigned(&mut self) -> u32 {
+        let first = seh::read::<u8>(self.0);
+        let len = match first & 0xf {
+            0xf => {
+                let v = seh::read::<u32>(self.0 + 1);
+                self.0 += 5;
+                return v;
+            }
+            0x7 => 4,
+            l if l & 0x3 == 0x3 => 3,
+            l if l & 0x1 == 0x1 => 2,
+            _ => 1,
+        };
+        let mut v = 0u32;
+        for i in 0..len {
+            v |= (seh::read::<u8>(self.0 + i as u64) as u32) << (8 * i);
+        }
+        self.0 += len as u64;
+        v >> len
+    }
+
+    /// A plain 32-bit image offset, made absolute (0 stays 0).
+    fn rva(&mut self, base: u64) -> u64 {
+        let v = rva(base, self.0);
+        self.0 += 4;
+        v
     }
 }
 
@@ -175,42 +440,54 @@ struct Frame {
 
 fn frame_state(fi: &FuncInfo, base: u64, dc: &DispatcherContext, frame: u64) -> Frame {
     let begin = base + seh::read::<u32>(dc.function_entry) as u64;
-    let state = |own: i32| catch_state(frame).unwrap_or(own);
-    for i in 0..fi.try_count {
-        let t = fi.try_block(i);
-        for j in 0..t.count {
-            let h = handler(base, &t, j);
+    let state = catch_state(frame).unwrap_or_else(|| fi.ip_state(dc.control_pc));
+    for t in &fi.tries {
+        for h in fi.try_handlers(t) {
             if h.funclet == begin {
                 // A catch funclet: its states are those of the catch body,
                 // inside the try block's enclosing scope.
-                let limit = fi.unwind_entry(t.low).0;
+                let at = fi.catch_frame.unwrap_or(h.frame_offset);
                 return Frame {
-                    parent: seh::read(frame + h.frame_offset as u64),
-                    state: state(fi.ip_state(base, dc.control_pc)),
-                    owner: Some(t),
-                    limit,
+                    parent: seh::read(frame + at as u64),
+                    state,
+                    owner: Some(*t),
+                    limit: fi.next(t.low),
                 };
             }
         }
     }
-    Frame { parent: frame, state: state(fi.ip_state(base, dc.control_pc)), owner: None, limit: -1 }
+    Frame { parent: frame, state, owner: None, limit: -1 }
 }
 
-/// Runs the cleanup funclets from state `from` down to state `to`.
-fn unwind_states(fi: &FuncInfo, base: u64, parent: u64, from: i32, to: i32) {
+/// Runs the cleanups from state `from` down to state `to`.
+fn unwind_states(fi: &FuncInfo, parent: u64, from: i32, to: i32) {
     let mut state = from;
-    for _ in 0..=fi.max_state {
-        if state == to || state < 0 || state >= fi.max_state {
+    for _ in 0..=fi.unwind.len() {
+        if state == to || state < 0 || state as usize >= fi.unwind.len() {
             break;
         }
-        let (next, action) = fi.unwind_entry(state);
-        state = next;
-        if action != 0 {
-            // SAFETY: a cleanup funclet of the program; it takes the parent
-            // frame in RDX.
-            let f: extern "win64" fn(u64, u64) =
-                unsafe { core::mem::transmute(base + action as u64) };
-            call_out(|| f(0, parent));
+        let u = fi.unwind[state as usize];
+        state = u.next;
+        match u.action {
+            Action::None => {}
+            Action::Funclet(f) => {
+                // SAFETY: a cleanup funclet of the program, named by its
+                // exception data; it takes the parent frame in RDX.
+                let f: extern "win64" fn(u64, u64) = unsafe { core::mem::transmute(f) };
+                call_out(|| f(0, parent));
+            }
+            Action::Dtor(f, off) => {
+                // SAFETY: a destructor named by the program's exception
+                // data; it takes the object in RCX.
+                let f: extern "win64" fn(u64) = unsafe { core::mem::transmute(f) };
+                call_out(|| f(parent + off as u64));
+            }
+            Action::DtorPtr(f, off) => {
+                // SAFETY: as above.
+                let f: extern "win64" fn(u64) = unsafe { core::mem::transmute(f) };
+                let object = seh::read::<u64>(parent + off as u64);
+                call_out(|| f(object));
+            }
         }
     }
 }
@@ -352,10 +629,23 @@ const MAX_CATCHES: usize = 32;
 pub struct Catches {
     list: [Catch; MAX_CATCHES],
     count: usize,
+    /// The exception record and context of the innermost running catch
+    /// (`__current_exception`, `__current_exception_context`).
+    current: [u64; 2],
+    /// Exceptions thrown and not caught yet (`std::uncaught_exceptions`).
+    uncaught: i32,
+    /// The function `_set_se_translator` installed, 0 if none.
+    translator: u64,
 }
 
 impl Catches {
-    pub const NEW: Catches = Catches { list: [NO_CATCH; MAX_CATCHES], count: 0 };
+    pub const NEW: Catches = Catches {
+        list: [NO_CATCH; MAX_CATCHES],
+        count: 0,
+        current: [0; 2],
+        uncaught: 0,
+        translator: 0,
+    };
 }
 
 const NO_CATCH: Catch = Catch {
@@ -402,7 +692,8 @@ pub fn resume_at(rsp: u64) {
 /// The consolidation callback: runs the catch funclet, then returns where
 /// execution continues. The exception parameters: [0] this function, [1]
 /// the catching frame, [2] the funclet, [3] the parent frame, [4] the state
-/// of the catching frame while it runs, [5] the C++ exception record.
+/// of the catching frame while it runs, [5] the C++ exception record, [6]
+/// the try block's state, [7] the context of the catching frame.
 extern "win64" fn call_catch(rec: *mut ExceptionRecord) -> u64 {
     // SAFETY: the record built by `catch_it`, which lives in the frame of
     // the handler that is waiting for this unwind.
@@ -425,6 +716,11 @@ extern "win64" fn call_catch(rec: *mut ExceptionRecord) -> u64 {
     let me = c.count;
     c.list[me] = entry;
     c.count += 1;
+    let outer = c.current;
+    c.current = [rec.info[5], rec.info[7]];
+    if entry.thrown.is_some() && c.uncaught > 0 {
+        c.uncaught -= 1;
+    }
     // SAFETY: the catch funclet compiled into the program; it takes the
     // parent frame in RDX and returns the continuation address.
     let funclet: extern "win64" fn(u64, u64) -> u64 =
@@ -433,6 +729,7 @@ extern "win64" fn call_catch(rec: *mut ExceptionRecord) -> u64 {
     // The catch block ended normally: the exception object goes away,
     // unless `throw;` handed it to another catch that finished with it.
     let c = catches();
+    c.current = outer;
     let e = c.list[me];
     if let Some(t) = e.thrown
         && !e.rethrown
@@ -497,17 +794,18 @@ fn catch_it(
     info[1] = frame;
     info[2] = h.funclet;
     info[3] = f.parent;
-    info[4] = fi.unwind_entry(t.low).0 as i64 as u64;
+    info[4] = fi.next(t.low) as i64 as u64;
     info[5] = record as u64;
     // The try block's own state: what the target frame unwinds to.
     info[6] = t.low as i64 as u64;
-    let mut consolidate = ExceptionRecord::new(STATUS_UNWIND_CONSOLIDATE, NONCONTINUABLE, 7, info);
+    info[7] = ctx as u64;
+    let mut consolidate = ExceptionRecord::new(STATUS_UNWIND_CONSOLIDATE, NONCONTINUABLE, 8, info);
     consolidate.record = record as u64;
     consolidate.address = rec.address;
     seh::unwind(frame, dc.control_pc, &mut consolidate, 0, ctx, ctx)
 }
 
-// ---- The language handler --------------------------------------------------
+// ---- The language handlers -------------------------------------------------
 
 /// The language handler of functions compiled with C++ exception handling
 /// (the 2015-and-later data format). Its data is the image offset of the
@@ -518,13 +816,47 @@ pub extern "win64" fn __CxxFrameHandler3(
     ctx: *mut Context,
     dc: *mut DispatcherContext,
 ) -> u32 {
-    // SAFETY: called by the dispatcher with valid structures.
-    let (rec, dc) = unsafe { (&*record, &*dc) };
+    // SAFETY: called by the dispatcher with a valid context.
+    let d = unsafe { &*dc };
+    let base = d.image_base;
+    match FuncInfo::read3(base, base + seh::read::<u32>(d.handler_data) as u64) {
+        Some(fi) => frame_handler(&fi, record, frame, ctx, d),
+        None => CONTINUE_SEARCH,
+    }
+}
+
+/// The language handler of Visual C++ 2019 and later
+/// (`vcruntime140_1.dll`): the same model as [`__CxxFrameHandler3`] with
+/// the data compressed. Its data is the image offset of the function's
+/// `FuncInfo4`.
+pub extern "win64" fn __CxxFrameHandler4(
+    record: *mut ExceptionRecord,
+    frame: u64,
+    ctx: *mut Context,
+    dc: *mut DispatcherContext,
+) -> u32 {
+    // SAFETY: called by the dispatcher with a valid context.
+    let d = unsafe { &*dc };
+    let base = d.image_base;
+    let begin = seh::read::<u32>(d.function_entry);
+    match FuncInfo::read4(base, base + seh::read::<u32>(d.handler_data) as u64, begin) {
+        Some(fi) => frame_handler(&fi, record, frame, ctx, d),
+        None => CONTINUE_SEARCH,
+    }
+}
+
+/// What both language handlers do once the data is decoded.
+fn frame_handler(
+    fi: &FuncInfo,
+    record: *mut ExceptionRecord,
+    frame: u64,
+    ctx: *mut Context,
+    dc: &DispatcherContext,
+) -> u32 {
+    // SAFETY: called by the dispatcher with a valid record.
+    let rec = unsafe { &*record };
     let base = dc.image_base;
-    let Some(fi) = FuncInfo::read(base, base + seh::read::<u32>(dc.handler_data) as u64) else {
-        return CONTINUE_SEARCH;
-    };
-    let f = frame_state(&fi, base, dc, frame);
+    let f = frame_state(fi, base, dc, frame);
     if rec.flags & (UNWINDING | EXIT_UNWIND) != 0 {
         let ours = rec.code == STATUS_UNWIND_CONSOLIDATE
             && rec.count >= 7
@@ -532,9 +864,13 @@ pub extern "win64" fn __CxxFrameHandler3(
             && rec.info[1] == frame;
         if rec.flags & TARGET_UNWIND != 0 && ours {
             // The catching frame: destroy what the try block built.
-            unwind_states(&fi, base, f.parent, f.state, rec.info[6] as i32);
+            unwind_states(fi, f.parent, f.state, rec.info[6] as i32);
+        } else if rec.flags & TARGET_UNWIND != 0 {
+            // Another unwind into this frame (`longjmp`): what is alive at
+            // the target address stays alive.
+            unwind_states(fi, f.parent, f.state, fi.ip_state(dc.target_ip));
         } else {
-            unwind_states(&fi, base, f.parent, f.state, f.limit);
+            unwind_states(fi, f.parent, f.state, f.limit);
             if f.owner.is_some() {
                 let begin = base + seh::read::<u32>(dc.function_entry) as u64;
                 let now = if rec.code == STATUS_UNWIND_CONSOLIDATE && rec.record != 0 {
@@ -549,46 +885,45 @@ pub extern "win64" fn __CxxFrameHandler3(
         return CONTINUE_SEARCH;
     }
     let cxx = thrown(rec);
-    if cxx.is_none() && fi.flags & FI_EHS != 0 {
+    if cxx.is_none() && fi.ehs {
         return CONTINUE_SEARCH;
+    }
+    let translator = catches().translator;
+    if cxx.is_none()
+        && translator != 0
+        && fi.tries.iter().any(|t| f.state >= t.low && f.state <= t.high)
+    {
+        // A structured exception reaches a try block: the translator of
+        // `_set_se_translator` may turn it into a C++ exception by throwing
+        // one (that dispatch then starts from inside it).
+        let pointers = [record as u64, ctx as u64];
+        // SAFETY: the program's translator, `void (unsigned, EXCEPTION_POINTERS *)`.
+        let f: extern "win64" fn(u32, *const u64) = unsafe { core::mem::transmute(translator) };
+        call_out(|| f(rec.code, pointers.as_ptr()));
     }
     // Try blocks around the current state, innermost (smallest) first; in a
     // catch funclet only those inside its catch block.
-    let mut order = [0u32; 64];
-    let mut n = 0;
-    for i in 0..fi.try_count {
-        let t = fi.try_block(i);
-        if f.state < t.low || f.state > t.high {
-            continue;
-        }
-        if let Some(o) = f.owner
-            && (t.low <= o.high || t.high > o.catch_high)
-        {
-            continue;
-        }
-        if n < order.len() {
-            order[n] = i;
-            n += 1;
-        }
-    }
-    let order = &mut order[..n];
-    order.sort_unstable_by_key(|&i| {
-        let t = fi.try_block(i);
-        t.high - t.low
-    });
-    for &i in order.iter() {
-        let t = fi.try_block(i);
-        for j in 0..t.count {
-            let h = handler(base, &t, j);
+    let mut order: Vec<&TryBlock> = fi
+        .tries
+        .iter()
+        .filter(|t| f.state >= t.low && f.state <= t.high)
+        .filter(|t| f.owner.is_none_or(|o| t.low > o.high && t.high <= o.catch_high))
+        .collect();
+    order.sort_by_key(|t| t.high - t.low);
+    for t in order {
+        for h in fi.try_handlers(t) {
             let ct = match &cxx {
-                Some(thrown) => find_match(&h, thrown),
+                Some(thrown) => find_match(h, thrown),
                 // A structured exception: only `catch (...)` under /EHa.
                 None => (h.type_desc == 0).then_some(0),
             };
             if let Some(ct) = ct {
-                catch_it(record, frame, ctx, dc, &fi, &f, &t, &h, ct);
+                catch_it(record, frame, ctx, dc, fi, &f, t, h, ct);
             }
         }
+    }
+    if fi.noexcept && cxx.is_some() && f.owner.is_none() {
+        terminate_with("an exception left a noexcept function");
     }
     CONTINUE_SEARCH
 }
@@ -631,6 +966,7 @@ extern "win64" fn cxx_throw(object: u64, info: u64, ctx: *mut Context) -> ! {
         let base = crate::modules::image_at(info).map_or(0, |i| i.base);
         Thrown { object, info, base }
     };
+    catches().uncaught += 1;
     let args = [CXX_MAGIC, t.object, t.info, t.base];
     seh::raise_exception(CXX_EXCEPTION, NONCONTINUABLE, 4, args.as_ptr(), ctx)
 }
@@ -649,9 +985,72 @@ extern "win64" fn __std_terminate() -> ! {
 }
 
 /// `_purecall`: a pure virtual function was called.
+/// The handler `_set_purecall_handler` installed, 0 if none.
+static PURECALL_HANDLER: AtomicU64 = AtomicU64::new(0);
+
 extern "win64" fn _purecall() -> ! {
+    let handler = PURECALL_HANDLER.load(Ordering::Relaxed);
+    if handler != 0 {
+        // SAFETY: the program's handler, `void (void)`.
+        let f: extern "win64" fn() = unsafe { core::mem::transmute(handler) };
+        call_out(|| f());
+    }
     terminate_with("pure virtual function call")
 }
+
+extern "win64" fn _set_purecall_handler(handler: u64) -> u64 {
+    PURECALL_HANDLER.swap(handler, Ordering::Relaxed)
+}
+
+extern "win64" fn _get_purecall_handler() -> u64 {
+    PURECALL_HANDLER.load(Ordering::Relaxed)
+}
+
+/// Installs the thread's translator of structured exceptions into C++
+/// ones; returns the previous one.
+extern "win64" fn _set_se_translator(translator: u64) -> u64 {
+    core::mem::replace(&mut catches().translator, translator)
+}
+
+/// Where the exception record of the running catch block is kept.
+extern "win64" fn __current_exception() -> *mut u64 {
+    &mut catches().current[0]
+}
+
+/// Where the context of the running catch block is kept.
+extern "win64" fn __current_exception_context() -> *mut u64 {
+    &mut catches().current[1]
+}
+
+extern "win64" fn __uncaught_exceptions() -> i32 {
+    catches().uncaught
+}
+
+extern "win64" fn __uncaught_exception() -> bool {
+    catches().uncaught > 0
+}
+
+/// The count of exceptions in flight, as the C++ library reads it.
+extern "win64" fn __processing_throw() -> *mut i32 {
+    &mut catches().uncaught
+}
+
+/// Destroys the object of a C++ exception record (for
+/// `std::exception_ptr`).
+extern "win64" fn __DestructExceptionObject(record: *const ExceptionRecord, _throw_seh: i32) {
+    if record.is_null() {
+        return;
+    }
+    // SAFETY: the program passed an EXCEPTION_RECORD.
+    if let Some(t) = thrown(unsafe { &*record }) {
+        destroy(&t);
+    }
+}
+
+/// Visual C++ 2015 Update 2 programs report their start and end to these;
+/// FoddiOS collects nothing.
+extern "win64" fn __telemetry_main_invoke_trigger(_module: u64) {}
+extern "win64" fn __telemetry_main_return_trigger(_module: u64) {}
 
 /// `std::exception`'s message storage (`__std_exception_data`).
 #[repr(C)]
@@ -753,9 +1152,26 @@ extern "win64" fn type_info_destructor(this: u64, _flags: u32) -> u64 {
 pub fn lookup(name: &[u8]) -> Option<usize> {
     let f: usize = match name {
         b"__CxxFrameHandler3" => __CxxFrameHandler3 as *const () as usize,
+        b"__CxxFrameHandler4" => __CxxFrameHandler4 as *const () as usize,
         b"_CxxThrowException" => _CxxThrowException as *const () as usize,
         b"__std_terminate" | b"?terminate@@YAXXZ" => __std_terminate as *const () as usize,
         b"_purecall" => _purecall as *const () as usize,
+        b"_set_purecall_handler" => _set_purecall_handler as *const () as usize,
+        b"_get_purecall_handler" => _get_purecall_handler as *const () as usize,
+        b"_set_se_translator" => _set_se_translator as *const () as usize,
+        b"__current_exception" => __current_exception as *const () as usize,
+        b"__current_exception_context" => __current_exception_context as *const () as usize,
+        b"__uncaught_exceptions" => __uncaught_exceptions as *const () as usize,
+        b"__uncaught_exception" => __uncaught_exception as *const () as usize,
+        b"__processing_throw" => __processing_throw as *const () as usize,
+        b"__DestructExceptionObject" => __DestructExceptionObject as *const () as usize,
+        b"__telemetry_main_invoke_trigger" => __telemetry_main_invoke_trigger as *const () as usize,
+        b"__telemetry_main_return_trigger" => __telemetry_main_return_trigger as *const () as usize,
+        b"__intrinsic_setjmp" | b"__intrinsic_setjmpex" | b"_setjmp" | b"_setjmpex" => {
+            seh::_setjmp as *const () as usize
+        }
+        b"longjmp" => seh::longjmp as *const () as usize,
+        b"_local_unwind" => seh::_local_unwind as *const () as usize,
         b"__std_exception_copy" => __std_exception_copy as *const () as usize,
         b"__std_exception_destroy" => __std_exception_destroy as *const () as usize,
         b"__std_type_info_compare" => __std_type_info_compare as *const () as usize,

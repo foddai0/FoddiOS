@@ -23,6 +23,8 @@ mod pointer;
 use output::Output;
 
 use foddi_gfx::fonts::Fonts;
+use foddi_gfx::theme::{self, Appearance};
+use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
 use foddi_keymap::Layout;
 use libfoddi::display::*;
@@ -52,26 +54,12 @@ const FIRST_CLIENT_BADGE: u64 = 16;
 const RADIUS: i32 = 10;
 const SHADOW: i32 = 18;
 const SHADOW_OFFSET: i32 = 6;
-const BACKGROUND: Color = Color::hex(0x141316);
-const TITLE_FOCUSED: Color = Color::hex(0x242328);
-const TITLE_UNFOCUSED: Color = Color::hex(0x1e1d21);
-const FRAME_BORDER: Color = Color::hex(0x3e3d44);
-const TITLE_SEPARATOR: Color = Color::hex(0x2c2b30);
-const TEXT: Color = Color::hex(0xe8e7ea);
-const MUTED: Color = Color::hex(0x85838b);
 /// Caption buttons (minimize, maximize or restore, close) at the right end
 /// of the title bar, as tall as the bar.
 const BUTTON_W: i32 = 46;
 const BUTTON_ICON: i32 = 16;
-const BUTTON_HOVER: Color = Color::hex(0x34333a);
-const BUTTON_PRESSED: Color = Color::hex(0x3d3c43);
-const BUTTON_DISABLED: Color = Color::hex(0x55545b);
-const CLOSE_HOVER: Color = Color::hex(0xe5484d);
-const CLOSE_PRESSED: Color = Color::hex(0xc23a3f);
-const CLOSE_MARK: Color = Color::hex(0xffffff);
 /// Two presses on a title bar within this time are a double click.
 const DOUBLE_CLICK_MS: u64 = 400;
-const SHADOW_COLOR: Color = Color::hex(0x000000);
 
 #[derive(Clone, Copy)]
 struct Client {
@@ -211,6 +199,8 @@ struct Server {
     clip_seq: u64,
     /// The keyboard layout that turns key positions into key codes.
     layout: Layout,
+    /// The appearance code every program draws with (ADR-0031).
+    appearance: u32,
 }
 
 fn map(next: &mut u64, mem: Handle) -> Result<(u64, u64), i64> {
@@ -425,6 +415,26 @@ impl Server {
         }
     }
 
+    /// Switches every program to another theme or mode: the window
+    /// frames are redrawn here, the programs redraw their surfaces.
+    fn set_appearance(&mut self, code: u32) {
+        let a = Appearance::from_code(code);
+        self.appearance = a.code();
+        theme::set(a);
+        println!("display: appearance {} {}", a.theme.id(), a.mode.id());
+        for i in 0..MAX_OUTPUTS {
+            if let Some(o) = self.outputs[i] {
+                self.compose(o.rect);
+            }
+        }
+        for i in 0..MAX_CLIENTS {
+            if let Some(c) = self.clients[i] {
+                let e = Event::new(EventKind::AppearanceChanged, 0, self.appearance, 0, 0);
+                self.send(c.badge, e);
+            }
+        }
+    }
+
     // ---- composition --------------------------------------------------
 
     /// Surface indices from bottom to top.
@@ -465,7 +475,7 @@ impl Server {
             let local = Rect::new(area.x - ox, area.y - oy, area.w, area.h);
             let mut c = Canvas::new(o.back(), o.rect.w, o.rect.h, o.rect.w as usize);
             c.set_clip(local);
-            c.fill_rect(local, BACKGROUND);
+            c.fill_rect(local, color::desktop());
             for &i in &order[..n] {
                 let s = self.surfaces[i].as_ref().unwrap();
                 if !s.visible || s.footprint().intersect(&area).is_empty() {
@@ -1099,6 +1109,7 @@ impl Server {
                 let p = self.primary();
                 reply.data[0] = p.w as u64;
                 reply.data[1] = p.h as u64;
+                reply.data[2] = self.appearance as u64;
             }
             DISPLAY_EVENTS if msg.cap != ipc::NO_CAP => {
                 let n = msg.cap as Handle;
@@ -1241,6 +1252,7 @@ impl Server {
                 );
                 self.outputs_changed();
             }
+            APPEARANCE_SET if system => self.set_appearance(msg.data[0] as u32),
             GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
                 self.gpu = Some(msg.cap as Handle);
             }
@@ -1361,15 +1373,15 @@ fn draw_frame(
     font: &foddi_gfx::Font,
 ) {
     let f = s.frame();
-    let alpha = if focused { 150 } else { 90 };
-    c.drop_shadow(f, RADIUS, SHADOW, SHADOW_OFFSET, SHADOW_COLOR, alpha);
-    c.fill_round_rect(f, RADIUS, FRAME_BORDER);
-    let bar = if focused { TITLE_FOCUSED } else { TITLE_UNFOCUSED };
+    let alpha = color::shadow_alpha() * if focused { 5 } else { 3 } / 5;
+    c.drop_shadow(f, RADIUS, SHADOW, SHADOW_OFFSET, color::shadow(), alpha);
+    c.fill_round_rect(f, RADIUS, color::frame_border());
+    let bar = if focused { color::title_focused() } else { color::title_unfocused() };
     c.fill_round_rect(f.inset(1), RADIUS - 1, bar);
     // Separator between title bar and content.
-    c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), TITLE_SEPARATOR);
+    c.fill_rect(Rect::new(f.x + 1, s.rect.y - 1, f.w - 2, 1), color::title_separator());
     // Title centred over the whole bar, clear of the buttons.
-    let text = if focused { TEXT } else { MUTED };
+    let text = if focused { color::title_text() } else { color::title_muted() };
     let buttons = s.button(Caption::Minimize);
     let room = Rect::new(f.x + 12, f.y, buttons.x - f.x - 20, TITLE_HEIGHT);
     let tw = font.width(s.title());
@@ -1383,10 +1395,10 @@ fn draw_frame(
         let state = over.filter(|o| o.0 == b && enabled).map(|o| o.1);
         if let Some(pressed) = state {
             let fill = match (b, pressed) {
-                (Caption::Close, false) => CLOSE_HOVER,
-                (Caption::Close, true) => CLOSE_PRESSED,
-                (_, false) => BUTTON_HOVER,
-                (_, true) => BUTTON_PRESSED,
+                (Caption::Close, false) => color::close_hover(),
+                (Caption::Close, true) => color::close_pressed(),
+                (_, false) => color::caption_hover(),
+                (_, true) => color::caption_pressed(),
             };
             // Filling the bar's own shape keeps the window's rounded corner
             // under the close button.
@@ -1395,8 +1407,8 @@ fn draw_frame(
             c.set_clip(old);
         }
         let mark = match (b, state.is_some(), enabled) {
-            (_, _, false) => BUTTON_DISABLED,
-            (Caption::Close, true, _) => CLOSE_MARK,
+            (_, _, false) => color::caption_disabled(),
+            (Caption::Close, true, _) => Color::hex(0xffffff),
             _ => text,
         };
         let shape = match b {
@@ -1493,6 +1505,7 @@ fn main() -> i32 {
         clip_len: 0,
         clip_seq: 0,
         layout: Layout::Us,
+        appearance: Appearance::DEFAULT.code(),
     };
     s.compose(s.bounds());
     println!("display: ready ({width}x{height})");

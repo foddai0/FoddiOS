@@ -5,9 +5,14 @@
 //!
 //! Format: `lang=<code>` and `name=<name>` lines.
 //!
-//! The keyboard layout chosen on the taskbar is kept apart, in
+//! The appearance (theme and light/dark mode, ADR-0031) is saved apart in
+//! `FoddiOS/appearance` as `theme=<id>` and `mode=<id>` lines, whenever
+//! Settings changes it.
+//!
+//! The keyboard layout chosen on the taskbar is kept apart too, in
 //! `FoddiOS/keyboard` (the layout's code, such as `it`).
 
+use foddi_gfx::theme::Appearance;
 use foddi_keymap::Layout;
 use foddi_locale::Lang;
 use libfoddi::fs::Mount;
@@ -18,6 +23,7 @@ use crate::setup::Name;
 
 const DIR: &str = "FoddiOS";
 const PATH: &str = "FoddiOS/profile";
+const APPEARANCE: &str = "FoddiOS/appearance";
 const KEYBOARD: &str = "FoddiOS/keyboard";
 /// Where the buffer shared with the disk server is mapped.
 const BUF: u64 = 0x1000_0000;
@@ -67,6 +73,34 @@ pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
     match m.save(PATH, &buf[..len]) {
         Ok(()) => println!("shell: profile saved"),
         Err(e) => println!("shell: profile not saved: error {e}"),
+    }
+}
+
+/// The saved appearance, or the default one.
+pub fn load_appearance(disk: &mut Option<Mount>) -> Appearance {
+    let Some(m) = disk.as_mut() else { return Appearance::DEFAULT };
+    let Ok(f) = m.open(APPEARANCE) else { return Appearance::DEFAULT };
+    let mut buf = [0u8; 64];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    core::str::from_utf8(&buf[..n]).map_or(Appearance::DEFAULT, Appearance::parse)
+}
+
+/// Saves the appearance; quietly does nothing without a disk.
+pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
+    let Some(m) = disk.as_mut() else { return };
+    if let Ok(f) = m.create(DIR, true) {
+        m.close(f);
+    }
+    let mut buf = [0u8; 48];
+    let mut len = 0;
+    for part in ["theme=", a.theme.id(), "\nmode=", a.mode.id(), "\n"] {
+        buf[len..len + part.len()].copy_from_slice(part.as_bytes());
+        len += part.len();
+    }
+    match m.save(APPEARANCE, &buf[..len]) {
+        Ok(()) => println!("shell: appearance saved ({} {})", a.theme.id(), a.mode.id()),
+        Err(e) => println!("shell: appearance not saved: error {e}"),
     }
 }
 

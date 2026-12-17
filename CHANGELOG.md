@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Appearance: Settings > Appearance picks light or dark mode and a colour
+  theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
+  and the window frames follow at once, and the choice is saved
+  (ADR-0031). The interface now draws with semantic design tokens built on
+  primitive colour ramps, and a host test checks WCAG AA contrast for
+  every theme in both modes.
 - Windows programs: the 30-day Windows compatibility program
   (`docs/WINDOWS_COMPAT_PLAN.md`, ADR-0040). Day 1: a real console screen
   buffer with text attributes, the console cell functions of kernel32
@@ -23,6 +29,12 @@ release moves it under its version when `develop` is merged into `main`.
   line input modes with or without echo, Ctrl+C handlers
   (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
   `_kbhit` and friends of the C runtimes.
+- Windows programs, day 3: the C++ exception tables of Visual C++ 2019 and
+  later (`__CxxFrameHandler4` in `vcruntime140_1.dll`), `__fastfail` and
+  `RaiseFailFastException` (the way `/GS` failures end a program),
+  `setjmp`/`longjmp` with unwinding through C++ destructors, the exception
+  state of the C++ library (`__current_exception`, `__uncaught_exceptions`,
+  `_set_se_translator`) and the interlocked singly linked lists.
 - Keyboard: the Italian layout (`è à ò ù ì`, AltGr for `@ # [ ] { } €`)
   next to US English. The `ENG` / `ITA` indicator next to the clock
   switches the layout with a click and the choice is kept on the disk
@@ -34,6 +46,10 @@ release moves it under its version when `develop` is merged into `main`.
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it
   when a program ends.
+
+### Changed
+- Dark mode buttons and accent fills have dark text on the accent (white
+  on the orange was below AA contrast).
 
 ## [0.2.1] — 2026-12-16
 

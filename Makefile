@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/locale libc/keymap libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
+HOST_CRATES := libc/gfx libc/locale libc/keymap libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -31,7 +31,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -139,6 +139,13 @@ build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
 build/win/%.exe: userland/win/fixtures/%.cpp $(WIN_LIBS) build/win/vcruntime140.lib
 	clang++ --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/$*.obj
 	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS) build/win/vcruntime140.lib
+
+# The same program with the exception tables of Visual C++ 2019 and later
+# (__CxxFrameHandler4), which tools/fh4conv.py writes in place of clang's.
+build/win/vcxx4.exe: userland/win/fixtures/vcxx.cpp tools/fh4conv.py $(WIN_LIBS) build/win/vcruntime140.lib build/win/vcruntime140_1.lib
+	clang++ --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -DFH4 -c $< -o build/win/vcxx4.obj
+	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/vcxx4.obj $(WIN_LIBS) build/win/vcruntime140.lib build/win/vcruntime140_1.lib
+	python3 tools/fh4conv.py $@
 
 limine:
 	tools/limine.sh
@@ -266,11 +273,25 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
+  $(APPEARANCE_SCRIPT) \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-apps-$$fw.ppm \
   move:-2000,-2000 move:500,103 dclick until:claude:_resized_to_1278x713 wait:1 dump:build/screen-claude-maximized-$$fw.ppm \
   $(BROWSER_SCRIPT)
+
+# Appearance (part of the desktop test, with Settings open): the Light
+# tile, then Violet, Dark and Maestrale. Every change goes to every
+# program and the shell saves it; the persistence boot must start in
+# Maestrale dark. The Settings window's content starts at 180,82.
+APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
+  move:-2000,-2000 move:622,297 press release until:shell:_appearance_saved_(orange_light) wait:1 \
+  dump:build/screen-appearance-light-$$fw.ppm \
+  move:-2000,-2000 move:960,535 press release until:shell:_appearance_saved_(violet_light) wait:1 \
+  dump:build/screen-appearance-violet-$$fw.ppm \
+  move:-2000,-2000 move:914,297 press release until:shell:_appearance_saved_(violet_dark) wait:0.5 \
+  move:-2000,-2000 move:767,535 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
+  dump:build/screen-appearance-maestrale-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -448,7 +469,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
-	      "claude-d: full control on" "settings: Claude full control on" "claude-d: tool delete Claude (ok)" \
+	      "claude-d: full control on" "settings: Claude full control on" \
+	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
@@ -477,7 +500,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
 	      "crt.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
 	      "crt.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt.exe: Sorted: 1 3 5 7 9" "crt.exe: snprintf: build-0018 (10)" \
-	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: This line goes to stderr" \
+	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: longjmp: back with 5 from depth 0" "crt.exe: This line goes to stderr" \
 	      "crt.exe: atexit handler ran" "winrun: crt.exe exited with code 7" \
 	      "files.exe: Current directory: C:\\WinTest" "files.exe: Read back: WriteFile" \
 	      "files.exe: nota.txt: Ciao da un programma Windows!" "files.exe: nota.txt: Riga 2" \
@@ -491,7 +514,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "vcxx.exe: caught 42" "vcxx.exe: FileError by reference to its base" \
 	      "vcxx.exe: caught a copy with code 5" "vcxx.exe: caught the rethrown exception with code 8" \
 	      "vcxx.exe: nested catch sum 137" "vcxx.exe: caught B* with b = 2" \
-	      "vcxx.exe: the second exception replaced the first: 9" "vcxx.exe: objects destroyed: 15" \
+	      "vcxx.exe: the second exception replaced the first: 9" "vcxx.exe: longjmp returned 7" "vcxx.exe: uncaught exceptions while unwinding: 1" "vcxx.exe: objects destroyed: 19" \
 	      "vcxx.exe: All C++ exception checks passed" "winrun: vcxx.exe exited with code 37" \
 	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
 	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \
@@ -535,8 +558,11 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
 	      "winrun: filedlg.exe exited with code 48" \
 	      "console.exe: All console checks passed" "winrun: console.exe exited with code 53" \
+	      "vcxx4.exe: caught 42" "vcxx4.exe: caught B* with b = 2" "vcxx4.exe: longjmp returned 7" "vcxx4.exe: objects destroyed: 19" \
+	      "vcxx4.exe: All C++ exception checks passed" "vcxx4.exe: Ending with a fast fail" \
+	      "winrun: vcxx4.exe: fast fail (code 2)" "winrun: vcxx4.exe exited with code 3221226505" \
 	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -554,6 +580,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "sk-ant-api03-foddios-test" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
+	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=bb5214 has=f3f3f6 has=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-appearance-maestrale-$$fw.ppm has=6383c6 has=1c1b1f has=242328 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
@@ -566,7 +596,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
@@ -687,7 +717,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
-	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=e5484d || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \

@@ -34,8 +34,6 @@ const NOTE_ATTR: u16 = 0x08;
 const PAD: i32 = 12;
 const LINE_H: i32 = 20;
 const BACKGROUND: Color = Color::hex(0x141317);
-const TEXT: Color = color::FOREGROUND;
-const NOTE: Color = color::MUTED;
 /// Exit code of a program whose console was closed or got Ctrl+C
 /// (`STATUS_CONTROL_C_EXIT`).
 pub const CONTROL_C_EXIT: u32 = 0xc000_013a;
@@ -78,6 +76,7 @@ pub fn get() -> Option<&'static mut Window> {
 /// showing `screen`.
 pub fn open(cap: Handle, lang: Lang, title: &str, screen: &mut Screen) -> Result<(), i64> {
     let mut d = Display::connect(cap)?;
+    foddi_gfx::theme::apply(d.appearance);
     let font = Font::parse(MONO);
     let advance = font.glyph('M').map_or(8 * 64, |g| g.advance);
     let width = 2 * PAD + (COLS as i32 * advance + 63) / 64;
@@ -107,13 +106,14 @@ pub fn open(cap: Handle, lang: Lang, title: &str, screen: &mut Screen) -> Result
 }
 
 /// The colour of console colour `index` in this window: the window's own
-/// background, text and note colours for black, grey and dark grey, the
+/// background, text and note colours for black, grey and dark grey (a
+/// console stays dark in both modes, ADR-0031), the
 /// Windows console's colours for the others.
 fn colour(index: u16) -> Color {
     match index & 0xf {
         0 => BACKGROUND,
-        7 => TEXT,
-        8 => NOTE,
+        7 => Color::hex(0xf2f1f4),
+        8 => Color::hex(0x9d9ba3),
         i => Color::hex(PALETTE[i as usize]),
     }
 }
@@ -166,7 +166,7 @@ impl Window {
             if self.reading && screen.cursor_visible && row == screen.cy {
                 let x = col_x(self.advance, screen.cx);
                 let cw = (self.advance + 63) / 64;
-                c.fill_rect(Rect::new(x, y + LINE_H - 4, cw, 2), color::PRIMARY);
+                c.fill_rect(Rect::new(x, y + LINE_H - 4, cw, 2), color::primary());
             }
         }
         let r = self.row_rect(first).union(&self.row_rect(end - 1));
