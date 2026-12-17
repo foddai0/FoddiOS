@@ -600,7 +600,7 @@ pub fn user_resize(h: u64, cw: i32, ch: i32, edges: u32) {
     if edges & 1 != 0 {
         want.x = old.right() - want.w;
     }
-    if edges & 2 != 0 {
+    if edges & 4 != 0 {
         want.y = old.bottom() - want.h;
     }
     let wa = work_area();
