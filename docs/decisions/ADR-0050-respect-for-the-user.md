@@ -35,12 +35,13 @@ aimed at the same people, so these need to be rules, not intentions.
    ordinary processes that init can replace while the system runs; an update
    restarts the machine only when it changes the kernel, init or the boot files,
    and says so before it is installed (WF11).
-7. **Your data stays on your computer.** FoddiOS has no account and no
+7. **Your data stays on your computer unless you send it.** FoddiOS has no account and no
    service of its own that receives or keeps users' files, activity or AI
    conversations: those stay on the user's machine. The project's update server,
    when there is one, only hands out update files; like any web server it sees
-   the address that asks. When the user chooses to use Claude, what they send to
-   it goes to Anthropic with their own API key, under their agreement with
+   the address that asks. When the user connects Claude, what Claude handles for
+   them (messages, files it reads, reports from Claude features they turn on,
+   web searches) goes to Anthropic with their own API key, under their agreement with
    Anthropic. Other services the system contacts (time server, CISA/NVD feeds
    when discovery is on) are listed in the README's Privacy section.
 8. **AI on request.** Every AI feature can be turned off with one switch and
