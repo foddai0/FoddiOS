@@ -143,6 +143,16 @@ pub const NET_DEVICES: u64 = 19;
 /// netd: allows (`data[0]` = 1) or stops network discovery and saves the
 /// choice (administrators only). Allowing starts a sweep at once.
 pub const NET_SET_DISCOVERY: u64 = 20;
+/// netd: sends one UDP datagram and waits for the answer (ADR-0045). The
+/// buffer holds the 16-byte server address, then the datagram;
+/// `data[0]` its length (at most 512), `data[1]` the server's port,
+/// `data[2]` how long to wait in ms (0 = 2 s, at most 10 s). Only the
+/// server, from that port, can answer, to the random local port the
+/// datagram left from. Reply: `data[0]` length of the answer, copied to
+/// the start of the buffer (`ETIMEDOUT` without one).
+pub const UDP_EXCHANGE: u64 = 21;
+/// Largest datagram of a `UDP_EXCHANGE`.
+pub const UDP_EXCHANGE_MAX: usize = 512;
 /// Length of the `NET_STATUS` record.
 pub const STATUS_SIZE: usize = 240;
 
@@ -619,6 +629,35 @@ impl Net {
             }
         }
         Err(last)
+    }
+
+    /// Sends `data` to `to`:`port` over UDP and copies the answer into
+    /// `out` (see `UDP_EXCHANGE`); returns its length.
+    pub fn udp_exchange(
+        &mut self,
+        to: IpAddr,
+        port: u16,
+        data: &[u8],
+        timeout_ms: u64,
+        out: &mut [u8],
+    ) -> Result<usize, i64> {
+        if data.len() > UDP_EXCHANGE_MAX {
+            return Err(EINVAL);
+        }
+        let addr = match to {
+            IpAddr::V4(v4) => Ipv6::from_v4(v4).0,
+            IpAddr::V6(v6) => v6.0,
+        };
+        self.buf[..16].copy_from_slice(&addr);
+        self.buf[16..16 + data.len()].copy_from_slice(data);
+        let mut msg = Message::new(UDP_EXCHANGE);
+        msg.data[0] = data.len() as u64;
+        msg.data[1] = port as u64;
+        msg.data[2] = timeout_ms;
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len()).min(UDP_EXCHANGE_MAX);
+        out[..n].copy_from_slice(&self.buf[..n]);
+        Ok(n)
     }
 
     /// Sends an ICMP or ICMPv6 echo; returns the round trip in ms.

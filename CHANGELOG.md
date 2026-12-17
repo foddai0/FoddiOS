@@ -87,6 +87,13 @@ release moves it under its version when `develop` is merged into `main`.
   log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
   report entry uses it), `make test-r710` on an emulated R710, and an
   installation guide in `docs/hardware/dell-poweredge-r710.md`.
+- Date and time: the clock is set automatically from internet time
+  servers (SNTP, IPv4 and IPv6, by the new `timed` service, every hour),
+  and the CMOS clock is corrected too; 52 time zones with their daylight
+  saving rules (Europe/Rome by default); Settings > Date & time shows the
+  last sync, syncs now, turns the automatic time off and picks the server
+  and the zone; a click on the taskbar clock opens a calendar with a
+  button to those settings (ADR-0045).
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved

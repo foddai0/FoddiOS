@@ -82,6 +82,7 @@
 | V1 | VM | **Hypervisor core (AMD-V)** | VM and vCPU kernel objects, nested paging, world switch, exits to a user-space monitor | A 32-bit and a 64-bit guest run in QEMU under `make test` | Done | 3–5 days |
 | S1 | Server/NAS | **Disks** | `storaged`: every block driver registers its disks; partitions (GPT and MBR) listed, created and deleted; FAT32 formatting; mounts that come and go at run time; Settings > Disks | On a second empty virtual disk the user creates two partitions in Settings, formats them and finds both in Files | Done | 6–8 days |
 | S4 | Server/NAS | **NAS disks** | Disk hot-plug, RAID1 mirroring, SMART health | A mirrored volume keeps working when one virtual disk is removed and rebuilds when it is added back | Done | 8–12 days |
+| D9 | Desktop | **Date and time** | Network time (SNTP through `timed` and netd UDP), time zones with daylight saving rules, a calendar flyout from the taskbar clock, a Date & time page in Settings (time server, zone, automatic time) (ADR-0045) | The clock sets itself from a time server at first boot; clicking the clock opens the calendar, whose button opens Date & time where the zone is changed | Done | 2–3 days |
 
 ## Later (ideas)
 

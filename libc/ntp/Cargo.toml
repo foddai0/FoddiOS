@@ -1,0 +1,8 @@
+[package]
+name = "foddi-ntp"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS SNTP client messages (RFC 4330 / RFC 5905): requests, replies, clock offset"
+publish = false
+
+[dependencies]
