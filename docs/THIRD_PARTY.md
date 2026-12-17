@@ -11,6 +11,13 @@ FoddiOS code is written from scratch. The following third-party components are u
 | Mozilla CA root list (packaged as `ca-certificates`) | 27 root certificates in `libc/tls/roots/roots.der`, selected and converted by `tools/mkroots.sh` | Public certificate data; the list comes from Mozilla's NSS `certdata.txt` (MPL-2.0) |
 | MinGW-w64 runtime, libgcc, libstdc++ | Linked into the Windows test programs in the image (`build/win/*.exe`, from `userland/win/fixtures/mingw`) | MinGW-w64 runtime: ZPL-2.1 and public domain, with some files under other permissive licences (its notice file, `assets/licenses/mingw-w64-runtime.txt`, goes into `NOTICES.txt`); libgcc and libstdc++: GPL-3.0 with the GCC Runtime Library Exception |
 
+### Data fetched at run time (not stored in the repository or the images)
+
+| Source | Used for | Terms |
+|--------|----------|-------|
+| [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The Security Center's daily match against the home network's devices (ADR-0035) | CC0 / public domain |
+| [NVD CVE API 2.0](https://nvd.nist.gov/developers) | Keyword searches for the devices' makers and programs (ADR-0035) | NVD terms of use: "This product uses the NVD API but is not endorsed or certified by the NVD." Shown in the security report, Settings > Devices and the README; public rate limit, no key |
+
 ## Notices in the images
 
 `tools/mknotices.sh` writes `NOTICES.txt` (the FoddiOS licence, this list and
