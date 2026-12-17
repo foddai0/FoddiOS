@@ -40,6 +40,16 @@ const CLIENTS_BASE: u64 = 0x4000_0000;
 /// Cluster scratch space (a cluster is at most 64 KiB).
 static mut CLUSTER: [u8; BUF_SIZE] = [0; BUF_SIZE];
 
+/// The open files: kept out of the 64 KiB stack, which the volume code
+/// needs for itself.
+static mut OPEN_FILES: Open = Open::new();
+
+fn open_files() -> &'static mut Open {
+    // SAFETY: the server is single-threaded and `main` takes the only
+    // reference, once.
+    unsafe { &mut *core::ptr::addr_of_mut!(OPEN_FILES) }
+}
+
 pub fn cluster_buf() -> &'static mut [u8; BUF_SIZE] {
     // SAFETY: the server is single-threaded and every user of the buffer
     // finishes with it before the next one starts.
@@ -79,8 +89,15 @@ struct Open(
 );
 
 impl Open {
-    fn new() -> Open {
+    const fn new() -> Open {
         Open([None; MAX_OPEN], [None; MAX_OPEN], [None; MAX_LOCKS])
+    }
+
+    /// Forgets every open file (a removable disk went away).
+    fn clear(&mut self) {
+        self.0 = [None; MAX_OPEN];
+        self.1 = [None; MAX_OPEN];
+        self.2 = [None; MAX_LOCKS];
     }
 
     /// Forgets open file `id`: its claim and its locks go too.
@@ -391,7 +408,7 @@ fn main() -> i32 {
     let mut last_try = libfoddi::syscall::uptime_ms();
 
     let mut clients = Clients::new(CLIENTS_BASE);
-    let mut open = Open::new();
+    let open = open_files();
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
@@ -552,7 +569,7 @@ fn main() -> i32 {
             reply = Message::new(e as u64);
             if e == ENODEV && removable && vol.take().is_some() {
                 println!("fat: the removable disk is gone");
-                open = Open::new();
+                open.clear();
             }
         }
         let _ = ipc::reply(token, &reply);
