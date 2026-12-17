@@ -1,0 +1,9 @@
+[package]
+name = "foddi-backup"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS backups: encrypted, deduplicated, versioned repositories on any object store (ADR-0058)"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }
