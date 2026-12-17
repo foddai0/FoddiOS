@@ -440,6 +440,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "winobj"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "winrun"
 version = "0.1.0"
 dependencies = [

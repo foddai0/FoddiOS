@@ -11,9 +11,10 @@
 //! the mappings of the file it writes. That keeps a program's own views and
 //! file reads coherent, which is what Windows guarantees within a process.
 //! Mappings without a file ("backed by the paging file") start zeroed.
-//! Named mappings can be opened again in the same process
-//! (`OpenFileMapping`); sharing them with other processes comes with the
-//! named objects of day 6 of the Windows plan.
+//! Named mappings are shared with other processes through `winobj`
+//! (`named`): the memory object goes to the server, and a process that
+//! opens the name maps the same object. Only the process that made a file
+//! mapping writes it back to the file.
 
 use crate::files;
 use crate::layout::{GRANULE, VIEWS, VIEWS_LIMIT, page_up};
@@ -41,11 +42,16 @@ pub struct Mapping {
     pub file: Option<String>,
     pub name: Option<String>,
     pub executable: bool,
+    /// Its id in `winobj` when other processes can open it by name.
+    pub shared: Option<u64>,
 }
 
 impl Drop for Mapping {
     fn drop(&mut self) {
         let _ = ipc::cap_close(self.mem);
+        if let Some(id) = self.shared {
+            crate::named::close(id);
+        }
     }
 }
 
@@ -95,14 +101,87 @@ pub fn create(
 ) -> Result<Arc<Mapping>, u32> {
     let mem =
         ipc::mem_create(page_up(size.max(1))).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
-    let m = Arc::new(Mapping { mem, size, access, file, name, executable });
+    let m = Mapping { mem, size, access, file, name, executable, shared: None };
     if let Some(path) = &m.file {
         load(&m, path, 0, size)?;
     }
+    Ok(register(m))
+}
+
+fn register(m: Mapping) -> Arc<Mapping> {
+    let m = Arc::new(m);
     let s = state();
     s.all.retain(|w| w.strong_count() > 0);
     s.all.push(Arc::downgrade(&m));
-    Ok(m)
+    m
+}
+
+/// Makes the mapping `m` known to other processes by its name. When the
+/// name is taken by a mapping of another process already, that one is
+/// returned instead, with `true`. On failure `m` comes back with the
+/// error, still usable inside this process.
+pub fn share(m: Arc<Mapping>) -> Result<(Arc<Mapping>, bool), (u32, Arc<Mapping>)> {
+    let Some(name) = m.name.clone() else { return Ok((m, false)) };
+    let found = match crate::named::create(
+        libfoddi::winobj::KIND_MAPPING,
+        &name,
+        [m.size, 0, 0],
+        Some(m.mem),
+    ) {
+        Ok(f) => f,
+        Err(e) => return Err((named_error(e), m)),
+    };
+    if !found.existed {
+        // Nobody else holds `m` yet (just made), so it can be changed;
+        // `create` registered it, and the new one replaces it there.
+        return match Arc::try_unwrap(m) {
+            Ok(mut m) => {
+                m.shared = Some(found.id);
+                Ok((register(m), false))
+            }
+            Err(m) => {
+                crate::named::close(found.id);
+                Err((crate::api::error::INVALID_PARAMETER, m))
+            }
+        };
+    }
+    let Some(mem) = found.mem else {
+        crate::named::close(found.id);
+        return Err((crate::api::error::INVALID_PARAMETER, m));
+    };
+    let other = Mapping {
+        mem,
+        size: found.size,
+        access: m.access,
+        file: None,
+        name: Some(name),
+        executable: m.executable,
+        shared: Some(found.id),
+    };
+    Ok((register(other), true))
+}
+
+/// The mapping another process (or this one) shared as `name`.
+pub fn open_shared(name: &str, access: Access) -> Result<Arc<Mapping>, u32> {
+    let found = crate::named::open(libfoddi::winobj::KIND_MAPPING, name).map_err(named_error)?;
+    let mem = found.mem.ok_or(crate::api::error::INVALID_PARAMETER)?;
+    Ok(register(Mapping {
+        mem,
+        size: found.size,
+        access,
+        file: None,
+        name: Some(name.into()),
+        executable: false,
+        shared: Some(found.id),
+    }))
+}
+
+fn named_error(e: i64) -> u32 {
+    match e {
+        libfoddi::syscall::ENOENT => files::werr::FILE_NOT_FOUND,
+        libfoddi::syscall::EBADF => files::werr::INVALID_HANDLE,
+        _ => crate::api::error::NOT_ENOUGH_MEMORY,
+    }
 }
 
 /// The live mapping named `name`.
@@ -111,7 +190,8 @@ pub fn find(name: &str) -> Option<Arc<Mapping>> {
         .all
         .iter()
         .filter_map(Weak::upgrade)
-        .find(|m| m.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        // Object names are case-sensitive on Windows.
+        .find(|m| m.name.as_deref() == Some(name))
 }
 
 /// Runs `f` with the object mapped at a scratch address.
@@ -257,6 +337,7 @@ fn private_copy(m: &Mapping) -> Result<Arc<Mapping>, u32> {
         file: None,
         name: None,
         executable: m.executable,
+        shared: None,
     });
     with_scratch(m, |from| {
         with_scratch(&copy, |to| {

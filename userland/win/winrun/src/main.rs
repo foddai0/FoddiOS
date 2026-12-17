@@ -38,6 +38,7 @@ mod mapping;
 mod memory;
 mod menus;
 mod modules;
+mod named;
 mod pipe;
 mod process;
 mod registry;

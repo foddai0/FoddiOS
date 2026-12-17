@@ -128,6 +128,12 @@ release moves it under its version when `develop` is merged into `main`.
   `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
   `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
 
+- Windows programs, day 6: named events, mutexes, semaphores and file
+  mappings are shared by all Windows programs through the new `winobj`
+  server (single-instance programs see `ERROR_ALREADY_EXISTS`), with
+  `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
+  `WAIT_ABANDONED` for mutexes left by an ended thread or process.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`

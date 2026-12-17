@@ -10,20 +10,24 @@
 
 use crate::threads;
 use alloc::sync::Arc;
+use alloc::sync::Weak;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use libfoddi::ipc::{self, Handle};
-use libfoddi::{process, syscall};
+use libfoddi::{process, syscall, winobj};
 
 pub enum Kind {
     Event {
         manual: bool,
         set: bool,
     },
-    /// `owner` is a thread id, 0 when free; `count` the recursion depth.
+    /// `owner` is a thread id, 0 when free; `count` the recursion depth;
+    /// `abandoned` when its owner ended holding it, until a wait takes it.
     Mutex {
         owner: u32,
         count: u32,
+        abandoned: bool,
     },
     Semaphore {
         count: u32,
@@ -40,6 +44,12 @@ pub enum Kind {
         process: Handle,
         pid: u32,
         code: Option<u32>,
+    },
+    /// A named object kept by `winobj` (`named`): its id there and its
+    /// kind (`winobj::KIND_*`).
+    Named {
+        id: u64,
+        kind: u64,
     },
 }
 
@@ -120,28 +130,43 @@ impl Waitable {
             Kind::Mutex { owner, .. } => *owner == 0 || *owner == me,
             Kind::Semaphore { count, .. } => *count > 0,
             Kind::Thread { ended, .. } => *ended,
-            Kind::Process { .. } => false,
+            // Asked of the server, in `wait`.
+            Kind::Process { .. } | Kind::Named { .. } => false,
         }
     }
 
-    /// Takes the object for thread `me` (it is ready).
-    fn take(&self, me: u32) {
+    /// Takes the object for thread `me` (it is ready); true when it was an
+    /// abandoned mutex.
+    fn take(&self, me: u32) -> bool {
         match self.kind() {
             Kind::Event { manual, set } => {
                 if !*manual {
                     *set = false;
                 }
             }
-            Kind::Mutex { owner, count } => {
+            Kind::Mutex { owner, count, abandoned } => {
                 *owner = me;
                 *count += 1;
+                return core::mem::take(abandoned);
             }
             Kind::Semaphore { count, .. } => *count -= 1,
-            Kind::Thread { .. } | Kind::Process { .. } => {}
+            Kind::Thread { .. } | Kind::Process { .. } | Kind::Named { .. } => {}
+        }
+        false
+    }
+
+    /// The `winobj` id of a named object of `kind`.
+    pub fn named(&self, kind: u64) -> Option<u64> {
+        match *self.kind() {
+            Kind::Named { id, kind: k } if k == kind => Some(id),
+            _ => None,
         }
     }
 
     pub fn set_event(&self, on: bool) -> bool {
+        if let Some(id) = self.named(winobj::KIND_EVENT) {
+            return crate::named::set_event(id, on as u64);
+        }
         let Kind::Event { set, .. } = self.kind() else { return false };
         *set = on;
         if on {
@@ -152,7 +177,10 @@ impl Waitable {
 
     /// Releases a mutex held by thread `me`; false if it does not hold it.
     pub fn release_mutex(&self, me: u32) -> bool {
-        let Kind::Mutex { owner, count } = self.kind() else { return false };
+        if let Some(id) = self.named(winobj::KIND_MUTEX) {
+            return crate::named::release_mutex(id, me);
+        }
+        let Kind::Mutex { owner, count, .. } = self.kind() else { return false };
         if *owner != me || *count == 0 {
             return false;
         }
@@ -167,6 +195,9 @@ impl Waitable {
     /// Adds `n` to a semaphore; the count before, or `None` past its
     /// maximum (or for another kind of object).
     pub fn release_semaphore(&self, n: u32) -> Option<u32> {
+        if let Some(id) = self.named(winobj::KIND_SEMAPHORE) {
+            return crate::named::release_semaphore(id, n);
+        }
         let Kind::Semaphore { count, max } = self.kind() else { return None };
         let before = *count;
         if n == 0 || n > *max - before {
@@ -180,8 +211,12 @@ impl Waitable {
 
 impl Drop for Waitable {
     fn drop(&mut self) {
-        if let Kind::Process { process, .. } = self.0.get_mut() {
-            let _ = ipc::cap_close(*process);
+        match self.0.get_mut() {
+            Kind::Process { process, .. } => {
+                let _ = ipc::cap_close(*process);
+            }
+            Kind::Named { id, .. } => crate::named::close(*id),
+            _ => {}
         }
     }
 }
@@ -189,25 +224,77 @@ impl Drop for Waitable {
 /// No time limit (`INFINITE`).
 pub const INFINITE: u32 = u32::MAX;
 
+/// Named objects are asked again after this many milliseconds at first,
+/// then less often, up to `NAMED_POLL_MAX_MS`.
+const NAMED_POLL_MS: u64 = 1;
+const NAMED_POLL_MAX_MS: u64 = 16;
+
+/// The wait ended on object `index`; `abandoned` when that was a mutex
+/// whose owner ended while holding it (`WAIT_ABANDONED`).
+pub struct Woken {
+    pub index: usize,
+    pub abandoned: bool,
+}
+
 /// Waits for one (`all` false) or all of `objects`, at most `timeout_ms`
-/// milliseconds. Returns the index of the object that ended the wait (0
-/// for `all`), or `None` after the time. Called with the winrun lock held;
+/// milliseconds. Returns the object that ended the wait (index 0 for
+/// `all`), or `None` after the time. Called with the winrun lock held;
 /// sleeps without it.
-pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<usize> {
+///
+/// Named objects live in `winobj`: they are tried there (all of them at
+/// once for `all`, after the others are ready) and the wait sleeps a few
+/// milliseconds between tries, as nothing wakes it when another process
+/// signals one.
+pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Woken> {
     let me = threads::current_id();
     let start = syscall::uptime_ms();
+    let named: Vec<(usize, u64)> = objects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match *o.kind() {
+            Kind::Named { id, .. } => Some((i, id)),
+            _ => None,
+        })
+        .collect();
+    let ids: Vec<u64> = named.iter().map(|n| n.1).collect();
+    let mut poll = NAMED_POLL_MS;
     loop {
         if all {
-            if objects.iter().all(|o| o.ready(me)) {
-                objects.iter().for_each(|o| o.take(me));
-                return Some(0);
+            let local_ready =
+                objects.iter().all(|o| matches!(o.kind(), Kind::Named { .. }) || o.ready(me));
+            if local_ready {
+                let mut abandoned = false;
+                let taken = if ids.is_empty() {
+                    true
+                } else {
+                    match crate::named::try_wait(&ids, true, me) {
+                        Ok(Some((_, a))) => {
+                            abandoned = a;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if taken {
+                    for o in objects.iter().filter(|o| !matches!(o.kind(), Kind::Named { .. })) {
+                        abandoned |= o.take(me);
+                    }
+                    return Some(Woken { index: 0, abandoned });
+                }
             }
-        } else if let Some(i) = objects.iter().position(|o| o.ready(me)) {
-            objects[i].take(me);
-            if let Kind::Process { pid, .. } = *objects[i].kind() {
-                crate::api::procapi::drain_console(Some(pid));
+        } else {
+            if let Some(i) = objects.iter().position(|o| o.ready(me)) {
+                let abandoned = objects[i].take(me);
+                if let Kind::Process { pid, .. } = *objects[i].kind() {
+                    crate::api::procapi::drain_console(Some(pid));
+                }
+                return Some(Woken { index: i, abandoned });
             }
-            return Some(i);
+            if !ids.is_empty()
+                && let Ok(Some((k, abandoned))) = crate::named::try_wait(&ids, false, me)
+            {
+                return Some(Woken { index: named[k].0, abandoned });
+            }
         }
         let left = if timeout_ms == INFINITE {
             syscall::FOREVER
@@ -223,7 +310,59 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<usi
         } else {
             left
         };
+        let left = if ids.is_empty() {
+            left
+        } else {
+            let l = left.min(poll);
+            poll = (poll * 2).min(NAMED_POLL_MAX_MS);
+            l
+        };
         let seen = CHANGES.load(Ordering::Acquire);
         threads::call_out(|| syscall::futex_wait(CHANGES.as_ptr(), seen, left));
     }
+}
+
+/// The mutexes of this process, to abandon those a thread holds when it
+/// ends.
+struct Mutexes(UnsafeCell<Vec<Weak<Waitable>>>);
+
+// SAFETY: only used under the winrun lock.
+unsafe impl Sync for Mutexes {}
+
+static MUTEXES: Mutexes = Mutexes(UnsafeCell::new(Vec::new()));
+
+/// A new mutex of this process, owned by thread `owner` (0: free).
+pub fn new_mutex(owner: u32) -> Arc<Waitable> {
+    let m = Arc::new(Waitable::new(Kind::Mutex {
+        owner,
+        count: (owner != 0) as u32,
+        abandoned: false,
+    }));
+    // SAFETY: under the winrun lock; no reference is kept.
+    let all = unsafe { &mut *MUTEXES.0.get() };
+    all.retain(|w| w.strong_count() > 0);
+    all.push(Arc::downgrade(&m));
+    m
+}
+
+/// Thread `thread` ends: the mutexes it holds are abandoned (the next wait
+/// on one gets `WAIT_ABANDONED`), here and in `winobj`.
+pub fn thread_exited(thread: u32) {
+    // SAFETY: under the winrun lock; no reference is kept.
+    let all = unsafe { &mut *MUTEXES.0.get() };
+    let mut freed = false;
+    for m in all.iter().filter_map(Weak::upgrade) {
+        if let Kind::Mutex { owner, count, abandoned } = m.kind()
+            && *owner == thread
+        {
+            *owner = 0;
+            *count = 0;
+            *abandoned = true;
+            freed = true;
+        }
+    }
+    if freed {
+        changed();
+    }
+    crate::named::thread_ended(thread);
 }

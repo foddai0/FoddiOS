@@ -157,6 +157,8 @@ fn main() -> i32 {
     let storaged_usb =
         ipc::cap_mint(usb_block_ep, rights::SEND | rights::GRANT, 0x5b).expect("init: mint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Named objects of Windows programs, found through vfs.
+    let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -254,6 +256,8 @@ fn main() -> i32 {
     let envs_exe = text_object(ENVS_EXE, 0x5001_5000);
     const FILEMAP_EXE: &[u8] = b"/boot/filemap.exe";
     let filemap_exe = text_object(FILEMAP_EXE, 0x5001_6000);
+    const NAMED_EXE: &[u8] = b"/boot/named.exe";
+    let named_exe = text_object(NAMED_EXE, 0x5001_7000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -342,10 +346,12 @@ fn main() -> i32 {
                 Grant::all(fat_ep),
                 Grant::all(fat_system_ep),
                 Grant::all(usb_fat_ep),
+                Grant::all(winobj_ep),
             ],
             [0; 4],
             true,
         ),
+        Service::new("winobj", &[Grant::only(winobj_ep, rights::RECV)], [0; 4], true),
         Service::new(
             "storaged",
             &[
@@ -633,6 +639,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filemap_exe, rights::READ)],
             [FILEMAP_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Named objects shared with child processes (winobj).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(named_exe, rights::READ)],
+            [NAMED_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

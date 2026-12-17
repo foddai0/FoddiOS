@@ -36,23 +36,28 @@ exports! {
     OpenFileMappingA, OpenFileMappingW, UnmapViewOfFile,
 }
 
+/// "Local\\" and "Global\\" name the same objects (FoddiOS has one
+/// session).
 fn name_of(name: Option<String>) -> Option<String> {
-    name.filter(|n| !n.is_empty()).map(|n| {
-        // "Local\" and "Global\" name the same objects inside one process.
-        let n = n.strip_prefix("Local\\").or_else(|| n.strip_prefix("Global\\")).unwrap_or(&n);
-        n.into()
-    })
+    name.filter(|n| !n.is_empty()).map(|n| crate::named::canonical(&n).into())
 }
 
 fn create(file: u64, protect: u32, high: u32, low: u32, name: Option<String>) -> u64 {
     let name = name_of(name);
-    if let Some(n) = &name
-        && let Some(m) = mapping::find(n)
-    {
-        // An existing mapping of that name: a new handle to it.
-        let h = files::insert(Object::Mapping(m));
-        set_last_error(werr::ALREADY_EXISTS);
-        return h;
+    if let Some(n) = &name {
+        // An existing mapping of that name, in this process or another
+        // one: a new handle to it.
+        let found =
+            mapping::find(n).map(Ok).unwrap_or_else(|| mapping::open_shared(n, Access::Write));
+        match found {
+            Ok(m) => {
+                let h = files::insert(Object::Mapping(m));
+                set_last_error(werr::ALREADY_EXISTS);
+                return h;
+            }
+            Err(werr::INVALID_HANDLE) => return fail(werr::INVALID_HANDLE, 0),
+            Err(_) => {}
+        }
     }
     let (access, executable) = match protect & 0xff {
         PAGE_READONLY => (Access::Read, false),
@@ -95,13 +100,24 @@ fn create(file: u64, protect: u32, high: u32, low: u32, name: Option<String>) ->
         }
         Some(f.path.clone())
     };
-    match mapping::create(path, size, access, executable, name) {
-        Ok(m) => {
-            set_last_error(0);
-            files::insert(Object::Mapping(m))
+    let shared = name.is_some();
+    let m = match mapping::create(path, size, access, executable, name) {
+        Ok(m) => m,
+        Err(e) => return fail(e, 0),
+    };
+    // Other processes find it by its name; without the named-object
+    // server it stays known to this process only.
+    let (m, existed) = if shared {
+        match mapping::share(m) {
+            Ok(r) => r,
+            Err((werr::INVALID_HANDLE, _)) => return fail(werr::INVALID_HANDLE, 0),
+            Err((_, m)) => (m, false),
         }
-        Err(e) => fail(e, 0),
-    }
+    } else {
+        (m, false)
+    };
+    set_last_error(if existed { werr::ALREADY_EXISTS } else { 0 });
+    files::insert(Object::Mapping(m))
 }
 
 extern "win64" fn CreateFileMappingA(
@@ -128,9 +144,11 @@ extern "win64" fn CreateFileMappingW(
 
 fn open(name: Option<String>) -> u64 {
     let Some(name) = name_of(name) else { return fail(error::INVALID_PARAMETER, 0) };
-    match mapping::find(&name) {
-        Some(m) => files::insert(Object::Mapping(m)),
-        None => fail(werr::FILE_NOT_FOUND, 0),
+    let found =
+        mapping::find(&name).map(Ok).unwrap_or_else(|| mapping::open_shared(&name, Access::Write));
+    match found {
+        Ok(m) => files::insert(Object::Mapping(m)),
+        Err(e) => fail(e, 0),
     }
 }
 

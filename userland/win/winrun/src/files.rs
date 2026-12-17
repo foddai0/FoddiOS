@@ -161,6 +161,7 @@ const MOUNT_BUFFER_STRIDE: u64 = 0x10_0000;
 /// Lets go of every filesystem server this process used (at exit), so
 /// their client slots serve other programs.
 pub fn detach_all() {
+    crate::named::detach();
     for (_, m) in process::get().mounts.drain(..) {
         m.detach();
     }
