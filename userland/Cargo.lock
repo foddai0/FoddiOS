@@ -62,6 +62,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "disks"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "display"
 version = "0.1.0"
 dependencies = [
@@ -158,6 +167,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-netfilter"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-ntp"
 version = "0.1.0"
 
 [[package]]
@@ -285,6 +298,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "optimd"
+version = "0.1.0"
+dependencies = [
+ "foddi-json",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "ps2"
 version = "0.1.0"
 dependencies = [
@@ -356,6 +378,15 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "timed"
+version = "0.1.0"
+dependencies = [
+ "foddi-locale",
+ "foddi-ntp",
  "libfoddi",
 ]
 

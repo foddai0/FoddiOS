@@ -1,0 +1,11 @@
+[package]
+name = "optimd"
+version = "0.1.0"
+edition = "2024"
+description = "Automatic disk optimization: a daily report to Claude, maintenance within the user's rules"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-json = { path = "../../../libc/json" }
+foddi-locale = { path = "../../../libc/locale" }

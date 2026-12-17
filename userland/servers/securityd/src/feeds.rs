@@ -248,7 +248,7 @@ impl Feeds {
         let server = if self.test { TEST } else { CISA };
         match self.read_kev(&server) {
             Ok(entries) => {
-                let t = time::local(syscall::time_now_ms());
+                let t = time::local(syscall::time_zone(), syscall::time_now_ms());
                 self.last = Some(((t.hour, t.minute), entries));
                 self.failed = false;
                 self.next_ms = syscall::uptime_ms() + EVERY_MS;

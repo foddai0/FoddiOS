@@ -35,6 +35,7 @@ mod ipv6;
 mod lan;
 mod switch;
 mod tcp;
+mod udp;
 mod wire;
 
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
@@ -168,6 +169,7 @@ pub struct Stack {
     pings: [Option<Ping>; 8],
     ping_seq: u16,
     dns: dns::Resolver,
+    udp: udp::Exchanges,
     pub v6: ipv6::State,
     dhcp6: dhcp6::Client,
     pub fw: Firewall,
@@ -655,7 +657,8 @@ impl Stack {
             return;
         }
         let data = &u[8..len];
-        // Answers to our own DHCP requests and DNS questions.
+        // Answers to our own DHCP requests and DNS questions, and to
+        // programs' UDP exchanges.
         if src_port == DHCP_SERVER_PORT && dst_port == DHCP_CLIENT_PORT {
             if self.dhcp != DhcpState::Bound {
                 self.dhcp_input(data);
@@ -665,13 +668,17 @@ impl Stack {
         if let Some((slot, k)) = self.dns_match(&v4_mapped(src), src_port, dst_port) {
             return self.dns_input(slot, k, data);
         }
+        if let Some(slot) = self.udp_match(&v4_mapped(src), src_port, dst_port) {
+            return self.udp_answer(slot, data);
+        }
         // Anything else is unasked. No program receives datagrams yet,
         // so an allowed one still has nowhere to go.
         self.admit(Proto::Udp, src, src_port, dst_port, dst);
     }
 
     /// An IPv6 datagram (checksum checked): only answers to our DHCPv6 and
-    /// DNS questions are taken; nothing else listens on IPv6.
+    /// DNS questions and to programs' exchanges are taken; nothing else
+    /// listens on IPv6.
     pub fn udp_input6(&mut self, src: &Addr, u: &[u8]) {
         let (src_port, dst_port) = (be16(u, 0), be16(u, 2));
         let len = (be16(u, 4) as usize).clamp(8, u.len());
@@ -680,6 +687,8 @@ impl Stack {
             self.dhcp6_input(data);
         } else if let Some((slot, k)) = self.dns_match(src, src_port, dst_port) {
             self.dns_input(slot, k, data);
+        } else if let Some(slot) = self.udp_match(src, src_port, dst_port) {
+            self.udp_answer(slot, data);
         }
     }
 
@@ -801,6 +810,7 @@ impl Stack {
             self.pings[i] = Some(p);
         }
         self.dns_tick(now);
+        self.udp_tick(now);
         self.ipv6_tick(now);
         tcp::tick(self, now);
         self.lan_tick(now);
@@ -1130,6 +1140,17 @@ impl Stack {
                 let legacy = msg.label == proto::NET_RESOLVE;
                 self.resolve(pending, &name[..len], server, legacy, buf)
             }
+            proto::UDP_EXCHANGE => {
+                let len = d[0] as usize;
+                if len > udp::MAX_DATA || 16 + len > buf.len() {
+                    return reply_err(pending, EINVAL);
+                }
+                let mut to = [0u8; 16];
+                to.copy_from_slice(&buf[..16]);
+                let mut data = [0u8; udp::MAX_DATA];
+                data[..len].copy_from_slice(&buf[16..16 + len]);
+                self.udp_exchange(pending, to, d[1] as u16, &data[..len], d[2], buf)
+            }
             proto::NET_PING => self.ping(pending, v4_mapped(d[0] as u32)),
             proto::NET_PING6 => self.ping(pending, addr_from_words(d[0], d[1])),
             proto::TCP_CONNECT => self.connect(pending, v4_mapped(d[0] as u32), d[1] as u16, d[2]),
@@ -1243,6 +1264,7 @@ fn main() -> i32 {
             pings: [None; 8],
             ping_seq: 0,
             dns: dns::Resolver::new(),
+            udp: udp::Exchanges::new(),
             v6: ipv6::State::new(mac),
             dhcp6: dhcp6::Client::new(),
             fw: Firewall::new(),

@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+  disk kind, temperature, wear and usage per disk, safe eject, RAID 1
+  creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
+  disks; Settings > Optimization runs it on a schedule, with Claude or
+  built-in rules, within the user's rules.
 - Legal review: a `legal-reviewer` agent for Claude Code
   (`.claude/agents/legal-reviewer.md`) checks every change before it is
   pushed for licences, copyright, trademarks, privacy and the legal side of
@@ -77,6 +82,13 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Date and time: the clock is set automatically from internet time
+  servers (SNTP, IPv4 and IPv6, by the new `timed` service, every hour),
+  and the CMOS clock is corrected too; 52 time zones with their daylight
+  saving rules (Europe/Rome by default); Settings > Date & time shows the
+  last sync, syncs now, turns the automatic time off and picks the server
+  and the zone; a click on the taskbar clock opens a calendar with a
+  button to those settings (ADR-0045).
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved
