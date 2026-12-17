@@ -70,7 +70,11 @@ The script says on its first line whether QEMU runs with KVM.
   and 32 GB.
 - Times measured: see the table below; update it when the test suite grows a lot.
 
-| Machine | First run (cold caches) | Later runs |
-|---|---|---|
-| Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min | 35–90 min |
-| Valerio's PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB) | TBD | TBD |
+| Machine | Full gate (warm caches) |
+|---|---|
+| Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min |
+| Valerio's PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB), TCG | 31 min |
+| Same PC, KVM | 27 min |
+
+With cold caches, lint and the full build take about 4 minutes on the PC. The boot tests run one after another and mostly wait for the guest's output, so KVM saves
+only a few minutes; running the BIOS and UEFI boots side by side would save more.

@@ -73,6 +73,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
+  (Windows with Docker Desktop too), with KVM when available
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see docs/LOCAL-GATE.md. The
+  Dockerfile now has every package the tests need.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved
