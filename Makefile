@@ -480,7 +480,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: answer finished (0, 7 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -598,6 +598,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/journal/events.log | grep -q " notice eventd: boot" || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/FoddiOS/journal | grep -q "20[0-9][0-9]-[01][0-9]-[0-3][0-9]" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
@@ -776,7 +777,12 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe': a program or script with a document's extension" \
 	    "securityd: disk scanned in " \
 	    "netd: lan: network discovery allowed by the user" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" \
-	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" || exit 1; \
+	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" \
+	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): 'FoddiCam login:'" \
+	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): 'SimpleHTTP/" \
+	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet 'FoddiCam login:'" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || exit 1; \

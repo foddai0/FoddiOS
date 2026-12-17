@@ -174,6 +174,9 @@ fn main() -> i32 {
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
+    // The Security Center probes the home network's devices (A5).
+    let securityd_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -400,7 +403,11 @@ fn main() -> i32 {
         // The Security Center's file scanner (A4, ADR-0035).
         Service::new(
             "securityd",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(securityd_ep, rights::RECV)],
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(securityd_ep, rights::RECV),
+                Grant::all(securityd_net),
+            ],
             [0; 4],
             true,
         ),

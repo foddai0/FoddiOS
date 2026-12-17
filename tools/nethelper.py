@@ -261,6 +261,7 @@ APP_STEPS = [
     ("system_health", {}),
     ("security_status", {}),
     ("network_devices", {}),
+    ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
     ("focus_window", {"title": "Claude"}),
 ]
 
@@ -385,7 +386,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                                        "message": f"round {j}: tool results for {ids}"}})
             want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
                     "security_status": "FoddiOS security report",
-                    "network_devices": "network discovery is off"}
+                    "network_devices": "network discovery is off",
+                    "name_device": "52:55:0a:00:02:02 is now named 'Router di casa'"}
             if steps[j][0] in want:
                 content = result["content"][0].get("content")
                 if isinstance(content, list):
@@ -532,6 +534,27 @@ def port_scan():
         time.sleep(4)
 
 
+def old_camera():
+    # A pretend old IP camera with Telnet open on 2323 (QEMU's user network
+    # reaches it at 10.0.2.2): the Security Center's port probes must flag
+    # it as a high risk (A5, ADR-0036).
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 2323))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            # IAC DO TERMINAL-TYPE, then the login prompt.
+            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.settimeout(3)
+            conn.recv(64)
+        except OSError:
+            pass
+        conn.close()
+
+
+threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=port_scan, daemon=True).start()

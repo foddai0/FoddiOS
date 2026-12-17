@@ -48,6 +48,14 @@ release moves it under its version when `develop` is merged into `main`.
 - Settings > Network & internet > Devices: a switch to allow network
   discovery and the list of devices found (address, maker, MAC). Claude's
   new `network_devices` tool reads the same list.
+- Home network map, step 2: the Security Center tries 12 common ports on
+  each device found (Telnet, FTP, SSH, web panels, camera streams...),
+  reads their banners and flags risks such as an open Telnet or an old
+  camera web server; the map is saved in `FoddiOS/network-map` and Claude
+  sees it.
+- Devices on the home network can be named by asking Claude ("call the
+  camera Ingresso"); Settings > Devices shows the names, the open ports and
+  the risk of each device.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved

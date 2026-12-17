@@ -8,8 +8,12 @@
 //! - [`vendor`]: the maker of a network card from the first three bytes of
 //!   its MAC address (a short list of common makers, IEEE OUI assignments);
 //! - [`Devices`]: the devices seen, by IPv4 address and MAC.
+//! - [`probe`]: the ports tried on each device, banners and risks.
 
 #![no_std]
+
+pub mod names;
+pub mod probe;
 
 /// Whether an IPv4 address (host order) is on a private network: 10/8,
 /// 172.16/12, 192.168/16 or link-local 169.254/16.
