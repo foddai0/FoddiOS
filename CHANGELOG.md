@@ -130,10 +130,61 @@ release moves it under its version when `develop` is merged into `main`.
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
 
+- Windows programs, day 4: environment variables (the variables of a
+  Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
+  `GetEnvironmentStrings`, `ExpandEnvironmentStrings`, `getenv`, `_putenv`),
+  environment blocks and `STARTUPINFO` passed to child processes, child
+  processes writing into their parent's console, files as inherited
+  standard handles, `GetStartupInfo`, `CommandLineToArgvW`, temporary files
+  (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
+  `GetComputerName`.
+
+- Windows programs, day 5: sharing modes (`ERROR_SHARING_VIOLATION`, kept
+  by the FAT server's new `FS_SHARE` request), byte-range locks
+  (`LockFile(Ex)`, `UnlockFile(Ex)`, `FS_LOCK`), file mappings of files and
+  of memory (`CreateFileMapping`, `OpenFileMapping`, `MapViewOfFile`,
+  copy-on-write views, `FlushViewOfFile`, coherence with `ReadFile` and
+  `WriteFile`), `FILE_FLAG_DELETE_ON_CLOSE`, `GetFileInformationByHandle(Ex)`,
+  `SetFileInformationByHandle` (rename, delete, end of file),
+  `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
+  `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
+
+- Windows programs, day 6: named events, mutexes, semaphores and file
+  mappings are shared by all Windows programs through the new `winobj`
+  server (single-instance programs see `ERROR_ALREADY_EXISTS`), with
+  `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
+  `WAIT_ABANDONED` for mutexes left by an ended thread or process.
+
+- Windows programs, day 7: FoddiOS reports Windows 10 22H2 (10.0.19045)
+  through `RtlGetVersion`, `GetVersionEx`, `GetVersion`, `VerifyVersionInfo`
+  and the registry, following the manifest rules of Windows; VERSION.dll
+  reads version resources (`GetFileVersionInfo`, `VerQueryValue`); ntdll
+  gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
+  and the process, system and object queries.
+
+- Windows programs, day 8: English and Italian locales following the
+  FoddiOS language, with dates, times, numbers and currency formatted as on
+  Windows (`GetDateFormatEx`, `GetNumberFormatEx`, ...), locale-aware
+  string comparison and case mapping, the code pages 1252, 437 and 850,
+  and `setlocale`/`localeconv` in the C runtimes.
+
+- Task Manager: letters typed in quick succession select the first
+  process whose name starts with all of them, as in Windows lists.
+
 ### Fixed
+- The boot test's check that `mem_unmap` gives memory back measures the
+  test program's own memory instead of the system's free memory, which
+  dozens of Windows test programs change at the same time.
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
   stays visible to them.
+- The boot tests ran out of memory under UEFI with all the Windows test
+  programs starting at once: the test machines now have 512 MiB (the
+  health test keeps 256 MiB and starts no Windows programs), and the
+  crash test types its sign-in keys once the lock screen is up.
+- With the new services and Windows test programs starting together at
+  boot, a filesystem server could run out of its 32 client slots and
+  refuse a client; servers now take 64.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it

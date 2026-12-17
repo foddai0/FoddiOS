@@ -28,6 +28,7 @@ pub mod timesvc;
 pub mod update;
 pub mod vm;
 pub mod volumes;
+pub mod winobj;
 
 static mut START_ARGS: [u64; 4] = [0; 4];
 

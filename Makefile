@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -22,11 +22,11 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -92,6 +92,11 @@ build/win/dialogs.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/wi
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs-res.o -o $@ -lgdi32 -luser32
+
+build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixtures/mingw/osver/osver.rc userland/win/fixtures/mingw/osver/osver.manifest
+	mkdir -p build/win
+	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -421,7 +426,7 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
 # "Shut down" in the Start menu: the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  move:-2000,-2000 move:600,628 press release until:taskmgr:_ready wait:2.5 w wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  move:-2000,-2000 move:600,628 press release until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
@@ -618,8 +623,35 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "vcxx4.exe: caught 42" "vcxx4.exe: caught B* with b = 2" "vcxx4.exe: longjmp returned 7" "vcxx4.exe: objects destroyed: 19" \
 	      "vcxx4.exe: All C++ exception checks passed" "vcxx4.exe: Ending with a fast fail" \
 	      "winrun: vcxx4.exe: fast fail (code 2)" "winrun: vcxx4.exe exited with code 3221226505" \
-	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" \
+	      "envs.exe: expanded: uno-%NOPE%-%%" "envs.exe: argument 3 is d\\e, argument 5 is h\"i" \
+	      "envs.exe: the child sees FODDI_TEST=uno" "envs.exe: child returned 61" \
+	      "envs.exe: child with its own environment returned 62" "envs.exe: the child wrote: written by the child" \
+	      "envs.exe: All environment checks passed" "winrun: envs.exe exited with code 55" \
+	      "filemap.exe: a second writer gets error 32" "filemap.exe: reading locked bytes gets error 33" \
+	      "filemap.exe: locks work" "filemap.exe: ReadFile after writing the view: HELLO world" \
+	      "filemap.exe: the view after WriteFile: HELLO WORLD" "filemap.exe: the file after the views: HELLO WORLD!" \
+	      "filemap.exe: another view of the named mapping reads 42" "filemap.exe: final path: \\\\?\\C:\\MapTest\\data.bin" \
+	      "filemap.exe: drive C: is FAT32, names up to 255 characters, drive type 3, Z: type 5" \
+	      "filemap.exe: All file mapping and sharing checks passed" "winrun: filemap.exe exited with code 56" \
+	      "winobj: ready" "named.exe: the second instance returned 71" "named.exe: the mapping now holds: from the child" \
+	      "named.exe: the semaphore was released 2 times by the child (code 73)" \
+	      "named.exe: a mutex left by an ended process: WAIT_ABANDONED" "named.exe: a mutex left by an ended thread: WAIT_ABANDONED" \
+	      "named.exe: All named object checks passed" "winrun: named.exe exited with code 57" \
+	      "osver.exe: this program: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: its copy: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: RtlGetVersion: 10.0.19045" "osver.exe: GetVersionEx: 10.0.19045, workstation 1" \
+	      "osver.exe: GetVersion: 10.0.19045" "osver.exe: registry: 10.0.19045" \
+	      "osver.exe: IsWindows10OrGreater: yes, IsWindowsServer: no" "osver.exe: an event's type is Event" \
+	      "osver.exe: All version checks passed" "winrun: osver.exe exited with code 58" \
+	      "locales.exe: en-US: short date M/d/yyyy = 12/17/2026, Thu 17 December 2026, 2:05:09 PM" \
+	      "locales.exe: it-IT: short date dd/MM/yyyy = 17/12/2026, gio 17 dicembre 2026, 14:05:09" \
+	      "locales.exe: en-US: numbers 1,234,567.89 and -1,234.50" "locales.exe: it-IT: numbers 1.234.567,89 and -1.234,50" \
+	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
+	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
+	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
+	      "winrun: locales.exe exited with code 59" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -820,7 +852,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
@@ -833,7 +865,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \

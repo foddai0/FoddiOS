@@ -6,6 +6,7 @@
 use super::kernel32::{copy_out, fail, store};
 use super::{cstr, exports, utf16_to_string, wstr};
 use crate::files::{self, Object, werr};
+use crate::mapping;
 use crate::process::{self, STDERR, STDIN, STDOUT, set_last_error};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -36,18 +37,18 @@ exports! {
 }
 
 /// An ANSI (UTF-8) path argument.
-fn a(p: *const u8) -> String {
+pub(super) fn a(p: *const u8) -> String {
     // SAFETY: the program passes a NUL-terminated string.
     String::from_utf8_lossy(unsafe { cstr(p) }).into_owned()
 }
 
 /// A UTF-16 path argument.
-fn w(p: *const u16) -> String {
+pub(super) fn w(p: *const u16) -> String {
     // SAFETY: the program passes a NUL-terminated string.
     utf16_to_string(unsafe { wstr(p) })
 }
 
-fn done(r: Result<(), u32>) -> BOOL {
+pub(super) fn done(r: Result<(), u32>) -> BOOL {
     match r {
         Ok(()) => TRUE,
         Err(e) => fail(e, FALSE),
@@ -74,7 +75,30 @@ extern "win64" fn GetFileType(handle: u64) -> u32 {
     }
 }
 
-fn open(path: String, access: u32, disposition: u32) -> u64 {
+const DELETE: u32 = 0x1_0000;
+const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+/// What an open with `access` does, in sharing-mode bits
+/// (`fs::SHARE_READ` 1, `SHARE_WRITE` 2, `SHARE_DELETE` 4; the same
+/// values as `FILE_SHARE_*`).
+fn share_access(access: u32) -> u64 {
+    if access & GENERIC_ALL != 0 {
+        return 7;
+    }
+    let mut bits = 0;
+    if access & (GENERIC_READ | FILE_READ_DATA) != 0 {
+        bits |= 1;
+    }
+    if access & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA) != 0 {
+        bits |= 2;
+    }
+    if access & DELETE != 0 {
+        bits |= 4;
+    }
+    bits
+}
+
+fn open(path: String, access: u32, share: u32, disposition: u32, flags: u32) -> u64 {
     let read = access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA) != 0;
     let write = access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA) != 0;
     if !(1..=5).contains(&disposition) {
@@ -87,10 +111,15 @@ fn open(path: String, access: u32, disposition: u32) -> u64 {
     if path.eq_ignore_ascii_case("CONOUT$") {
         return STDOUT;
     }
-    match files::open(&path, read, write, disposition) {
+    // Opens that touch no data (attributes only) take part in no sharing
+    // check, as on Windows.
+    let does = share_access(access);
+    let claim = (does != 0).then_some((does, (share & 7) as u64));
+    match files::open_shared(&path, read, write, disposition, claim) {
         Ok((h, existed)) => {
             if let Some(f) = files::file(h) {
                 f.append = access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0;
+                f.delete_on_close = flags & FILE_FLAG_DELETE_ON_CLOSE != 0;
             }
             // Windows reports ERROR_ALREADY_EXISTS when these dispositions
             // found the file, and clears the error otherwise.
@@ -106,25 +135,25 @@ fn open(path: String, access: u32, disposition: u32) -> u64 {
 extern "win64" fn CreateFileA(
     path: *const u8,
     access: u32,
-    _share: u32,
+    share: u32,
     _sec: u64,
     disp: u32,
-    _flags: u32,
+    flags: u32,
     _template: u64,
 ) -> u64 {
-    open(a(path), access, disp)
+    open(a(path), access, share, disp, flags)
 }
 
 extern "win64" fn CreateFileW(
     path: *const u16,
     access: u32,
-    _share: u32,
+    share: u32,
     _sec: u64,
     disp: u32,
-    _flags: u32,
+    flags: u32,
     _template: u64,
 ) -> u64 {
-    open(w(path), access, disp)
+    open(w(path), access, share, disp, flags)
 }
 
 pub(super) extern "win64" fn ReadFile(
@@ -161,6 +190,13 @@ pub(super) extern "win64" fn ReadFile(
     if size == 0 {
         return TRUE;
     }
+    // What the program's views changed reaches the file first. The hook
+    // opens the file again, which may move the handle table.
+    if mapping::active() {
+        let path = f.path.clone();
+        mapping::before_read(&path);
+    }
+    let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     // SAFETY: the program passed a buffer of `size` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
     match f.read(out) {
@@ -210,6 +246,10 @@ pub(super) extern "win64" fn WriteFile(
     match f.write(bytes) {
         Ok(n) => {
             store(written, n as u32);
+            if mapping::active() {
+                let (path, to) = (f.path.clone(), f.pos);
+                mapping::after_write(&path, to - n as u64, to);
+            }
             TRUE
         }
         Err(e) => fail(e, FALSE),
@@ -281,6 +321,10 @@ extern "win64" fn SetFilePointerEx(handle: u64, distance: i64, new: *mut i64, me
 
 extern "win64" fn SetEndOfFile(handle: u64) -> BOOL {
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
+    // A mapped file cannot be cut below what its mappings cover.
+    if f.pos < f.info.size && mapping::active() && mapping::mapped_size(&f.path) > f.pos {
+        return fail(werr::USER_MAPPED_FILE, FALSE);
+    }
     done(f.set_end())
 }
 
@@ -343,7 +387,7 @@ extern "win64" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> B
     done(files::rename(&w(from), &w(to), flags & MOVEFILE_REPLACE_EXISTING != 0))
 }
 
-fn copy(from: String, to: String, fail_if_exists: bool) -> Result<(), u32> {
+pub(super) fn copy(from: String, to: String, fail_if_exists: bool) -> Result<(), u32> {
     let (src, _) = files::open(&from, true, false, files::OPEN_EXISTING)?;
     let disposition = if fail_if_exists { files::CREATE_NEW } else { files::CREATE_ALWAYS };
     let dst = match files::open(&to, false, true, disposition) {
@@ -379,7 +423,7 @@ extern "win64" fn CopyFileW(from: *const u16, to: *const u16, fail_if_exists: BO
 
 /// Copies `text` out, or returns the size needed (with the NUL) when the
 /// buffer is too small, as the directory functions do.
-fn path_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) -> u32 {
+pub(super) fn path_out<T: Copy + Default>(text: &[T], buf: *mut T, size: u32) -> u32 {
     if buf.is_null() || (size as usize) <= text.len() {
         return text.len() as u32 + 1;
     }
@@ -499,7 +543,7 @@ fn fill_find_data(e: &files::FoundEntry, out: *mut u8, wide: bool) {
     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), out, len) };
 }
 
-fn find_next(handle: u64, out: *mut u8, wide: bool) -> BOOL {
+pub(super) fn find_next(handle: u64, out: *mut u8, wide: bool) -> BOOL {
     let Some(Object::Search(s)) = files::get(handle) else {
         return fail(werr::INVALID_HANDLE, FALSE);
     };

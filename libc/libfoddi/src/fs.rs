@@ -73,6 +73,24 @@ pub const FS_STATFS: u64 = 11;
 /// FS: the client is done with the server: its open files are closed and
 /// its buffer slot is freed for another client.
 pub const FS_DETACH: u64 = 12;
+/// FS: claim an open file for Windows sharing modes: `data[0]` file id,
+/// `data[1]` what this open does, `data[2]` what it lets other opens do
+/// (bits [`SHARE_READ`], [`SHARE_WRITE`], [`SHARE_DELETE`] in both).
+/// `EBUSY` when another open of the same file conflicts. Opens that
+/// never claim are not checked. Servers without it answer `EINVAL`.
+pub const FS_SHARE: u64 = 16;
+/// FS: lock (or unlock) a byte range of an open file: `data[0]` file id,
+/// `data[1]` offset, `data[2]` length, `data[3]` flags ([`LOCK_EXCLUSIVE`],
+/// [`LOCK_UNLOCK`]). `EAGAIN` when another open holds a conflicting lock;
+/// unlocking a range that is not locked answers `ENOENT`. While a range is
+/// locked, `READ` and `WRITE` of other opens over it answer `EAGAIN`
+/// (an exclusive lock stops both, a shared lock stops writes).
+pub const FS_LOCK: u64 = 17;
+pub const SHARE_READ: u64 = 1;
+pub const SHARE_WRITE: u64 = 2;
+pub const SHARE_DELETE: u64 = 4;
+pub const LOCK_EXCLUSIVE: u64 = 1;
+pub const LOCK_UNLOCK: u64 = 2;
 
 /// FS: tells the disk that the free space holds no data (TRIM, ADR-0031).
 /// Reply: `data[0]` sectors trimmed. `EINVAL` when the disk cannot trim.
@@ -642,6 +660,25 @@ impl Mount {
         Ok(())
     }
 
+    /// Claims `file` for sharing modes (see [`FS_SHARE`]).
+    pub fn share(&mut self, file: &FileInfo, access: u64, share: u64) -> Result<(), i64> {
+        let mut msg = Message::new(FS_SHARE);
+        msg.data[0] = file.id;
+        msg.data[1] = access;
+        msg.data[2] = share;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// Locks or unlocks a byte range (see [`FS_LOCK`]).
+    pub fn lock(&mut self, file: &FileInfo, offset: u64, len: u64, flags: u64) -> Result<(), i64> {
+        let mut msg = Message::new(FS_LOCK);
+        msg.data[0] = file.id;
+        msg.data[1] = offset;
+        msg.data[2] = len;
+        msg.data[3] = flags;
+        self.call_plain(msg).map(|_| ())
+    }
+
     /// Renames or moves a file or directory.
     pub fn rename(&mut self, old: &str, new: &str) -> Result<(), i64> {
         let mut msg = Message::new(FS_RENAME);
@@ -775,7 +812,10 @@ pub struct Clients {
     used: usize,
 }
 
-pub const MAX_CLIENTS: usize = 32;
+/// Enough for every service and the Windows test programs that start
+/// together at boot (each buffer window is 16 MiB, so servers keep 1 GiB
+/// of address space above `base` free for them).
+pub const MAX_CLIENTS: usize = 64;
 /// The badge of a free client slot (badges are minted below it).
 const FREE: u64 = u64::MAX;
 const WINDOW: u64 = 16 << 20;

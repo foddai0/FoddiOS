@@ -9,23 +9,31 @@ pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
 pub mod cxx;
+pub mod envapi;
 pub mod fileapi;
+pub mod fileinfo;
+pub mod filemap;
 pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
+pub mod nls;
+pub mod ntdll;
 pub mod printf;
 pub mod procapi;
 pub mod rsrc;
 pub mod seh;
+pub mod shell32;
 pub mod synch;
 pub mod ucrt;
 pub mod user32;
+pub mod version;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_PARAMETER: u32 = 87;
+    pub const BUFFER_OVERFLOW: u32 = 111;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
@@ -43,30 +51,53 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "advapi32.dll", lookup: advapi32_lookup },
     Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
-    Dll { name: "ntdll.dll", lookup: seh::lookup },
+    Dll { name: "ntdll.dll", lookup: ntdll_lookup },
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
     Dll { name: "user32.dll", lookup: user32::lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
+    Dll { name: "shell32.dll", lookup: shell32::lookup },
+    Dll { name: "version.dll", lookup: version::dll::lookup },
 ];
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name)
+    advapi32::lookup(name).or(match name {
+        b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
+        b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
+        _ => None,
+    })
 }
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
         .or_else(|| conapi::lookup(name))
+        .or_else(|| envapi::lookup(name))
         .or_else(|| fileapi::lookup(name))
+        .or_else(|| fileinfo::lookup(name))
+        .or_else(|| filemap::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
         .or_else(|| seh::lookup(name))
+        .or_else(|| version::lookup(name))
+        // KernelBase has the version resource functions too
+        // (api-ms-win-core-version), and kernel32 forwards some Rtl*.
+        .or_else(|| version::dll::lookup(name))
+        .or_else(|| ntdll::kernel32_lookup(name))
+        .or_else(|| nls::lookup(name))
+}
+
+/// NTDLL.dll: exceptions, the native API, and `VerSetConditionMask`.
+fn ntdll_lookup(name: &[u8]) -> Option<usize> {
+    seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| match name {
+        b"VerSetConditionMask" => version::lookup(name),
+        _ => None,
+    })
 }
 
 /// Exported variables: a program gets their address as it is.
