@@ -1,15 +1,28 @@
 //! Console output of the Windows program.
 //!
-//! The standard output and error handles lead to the FoddiOS debug output
-//! (the serial log), one line at a time, each prefixed with the program
-//! name, and to the console window when there is one (`window.rs`).
-//! Standard input reads lines typed into the console window; without a
-//! window it is at its end.
+//! The standard output and error handles lead to the console's screen
+//! buffer (`screen.rs`), shown in the console window when there is one
+//! (`window.rs`), and to the FoddiOS debug output (the serial log), one
+//! line at a time, each prefixed with the program name. The log gets the
+//! text without virtual terminal sequences. Standard input reads lines
+//! typed into the console window; without a window it is at its end.
 
 use alloc::vec::Vec;
 use libfoddi::syscall;
 
+use crate::screen::{ENABLE_VIRTUAL_TERMINAL_PROCESSING, Screen};
 use crate::window;
+
+/// Where the log copy is in a virtual terminal sequence (they are left
+/// out of the log).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strip {
+    Text,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+}
 
 const LINE: usize = 400;
 
@@ -23,10 +36,12 @@ pub struct Console {
     input_pos: usize,
     /// Standard input reached its end (no window, or Ctrl+Z).
     input_end: bool,
+    pub screen: Screen,
+    strip: Strip,
 }
 
 impl Console {
-    pub const fn new() -> Console {
+    pub fn new(name: &str) -> Console {
         Console {
             prefix: [0; 48],
             prefix_len: 0,
@@ -35,6 +50,8 @@ impl Console {
             input: Vec::new(),
             input_pos: 0,
             input_end: false,
+            screen: Screen::new(name),
+            strip: Strip::Text,
         }
     }
 
@@ -49,10 +66,15 @@ impl Console {
     /// valid UTF-8 are shown as Windows-1252/Latin-1 when the line is
     /// flushed).
     pub fn write(&mut self, bytes: &[u8]) {
+        self.screen.write(bytes);
         if let Some(w) = window::get() {
-            w.write(bytes);
+            w.show(&mut self.screen);
         }
+        let vt = self.screen.output_mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0;
         for &b in bytes {
+            if vt && self.skip(b) {
+                continue;
+            }
             match b {
                 b'\n' => self.flush(),
                 b'\r' => {}
@@ -66,6 +88,26 @@ impl Console {
                 }
             }
         }
+    }
+
+    /// True for the bytes of a virtual terminal sequence.
+    fn skip(&mut self, b: u8) -> bool {
+        self.strip = match (self.strip, b) {
+            (Strip::Text, 0x1b) => Strip::Escape,
+            (Strip::Text, _) => return false,
+            (Strip::Escape, b'[') => Strip::Csi,
+            (Strip::Escape, b']') => Strip::Osc,
+            (Strip::Escape, b'(' | b')' | b'*' | b'+' | b'#' | b' ') => Strip::Escape,
+            (Strip::Escape, _) => Strip::Text,
+            (Strip::Csi, 0x40..=0x7e) => Strip::Text,
+            (Strip::Csi, _) => Strip::Csi,
+            (Strip::Osc, 0x07) => Strip::Text,
+            (Strip::Osc, 0x1b) => Strip::OscEscape,
+            (Strip::Osc, _) => Strip::Osc,
+            (Strip::OscEscape, b'\\') => Strip::Text,
+            (Strip::OscEscape, _) => Strip::Text,
+        };
+        true
     }
 
     /// Writes UTF-16 text.
@@ -89,7 +131,7 @@ impl Console {
             return false;
         }
         self.finish();
-        match window::get().and_then(|w| w.read_line()) {
+        match window::get().and_then(|w| w.read_line(&mut self.screen)) {
             Some(line) => {
                 self.input = line;
                 self.input_pos = 0;

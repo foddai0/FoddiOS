@@ -80,6 +80,13 @@ fn open(path: String, access: u32, disposition: u32) -> u64 {
     if !(1..=5).contains(&disposition) {
         return fail(werr::INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
+    // The console's input buffer and active screen buffer.
+    if path.eq_ignore_ascii_case("CONIN$") {
+        return STDIN;
+    }
+    if path.eq_ignore_ascii_case("CONOUT$") {
+        return STDOUT;
+    }
     match files::open(&path, read, write, disposition) {
         Ok((h, existed)) => {
             if let Some(f) = files::file(h) {
