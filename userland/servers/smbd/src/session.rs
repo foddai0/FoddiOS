@@ -448,7 +448,7 @@ fn authenticate(
         return fail(c, r);
     };
     let Some(hash) = server.shares.nt_hash(user) else {
-        println!("smbd: sign-in refused for user '{user}' (unknown, or no password yet)");
+        println!("smbd: sign-in refused for an unknown user (or one with no password yet)");
         return fail(c, r);
     };
     let Some(base) = ntlm::verify_v2(&hash, user, domain, &challenge, auth.nt_response) else {

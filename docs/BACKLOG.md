@@ -94,6 +94,8 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 
 Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V6, ADR-0015 virtual machines) keep the order and criteria given in `ROADMAP.md`. Notes for the security tier: the web panel (S2) must sit behind SEC1 (its port is opened by a rule, local network only by default) and move to HTTPS in S6; file sharing (S3) opens its ports only while a share is enabled; the virtual switch (V4) applies the firewall to FoddiOS's own address, not to guests on an external switch.
 
+From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" the default once the setup flow shows the certificate fingerprint on `srvcon` and in the setup page (today `FoddiOS/panel` starts with `https_only=0` and the overview says "not encrypted"); make `..` at the root of an NFS-exported shared folder stay at the folder's root, so ticking NFS on one folder does not expose the rest of its disk; add macOS and Linux to the README's trademark notes when it is next changed.
+
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
