@@ -31,6 +31,7 @@
 | S6 | Server/NAS | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | In progress | 8–12 days |
 | V3 | VM | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | In progress | 10–15 days |
 | V4 | VM | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | In progress | 7–10 days |
+| A13 | AI | **Local models** | Language models downloaded once and run on the machine itself, offline, like Ollama or LM Studio elsewhere (ADR-0055): own engine for GGUF files written from scratch in Rust (`libc/llm`: weight formats F16 to Q4_K/Q6_K, SentencePiece and BPE tokenizers, Llama and Qwen 2 models, SSE2 inner loops); `llmd` service; Models app with a catalog of openly licensed models (licence shown, SHA-256 checked, download with resume) and a chat window; later several threads, a local API for programs and the GPU (ADR-0049) | In QEMU a tiny test model on the disk answers a chat prompt in the Models app with exactly the tokens the Python reference predicts; a model downloaded from a stand-in server with a wrong hash is refused | In progress | 10–15 days |
 
 ## To do (in planned order)
 

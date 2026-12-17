@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Local language models, first step (ADR-0055, milestone A13): `libc/llm`, an
+  engine for GGUF model files written from scratch (weight formats F32, F16,
+  BF16, Q4_0 to Q8_0, Q4_K, Q5_K, Q6_K; SentencePiece and byte-level BPE
+  tokenizers; Llama and Qwen 2 models; chat formats; SSE2 inner loops), checked
+  against a Python reference on tiny random models (`tools/llm/mktiny.py`).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

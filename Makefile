@@ -18,7 +18,10 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/llm
+# Tiny random models and the reference answers for the local model engine
+# (ADR-0055), made by tools/llm/mktiny.py.
+LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -33,7 +36,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys llm-fixtures release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -47,6 +50,12 @@ $(TEST_KEYS): tools/mktestkeys.sh
 	rm -rf build/test-keys
 	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
 test-keys: $(TEST_KEYS)
+
+$(LLM_FIXTURES): tools/llm/mktiny.py
+	mkdir -p build/llm
+	python3 tools/llm/mktiny.py build/llm
+
+llm-fixtures: $(LLM_FIXTURES)
 
 userland: $(TEST_KEYS)
 	cd userland && cargo build --release
@@ -494,7 +503,7 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS) $(LLM_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
