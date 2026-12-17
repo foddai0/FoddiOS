@@ -8,7 +8,17 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-18
+
+The first release published on GitHub Releases with a downloadable ISO.
+
 ### Added
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
@@ -177,6 +187,11 @@ release moves it under its version when `develop` is merged into `main`.
   process whose name starts with all of them, as in Windows lists.
 
 ### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
 - The boot test's check that `mem_unmap` gives memory back measures the
   test program's own memory instead of the system's free memory, which
   dozens of Windows test programs change at the same time.

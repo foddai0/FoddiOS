@@ -998,6 +998,15 @@ fn main() -> i32 {
         return 0;
     };
     let mut disk = Mount::connect(VFS, "disk", FS_BUF).ok();
+    // Off until the user turns on remote administration (ADR-0051); the
+    // address left by an earlier run must not show in Settings.
+    if !disk.as_mut().is_some_and(libfoddi::sharing::enabled) {
+        if let Some(d) = disk.as_mut() {
+            let _ = d.remove(STATUS_FILE);
+        }
+        println!("webadmin: off (remote administration is off in Settings > System)");
+        return 0;
+    }
     let auth = Auth::load(disk.as_mut());
     let listener = match net.tcp_listen(port) {
         Ok(l) => l,
