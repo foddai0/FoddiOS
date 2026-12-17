@@ -20,6 +20,7 @@
 #![no_main]
 
 mod dir;
+mod maint;
 mod volume;
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -241,6 +242,21 @@ mod alloc_free {
         }
     }
 }
+
+impl Open {
+    /// Every open copy of the entry at `slot` now starts at `cluster`
+    /// (its data was moved by defragmentation).
+    fn moved(&mut self, slot: Slot, cluster: u32) {
+        for (_, n) in self.0.iter_mut().flatten() {
+            if n.entry == Some(slot) {
+                n.cluster = cluster;
+            }
+        }
+    }
+}
+
+/// Files moved per defragmentation call when the client names no number.
+const DEFRAG_FILES: u64 = 16;
 
 /// The first `len` bytes of the client's buffer (a path).
 fn arg(buf: &[u8], len: u64) -> Result<&[u8], i64> {
@@ -560,6 +576,24 @@ fn main() -> i32 {
                     label[..11].copy_from_slice(&vol.label);
                     reply.data[4] = u64::from_le_bytes(label[..8].try_into().unwrap());
                     reply.data[5] = u64::from_le_bytes(label[8..].try_into().unwrap());
+                    Ok(())
+                }
+                fs::FS_TRIM => {
+                    reply.data[0] = vol.trim_free()?;
+                    println!("fat: trimmed {} MiB of free space", reply.data[0] / 2048);
+                    Ok(())
+                }
+                fs::FS_FRAGMENTATION => {
+                    maint::analyze(vol)?.encode(&mut reply);
+                    Ok(())
+                }
+                fs::FS_DEFRAG => {
+                    let limit = if msg.data[0] == 0 { DEFRAG_FILES } else { msg.data[0] };
+                    let step = maint::defrag(vol, limit, |slot, c| open.moved(slot, c))?;
+                    if step.moved > 0 {
+                        println!("fat: defragmented {} file(s), {} left", step.moved, step.left);
+                    }
+                    reply.data[..3].copy_from_slice(&[step.moved, step.left, step.no_room]);
                     Ok(())
                 }
                 _ => Err(EINVAL),

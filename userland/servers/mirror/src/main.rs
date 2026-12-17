@@ -24,7 +24,7 @@
 #![no_main]
 
 use foddi_part::mirror::{DATA_OFFSET, Header, State};
-use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, Identity, Media, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{EINVAL, EIO, ENODEV};
@@ -91,6 +91,28 @@ impl Mirror {
         msg.data[1] = count as u64;
         ipc::call(BLOCK, &mut msg)?;
         fs::check(&msg)
+    }
+
+    /// Trims `count` data sectors from `sector` on both members. Only
+    /// when both work, are in step and can trim: the copies must stay the
+    /// same, also in free space.
+    fn trim(&mut self, sector: u64, count: u64) -> Result<(), i64> {
+        for m in 0..2 {
+            let member = &self.members[m];
+            if !member.ok || member.sync.is_some() {
+                return Err(EINVAL);
+            }
+            self.select(self.members[m].disk)?;
+            if !fs::disk_identify(BLOCK).is_ok_and(|i| i.trim()) {
+                return Err(EINVAL);
+            }
+        }
+        for m in 0..2 {
+            let at = self.members[m].first + DATA_OFFSET + sector;
+            self.select(self.members[m].disk)?;
+            fs::disk_trim(BLOCK, at, count)?;
+        }
+        Ok(())
     }
 
     fn working(&self) -> u64 {
@@ -317,6 +339,22 @@ fn main() -> i32 {
             fs::BLK_INFO => {
                 DiskInfo::new(mirror.sectors, 1, b"FoddiOS mirror").encode(&mut reply);
                 Ok(mirror.sectors)
+            }
+            fs::BLK_IDENTIFY => {
+                let mut id = Identity { media: Media::Mirror, ..Identity::default() };
+                // Trimming works when both members' disks can.
+                let both = (0..2).all(|m| {
+                    let disk = mirror.members[m].disk;
+                    mirror.select(disk).is_ok() && fs::disk_identify(BLOCK).is_ok_and(|i| i.trim())
+                });
+                if both {
+                    id.features |= fs::FEATURE_TRIM;
+                }
+                id.encode(&mut reply);
+                Ok(reply.data[0])
+            }
+            fs::BLK_TRIM if msg.data[0].checked_add(msg.data[1]).is_some_and(|e| e <= sectors) => {
+                mirror.trim(msg.data[0], msg.data[1]).map(|()| msg.data[1])
             }
             fs::BLK_SELECT if msg.data[0] == 0 => Ok(0),
             fs::BLK_SELECT => Err(ENODEV),

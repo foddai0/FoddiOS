@@ -486,6 +486,12 @@ fn set_cluster(e: &mut [u8], cluster: u32) {
     e[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
 }
 
+/// Points the entry at `slot` to a new first cluster (defragmentation:
+/// the file's data moved, nothing else changes).
+pub fn set_first_cluster(vol: &mut Volume, slot: Slot, cluster: u32) -> Result<(), i64> {
+    edit_slot(vol, slot, |e| set_cluster(e, cluster))
+}
+
 /// Writes a node's first cluster, size and modification time to its entry.
 fn update_entry(vol: &mut Volume, node: &Node) -> Result<(), i64> {
     let Some(slot) = node.entry else { return Ok(()) };

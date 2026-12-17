@@ -313,6 +313,18 @@ APP_STEPS = [
 ]
 
 
+# An optimization session (ADR-0031): optimd sends its disk report with the
+# maintenance tools. The stand-in analyses and trims the system volume,
+# asks to defragment it (optimd must refuse: it is on a TRIM-capable
+# disk) and records a finding.
+OPT_STEPS = [
+    ("analyze_volume", {"volume": 0}),
+    ("trim_volume", {"volume": 0}),
+    ("defragment_volume", {"volume": 0}),
+    ("report_finding", {"severity": "info", "text": "Disco di sistema in buono stato."}),
+]
+
+
 def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
     name, args = steps[k]
@@ -372,6 +384,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                 and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
             k += 1
         question = str(messages[-1 - 2 * k]["content"]).lower()
+        if "trim_volume" in tools:
+            return self.agent(messages, k, OPT_STEPS)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]

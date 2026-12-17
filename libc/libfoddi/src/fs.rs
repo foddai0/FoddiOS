@@ -78,19 +78,83 @@ pub const FS_DETACH: u64 = 12;
 /// (bits [`SHARE_READ`], [`SHARE_WRITE`], [`SHARE_DELETE`] in both).
 /// `EBUSY` when another open of the same file conflicts. Opens that
 /// never claim are not checked. Servers without it answer `EINVAL`.
-pub const FS_SHARE: u64 = 13;
+pub const FS_SHARE: u64 = 16;
 /// FS: lock (or unlock) a byte range of an open file: `data[0]` file id,
 /// `data[1]` offset, `data[2]` length, `data[3]` flags ([`LOCK_EXCLUSIVE`],
 /// [`LOCK_UNLOCK`]). `EAGAIN` when another open holds a conflicting lock;
 /// unlocking a range that is not locked answers `ENOENT`. While a range is
 /// locked, `READ` and `WRITE` of other opens over it answer `EAGAIN`
 /// (an exclusive lock stops both, a shared lock stops writes).
-pub const FS_LOCK: u64 = 14;
+pub const FS_LOCK: u64 = 17;
 pub const SHARE_READ: u64 = 1;
 pub const SHARE_WRITE: u64 = 2;
 pub const SHARE_DELETE: u64 = 4;
 pub const LOCK_EXCLUSIVE: u64 = 1;
 pub const LOCK_UNLOCK: u64 = 2;
+
+/// FS: tells the disk that the free space holds no data (TRIM, ADR-0031).
+/// Reply: `data[0]` sectors trimmed. `EINVAL` when the disk cannot trim.
+pub const FS_TRIM: u64 = 13;
+/// FS: fragmentation analysis. Reply: see [`Fragmentation::decode`].
+pub const FS_FRAGMENTATION: u64 = 14;
+/// FS: moves up to `data[0]` fragmented files (0: a default) into one run
+/// of clusters each. Reply: `data[0]` files moved, `data[1]` fragmented
+/// files left, `data[2]` files that found no free run big enough.
+pub const FS_DEFRAG: u64 = 15;
+
+/// The result of [`FS_FRAGMENTATION`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fragmentation {
+    /// Files with data (empty files and folders not counted).
+    pub files: u64,
+    /// Files in more than one run of clusters.
+    pub fragmented: u64,
+    /// Runs of clusters over all files.
+    pub runs: u64,
+    /// Clusters of all files, and of the fragmented ones.
+    pub clusters: u64,
+    pub fragmented_clusters: u64,
+    /// Runs of free clusters.
+    pub free_runs: u64,
+}
+
+impl Fragmentation {
+    /// The share of file data in fragmented files, in percent.
+    pub fn percent(&self) -> u64 {
+        (self.fragmented_clusters * 100).checked_div(self.clusters).unwrap_or(0)
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data = [
+            self.files,
+            self.fragmented,
+            self.runs,
+            self.clusters,
+            self.fragmented_clusters,
+            self.free_runs,
+        ];
+    }
+
+    pub fn decode(msg: &Message) -> Fragmentation {
+        let d = msg.data;
+        Fragmentation {
+            files: d[0],
+            fragmented: d[1],
+            runs: d[2],
+            clusters: d[3],
+            fragmented_clusters: d[4],
+            free_runs: d[5],
+        }
+    }
+}
+
+/// What one [`FS_DEFRAG`] call did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefragStep {
+    pub moved: u64,
+    pub left: u64,
+    pub no_room: u64,
+}
 
 /// Longest name a directory entry reply carries, in bytes.
 pub const NAME_MAX: usize = 255;
@@ -112,6 +176,151 @@ pub const BLK_SELECT: u64 = 5;
 /// (S.M.A.R.T.). Reply: see [`Health::encode`]. Drivers without it
 /// answer `EINVAL`.
 pub const BLK_HEALTH: u64 = 6;
+/// BLK: what the client's disk is (ADR-0031). Reply: see
+/// [`Identity::encode`]. Drivers from before it answer `EINVAL`.
+pub const BLK_IDENTIFY: u64 = 7;
+/// BLK: the `data[1]` sectors from sector `data[0]` hold no data any more
+/// (TRIM, deallocate, discard). Disks without it answer `EINVAL`.
+pub const BLK_TRIM: u64 = 8;
+
+/// What kind of medium a disk is ([`BLK_IDENTIFY`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Media {
+    #[default]
+    Unknown,
+    /// A rotating hard disk.
+    Hdd,
+    /// A SATA solid-state disk.
+    Ssd,
+    /// An NVMe solid-state disk.
+    Nvme,
+    /// A disk of a virtual machine (virtio).
+    Virtual,
+    /// A USB disk.
+    Usb,
+    /// A mirror of two disks (served by `mirror`).
+    Mirror,
+}
+
+impl Media {
+    pub fn code(self) -> u64 {
+        match self {
+            Media::Unknown => 0,
+            Media::Hdd => 1,
+            Media::Ssd => 2,
+            Media::Nvme => 3,
+            Media::Virtual => 4,
+            Media::Usb => 5,
+            Media::Mirror => 6,
+        }
+    }
+
+    pub fn from_code(code: u64) -> Media {
+        match code {
+            1 => Media::Hdd,
+            2 => Media::Ssd,
+            3 => Media::Nvme,
+            4 => Media::Virtual,
+            5 => Media::Usb,
+            6 => Media::Mirror,
+            _ => Media::Unknown,
+        }
+    }
+
+    /// Flash media: they get TRIM, never defragmentation.
+    pub fn is_flash(self) -> bool {
+        matches!(self, Media::Ssd | Media::Nvme)
+    }
+}
+
+/// The disk supports [`BLK_TRIM`].
+pub const FEATURE_TRIM: u64 = 1 << 0;
+/// The disk has self-monitoring (S.M.A.R.T. or the NVMe health log).
+pub const FEATURE_SMART: u64 = 1 << 1;
+
+/// What a disk is, from its identification data ([`BLK_IDENTIFY`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub media: Media,
+    /// [`FEATURE_TRIM`], [`FEATURE_SMART`].
+    pub features: u64,
+    /// Rotation rate in revolutions per minute (0: unknown or not a
+    /// rotating disk).
+    pub rpm: u16,
+    /// Serial number, space or zero padded.
+    pub serial: [u8; 20],
+    /// Firmware revision.
+    pub firmware: [u8; 8],
+}
+
+/// Text from identification bytes: printable ASCII, trimmed.
+pub fn id_text(raw: &[u8]) -> &str {
+    let n = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+    let raw = &raw[..n];
+    if !raw.iter().all(|c| (0x20..0x7f).contains(c)) {
+        return "";
+    }
+    core::str::from_utf8(raw).unwrap_or("").trim()
+}
+
+impl Identity {
+    pub fn serial(&self) -> &str {
+        id_text(&self.serial)
+    }
+
+    pub fn firmware(&self) -> &str {
+        id_text(&self.firmware)
+    }
+
+    pub fn trim(&self) -> bool {
+        self.features & FEATURE_TRIM != 0
+    }
+
+    /// `data[0]`: media code | features << 8 | rpm << 32; `data[1..4]`:
+    /// the serial number (20 bytes, zero padded to 24); `data[4]`: the
+    /// firmware revision (8 bytes).
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.media.code() | (self.features & 0xff_ffff) << 8 | (self.rpm as u64) << 32;
+        let mut serial = [0u8; 24];
+        serial[..20].copy_from_slice(&self.serial);
+        for (i, w) in msg.data[1..4].iter_mut().enumerate() {
+            *w = u64::from_le_bytes(serial[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+        msg.data[4] = u64::from_le_bytes(self.firmware);
+    }
+
+    pub fn decode(msg: &Message) -> Identity {
+        let mut serial = [0u8; 24];
+        for (i, w) in msg.data[1..4].iter().enumerate() {
+            serial[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        Identity {
+            media: Media::from_code(msg.data[0] & 0xff),
+            features: msg.data[0] >> 8 & 0xff_ffff,
+            rpm: (msg.data[0] >> 32) as u16,
+            serial: serial[..20].try_into().unwrap(),
+            firmware: msg.data[4].to_le_bytes(),
+        }
+    }
+}
+
+/// Asks the block driver behind `block` what the caller's disk is.
+pub fn disk_identify(block: Handle) -> Result<Identity, i64> {
+    let mut msg = Message::new(BLK_IDENTIFY);
+    ipc::call(block, &mut msg)?;
+    check(&msg)?;
+    Ok(Identity::decode(&msg))
+}
+
+/// Tells the block driver behind `block` that `count` sectors from
+/// `sector` of the caller's disk are unused.
+pub fn disk_trim(block: Handle, sector: u64, count: u64) -> Result<(), i64> {
+    let mut msg = Message::new(BLK_TRIM);
+    msg.data[0] = sector;
+    msg.data[1] = count;
+    ipc::call(block, &mut msg)?;
+    check(&msg)
+}
 
 /// A disk's health as its self-monitoring reports it ([`BLK_HEALTH`]).
 /// `None` fields are values the disk does not report.
@@ -127,6 +336,11 @@ pub struct Health {
     pub reallocated: Option<u32>,
     /// Sectors waiting to be moved (attribute 197).
     pub pending: Option<u32>,
+    /// Share of the rated life used, in percent (NVMe "percentage
+    /// used"; may pass 100).
+    pub wear: Option<u8>,
+    /// Unrecovered data errors the disk counted (NVMe "media errors").
+    pub media_errors: Option<u32>,
 }
 
 impl Health {
@@ -142,6 +356,10 @@ impl Health {
         msg.data[2] = opt(self.power_on_hours);
         msg.data[3] = opt(self.reallocated);
         msg.data[4] = opt(self.pending);
+        // Bits 0-7 the wear (255 unknown), bits 8-63 the media errors
+        // (all ones unknown).
+        msg.data[5] = self.wear.map_or(0xff, |w| w.min(254) as u64)
+            | self.media_errors.map_or(Health::NONE << 8, |e| (e as u64) << 8);
     }
 
     pub fn decode(msg: &Message) -> Health {
@@ -153,6 +371,14 @@ impl Health {
             power_on_hours: opt(msg.data[2]),
             reallocated: opt(msg.data[3]),
             pending: opt(msg.data[4]),
+            wear: match msg.data[5] & 0xff {
+                0xff => None,
+                w => Some(w as u8),
+            },
+            media_errors: match msg.data[5] >> 8 {
+                e if e == Health::NONE >> 8 => None,
+                e => Some(e.min(u32::MAX as u64) as u32),
+            },
         }
     }
 
@@ -541,6 +767,25 @@ impl Mount {
     pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
         Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
+    /// Trims the free space of the volume ([`FS_TRIM`]); returns the
+    /// sectors trimmed.
+    pub fn trim(&mut self) -> Result<u64, i64> {
+        Ok(self.call_plain(Message::new(FS_TRIM))?.data[0])
+    }
+
+    /// Analyses the fragmentation of the volume ([`FS_FRAGMENTATION`]).
+    pub fn fragmentation(&mut self) -> Result<Fragmentation, i64> {
+        Ok(Fragmentation::decode(&self.call_plain(Message::new(FS_FRAGMENTATION))?))
+    }
+
+    /// Defragments up to `files` files ([`FS_DEFRAG`]).
+    pub fn defrag_step(&mut self, files: u64) -> Result<DefragStep, i64> {
+        let mut msg = Message::new(FS_DEFRAG);
+        msg.data[0] = files;
+        let r = self.call_plain(msg)?;
+        Ok(DefragStep { moved: r.data[0], left: r.data[1], no_room: r.data[2] })
     }
 
     pub fn close(&mut self, file: FileInfo) {

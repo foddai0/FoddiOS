@@ -17,6 +17,7 @@ pub mod fs;
 pub mod health;
 pub mod ipc;
 pub mod net;
+pub mod optimize;
 pub mod process;
 pub mod security;
 pub mod shell;
