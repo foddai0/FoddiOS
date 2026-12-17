@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -92,6 +92,11 @@ build/win/dialogs.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/wi
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs-res.o -o $@ -lgdi32 -luser32
+
+build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixtures/mingw/osver/osver.rc userland/win/fixtures/mingw/osver/osver.manifest
+	mkdir -p build/win
+	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -583,8 +588,14 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "winobj: ready" "named.exe: the second instance returned 71" "named.exe: the mapping now holds: from the child" \
 	      "named.exe: the semaphore was released 2 times by the child (code 73)" \
 	      "named.exe: a mutex left by an ended process: WAIT_ABANDONED" "named.exe: a mutex left by an ended thread: WAIT_ABANDONED" \
-	      "named.exe: All named object checks passed" "winrun: named.exe exited with code 57" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "named.exe: All named object checks passed" "winrun: named.exe exited with code 57" \
+	      "osver.exe: this program: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: its copy: file version 1.2.3.4, language 0409/1200, FoddiOS Test, Version checks" \
+	      "osver.exe: RtlGetVersion: 10.0.19045" "osver.exe: GetVersionEx: 10.0.19045, workstation 1" \
+	      "osver.exe: GetVersion: 10.0.19045" "osver.exe: registry: 10.0.19045" \
+	      "osver.exe: IsWindows10OrGreater: yes, IsWindowsServer: no" "osver.exe: an event's type is Event" \
+	      "osver.exe: All version checks passed" "winrun: osver.exe exited with code 58" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

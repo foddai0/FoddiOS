@@ -119,6 +119,12 @@ fn defaults(hive: Hive) -> Key {
             text("CurrentBuildNumber", "19045"),
             dword("CurrentMajorVersionNumber", 10),
             dword("CurrentMinorVersionNumber", 0),
+            // Windows 10 22H2, as `RtlGetVersion` says (`api/version.rs`).
+            text("DisplayVersion", "22H2"),
+            text("ReleaseId", "2009"),
+            dword("UBR", 0),
+            // Programs that want to know they run on FoddiOS look here.
+            text("FoddiOS", "Windows subsystem of FoddiOS (winrun)"),
             text("EditionID", "Core"),
             text("InstallationType", "Client"),
             text("SystemRoot", "C:\\Windows"),

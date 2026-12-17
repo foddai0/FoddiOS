@@ -471,7 +471,7 @@ extern "win64" fn DisableThreadLibraryCalls(module: u64) -> BOOL {
 const HEAP_ZERO_MEMORY: u32 = 0x8;
 const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x10;
 
-extern "win64" fn GetProcessHeap() -> u64 {
+pub(super) extern "win64" fn GetProcessHeap() -> u64 {
     PROCESS_HEAP
 }
 
@@ -484,7 +484,7 @@ extern "win64" fn HeapDestroy(_heap: u64) -> BOOL {
     TRUE
 }
 
-extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
+pub(super) extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
     let p = HEAP.alloc(size as u64);
     if p.is_null() {
         return fail(error::NOT_ENOUGH_MEMORY, p);
@@ -496,15 +496,20 @@ extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
     p
 }
 
-extern "win64" fn HeapFree(_heap: u64, _flags: u32, mem: *mut u8) -> BOOL {
+pub(super) extern "win64" fn HeapFree(_heap: u64, _flags: u32, mem: *mut u8) -> BOOL {
     if mem.is_null() || HEAP.free(mem) { TRUE } else { fail(error::INVALID_PARAMETER, FALSE) }
 }
 
-extern "win64" fn HeapSize(_heap: u64, _flags: u32, mem: *mut u8) -> usize {
+pub(super) extern "win64" fn HeapSize(_heap: u64, _flags: u32, mem: *mut u8) -> usize {
     HEAP.size(mem).map_or(usize::MAX, |s| s as usize)
 }
 
-extern "win64" fn HeapReAlloc(_heap: u64, flags: u32, mem: *mut u8, size: usize) -> *mut u8 {
+pub(super) extern "win64" fn HeapReAlloc(
+    _heap: u64,
+    flags: u32,
+    mem: *mut u8,
+    size: usize,
+) -> *mut u8 {
     let Some(old) = HEAP.size(mem) else {
         return fail(error::INVALID_PARAMETER, core::ptr::null_mut());
     };
@@ -753,7 +758,7 @@ extern "win64" fn GetTimeZoneInformation(info: *mut u8) -> u32 {
 // ---- System information ----------------------------------------------------
 
 /// `SYSTEM_INFO` for an x86-64 machine with one processor.
-extern "win64" fn GetSystemInfo(info: *mut u8) {
+pub(super) extern "win64" fn GetSystemInfo(info: *mut u8) {
     if info.is_null() {
         return;
     }

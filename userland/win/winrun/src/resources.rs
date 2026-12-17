@@ -107,13 +107,22 @@ fn entry(root: u64, size: u32, dir: u32, id: Option<&Id>) -> Option<(u32, bool)>
 /// `FindResource`: the address of the resource's data entry (the
 /// `HRSRC`), in any language when `lang` is `None`.
 pub fn find(module: u64, kind: &Id, name: &Id, lang: Option<u16>) -> Option<u64> {
-    let base = module_base(module)?;
+    find_in(module_base(module)?, kind, Some(name), lang)
+}
+
+/// The first resource of type `kind` in the image at `base` (mapped, or
+/// laid out as one by `loader::as_data`), whatever its name.
+pub fn find_any(base: u64, kind: &Id) -> Option<u64> {
+    find_in(base, kind, None, None)
+}
+
+fn find_in(base: u64, kind: &Id, name: Option<&Id>, lang: Option<u16>) -> Option<u64> {
     let (root, size) = directory(base)?;
     let (types, sub) = entry(root, size, 0, Some(kind))?;
     if !sub {
         return None;
     }
-    let (names, sub) = entry(root, size, types, Some(name))?;
+    let (names, sub) = entry(root, size, types, name)?;
     if !sub {
         return None;
     }
@@ -124,6 +133,12 @@ pub fn find(module: u64, kind: &Id, name: &Id, lang: Option<u16>) -> Option<u64>
         return None;
     }
     Some(root + data as u64)
+}
+
+/// The bytes of resource `hrsrc` of the image at `base` (which need not
+/// be a loaded module), and their size.
+pub fn data_at(hrsrc: u64, base: u64) -> (u64, u32) {
+    (base + rd32(hrsrc) as u64, rd32(hrsrc + 4))
 }
 
 /// The bytes of a resource (`LoadResource` + `LockResource`), given its

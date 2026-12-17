@@ -258,6 +258,8 @@ fn main() -> i32 {
     let filemap_exe = text_object(FILEMAP_EXE, 0x5001_6000);
     const NAMED_EXE: &[u8] = b"/boot/named.exe";
     let named_exe = text_object(NAMED_EXE, 0x5001_7000);
+    const OSVER_EXE: &[u8] = b"/boot/osver.exe";
+    let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -646,6 +648,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(named_exe, rights::READ)],
             [NAMED_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Version resources, the Windows version, the native API.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(osver_exe, rights::READ)],
+            [OSVER_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

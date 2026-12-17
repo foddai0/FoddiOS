@@ -134,6 +134,13 @@ release moves it under its version when `develop` is merged into `main`.
   `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
   `WAIT_ABANDONED` for mutexes left by an ended thread or process.
 
+- Windows programs, day 7: FoddiOS reports Windows 10 22H2 (10.0.19045)
+  through `RtlGetVersion`, `GetVersionEx`, `GetVersion`, `VerifyVersionInfo`
+  and the registry, following the manifest rules of Windows; VERSION.dll
+  reads version resources (`GetFileVersionInfo`, `VerQueryValue`); ntdll
+  gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
+  and the process, system and object queries.
+
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
