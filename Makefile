@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated e1000 r8169 nvme browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun webadmin smbd nfsd storaged mirror vm-check vmm vm-guest updated eventd healthd securityd leak e1000 r8169 nvme browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
+HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -165,6 +165,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/crashtest.iso crashtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -454,6 +455,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
 	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
 	      "display: ready (1280x800)" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
@@ -478,7 +480,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: answer finished (0, 3 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -596,13 +598,16 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=d97757 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/journal/events.log | grep -q " notice eventd: boot" || exit 1; \
+	  mdir -i build/disk-$$fw.img ::/FoddiOS/journal | grep -q "20[0-9][0-9]-[01][0-9]-[0-3][0-9]" || exit 1; \
 	  ! mdir -i build/disk-$$fw.img ::/Claude >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
@@ -726,12 +731,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23" \
+	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
 	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
+	      "netd: warning: port scan from 10.0.2.2: 10 or more ports tried in" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
@@ -742,8 +748,74 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
-	  QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
-	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" "shell: name 'hi' language en" || exit 1; \
+	  cp $(DISK) build/disk-crash-$$fw.img; \
+	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
+	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
+	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
+	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
+	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  printf 'memory-growth=auto\ncpu-hog=ask\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
+	  printf 'sk-ant-api03-foddios-test' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
+	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
+	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
+	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
+	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
+	    "claude-d: ready for incident diagnoses" \
+	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
+	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
+	    "healthd: notice: incident over: memory-growth: leak" \
+	    "securityd: warning: malicious file 'Downloads/eicar.com' (the EICAR antivirus test file) moved to the quarantine as '" \
+	    "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe': a program or script with a document's extension" \
+	    "securityd: disk scanned in " \
+	    "netd: lan: network discovery allowed by the user" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" \
+	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" \
+	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam login:]" \
+	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
+	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || exit 1; \
+	  ! grep -q "leak: holding 64 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
+	  report=$$(mdir -b -i build/disk-health-$$fw.img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Claude's diagnosis:" || { echo "FAIL: no diagnosis in the day's report"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (stand-in): the program kept taking memory" || { echo "FAIL: the diagnosis request was malformed"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
+	  cp $(DISK) build/disk-health-$$fw.img; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
+	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
+	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
+	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:0.5 \
+	      move:-2000,-2000 move:918,618 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
+	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
+	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
+	      move:-2000,-2000 move:918,214 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
+	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
+	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
+	      "settings: page health" "settings: health rule memory-growth=auto" \
+	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=off" \
+	      "settings: health diagnosis on" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
+	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
+	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
+	  python3 tools/check-screen.py build/screen-devices-$$fw.ppm 600,600=27262b || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \

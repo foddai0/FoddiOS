@@ -9,6 +9,56 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
+  health and self-repair with Claude, a security center, a home network
+  manager, activity memory and voice.
+- System journal (A1, ADR-0032): the kernel keeps its log in a 64 KiB ring
+  (`log_read`, system call 52); the new `eventd` service writes every line to
+  `FoddiOS/journal/<date>.log` and the events that matter (crashes,
+  restarts, errors, warnings) to `FoddiOS/journal/events.log`, kept 14 days,
+  and reports at start what the previous boot recorded. Claude reads them
+  with its new `system_events` tool.
+- Health monitor (A2, ADR-0033): `healthd` samples processor, memory, disk
+  and every program, and reports incidents (memory that only grows, a
+  program hogging the processor, low memory, a full disk) to the journal.
+  Claude reads it with the `system_health` tool.
+- Repair rules (A3 step 1): Off, Ask or Automatic per family in
+  `FoddiOS/repair-rules`; with Automatic a leaking program is ended. System
+  services are never ended automatically.
+- Under "Ask" a card on the desktop offers "End program" or "Ignore"; Settings >
+  System > Health shows the processor, memory and disk and sets the rules
+  (it replaces the "Power" placeholder row).
+- Claude explains incidents (A3 step 3, ADR-0034): an opt-in switch in
+  Settings > Health; each incident, the health report and recent warnings go
+  to Claude (at most 12 a day) and the explanation is kept in
+  `FoddiOS/reports/<date>.txt`.
+- Security Center, step 1 (A4, ADR-0035): the firewall recognises port scans
+  (10 or more ports from one sender within 10 s) and netd reports each one as
+  a warning in the journal.
+- Security Center, step 2: the new `securityd` scans downloads folders every
+  15 s and the disk every 10 minutes; known malicious files (for now the EICAR
+  test file) go to `FoddiOS/quarantine` with an index, disguised programs
+  (`fattura.pdf.exe`) and scripts in downloads folders are reported.
+- Claude's new `security_status` tool reads the Security Center's report:
+  findings, quarantine, the firewall's open ports and recent port scans.
+- Home network map, step 1 (A5, ADR-0036): with the user's consent
+  (`FoddiOS/network-discovery`), netd asks every address of its own private
+  network who is there (ARP) every 10 minutes and remembers the devices with
+  their maker; programs read them with `NET_DEVICES`.
+- Settings > Network & internet > Devices: a switch to allow network
+  discovery and the list of devices found (address, maker, MAC). Claude's
+  new `network_devices` tool reads the same list.
+- Home network map, step 2: the Security Center tries 12 common ports on
+  each device found (Telnet, FTP, SSH, web panels, camera streams...),
+  reads their banners and flags risks such as an open Telnet or an old
+  camera web server; the map is saved in `FoddiOS/network-map` and Claude
+  sees it.
+- Privacy (ADR-0042): before system data goes to Claude, MAC addresses
+  are masked (the maker part stays), the user's name and the paths of
+  personal files are removed; the Settings switches say what is sent.
+- Devices on the home network can be named by asking Claude ("call the
+  camera Ingresso"); Settings > Devices shows the names, the open ports and
+  the risk of each device.
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved

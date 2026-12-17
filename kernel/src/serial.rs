@@ -9,13 +9,39 @@ use core::fmt;
 
 const COM1: u16 = 0x3f8;
 
+/// Size of the log ring: the last 64 KiB written to the serial port.
+pub const RING_SIZE: usize = 64 * 1024;
+
 pub struct Serial {
     base: u16,
+    /// Everything written to the port, kept for `eventd` (ADR-0032).
+    ring: [u8; RING_SIZE],
+    /// Bytes written since boot; byte `n` is at `ring[n % RING_SIZE]`
+    /// while `n + RING_SIZE > written`.
+    written: u64,
 }
 
 impl Serial {
     const fn new(base: u16) -> Self {
-        Self { base }
+        Self { base, ring: [0; RING_SIZE], written: 0 }
+    }
+
+    /// Copies log bytes starting at position `from` (or at the oldest
+    /// byte still kept, if `from` is older) into `out`. Returns the
+    /// position of the first byte copied and the number of bytes.
+    pub fn read_log(&self, from: u64, out: &mut [u8]) -> (u64, usize) {
+        let oldest = self.written.saturating_sub(RING_SIZE as u64);
+        let start = from.clamp(oldest, self.written);
+        let n = ((self.written - start) as usize).min(out.len());
+        for (i, b) in out[..n].iter_mut().enumerate() {
+            *b = self.ring[((start + i as u64) % RING_SIZE as u64) as usize];
+        }
+        (start, n)
+    }
+
+    fn keep(&mut self, byte: u8) {
+        self.ring[(self.written % RING_SIZE as u64) as usize] = byte;
+        self.written += 1;
     }
 
     /// Configures the port for 115200 baud, 8 data bits, no parity, 1 stop bit.
@@ -48,6 +74,7 @@ impl Serial {
 impl fmt::Write for Serial {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for byte in s.bytes() {
+            self.keep(byte);
             if byte == b'\n' {
                 self.write_byte(b'\r');
             }

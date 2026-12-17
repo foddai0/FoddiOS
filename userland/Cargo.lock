@@ -45,7 +45,10 @@ name = "claude-d"
 version = "0.1.0"
 dependencies = [
  "foddi-claude",
+ "foddi-events",
+ "foddi-health",
  "foddi-json",
+ "foddi-lan",
  "foddi-locale",
  "foddi-tls",
  "libfoddi",
@@ -71,6 +74,15 @@ dependencies = [
 name = "e1000"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "eventd"
+version = "0.1.0"
+dependencies = [
+ "foddi-events",
+ "foddi-locale",
  "libfoddi",
 ]
 
@@ -105,11 +117,19 @@ name = "foddi-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-events"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-fatfmt"
 version = "0.1.0"
 
 [[package]]
 name = "foddi-gfx"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-health"
 version = "0.1.0"
 
 [[package]]
@@ -126,6 +146,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-keymap"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-lan"
 version = "0.1.0"
 
 [[package]]
@@ -146,6 +170,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-qr"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-scan"
 version = "0.1.0"
 
 [[package]]
@@ -177,6 +205,15 @@ dependencies = [
 [[package]]
 name = "foddi-web"
 version = "0.1.0"
+
+[[package]]
+name = "healthd"
+version = "0.1.0"
+dependencies = [
+ "foddi-health",
+ "foddi-locale",
+ "libfoddi",
+]
 
 [[package]]
 name = "init"
@@ -224,6 +261,7 @@ dependencies = [
 name = "netd"
 version = "0.1.0"
 dependencies = [
+ "foddi-lan",
  "foddi-netfilter",
  "libfoddi",
 ]
@@ -259,10 +297,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "securityd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-lan",
+ "foddi-locale",
+ "foddi-netfilter",
+ "foddi-scan",
+ "libfoddi",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-lan",
  "foddi-locale",
  "libfoddi",
 ]

@@ -19,6 +19,10 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod scan;
+
+pub use scan::{Scan, ScanWatch};
+
 /// Protocols the firewall tells apart, by their IPv4 protocol number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -280,6 +284,10 @@ pub struct Firewall {
     dropped: u64,
     /// New inbound packets accepted by a rule or the ping policy.
     accepted: u64,
+    /// Port scans among the dropped packets (A4).
+    scans: ScanWatch,
+    /// A scan found by the last `inbound`, until taken.
+    scan: Option<Scan>,
 }
 
 impl Default for Firewall {
@@ -301,6 +309,8 @@ impl Firewall {
             log_next: 0,
             dropped: 0,
             accepted: 0,
+            scans: ScanWatch::new(),
+            scan: None,
         }
     }
 
@@ -321,6 +331,16 @@ impl Firewall {
 
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Takes the port scan found by the last `inbound`, if any.
+    pub fn take_scan(&mut self) -> Option<Scan> {
+        self.scan.take()
+    }
+
+    /// Port scans found since start.
+    pub fn scans(&self) -> u64 {
+        self.scans.found()
     }
 
     pub fn accepted(&self) -> u64 {
@@ -468,6 +488,12 @@ impl Firewall {
                 // Broadcast chatter of a normal network (name lookups,
                 // device discovery) is counted but kept out of the log.
                 let new = !p.broadcast && self.record(now_ms, p, reason);
+                if !p.broadcast
+                    && p.proto != Proto::Icmp
+                    && let Some(scan) = self.scans.note(now_ms, p.src, p.dst_port)
+                {
+                    self.scan = Some(scan);
+                }
                 (verdict, new)
             }
         }

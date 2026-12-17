@@ -63,6 +63,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
 | 50 | `proc_terminate` | `process`, `code` | 0; ends the process behind the process capability (needs `WRITE` on it) with exit code `code` (the low 32 bits, sign-extended), as `proc_kill` does; `EINVAL` for the caller's own process |
 | 51 | `irq_line` | `irq_control`, `line` | new IRQ capability for the legacy INTx line of a PCI device whose Interrupt Line register holds ISA IRQ `line` (devices without MSI, as on VirtualBox's PIIX3 chipset). The line is routed level-triggered, active high unless the MADT overrides it; `EBUSY` for reserved ISA lines (0, 1, 2, 8, 12-15) and lines already claimed. `irq_ack` after each interrupt |
+| 52 | `log_read` | `system`, buffer, `length` (16 to 16384) | number of log bytes copied. The kernel keeps the last 64 KiB written to the serial port (its own lines and every `debug_write`) in a ring; positions count bytes since boot. The buffer's first 8 bytes hold the position to read from on entry and, on exit, the position of the first byte returned (later than asked when older bytes were overwritten); the bytes follow. Needs the system control capability (ADR-0032) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|

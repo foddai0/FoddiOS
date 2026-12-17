@@ -20,6 +20,8 @@
 #![no_main]
 
 mod appearance;
+mod devices;
+mod health;
 mod storage;
 
 use core::fmt::Write;
@@ -103,10 +105,10 @@ const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 1
 const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
-const VFS: libfoddi::ipc::Handle = 2;
+pub const VFS: libfoddi::ipc::Handle = 2;
 /// Disk management (`storaged`).
 const STORAGE: libfoddi::ipc::Handle = 4;
-const DISK_BUF: u64 = 0x2000_0000;
+pub const DISK_BUF: u64 = 0x2000_0000;
 /// The display notification's bit that storaged signals when disks change.
 const DISKS_CHANGED: u64 = 1 << 4;
 
@@ -142,19 +144,21 @@ fn read_remote() -> Option<Remote> {
 }
 
 /// The netd endpoint and where the buffer shared with it is mapped.
-const NETD: libfoddi::ipc::Handle = 5;
+const NETD: libfoddi::ipc::Handle = 6;
 const NET_BUF: u64 = 0x1100_0000;
 /// The Network page: connection, firewall, ping switch, allowed ports
 /// and blocked senders.
 const NET_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
 const FW_HEAD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 76);
 const PING_ROW: Rect = Rect::new(CONTENT_X, 256, CONTENT_W, 72);
-const LIST_ROW_H: i32 = 30;
-const BLOCKED_SHOWN: usize = 5;
+pub const LIST_ROW_H: i32 = 30;
+const BLOCKED_SHOWN: usize = 3;
 /// The row that opens the Firewall page.
 const RULES_ROW: Rect = Rect::new(CONTENT_X, 340, CONTENT_W, ROW_H);
+/// The row that opens the Devices page.
+const DEVICES_ROW: Rect = Rect::new(CONTENT_X, 416, CONTENT_W, ROW_H);
 const BLOCKED_CARD: Rect =
-    Rect::new(CONTENT_X, 416, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 8);
+    Rect::new(CONTENT_X, 488, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 4);
 /// The Firewall page: a card to add a rule, then the list of rules.
 const ADD_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 132);
 const PORT_FIELD: Rect = Rect::new(CONTENT_X + 20, 80 + 48, 110, 34);
@@ -190,9 +194,11 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.displays", "settings.displays.desc", icons::MONITOR),
     ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
     ("settings.notifications", "settings.notifications.desc", icons::BELL),
-    ("settings.power", "settings.power.desc", icons::POWER),
+    ("settings.health", "settings.health.desc", icons::CPU),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Health row of the System page.
+const SYSTEM_HEALTH: usize = 3;
 /// The Storage row of the System page.
 const SYSTEM_STORAGE: usize = 4;
 const ROW_H: i32 = 64;
@@ -208,8 +214,12 @@ enum Page {
     Firewall,
     /// Network & internet > Connection: IPv4 and IPv6 in detail.
     Connection,
+    /// Network & internet > Devices: the home network map (A5).
+    Devices,
     /// System > Storage: disks and partitions.
     Storage,
+    /// System > Health: the health monitor and the repair rules.
+    Health,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -249,6 +259,14 @@ enum Target {
     DiskTab(usize),
     Item(usize),
     Storage(storage::Action),
+    /// The Health page: family, mode (0 off, 1 ask, 2 auto).
+    HealthRule(usize, usize),
+    /// The Health page's switch for Claude's diagnosis of incidents.
+    HealthDiagnose,
+    /// The row of the Network page that opens the Devices page.
+    Devices,
+    /// The Devices page's switch that allows network discovery.
+    Discovery,
     /// The Appearance page: light (0) or dark (1), and a theme.
     Mode(usize),
     Theme(usize),
@@ -347,6 +365,8 @@ struct Settings<'a> {
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
     storage: storage::Page,
+    health: health::Page,
+    devices: devices::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -431,7 +451,7 @@ impl Settings<'_> {
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
         match self.page {
-            Page::Firewall | Page::Connection => NAV_NETWORK,
+            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             _ => NAV_SYSTEM,
         }
     }
@@ -440,7 +460,7 @@ impl Settings<'_> {
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
-        let system = tr(self.lang, "settings.nav.system");
+        let system = tr(self.lang, NAV[self.parent()].0);
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, system, crumb_color);
@@ -500,9 +520,15 @@ impl Settings<'_> {
                 if NET_HEAD.contains(x, y) {
                     return Some(Target::Connection);
                 }
+                if DEVICES_ROW.contains(x, y) {
+                    return Some(Target::Devices);
+                }
                 RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
             }
             Page::Connection => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::Devices => self
+                .devices_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
                     return Some(Target::Crumb);
@@ -540,6 +566,9 @@ impl Settings<'_> {
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Storage => self.storage_target(x, y),
+            Page::Health => self
+                .health_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
@@ -601,10 +630,12 @@ impl Settings<'_> {
             Page::Section(NAV_NETWORK) => self.draw_network(c),
             Page::Firewall => self.draw_firewall(c),
             Page::Connection => self.draw_connection(c),
+            Page::Devices => self.draw_devices(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
+            Page::Health => self.draw_health(c),
         }
     }
 
@@ -620,8 +651,8 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall | Page::Connection => NAV_NETWORK,
-            Page::Displays | Page::Storage => NAV_SYSTEM,
+            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -785,7 +816,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0 || i == SYSTEM_STORAGE;
+            let ready = i == 0 || i == SYSTEM_STORAGE || i == SYSTEM_HEALTH;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -953,6 +984,13 @@ impl Settings<'_> {
             _ => tr_fmt(lang, "settings.fw.allowed.count", count.as_str(), &mut buf),
         };
         f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        // The home network map.
+        let r = DEVICES_ROW;
+        Self::card(c, r, self.state(Target::Devices));
+        self.icon(c, r.x + 18, r.y + 16, icons::NETWORK, true);
+        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.devices"), color::foreground());
+        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.desc"), color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // Blocked senders.
         Self::card(c, BLOCKED_CARD, State::Normal);
@@ -1238,11 +1276,15 @@ impl Settings<'_> {
     }
 
     /// Reads the connection and the firewall from netd.
-    fn load_network(&mut self) {
+    fn connect_net(&mut self) {
         if self.net.is_none() {
             // Fails with "no device" when there is no network card.
             self.net = Net::connect(NETD, NET_BUF).ok();
         }
+    }
+
+    fn load_network(&mut self) {
+        self.connect_net();
         self.net_state = self.net.as_mut().and_then(|net| {
             let mut state = NetState {
                 config: net.config().ok()?,
@@ -1640,6 +1682,10 @@ impl Settings<'_> {
                 self.storage.reload();
                 "storage"
             }
+            Page::Health => {
+                self.health.reload();
+                "health"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
@@ -1671,6 +1717,17 @@ impl Settings<'_> {
             Page::Firewall => {
                 self.load_network();
                 "firewall"
+            }
+            Page::Devices => {
+                self.reload_devices();
+                self.load_device_files();
+                let d = self.devices;
+                println!(
+                    "settings: devices: discovery {}, {} device(s)",
+                    if d.allowed == Some(true) { "on" } else { "off" },
+                    d.total
+                );
+                "devices"
             }
             Page::Connection => {
                 self.load_network();
@@ -1781,11 +1838,16 @@ impl Settings<'_> {
             }
             Target::Row(0) => self.open(Page::Displays),
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
+            Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
+            Target::HealthRule(i, k) => self.health_click(i, k),
+            Target::HealthDiagnose => self.health_diagnose_click(),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::Connection => self.open(Page::Connection),
+            Target::Devices => self.open(Page::Devices),
+            Target::Discovery => self.discovery_click(),
             Target::PortField => {}
             Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
             Target::RuleScope(i) => {
@@ -2012,6 +2074,8 @@ fn main() -> i32 {
         rule_note: None,
         updates: Updates::new(UPDATES),
         storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
+        health: health::Page::new(),
+        devices: devices::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
@@ -2072,6 +2136,14 @@ fn main() -> i32 {
         }
         if dirty {
             redraw(&s, &mut win, &d);
+        }
+        if s.page == Page::Devices {
+            // netd keeps sweeping: show what it found since.
+            let before = (s.devices.allowed, s.devices.total);
+            s.reload_devices();
+            if (s.devices.allowed, s.devices.total) != before {
+                redraw(&s, &mut win, &d);
+            }
         }
         if s.checking {
             // The page says "Checking..." while the service checks.

@@ -1,0 +1,8 @@
+[package]
+name = "foddi-lan"
+version = "0.1.0"
+edition = "2024"
+description = "The home network manager's judgement: private networks, sweep ranges, MAC vendors, the device table (A5)"
+publish = false
+
+[dependencies]

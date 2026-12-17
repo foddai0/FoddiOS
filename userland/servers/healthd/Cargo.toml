@@ -1,0 +1,11 @@
+[package]
+name = "healthd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS health monitor: samples the system and finds incidents (A2)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-health = { path = "../../../libc/health" }
+foddi-locale = { path = "../../../libc/locale" }

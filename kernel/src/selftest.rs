@@ -37,6 +37,7 @@ const TESTS: &[Test] = &[
     Test { name: "ipc::call_without_receiver_fails", run: tests::ipc_orphaned_callers },
     Test { name: "acpi::s5_package", run: tests::acpi_s5_package },
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
+    Test { name: "serial::log_ring", run: tests::log_ring },
 ];
 
 pub fn run_all() -> ! {
@@ -52,6 +53,25 @@ pub fn run_all() -> ! {
 }
 
 mod tests {
+    /// What is printed is kept in the log ring, can be read back from any
+    /// position, and the oldest bytes give way once it is full.
+    pub fn log_ring() {
+        use crate::serial::{RING_SIZE, SERIAL};
+        let before = SERIAL.lock().read_log(u64::MAX, &mut []).0;
+        crate::kprint!("[log ring check]");
+        let mut out = [0u8; 16];
+        let (start, n) = SERIAL.lock().read_log(before, &mut out);
+        assert_eq!((start, n), (before, 16));
+        assert_eq!(&out, b"[log ring check]");
+        // Reading from 0 after more than a ring's worth starts at the oldest byte kept.
+        for _ in 0..(RING_SIZE / 64 + 1) {
+            crate::serial_println!("{:63}", "");
+        }
+        let end = SERIAL.lock().read_log(u64::MAX, &mut []).0;
+        let (oldest, _) = SERIAL.lock().read_log(0, &mut out);
+        assert_eq!(oldest, end - RING_SIZE as u64);
+    }
+
     use crate::mm::{self, frame, heap, paging};
     use crate::sync::SpinLock;
     use alloc::boxed::Box;
