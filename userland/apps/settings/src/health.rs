@@ -52,7 +52,7 @@ pub fn rule_rect(i: usize) -> Rect {
 
 /// The row of the diagnosis switch, below the rules.
 pub fn diagnose_rect() -> Rect {
-    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 72)
+    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 108)
 }
 
 pub fn seg_rect(i: usize) -> Rect {

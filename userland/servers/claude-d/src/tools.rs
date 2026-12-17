@@ -238,6 +238,41 @@ fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Res
     Ok(())
 }
 
+/// The user's name from the shell's profile, for [`redact`].
+pub fn user_name(disk: &mut Mount) -> Path {
+    let mut p = Path { b: [0; 256], len: 0 };
+    let Ok(f) = disk.open("FoddiOS/profile") else { return p };
+    let mut buf = [0u8; 128];
+    let n = disk.read(&f, 0, &mut buf).unwrap_or(0);
+    disk.close(f);
+    let name = foddi_events::redact::profile_name(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    p.len = name.len().min(p.b.len());
+    p.b[..p.len].copy_from_slice(&name.as_bytes()[..p.len]);
+    p
+}
+
+/// Scratch for [`redact`]: as large as a tool result.
+static mut REDACTED: [u8; 40 * 1024] = [0; 40 * 1024];
+
+/// Removes from a system tool's result what must not go to Claude: the
+/// last bytes of MAC addresses, the user's name and paths outside the
+/// FoddiOS folder (ADR-0042).
+pub fn redact(disk: &mut Mount, out: &mut Out) {
+    let user = user_name(disk);
+    // SAFETY: one thread; REDACTED is scratch used only here.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(REDACTED) };
+    let raw = &out.buf[..out.len];
+    let text = match core::str::from_utf8(raw) {
+        Ok(t) => t,
+        // A file read may end inside a character: keep what is whole.
+        Err(e) => core::str::from_utf8(&raw[..e.valid_up_to()]).unwrap_or(""),
+    };
+    let n = foddi_events::redact::redact(text, user.as_str(), scratch);
+    let n = n.min(out.buf.len());
+    out.buf[..n].copy_from_slice(&scratch[..n]);
+    out.len = n;
+}
+
 /// The Security Center's network map (securityd, ADR-0036).
 const NETWORK_MAP: &str = "FoddiOS/network-map";
 
@@ -625,6 +660,16 @@ pub fn run(
         ACTION_NAME_DEVICE => name_device(disk, a, b, out),
         _ => Ok(()),
     };
+    if matches!(
+        plan.action,
+        ACTION_SYSTEM_EVENTS
+            | ACTION_SYSTEM_HEALTH
+            | ACTION_SECURITY_STATUS
+            | ACTION_NETWORK_DEVICES
+            | ACTION_NAME_DEVICE
+    ) {
+        redact(disk, out);
+    }
     match result {
         Ok(()) => true,
         Err(e) => {

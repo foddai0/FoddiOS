@@ -16,8 +16,8 @@ use libfoddi::println;
 /// Devices listed at once (the window has room for this many).
 pub const SHOWN: usize = 12;
 
-const SWITCH_ROW: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 72);
-const LIST_CARD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 44 + SHOWN as i32 * LIST_ROW_H + 8);
+const SWITCH_ROW: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
+const LIST_CARD: Rect = Rect::new(CONTENT_X, 204, CONTENT_W, 44 + SHOWN as i32 * LIST_ROW_H + 8);
 
 /// What the probes found on a device: open ports and the worst risk
 /// (0 none, 1 medium, 2 high).

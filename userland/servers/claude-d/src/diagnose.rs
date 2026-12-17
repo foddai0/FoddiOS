@@ -149,8 +149,14 @@ fn diagnose(
         }
         let _ = write!(q, "Recent warnings and errors of the system journal:\n{}", &all[from..]);
     }
+    // Nothing that names the user or other devices leaves the computer:
+    // MACs masked, the user's name and personal paths removed (ADR-0042).
     let qlen = q.len;
-    let question = core::str::from_utf8(&turns[..qlen]).map_err(|_| EIO)?;
+    let user = tools::user_name(disk);
+    let text = core::str::from_utf8(&turns[..qlen]).map_err(|_| EIO)?;
+    let n = foddi_events::redact::redact(text, user.as_str(), result);
+    turns[..n].copy_from_slice(&result[..n]);
+    let question = core::str::from_utf8(&turns[..n]).map_err(|_| EIO)?;
     let turn = [Turn { from_user: true, text: question }];
     let len = build_request(&turn, SYSTEM, false, "", &[], body).ok_or(EIO)?;
     let mut tls = connect(ep)?;

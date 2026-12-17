@@ -118,6 +118,11 @@ impl Map {
         self.count = 0;
         for r in records.chunks_exact(RECORD_SIZE) {
             let Some((dev, _)) = Device::decode(r) else { continue };
+            // netd lists only its own private /24; checked again here so a
+            // probe never leaves the user's private network.
+            if !foddi_lan::private(dev.ip) {
+                continue;
+            }
             // What a device showed in the last pass stays until this one
             // has looked again, so changes are reported once.
             let slot = self
@@ -163,7 +168,7 @@ impl Map {
             && was.is_none()
         {
             let ip = Ipv4(h.dev.ip);
-            println!("securityd: lan: {ip} port {port} open ({service}): '{}'", b.as_str());
+            println!("securityd: lan: {ip} port {port} open ({service}): [{}]", b.as_str());
             if let Some((risk, why)) = probe::risk(port, b.as_str()) {
                 println!(
                     "securityd: warning: {} risk on {ip} port {port} ({service}): {why}",
@@ -258,7 +263,7 @@ impl Map {
                 let Some(b) = b else { continue };
                 let (port, service) = PORTS[i];
                 any = true;
-                let _ = writeln!(out, "  open: port {port} {service} '{}'", b.as_str());
+                let _ = writeln!(out, "  open: port {port} {service} [{}]", b.as_str());
                 if let Some((risk, why)) = probe::risk(port, b.as_str()) {
                     let _ = writeln!(out, "  risk {}: port {port} ({service}): {why}", risk.name());
                 }

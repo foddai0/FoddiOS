@@ -53,6 +53,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Privacy (ADR-0042): before system data goes to Claude, MAC addresses
+  are masked (the maker part stays), the user's name and the paths of
+  personal files are removed; the Settings switches say what is sent.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.

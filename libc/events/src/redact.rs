@@ -1,0 +1,143 @@
+//! What is removed from system text before it goes to Claude (ADR-0042):
+//! the last three bytes of MAC addresses (the maker's OUI stays), the
+//! user's name, and paths outside the `FoddiOS` folder quoted in log
+//! lines. Diagnoses and the system tools' results (`system_events`,
+//! `system_health`, `security_status`, `network_devices`) pass through
+//! [`redact`] in claude-d.
+
+/// What a removed path or name becomes.
+pub const PATH_REMOVED: &str = "<path removed>";
+pub const USER_REMOVED: &str = "<user>";
+
+fn is_hex(c: u8) -> bool {
+    c.is_ascii_hexdigit()
+}
+
+/// Whether `b` starts with a MAC address `hh:hh:hh:hh:hh:hh` (or `-`).
+fn mac_at(b: &[u8]) -> bool {
+    if b.len() < 17 {
+        return false;
+    }
+    let sep = b[2];
+    if sep != b':' && sep != b'-' {
+        return false;
+    }
+    (0..6).all(|i| is_hex(b[i * 3]) && is_hex(b[i * 3 + 1]))
+        && (0..5).all(|i| b[i * 3 + 2] == sep)
+        && b.get(17).is_none_or(|c| !is_hex(*c) && *c != sep)
+}
+
+/// Writes `text` into `out` with MAC addresses masked, `user` (when two
+/// letters or longer) replaced and quoted paths outside `FoddiOS/`
+/// removed. Returns the length written; the text is cut when `out` is
+/// full, never in the middle of a character.
+pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
+    let b = text.as_bytes();
+    let user = user.trim().as_bytes();
+    let mut n = 0;
+    let mut put = |s: &[u8], n: &mut usize| -> bool {
+        if *n + s.len() > out.len() {
+            return false;
+        }
+        out[*n..*n + s.len()].copy_from_slice(s);
+        *n += s.len();
+        true
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let prev_hex = i > 0 && (is_hex(b[i - 1]) || b[i - 1] == b':');
+        if !prev_hex && mac_at(&b[i..]) {
+            if !put(&b[i..i + 9], &mut n)
+                || !put(if b[i + 2] == b'-' { b"xx-xx-xx" } else { b"xx:xx:xx" }, &mut n)
+            {
+                break;
+            }
+            i += 17;
+            continue;
+        }
+        if user.len() >= 2 && b[i..].starts_with(user) {
+            if !put(USER_REMOVED.as_bytes(), &mut n) {
+                break;
+            }
+            i += user.len();
+            continue;
+        }
+        if b[i] == b'\'' {
+            // A quoted path: 'Downloads/x.pdf' or '/Disk/x'.
+            if let Some(len) = b[i + 1..].iter().position(|&c| c == b'\'' || c == b'\n') {
+                let inner = &b[i + 1..i + 1 + len];
+                let closed = b.get(i + 1 + len) == Some(&b'\'');
+                if closed && inner.contains(&b'/') && !inner.starts_with(b"FoddiOS/") {
+                    if !put(b"'", &mut n)
+                        || !put(PATH_REMOVED.as_bytes(), &mut n)
+                        || !put(b"'", &mut n)
+                    {
+                        break;
+                    }
+                    i += len + 2;
+                    continue;
+                }
+            }
+        }
+        // One whole character.
+        let mut end = i + 1;
+        while end < b.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        if !put(&b[i..end], &mut n) {
+            break;
+        }
+        i = end;
+    }
+    n
+}
+
+/// The user's name from the shell's profile file (`name=` line).
+pub fn profile_name(profile: &str) -> &str {
+    profile.lines().find_map(|l| l.strip_prefix("name=")).map_or("", str::trim)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str, user: &str) -> ([u8; 512], usize) {
+        let mut out = [0u8; 512];
+        let n = redact(text, user, &mut out);
+        (out, n)
+    }
+
+    #[test]
+    fn macs_keep_the_maker() {
+        let (o, n) = run("netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)", "");
+        assert_eq!(&o[..n], b"netd: lan: found 10.0.2.2 (52:55:0a:xx:xx:xx, QEMU user network)");
+        let (o, n) = run("44-19-B6-01-02-03 cam", "");
+        assert_eq!(&o[..n], b"44-19-B6-xx-xx-xx cam");
+        // IPv6 addresses and longer hex runs are left alone.
+        let (o, n) = run("fe80::5054:ff:fe12:3456 and 52:55:0a:00:02:02:07", "");
+        assert_eq!(&o[..n], b"fe80::5054:ff:fe12:3456 and 52:55:0a:00:02:02:07");
+    }
+
+    #[test]
+    fn user_and_paths() {
+        let (o, n) = run(
+            "shell: signed in as 'Valerio'\nsecurityd: warning: malicious file 'Downloads/eicar.com' moved as 'FoddiOS/quarantine/1'",
+            "Valerio",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "shell: signed in as '<user>'\nsecurityd: warning: malicious file '<path removed>' moved as 'FoddiOS/quarantine/1'"
+        );
+        // A one-letter name would remove too much: left alone.
+        let (o, n) = run("a b", "a");
+        assert_eq!(&o[..n], b"a b");
+        assert_eq!(profile_name("lang=it\nname=Valerio\n"), "Valerio");
+    }
+
+    #[test]
+    fn cut_on_character_boundary() {
+        let mut out = [0u8; 4];
+        let n = redact("abè€", "", &mut out);
+        assert_eq!(&out[..n], "abè".as_bytes());
+    }
+}

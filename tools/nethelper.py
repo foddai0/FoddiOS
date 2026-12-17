@@ -40,6 +40,7 @@ import time
 import os
 import ssl
 import signal
+import re
 import socket
 import struct
 import subprocess
@@ -357,7 +358,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             # A3 diagnosis (ADR-0034): one question, no tools, with the
             # incident, the health report and the journal's warnings.
             ok = (turns == 1 and not tools and "Incident found by the health monitor" in question
-                  and "FoddiOS health report" in question and "Recent warnings and errors" in question)
+                  and "FoddiOS health report" in question and "Recent warnings and errors" in question
+                  and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
             answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
                       "a leak; ending it was right." if ok else "Diagnosis request malformed.")
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
@@ -387,11 +389,16 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
                     "security_status": "FoddiOS security report",
                     "network_devices": "network discovery is off",
-                    "name_device": "52:55:0a:00:02:02 is now named 'Router di casa'"}
+                    "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
             if steps[j][0] in want:
                 content = result["content"][0].get("content")
                 if isinstance(content, list):
                     content = " ".join(b.get("text", "") for b in content)
+                # The user's name and whole MAC addresses never reach Claude
+                # through the system tools (ADR-0042).
+                if "Valerio" in (content or "") or "52:55:0a:00:02" in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"{steps[j][0]} leaked personal data: {content!r}"}})
                 if want[steps[j][0]] not in (content or ""):
                     return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                            "message": f"{steps[j][0]} returned {content!r}"}})

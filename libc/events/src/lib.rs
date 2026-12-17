@@ -10,6 +10,8 @@
 
 #![no_std]
 
+pub mod redact;
+
 use core::fmt::{self, Write};
 
 /// How serious an event is, from least to most.
