@@ -14,8 +14,10 @@
 //! to Settings and About), 9 = netd's endpoint without a badge (SEND and
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
-//! notification card, passed on to Settings. Start argument 0: the system slot (0 when running live from
-//! the ISO, which offers the installer).
+//! notification card, passed on to Settings, 11 = the health monitor
+//! (passed on to Settings), 12 = the time service `timed` (SEND and
+//! GRANT, passed on to Settings). Start argument 0: the system slot (0
+//! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -26,6 +28,7 @@
 #![no_std]
 #![no_main]
 
+mod calendar;
 mod desktop;
 mod health_card;
 mod lock;
@@ -63,6 +66,8 @@ pub const NET: ipc::Handle = 9;
 pub const STORAGE: ipc::Handle = 10;
 /// The health monitor (A2/A3): repair proposals; passed on to Settings.
 pub const HEALTH: ipc::Handle = 11;
+/// The time service (`timed`), passed on to Settings.
+pub const TIME: ipc::Handle = 12;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

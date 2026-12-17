@@ -5,10 +5,12 @@
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
 //! badge, so it may turn on full control), 2 = vfs (SEND, to read the
 //! web administration panel's state), 3 = the update service's endpoint
-//! (SEND), 4 = `storaged` (SEND), 5 = netd endpoint (SEND,
-//! administrator badge, so it may change the firewall).
+//! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
+//! 6 = netd endpoint (SEND, administrator badge, so it may change the
+//! firewall), 7 = the time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
-//! argument 0, the name in arguments 1..3).
+//! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
+//! page to open on (1 = Date & time, from the taskbar calendar).
 //!
 //! Pages: System (with Displays), Network & internet (connection and
 //! firewall), Claude, Updates, About, and placeholders for sections
@@ -20,6 +22,7 @@
 #![no_main]
 
 mod appearance;
+mod datetime;
 mod devices;
 mod health;
 mod storage;
@@ -78,6 +81,7 @@ const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
+const NAV_TIME: usize = 6;
 const NAV_CLAUDE: usize = 7;
 const NAV_UPDATES: usize = 8;
 const NAV_ABOUT: usize = 9;
@@ -86,6 +90,8 @@ const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
 /// The update service's endpoint.
 const UPDATES: libfoddi::ipc::Handle = 3;
+/// The time service's endpoint.
+const TIME: libfoddi::ipc::Handle = 7;
 /// Rows of the "Recommended settings" card on Home: title key, icon and
 /// the page they open.
 const HOME_ROWS: [(&str, Icon, Page); 3] = [
@@ -220,6 +226,8 @@ enum Page {
     Storage,
     /// System > Health: the health monitor and the repair rules.
     Health,
+    /// Date & time > Time zone: the list of zones.
+    TimeZones,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -270,6 +278,13 @@ enum Target {
     /// The Appearance page: light (0) or dark (1), and a theme.
     Mode(usize),
     Theme(usize),
+    /// Date & time: "Sync now", the automatic switch, a server, the
+    /// time zone row, and a zone of the list.
+    SyncNow,
+    AutoTime,
+    Server(usize),
+    ZoneRow,
+    Zone(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -362,6 +377,12 @@ struct Settings<'a> {
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
+    /// The time service, what it said last, the first zone shown in the
+    /// zone list, and "Sync now" pressed (asked after the next redraw).
+    time: Option<libfoddi::timesvc::TimeService>,
+    time_info: Option<datetime::TimeInfo>,
+    zone_scroll: usize,
+    syncing: bool,
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
     storage: storage::Page,
@@ -452,11 +473,12 @@ impl Settings<'_> {
     fn parent(&self) -> usize {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::TimeZones => NAV_TIME,
             _ => NAV_SYSTEM,
         }
     }
 
-    /// A page title under System, with the breadcrumb: "System > `page`".
+    /// A sub-page's title with the breadcrumb: "System > `page`".
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
@@ -570,6 +592,8 @@ impl Settings<'_> {
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
+            Page::Section(NAV_TIME) => self.datetime_target(x, y),
+            Page::TimeZones => self.zones_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -632,6 +656,8 @@ impl Settings<'_> {
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
+            Page::Section(NAV_TIME) => self.draw_datetime(c),
+            Page::TimeZones => self.draw_zones(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -653,6 +679,7 @@ impl Settings<'_> {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
+            Page::TimeZones => NAV_TIME,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -1334,7 +1361,7 @@ impl Settings<'_> {
         let running = tr_fmt(l, "settings.updates.running", version.as_str(), &mut vbuf);
         f.regular14.draw(c, r.x + 76, r.y + 64, running, color::muted());
         if let Some(s) = self.update_status.filter(|s| s.checked_ms != 0) {
-            let at = foddi_locale::time::local(s.checked_ms);
+            let at = foddi_locale::time::local(libfoddi::syscall::time_zone(), s.checked_ms);
             let mut hm = Text::<8>::new();
             let _ = write!(hm, "{:02}:{:02}", at.hour, at.minute);
             let mut cbuf = [0u8; 48];
@@ -1689,6 +1716,14 @@ impl Settings<'_> {
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
+            Page::Section(NAV_TIME) => {
+                self.load_time();
+                "time"
+            }
+            Page::TimeZones => {
+                self.show_zone();
+                "time zones"
+            }
             Page::Section(NAV_ABOUT) => "about",
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
@@ -1831,6 +1866,10 @@ impl Settings<'_> {
                     self.claude_status = cl.status().ok();
                 }
             }
+            Target::SyncNow | Target::AutoTime | Target::Server(_) | Target::Zone(_) => {
+                self.time_activate(t)
+            }
+            Target::ZoneRow => self.open(Page::TimeZones),
             Target::Mode(_) | Target::Theme(_) => {
                 if let Some(a) = appearance::chosen(t) {
                     self.set_appearance(d, a);
@@ -1965,6 +2004,9 @@ impl Settings<'_> {
         if e.is(EventKind::Key) {
             return self.key_event(e.code) || self.port_key(e.code);
         }
+        if e.is(EventKind::Scroll) {
+            return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
+        }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
             if let Some(mut drag) = self.drag
@@ -2034,7 +2076,7 @@ fn main() -> i32 {
     for (k, w) in args[1..4].iter().enumerate() {
         name_bytes[k * 8..k * 8 + 8].copy_from_slice(&w.to_le_bytes());
     }
-    let len = ((args[0] >> 8) as usize).min(24);
+    let len = ((args[0] >> 8) as usize & 0xff).min(24);
     let mut name = Text::<24>::new();
     let _ = name.write_str(core::str::from_utf8(&name_bytes[..len]).unwrap_or(""));
 
@@ -2079,6 +2121,10 @@ fn main() -> i32 {
         update_status: None,
         checking: false,
         remote: read_remote(),
+        time: Some(libfoddi::timesvc::TimeService::new(TIME)),
+        time_info: None,
+        zone_scroll: 0,
+        syncing: false,
     };
     if let Some(r) = &s.remote {
         println!("settings: remote administration at {}", r.url.as_str());
@@ -2089,6 +2135,10 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
+    // Opened from the taskbar calendar: straight to Date & time.
+    if (args[0] >> 24) & 0xff == 1 {
+        s.open(Page::Section(NAV_TIME));
+    }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
         let mut c = Canvas::new(win.pixels(), w, h, w as usize);
@@ -2135,6 +2185,10 @@ fn main() -> i32 {
             dirty |= s.event(&mut d, e);
         }
         if dirty {
+            redraw(&s, &mut win, &d);
+        }
+        if s.syncing {
+            s.sync_now();
             redraw(&s, &mut win, &d);
         }
         if s.page == Page::Devices {

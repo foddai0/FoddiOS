@@ -140,7 +140,7 @@ impl Feeds {
         let src = if test { &TEST } else { &REAL };
         match self.read(src, &terms[..n]) {
             Ok(entries) => {
-                let t = time::local(syscall::time_now_ms());
+                let t = time::local(syscall::time_zone(), syscall::time_now_ms());
                 self.last = Some(((t.hour, t.minute), entries));
                 self.failed = false;
                 self.next_ms = syscall::uptime_ms() + EVERY_MS;

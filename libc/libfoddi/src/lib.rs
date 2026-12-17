@@ -23,6 +23,7 @@ pub mod shell;
 pub mod storage;
 pub mod syscall;
 pub mod system;
+pub mod timesvc;
 pub mod update;
 pub mod vm;
 pub mod volumes;

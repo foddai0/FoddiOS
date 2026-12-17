@@ -40,9 +40,13 @@ const HYPERVISOR: Handle = 10;
 const MAX_RESTARTS: u32 = 5;
 const STABLE_MS: u64 = 60_000;
 
+/// The most capabilities a service starts with (the kernel's limit for
+/// `PROC_SPAWN`).
+const MAX_GRANTS: usize = 16;
+
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 12],
+    grants: [Option<Grant>; MAX_GRANTS],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -57,7 +61,8 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 12];
+        assert!(list.len() <= MAX_GRANTS, "init: too many capabilities for {name}");
+        let mut grants = [None; MAX_GRANTS];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -79,7 +84,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 12];
+        let mut grants = [Grant::all(0); MAX_GRANTS];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -177,6 +182,10 @@ fn main() -> i32 {
     // The Security Center probes the home network's devices (A5).
     let securityd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
+    let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // timed's endpoint: Settings (through the shell) reads and changes the
+    // time settings.
+    let timed_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -423,6 +432,18 @@ fn main() -> i32 {
             [slot, update_test, 0, 0],
             false,
         ),
+        // Sets the clock from the network and keeps the time zone.
+        Service::new(
+            "timed",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(timed_net),
+                Grant::all(SYSTEM),
+                Grant::only(timed_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -451,6 +472,8 @@ fn main() -> i32 {
                 Grant::only(storaged_ep, rights::SEND | rights::GRANT),
                 // The health monitor, passed on to Settings.
                 Grant::only(health_settings, rights::SEND | rights::GRANT),
+                // The time service, passed on to Settings.
+                Grant::only(timed_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
