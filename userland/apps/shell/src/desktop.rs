@@ -974,7 +974,7 @@ impl<'a> Desktop<'a> {
                 }
             }
         };
-        match process::spawn(app.program, grants, args) {
+        match spawn_app(app.program, grants, args) {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
@@ -1412,4 +1412,73 @@ fn layout_tip(l: Layout) -> &'static str {
         Layout::Us => "taskbar.layout.us.tip",
         Layout::It => "taskbar.layout.it.tip",
     }
+}
+
+/// Bundled apps (ADR-0052): they may run from a newer copy that `updated`
+/// installed on the boot partition.
+const BUNDLED: &[&str] = &["browser"];
+/// Buffers of the boot partition and initrd mounts, and where an app
+/// image is mapped while it is read (16 MiB free).
+const SYSTEM_BUF: u64 = 0x1400_0000;
+const BOOT_BUF: u64 = 0x1500_0000;
+const IMAGE_BUF: u64 = 0x1800_0000;
+
+/// The boot partition (when FoddiOS is installed) and the running build.
+struct Installed {
+    system: libfoddi::fs::Mount,
+    build: u64,
+}
+
+static mut INSTALLED: Option<Option<Installed>> = None;
+
+/// Connects once to the boot partition and reads the running build.
+fn installed() -> Option<&'static mut Installed> {
+    // SAFETY: the shell runs one thread; this is the only user.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(INSTALLED) };
+    if slot.is_none() {
+        let build =
+            libfoddi::fs::Mount::connect(crate::VFS, "boot", BOOT_BUF).ok().and_then(|mut b| {
+                let f = b.open("version").ok()?;
+                let mut text = [0u8; 128];
+                let n = b.read(&f, 0, &mut text).unwrap_or(0);
+                b.close(f);
+                libfoddi::apps::build_of(core::str::from_utf8(&text[..n]).ok()?)
+            });
+        let system = if crate::live() {
+            None // a live system runs only its own apps
+        } else {
+            libfoddi::fs::Mount::connect(crate::VFS, "system", SYSTEM_BUF).ok()
+        };
+        *slot = Some(match (system, build) {
+            (Some(system), Some(build)) => Some(Installed { system, build }),
+            _ => None,
+        });
+    }
+    slot.as_mut().and_then(|s| s.as_mut())
+}
+
+/// Starts `program`: a bundled app from the copy `updated` installed when
+/// it is newer than the system's, otherwise (and if that fails) from the
+/// system.
+fn spawn_app(program: &str, grants: &[Grant], args: [u64; 4]) -> Result<ipc::Handle, i64> {
+    if BUNDLED.contains(&program)
+        && let Some(i) = installed()
+    {
+        match libfoddi::apps::image(&mut i.system, program, i.build, IMAGE_BUF) {
+            Ok((image, len, build)) => {
+                let started = process::spawn_image(program, image, len, grants, args);
+                let _ = ipc::cap_close(image);
+                match started {
+                    Ok(p) => {
+                        println!("shell: {program} runs its update (build {build})");
+                        return Ok(p);
+                    }
+                    Err(e) => println!("shell: the update of {program} did not start: error {e}"),
+                }
+            }
+            Err(syscall::ENOENT) => {}
+            Err(e) => println!("shell: cannot read the update of {program}: error {e}"),
+        }
+    }
+    process::spawn(program, grants, args)
 }

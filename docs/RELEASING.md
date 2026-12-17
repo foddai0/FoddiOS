@@ -56,6 +56,23 @@ the way see its IP address (see Privacy in README.md). Writing `off` to
 4. `build/release/foddios.iso` is the matching installation image, with the
    same built-in address.
 
+### Bundled apps
+
+`make release` also writes `app-<id>-<build>.elf` for every bundled app
+(`apps/*/app.txt`, ADR-0052) and lists it in the manifest; upload those
+files too. To update only an app, raise its `version` in `apps/<id>/app.txt`,
+build, and sign a manifest that keeps the current system:
+
+```sh
+tools/release.py build/initrd.tar /path/to/release-update.key build/release/stable \
+  --check-key tools/keys/release-update.pub --keep-system <the published manifest> \
+  --app browser=userland/target/x86_64-unknown-none/release/browser:1.0.1 --app-build $(date +%s)
+```
+
+Publish it as a new release with the new manifest, the app file and the
+current system package again (GitHub's `latest/download` only serves the
+newest release's files).
+
 ### On GitHub Releases (the default address)
 
 Attach `build/release/stable/manifest` and `build/release/stable/initrd-<build>.tar`

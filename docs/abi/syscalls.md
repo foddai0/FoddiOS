@@ -67,6 +67,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 53 | `time_set` | `system`, Unix time in ms | 0; sets the wall clock (`time_now`) and writes the same second into the CMOS clock as UTC. `EINVAL` outside 2020-01-01 to 2200-01-01. Used by the time service `timed` (ADR-0045) |
 | 54 | `time_zone` | – | the system's time zone id (0: not set, which programs show as Europe/Rome); the ids are the indices + 1 of `foddi_locale::time::ZONES` |
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
+| 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|

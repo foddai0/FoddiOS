@@ -71,7 +71,8 @@ agreement with Anthropic and its [privacy policy](https://www.anthropic.com/lega
 To look for updates, an installed FoddiOS downloads a small signed file from
 the project's GitHub Releases (github.com, which redirects to GitHub's storage
 server release-assets.githubusercontent.com) when it starts and then every six
-hours. It sends no data about you or your computer: the request carries only
+hours, and then the signed system and bundled-app packages it lists when they
+are newer. It sends no data about you or your computer: each request carries only
 the file name and the program name "FoddiOS". Like any connection, it shows
 GitHub (GitHub, Inc., a Microsoft company in the US) your IP address, handled
 under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).

@@ -14,6 +14,12 @@ pub const UPDATE_CHECK: u64 = 2;
 /// Restarts into an installed update. Refused (`EINVAL`) when none waits;
 /// otherwise there is no reply.
 pub const UPDATE_RESTART: u64 = 3;
+/// (Label 4 is the notification centre's `UPDATE_WATCH`, 5 is unused.)
+/// Bundled app number `data[0]` (from 0): reply `data[0..2]` its id,
+/// `data[2]` build, `data[3]` version name, `data[4]` 1 when an update
+/// installed on its own runs, 0 for the system's copy; `ENOENT` past the
+/// last one.
+pub const UPDATE_APP_INFO: u64 = 6;
 
 /// What the update service is doing, `data[0]` of a status reply.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -162,5 +168,51 @@ impl Updates {
     /// Restarts into the pending update; returns only on error.
     pub fn restart(&self) -> Result<(), i64> {
         self.call(UPDATE_RESTART).map(|_| ())
+    }
+
+    /// Bundled app number `index`, or `None` past the last one.
+    pub fn app_info(&self, index: u64) -> Result<Option<AppInfo>, i64> {
+        let mut msg = Message::new(UPDATE_APP_INFO);
+        msg.data[0] = index;
+        ipc::call(self.ep, &mut msg)?;
+        match msg.label as i64 {
+            0 => {
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&msg.data[0].to_le_bytes());
+                id[8..].copy_from_slice(&msg.data[1].to_le_bytes());
+                Ok(Some(AppInfo {
+                    id,
+                    build: msg.data[2],
+                    name: msg.data[3].to_le_bytes(),
+                    updated: msg.data[4] == 1,
+                }))
+            }
+            crate::syscall::ENOENT => Ok(None),
+            e => Err(e),
+        }
+    }
+}
+
+/// A bundled app as `updated` reports it.
+#[derive(Clone, Copy, Debug)]
+pub struct AppInfo {
+    id: [u8; 16],
+    pub build: u64,
+    name: [u8; 8],
+    /// True when an update installed on its own runs, false for the
+    /// system's copy.
+    pub updated: bool,
+}
+
+impl AppInfo {
+    /// The app id, which is its program name (`browser`).
+    pub fn id(&self) -> &str {
+        let n = self.id.iter().position(|&c| c == 0).unwrap_or(16);
+        core::str::from_utf8(&self.id[..n]).unwrap_or("?")
+    }
+
+    /// The version name, such as `1.0.0`.
+    pub fn name(&self) -> &str {
+        name_str(&self.name)
     }
 }

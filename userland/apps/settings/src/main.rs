@@ -35,7 +35,7 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect};
-use foddi_locale::{Lang, Text, tr, tr_fmt};
+use foddi_locale::{Lang, Text, tr, tr_dyn, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MAX_OUTPUTS, Output,
@@ -401,6 +401,8 @@ struct Settings<'a> {
     updates: Updates,
     /// The update service's last answer; `None` when it did not answer.
     update_status: Option<update::Status>,
+    /// The bundled apps and their versions (ADR-0052).
+    update_apps: [Option<update::AppInfo>; 8],
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
@@ -1438,7 +1440,7 @@ impl Settings<'_> {
             );
         }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 148);
+        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 188);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,
@@ -1456,6 +1458,34 @@ impl Settings<'_> {
             tr(l, "settings.updates.how.text"),
             color::muted(),
         );
+        // The bundled apps, which also update on their own (ADR-0052).
+        let count = self.update_apps.iter().flatten().count() as i32;
+        if count == 0 {
+            return;
+        }
+        let apps = Rect::new(CONTENT_X, info.bottom() + 16, CONTENT_W, 50 + count * 26);
+        Self::card(c, apps, State::Normal);
+        f.semibold16.draw(
+            c,
+            apps.x + 20,
+            apps.y + 34,
+            tr(l, "settings.updates.apps"),
+            color::foreground(),
+        );
+        for (i, a) in self.update_apps.iter().flatten().enumerate() {
+            let y = apps.y + 60 + i as i32 * 26;
+            let mut key = Text::<32>::new();
+            let _ = write!(key, "app.{}", a.id());
+            f.regular14.draw(c, apps.x + 20, y, tr_dyn(l, key.as_str()), color::foreground());
+            let how = if a.updated {
+                "settings.updates.app_updated"
+            } else {
+                "settings.updates.app_system"
+            };
+            let mut buf = [0u8; 64];
+            let text = tr_fmt(l, how, a.name(), &mut buf);
+            f.regular14.draw(c, apps.x + 200, y, text, color::muted());
+        }
     }
 
     /// Switch `i` of the Optimization page.
@@ -1630,6 +1660,22 @@ impl Settings<'_> {
         match self.update_status {
             Some(s) => println!("settings: updates: {:?}, {} build {}", s.state, s.name(), s.build),
             None => println!("settings: the update service did not answer"),
+        }
+        self.update_apps = [None; 8];
+        for i in 0..self.update_apps.len() {
+            match self.updates.app_info(i as u64) {
+                Ok(Some(a)) => {
+                    println!(
+                        "settings: updates: app {} {} build {} ({})",
+                        a.id(),
+                        a.name(),
+                        a.build,
+                        if a.updated { "updated on its own" } else { "with the system" }
+                    );
+                    self.update_apps[i] = Some(a);
+                }
+                _ => break,
+            }
         }
     }
 
@@ -2371,6 +2417,7 @@ fn main() -> i32 {
         devices: devices::Page::new(),
         security: security::Page::new(),
         update_status: None,
+        update_apps: [None; 8],
         checking: false,
         remote: read_remote(),
         time: Some(libfoddi::timesvc::TimeService::new(TIME)),

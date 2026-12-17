@@ -373,7 +373,10 @@ settings.updates.checked = Ultimo controllo alle {}
 settings.updates.check = Controlla ora
 settings.updates.restart = Riavvia ora
 settings.updates.how = Come funzionano gli aggiornamenti
-settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e il computer si riavvia per usarli di notte, tra le 3 e le 5. Se la nuova versione non parte, FoddiOS torna a quella precedente. FoddiOS controlla gli aggiornamenti su github.com all'avvio e ogni sei ore; GitHub vede il tuo indirizzo internet.
+settings.updates.apps = App incluse
+settings.updates.app_system = {}, con il sistema
+settings.updates.app_updated = {}, aggiornata da sola
+settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e il computer si riavvia per usarli di notte, tra le 3 e le 5. Se la nuova versione non parte, FoddiOS torna a quella precedente. Anche le app incluse, come il browser, si aggiornano da sole, firmate e verificate allo stesso modo. FoddiOS controlla gli aggiornamenti su github.com all'avvio e ogni sei ore; GitHub vede il tuo indirizzo internet.
 installer.disk.choose = Disco {}: clic o tasti freccia per sceglierne un altro
 # Pannello web di amministrazione (webadmin)
 web.title = FoddiOS Server

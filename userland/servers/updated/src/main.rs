@@ -41,8 +41,12 @@ use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
-use libfoddi::update::{State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS};
+use libfoddi::update::{
+    State as UpdateState, Status, UPDATE_APP_INFO, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS,
+};
 use libfoddi::{println, system};
+
+mod apps;
 
 libfoddi::entry!(main);
 
@@ -417,6 +421,7 @@ fn check(
     current: &Version,
     server: &Server,
     keys: &[[u8; 32]],
+    bundled: &mut [Option<apps::Bundled>; apps::MAX],
 ) -> Result<Outcome, i64> {
     let mut text = Buf::<2048>::default();
     fetch(server, "manifest", |data| {
@@ -436,6 +441,11 @@ fn check(
             current.build,
             m.version.build
         );
+        // The system stays; its bundled apps may still have news (ADR-0052).
+        let n = apps::update(sys, bundled, current.build, server, &m)?;
+        if n > 0 {
+            println!("updated: {n} app(s) updated");
+        }
         return Ok(Outcome::UpToDate);
     }
     let target = running.other();
@@ -514,6 +524,7 @@ struct Updater {
     current: Version,
     server: Option<Server>,
     keys: &'static [[u8; 32]],
+    bundled: [Option<apps::Bundled>; apps::MAX],
     test: bool,
     delays: (u64, u64, u64),
     status: Status,
@@ -528,8 +539,15 @@ impl Updater {
     fn run_check(&mut self) {
         let Some(server) = self.server.as_ref() else { return };
         let now = syscall::uptime_ms();
-        let result =
-            check(&mut self.sys, &mut self.state, self.running, &self.current, server, self.keys);
+        let result = check(
+            &mut self.sys,
+            &mut self.state,
+            self.running,
+            &self.current,
+            server,
+            self.keys,
+            &mut self.bundled,
+        );
         self.status.checked_ms = syscall::time_now_ms();
         match result {
             Ok(Outcome::UpToDate) => {
@@ -604,6 +622,35 @@ impl Updater {
             _ => EINVAL,
         }
     }
+
+    /// Bundled app number `index` for Settings (`UPDATE_APP_INFO`).
+    fn app_info(&self, index: u64, msg: &mut Message) -> i64 {
+        let Some(b) = self.bundled.iter().flatten().nth(index as usize) else { return ENOENT };
+        let (name, build, installed) = match b.installed {
+            Some(v) => (name_word(v.name()), v.build, 1),
+            None => (name_word(b.builtin.as_str()), self.current.build, 0),
+        };
+        let id = b.id.as_bytes();
+        let mut idw = [0u8; 16];
+        idw[..id.len()].copy_from_slice(id);
+        msg.data = [
+            u64::from_le_bytes(idw[..8].try_into().unwrap()),
+            u64::from_le_bytes(idw[8..].try_into().unwrap()),
+            build,
+            name,
+            installed,
+            0,
+        ];
+        0
+    }
+}
+
+/// A version name in 8 bytes, zero padded (as in [`Status`]).
+fn name_word(name: &str) -> u64 {
+    let mut b = [0u8; 8];
+    let n = name.len().min(8);
+    b[..n].copy_from_slice(&name.as_bytes()[..n]);
+    u64::from_le_bytes(b)
 }
 
 /// Sets up the service on an installed system; `None` (after logging
@@ -613,6 +660,7 @@ fn installed(
     test: bool,
     current: Option<Version>,
     built_in: Option<Server>,
+    boot: Option<&mut Mount>,
     status: &mut Status,
 ) -> Option<Updater> {
     let running = match slot {
@@ -687,6 +735,15 @@ fn installed(
     }
     let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
     let next_check = server.as_ref().map(|_| 0);
+    let bundled = apps::load(boot, Some(&mut sys), current.build);
+    for b in bundled.iter().flatten() {
+        match b.installed {
+            Some(v) => {
+                println!("updated: app {} {} {} (installed)", b.id.as_str(), v.name(), v.build)
+            }
+            None => println!("updated: app {} {} (built in)", b.id.as_str(), b.builtin.as_str()),
+        }
+    }
     Some(Updater {
         sys,
         state,
@@ -694,6 +751,7 @@ fn installed(
         current,
         server,
         keys,
+        bundled,
         test,
         delays,
         status: *status,
@@ -718,7 +776,7 @@ fn main() -> i32 {
         Some(v) => Status::new(UpdateState::Live, v.build, v.name()),
         None => Status::new(UpdateState::Live, 0, "?"),
     };
-    let mut updater = installed(slot, test != 0, current, built_in, &mut status);
+    let mut updater = installed(slot, test != 0, current, built_in, boot.as_mut(), &mut status);
 
     let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
     let Ok(timer) = timer else {
@@ -735,6 +793,17 @@ fn main() -> i32 {
             if let Some(u) = updater.as_mut() {
                 let _ = ipc::notify_after(timer, TICK, u.tick());
             }
+            continue;
+        }
+        if msg.label == UPDATE_APP_INFO {
+            // The live system runs only its built-in apps.
+            let mut reply = Message::new(0);
+            let label = match updater.as_ref() {
+                Some(u) => u.app_info(msg.data[0], &mut reply),
+                None => ENOENT,
+            };
+            reply.label = label as u64;
+            let _ = ipc::reply(token, &reply);
             continue;
         }
         let label = match updater.as_mut() {
