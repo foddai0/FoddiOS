@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Chat and calls between devices, step 1 (A11, ADR-0059): `libc/talk`, the
+  FoddiOS Talk protocol library with the Noise XX handshake and transport
+  (checked against the Cacophony test vector), message framing, chat
+  messages, the 20-digit safety code and the contact list format.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
