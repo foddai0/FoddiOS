@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Weekly research of Windows user feedback (ADR-0050): first report in
+  `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
+  answer, and backlog tier W (WF1-WF10).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
