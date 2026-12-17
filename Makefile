@@ -31,7 +31,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
@@ -139,6 +139,13 @@ build/win/%.exe: userland/win/fixtures/%.c $(WIN_LIBS)
 build/win/%.exe: userland/win/fixtures/%.cpp $(WIN_LIBS) build/win/vcruntime140.lib
 	clang++ --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/$*.obj
 	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/$*.obj $(WIN_LIBS) build/win/vcruntime140.lib
+
+# The same program with the exception tables of Visual C++ 2019 and later
+# (__CxxFrameHandler4), which tools/fh4conv.py writes in place of clang's.
+build/win/vcxx4.exe: userland/win/fixtures/vcxx.cpp tools/fh4conv.py $(WIN_LIBS) build/win/vcruntime140.lib build/win/vcruntime140_1.lib
+	clang++ --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -DFH4 -c $< -o build/win/vcxx4.obj
+	lld-link /nologo /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/vcxx4.obj $(WIN_LIBS) build/win/vcruntime140.lib build/win/vcruntime140_1.lib
+	python3 tools/fh4conv.py $@
 
 limine:
 	tools/limine.sh
@@ -490,7 +497,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
 	      "crt.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
 	      "crt.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt.exe: Sorted: 1 3 5 7 9" "crt.exe: snprintf: build-0018 (10)" \
-	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: This line goes to stderr" \
+	      "crt.exe: strtol: 127, atoi: -15" "crt.exe: Thread-local counter: 42" "crt.exe: longjmp: back with 5 from depth 0" "crt.exe: This line goes to stderr" \
 	      "crt.exe: atexit handler ran" "winrun: crt.exe exited with code 7" \
 	      "files.exe: Current directory: C:\\WinTest" "files.exe: Read back: WriteFile" \
 	      "files.exe: nota.txt: Ciao da un programma Windows!" "files.exe: nota.txt: Riga 2" \
@@ -504,7 +511,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "vcxx.exe: caught 42" "vcxx.exe: FileError by reference to its base" \
 	      "vcxx.exe: caught a copy with code 5" "vcxx.exe: caught the rethrown exception with code 8" \
 	      "vcxx.exe: nested catch sum 137" "vcxx.exe: caught B* with b = 2" \
-	      "vcxx.exe: the second exception replaced the first: 9" "vcxx.exe: objects destroyed: 15" \
+	      "vcxx.exe: the second exception replaced the first: 9" "vcxx.exe: longjmp returned 7" "vcxx.exe: uncaught exceptions while unwinding: 1" "vcxx.exe: objects destroyed: 19" \
 	      "vcxx.exe: All C++ exception checks passed" "winrun: vcxx.exe exited with code 37" \
 	      "cxx.exe: destructor of level 0 ran" "cxx.exe: destructor of level 3 ran" \
 	      "cxx.exe: caught custom_error: bottom reached (42)" "cxx.exe: caught logic_error: index 7" \
@@ -548,8 +555,11 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "winrun: filedlg.exe file dialog 'Open': cancelled" "filedlg.exe: All file dialog checks passed" \
 	      "winrun: filedlg.exe exited with code 48" \
 	      "console.exe: All console checks passed" "winrun: console.exe exited with code 53" \
+	      "vcxx4.exe: caught 42" "vcxx4.exe: caught B* with b = 2" "vcxx4.exe: longjmp returned 7" "vcxx4.exe: objects destroyed: 19" \
+	      "vcxx4.exe: All C++ exception checks passed" "vcxx4.exe: Ending with a fast fail" \
+	      "winrun: vcxx4.exe: fast fail (code 2)" "winrun: vcxx4.exe exited with code 3221226505" \
 	      "conin.exe: All console input checks passed" "winrun: conin.exe exited with code 54" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
