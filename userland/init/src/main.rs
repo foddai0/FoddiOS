@@ -245,6 +245,8 @@ fn main() -> i32 {
     let console_exe = text_object(CONSOLE_EXE, 0x5001_2000);
     const CONIN_EXE: &[u8] = b"/boot/conin.exe";
     let conin_exe = text_object(CONIN_EXE, 0x5001_3000);
+    const VCXX4_EXE: &[u8] = b"/boot/vcxx4.exe";
+    let vcxx4_exe = text_object(VCXX4_EXE, 0x5001_4000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -596,6 +598,14 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(conin_exe, rights::READ)],
             [CONIN_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // C++ exceptions with the tables of Visual C++ 2019 and later
+        // (__CxxFrameHandler4), ending with a fast fail.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(vcxx4_exe, rights::READ)],
+            [VCXX4_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

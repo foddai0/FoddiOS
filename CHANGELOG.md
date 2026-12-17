@@ -65,6 +65,12 @@ release moves it under its version when `develop` is merged into `main`.
   line input modes with or without echo, Ctrl+C handlers
   (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
   `_kbhit` and friends of the C runtimes.
+- Windows programs, day 3: the C++ exception tables of Visual C++ 2019 and
+  later (`__CxxFrameHandler4` in `vcruntime140_1.dll`), `__fastfail` and
+  `RaiseFailFastException` (the way `/GS` failures end a program),
+  `setjmp`/`longjmp` with unwinding through C++ destructors, the exception
+  state of the C++ library (`__current_exception`, `__uncaught_exceptions`,
+  `_set_se_translator`) and the interlocked singly linked lists.
 
 ### Fixed
 - Filesystem servers ran out of client slots after 32 programs had used

@@ -28,7 +28,7 @@ exports! {
     _initialize_narrow_environment, _initialize_onexit_table, _initialize_wide_environment,
     _invalid_parameter_noinfo, _invalid_parameter_noinfo_noreturn, _query_new_mode,
     _register_onexit_function, _register_thread_local_exe_atexit_callback, _seh_filter_exe,
-    _set_app_type, _set_fmode, _set_invalid_parameter_handler, _set_new_mode, _tzset,
+    _seh_filter_dll, _is_c_termination_complete, _set_app_type, _set_fmode, _set_invalid_parameter_handler, _set_new_mode, _tzset,
     quick_exit, terminate,
 }
 
@@ -192,6 +192,17 @@ extern "win64" fn terminate() -> ! {
 /// The filter of the start-up code's `__except`: Windows' default for the
 /// exception (end the program).
 extern "win64" fn _seh_filter_exe(_code: u32, _pointers: u64) -> i32 {
+    0
+}
+
+/// The same filter in the start-up code of DLLs.
+extern "win64" fn _seh_filter_dll(code: u32, pointers: u64) -> i32 {
+    _seh_filter_exe(code, pointers)
+}
+
+/// Whether the C runtime has finished ending the process: never while a
+/// program still runs code.
+extern "win64" fn _is_c_termination_complete() -> i32 {
     0
 }
 

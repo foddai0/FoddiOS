@@ -1,0 +1,5 @@
+; Names of the vcruntime140_1.dll functions the FH4 test program imports
+; (the exception handler of Visual C++ 2019 and later). See kernel32.def.
+LIBRARY vcruntime140_1.dll
+EXPORTS
+  __CxxFrameHandler4
