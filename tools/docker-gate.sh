@@ -29,7 +29,16 @@ export MSYS_NO_PATHCONV=1
 
 docker build -q -t "$IMAGE" tools/docker >/dev/null
 
-docker run --rm --init \
+ACCEL_ARGS=()
+if [[ "${FODDIOS_GATE_KVM:-1}" == 1 ]] \
+    && docker run --rm --device /dev/kvm "$IMAGE" test -w /dev/kvm 2>/dev/null; then
+    ACCEL_ARGS=(--device /dev/kvm -e QEMU_ACCEL=kvm)
+    echo "docker-gate: QEMU runs with KVM"
+else
+    echo "docker-gate: no /dev/kvm in Docker, QEMU emulates the CPU (slower; see docs/LOCAL-GATE.md)"
+fi
+
+docker run --rm --init "${ACCEL_ARGS[@]}" \
     --mount "type=bind,src=$GIT_DIR_ABS,dst=/repo.git,readonly" \
     --mount "type=volume,src=$PREFIX-work,dst=/work" \
     --mount "type=volume,src=$PREFIX-cargo,dst=/opt/cargo" \

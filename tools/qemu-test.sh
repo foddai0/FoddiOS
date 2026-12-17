@@ -25,6 +25,12 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ARGS=(-M q35 -m 256M -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+# QEMU_ACCEL=kvm runs the guest on the host CPU's virtualization instead of
+# emulating it (tools/docker-gate.sh sets it when /dev/kvm is usable). The
+# default stays TCG, which every machine has.
+if [[ -n "${QEMU_ACCEL:-}" ]]; then
+    QEMU_ARGS+=(-accel "$QEMU_ACCEL")
+fi
 if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
     # An installed system on the second disk (which gets the boot index).
     :

@@ -1,0 +1,76 @@
+# Running the merge gate on a Windows PC
+
+The merge gate (CONTRIBUTING.md, "The merge gate is local") is `make lint` plus the full `make test`
+(BIOS and UEFI) on the exact commit being pushed or merged. On Linux with the packages from
+`docs/BUILDING.md`, run `tools/local-gate.sh`. On Windows, or on any machine with Docker but without
+those packages, run it in the pinned container instead:
+
+```sh
+tools/docker-gate.sh            # checks HEAD
+tools/docker-gate.sh my-branch  # or any branch, tag or commit
+```
+
+Run it from Git Bash in the repository. It needs only Docker Desktop (WSL 2 backend) and Git.
+
+## What it does
+
+1. Builds the `foddios-build` image from `tools/docker/Dockerfile` (cached after the first run).
+2. Mounts this repository's `.git` read-only and clones the commit into the Docker volume
+   `foddios-gate-work`. The working tree is never read or written, so:
+   - uncommitted changes are not checked (it says so): commit first;
+   - line endings are Linux ones even with `core.autocrlf=true`;
+   - several GB of build output stay inside Docker, not in a synced folder (OneDrive).
+3. Runs `tools/local-gate.sh` there. The last line names the commit and the minutes taken:
+   paste it into the pull request.
+
+The volumes `foddios-gate-work`, `foddios-gate-cargo` and `foddios-gate-rustup` keep the Rust
+toolchain, cargo downloads, the cargo `target/` dirs and the Limine build between runs, so later
+runs skip most of the compilation. Everything else is cleaned (`git clean`) before each run.
+
+Options (environment variables): `TEST_FW=bios` or `TEST_FW=uefi` runs one firmware only (for
+quick checks; the gate itself needs both), `FODDIOS_GATE_VOLUME=name` uses other volumes, so two
+gates can run at the same time.
+
+## From another session (Remote Control)
+
+Sessions in the cloud run the gate on Valerio's PC when it is online (see the workspace
+`CLAUDE.md`, "Where work runs"):
+
+1. In the PC's `foddios` clone: `git fetch origin` and `git switch <branch>` (or pass
+   `origin/<branch>` to the script without switching).
+2. Run `tools/docker-gate.sh origin/<branch>` in the background, output to a log outside the
+   OneDrive folder, for example `%TEMP%`.
+3. When it passes, push from the PC or from the cloud session; both use the same branch.
+
+Do not start two gates on the same volumes at once.
+
+## KVM (much faster boot tests)
+
+When the container can use `/dev/kvm`, the script passes it in and sets `QEMU_ACCEL=kvm`, so
+`tools/qemu-test.sh` runs the guests on the CPU's own virtualization instead of emulating it
+(TCG). The commit under test must contain the `QEMU_ACCEL` support in `tools/qemu-test.sh`; older
+commits still run with TCG. `FODDIOS_GATE_KVM=0` forces TCG, for example to check that a failure
+is not KVM-specific (the cloud machines have no KVM).
+
+Docker Desktop's VM has nested virtualization on Windows 11 (the CPU flags show `svm` or `vmx`),
+but it does not load the KVM module at start. After each restart of Docker Desktop or Windows,
+load it once (Valerio approved this; it changes nothing in Windows and is gone at the next
+restart):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --privileged --pid=host ubuntu:24.04 \
+    nsenter -t 1 -m -- modprobe kvm_amd    # kvm_intel on an Intel CPU
+```
+
+The script says on its first line whether QEMU runs with KVM.
+
+## Notes
+
+- More CPUs or memory for Docker do not help on Valerio's PC: it already sees all 24 threads
+  and 32 GB.
+- Times measured: see the table below; update it when the test suite grows a lot.
+
+| Machine | First run (cold caches) | Later runs |
+|---|---|---|
+| Cloud session, 4 vCPU Xeon 2.1 GHz, 15 GB | 35–90 min | 35–90 min |
+| Valerio's PC, Ryzen 9 3900X 12C/24T, 64 GB (Docker: 24 CPUs, 32 GB) | TBD | TBD |
