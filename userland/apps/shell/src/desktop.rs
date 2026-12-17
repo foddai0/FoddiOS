@@ -26,8 +26,10 @@ use libfoddi::syscall;
 
 use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
+use crate::profile;
 use crate::setup::Name;
 use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
+use libfoddi::fs::Mount;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -104,12 +106,20 @@ const CLAUDE_APP: usize = 3;
 /// Start menu.
 const PINNED: usize = 6;
 
+/// An app tile in the theme's accent colour instead of its own.
+const BRAND_TILE: Color = Color(1 << 24);
+
+/// The colour of an app's tile.
+fn tile_color(c: Color) -> Color {
+    if c == BRAND_TILE { color::primary() } else { c }
+}
+
 const APPS: [App; 7] = [
     App {
         program: "welcome",
         title: "app.welcome",
         glyph: icons::HAND,
-        color: Color::hex(0xec7a32),
+        color: BRAND_TILE,
         system: false,
         service: Service::Installer,
     },
@@ -224,6 +234,8 @@ pub struct Desktop<'a> {
     /// The disk alert card, if it could be made.
     notice: Option<Notice>,
     health: Option<HealthCard>,
+    /// The disk, where the appearance is saved when Settings changes it.
+    disk: Option<Mount>,
 }
 
 impl<'a> Desktop<'a> {
@@ -232,6 +244,7 @@ impl<'a> Desktop<'a> {
         fonts: &'a Fonts,
         lang: Lang,
         name: &Name,
+        disk: Option<Mount>,
     ) -> Result<Desktop<'a>, i64> {
         let outputs = d.outputs();
         let p =
@@ -268,6 +281,7 @@ impl<'a> Desktop<'a> {
             net_badge: NET_BADGE_BASE,
             notice: None,
             health: None,
+            disk,
         };
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
@@ -344,6 +358,22 @@ impl<'a> Desktop<'a> {
                 false
             }
         }
+    }
+
+    /// Settings changed the theme or the mode: redraw everything and save
+    /// it for the next boot.
+    fn restyle(&mut self, d: &mut Display, code: u32) {
+        foddi_gfx::theme::apply(code);
+        for (s, _) in self.walls.iter_mut().flatten() {
+            draw_wallpaper(s);
+            let _ = d.present_all(s);
+        }
+        self.draw_bar(d);
+        self.draw_menu(d);
+        if let Some(n) = self.notice.as_mut() {
+            n.restyle(d, self.fonts, self.lang);
+        }
+        profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
     }
 
     /// Screens were added or rearranged: follow the main one.
@@ -450,13 +480,14 @@ impl<'a> Desktop<'a> {
         c.clear();
         // The bar: translucent graphite with a hairline on top.
         let bar = Rect::new(0, BAR_Y, w, BAR_H);
-        c.fill_rect_alpha(bar, Color::hex(0x1a181c), 228);
-        c.fill_rect_alpha(Rect::new(0, BAR_Y, w, 1), Color::hex(0xffffff), 26);
+        c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
+        let edge = Rect::new(0, BAR_Y, w, 1);
+        c.fill_rect_alpha(edge, color::taskbar_edge(), color::taskbar_edge_alpha());
 
         // Start: the FoddiOS mark on an orange tile.
         hover_pill(&mut c, start, if menu_open { State::Hover } else { start_state });
         let tile = centred(start, TILE);
-        c.fill_round_rect(tile, 8, color::PRIMARY);
+        c.fill_round_rect(tile, 8, color::primary());
         let mark = "F";
         let mw = f.semibold18.width(mark);
         f.semibold18.draw_centered_v(
@@ -465,7 +496,7 @@ impl<'a> Desktop<'a> {
             tile.y,
             tile.h,
             mark,
-            color::ON_PRIMARY,
+            color::on_primary(),
         );
 
         // The apps: a coloured tile with a white line icon, and a bar under
@@ -481,12 +512,16 @@ impl<'a> Desktop<'a> {
             let lift = if states[i] == State::Pressed { 1 } else { 0 };
             let t = centred(r, TILE);
             let t = Rect::new(t.x, t.y + lift, t.w, t.h);
-            c.fill_round_rect(t, 8, if ready { app.color } else { color::TILE_DISABLED });
+            c.fill_round_rect(
+                t,
+                8,
+                if ready { tile_color(app.color) } else { color::tile_disabled() },
+            );
             let s = 18;
-            let glyph = if ready { color::ON_PRIMARY } else { color::MUTED };
+            let glyph = if ready { color::on_tile() } else { color::muted() };
             icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, glyph);
             if open[i] {
-                let (iw, col) = if front[i] { (16, color::PRIMARY) } else { (6, color::MUTED) };
+                let (iw, col) = if front[i] { (16, color::primary()) } else { (6, color::muted()) };
                 let line = Rect::new(r.x + (r.w - iw) / 2, r.bottom() - 3, iw, 3);
                 c.fill_round_rect(line, 1, col);
             }
@@ -511,7 +546,7 @@ impl<'a> Desktop<'a> {
             lang_r.y,
             lang_r.h,
             code,
-            color::FOREGROUND,
+            color::foreground(),
         );
         let mut time_text = Text::<8>::new();
         let _ = write!(time_text, "{:02}:{:02}", now.hour, now.minute);
@@ -530,18 +565,25 @@ impl<'a> Desktop<'a> {
         );
         let right = clock.right() - 8;
         let tw = f.medium14.width(time_text.as_str());
-        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::FOREGROUND);
+        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::foreground());
         let dw = f.regular14.width(date_text.as_str());
-        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::MUTED);
+        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::muted());
 
         // The name of the button under the pointer, above it.
         if let Some((r, label)) = tip {
             let lw = f.medium14.width(label) + 20;
             let x = (r.x + r.w / 2 - lw / 2).clamp(4, w - 4 - lw);
             let tip = Rect::new(x, BAR_Y - 34, lw, 26);
-            c.fill_round_rect_alpha(tip, 7, Color::hex(0x2a2427), 236);
-            c.stroke_round_rect(tip, 7, 1, Color::hex(0x55494a));
-            f.medium14.draw_centered_v(&mut c, tip.x + 10, tip.y, tip.h, label, color::FOREGROUND);
+            c.fill_round_rect_alpha(tip, 7, color::tooltip(), 236);
+            c.stroke_round_rect(tip, 7, 1, color::tooltip_border());
+            f.medium14.draw_centered_v(
+                &mut c,
+                tip.x + 10,
+                tip.y,
+                tip.h,
+                label,
+                color::foreground(),
+            );
         }
         let _ = d.present_all(&self.bar);
     }
@@ -580,12 +622,12 @@ impl<'a> Desktop<'a> {
         let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
         c.clear();
         let panel = Rect::new(m, m, MENU_W, h - 2 * m);
-        c.drop_shadow(panel, 12, 14, 4, Color::hex(0x000000), 140);
-        c.fill_round_rect(panel, 12, color::CONTROL_BORDER);
-        c.fill_round_rect(panel.inset(1), 11, color::SURFACE);
+        c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
+        c.fill_round_rect(panel, 12, color::control_border());
+        c.fill_round_rect(panel.inset(1), 11, color::surface());
         // Header: avatar with the initial, name, system name.
         let avatar = Rect::new(m + 16, m + 16, 40, 40);
-        c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::PRIMARY);
+        c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::primary());
         let initial = name.as_str().chars().next().unwrap_or('?');
         let mut buf = [0u8; 4];
         let initial = initial.to_uppercase().next().unwrap_or(initial).encode_utf8(&mut buf);
@@ -596,14 +638,15 @@ impl<'a> Desktop<'a> {
             avatar.y,
             40,
             initial,
-            color::ON_PRIMARY,
+            color::on_primary(),
         );
-        f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::FOREGROUND);
-        f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::MUTED);
-        c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::SEPARATOR);
+        f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::foreground());
+        f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::muted());
+        c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::separator());
         for (i, app) in APPS.iter().enumerate() {
             let label = tr(lang, app.title);
-            ui::menu_item(&mut c, &f.medium14, rows[i], app.color, app.glyph, label, states[i]);
+            let tile = tile_color(app.color);
+            ui::menu_item(&mut c, &f.medium14, rows[i], tile, app.glyph, label, states[i]);
             if app.program.is_empty() {
                 let soon = tr(lang, "menu.soon");
                 let sw = f.regular14.width(soon);
@@ -614,25 +657,25 @@ impl<'a> Desktop<'a> {
                     r.y,
                     r.h,
                     soon,
-                    color::MUTED,
+                    color::muted(),
                 );
             }
         }
         // Power: restart and shut down.
-        c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::separator());
         let buttons = [
             (power_states[0], icons::ROTATE_CW, "menu.restart"),
             (power_states[1], icons::POWER, "menu.shutdown"),
         ];
         for (r, (state, glyph, label)) in power.into_iter().zip(buttons) {
             if matches!(state, State::Hover | State::Pressed) {
-                c.fill_round_rect(r, 6, color::NAV_HOVER);
+                c.fill_round_rect(r, 6, color::nav_hover());
             }
             let label = tr(lang, label);
             let w = 16 + 8 + f.medium14.width(label);
             let x = r.x + (r.w - w) / 2;
-            icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::FOREGROUND);
-            f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::FOREGROUND);
+            icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::foreground());
+            f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::foreground());
         }
         let _ = d.present_all(&self.menu);
     }
@@ -994,6 +1037,9 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::OutputsChanged) {
             return self.outputs_changed(d);
         }
+        if e.is(EventKind::AppearanceChanged) {
+            return self.restyle(d, e.code);
+        }
         if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
             println!("shell: Ctrl+Space, opening Claude");
             self.set_menu(d, false);
@@ -1162,60 +1208,25 @@ fn centred(r: Rect, s: i32) -> Rect {
 /// The rounded highlight behind a taskbar button. `Disabled` stands for an
 /// app that runs but is not under the pointer: a faint fill.
 fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
-    let alpha = match state {
+    // Weights relative to the overlay token's own alpha.
+    let weight = match state {
         State::Normal => return,
-        State::Disabled => 12,
-        State::Hover => 26,
-        State::Pressed => 18,
+        State::Disabled => 6,
+        State::Hover => 12,
+        State::Pressed => 8,
     };
-    c.fill_round_rect_alpha(r, 6, Color::hex(0xffffff), alpha);
+    let alpha = color::overlay_alpha() * weight / 10;
+    c.fill_round_rect_alpha(r, 6, color::overlay(), alpha);
 }
 
-/// The default wallpaper: a dark warm gradient lit by a soft orange glow.
+/// The wallpaper: the theme's gradient lit by soft glows of its colour.
 fn draw_wallpaper(s: &mut Surface) {
     let (w, h) = (s.width, s.height);
     let mut c = Canvas::new(s.pixels(), w, h, w as usize);
     paint_wallpaper(&mut c, w, h);
 }
 
-/// Paints the wallpaper on a `w` x `h` canvas: a dark warm gradient lit
-/// by soft orange glows (smooth radial falloff computed per pixel).
+/// Paints the wallpaper on a `w` x `h` canvas (see `ui::wallpaper`).
 pub fn paint_wallpaper(c: &mut Canvas, w: i32, h: i32) {
-    // (centre x, centre y, radius, colour, strength 0..256)
-    let glows = [
-        (w * 3 / 4, h * 19 / 20, h * 11 / 10, 0xc45a22u32, 200i64),
-        (w * 4 / 5, h, h * 9 / 20, 0xf4a25au32, 150),
-        (w / 8, h / 10, h * 3 / 5, 0x4a2418u32, 140),
-    ];
-    let clip = c.clip();
-    let mut row = [0u32; 4096];
-    for y in clip.y.max(0)..clip.bottom().min(h) {
-        // Vertical base gradient: #161012 at the top to #2b1810 at the bottom.
-        let t = y as i64 * 256 / h.max(1) as i64;
-        let lerp = |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * t / 256) as u32;
-        let base = [lerp(0x16, 0x2b), lerp(0x10, 0x18), lerp(0x12, 0x10)];
-        let (x0, x1) = (clip.x.max(0), clip.right().min(w).min(4096));
-        for x in x0..x1 {
-            let mut px = [base[0] as i64, base[1] as i64, base[2] as i64];
-            for &(cx, cy, r, col, strength) in &glows {
-                let (dx, dy) = ((x - cx) as i64, (y - cy) as i64);
-                let (d2, r2) = (dx * dx + dy * dy, r as i64 * r as i64);
-                if d2 >= r2 {
-                    continue;
-                }
-                // Falloff (1 - d²/r²)², in 1/256 steps.
-                let f = 256 - d2 * 256 / r2;
-                let a = f * f / 256 * strength / 256;
-                let rgb = [(col >> 16) as i64 & 0xff, (col >> 8) as i64 & 0xff, col as i64 & 0xff];
-                for k in 0..3 {
-                    px[k] += (rgb[k] - px[k]) * a / 256;
-                }
-            }
-            // A little ordered dither hides banding in the dark gradient.
-            let n = [0, 2, 1, 3][((x & 1) + 2 * (y & 1)) as usize] - 1;
-            let ch = |v: i64| (v + n).clamp(0, 255) as u32;
-            row[(x - x0) as usize] = ch(px[0]) << 16 | ch(px[1]) << 8 | ch(px[2]);
-        }
-        c.put_row(x0, y, &row[..(x1 - x0) as usize]);
-    }
+    ui::wallpaper(c, Rect::new(0, 0, w, h));
 }

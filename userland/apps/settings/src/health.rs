@@ -90,14 +90,20 @@ impl Settings<'_> {
                         s.disk_free / MIB
                     );
                 }
-                f.medium14.draw(c, r.x + 66, r.y + 32, line.as_str(), color::FOREGROUND);
+                f.medium14.draw(c, r.x + 66, r.y + 32, line.as_str(), color::foreground());
                 let key = if s.incidents == 0 {
                     "settings.health.fine"
                 } else {
                     "settings.health.incidents"
                 };
-                f.regular14.draw(c, r.x + 66, r.y + 56, tr(l, key), color::MUTED);
-                f.regular14.draw(c, r.x + 66, r.y + 80, tr(l, "settings.health.ask"), color::MUTED);
+                f.regular14.draw(c, r.x + 66, r.y + 56, tr(l, key), color::muted());
+                f.regular14.draw(
+                    c,
+                    r.x + 66,
+                    r.y + 80,
+                    tr(l, "settings.health.ask"),
+                    color::muted(),
+                );
             }
             None => {
                 f.regular14.draw(
@@ -105,7 +111,7 @@ impl Settings<'_> {
                     r.x + 66,
                     r.y + 40,
                     tr(l, "settings.health.none"),
-                    color::MUTED,
+                    color::muted(),
                 );
             }
         }
@@ -115,7 +121,7 @@ impl Settings<'_> {
             CONTENT_X,
             RULES_Y + 26,
             tr(l, "settings.health.rules"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let labels = [
             tr(l, "settings.health.off"),
@@ -125,7 +131,7 @@ impl Settings<'_> {
         for (i, (_, key)) in FAMILIES.iter().enumerate() {
             let r = rule_rect(i);
             Self::card(c, r, State::Normal);
-            f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::FOREGROUND);
+            f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::foreground());
             let hover = (0..3).find(|&k| self.hover == Some(Target::HealthRule(i, k)));
             let selected = modes[i].min(2) as usize;
             ui::segmented(c, &f.medium14, seg_rect(i), labels, selected, hover);

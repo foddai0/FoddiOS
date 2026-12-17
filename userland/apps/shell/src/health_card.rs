@@ -100,10 +100,10 @@ impl HealthCard {
         c.clear();
         let card = Rect::new(MARGIN, MARGIN, CARD_W, CARD_H);
         c.drop_shadow(card, 12, 14, 4, Color::hex(0x000000), 140);
-        c.fill_round_rect(card, 10, color::CONTROL_BORDER);
-        c.fill_round_rect(card.inset(1), 9, color::SURFACE);
-        c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, color::WARNING);
-        icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, color::WARNING);
+        c.fill_round_rect(card, 10, color::control_border());
+        c.fill_round_rect(card.inset(1), 9, color::surface());
+        c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, color::warning());
+        icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, color::warning());
         let (title, text) = match p.family {
             1 => ("health.card.cpu", "health.card.cpu.text"),
             _ => ("health.card.memory", "health.card.memory.text"),
@@ -115,9 +115,9 @@ impl HealthCard {
             x,
             card.y + 30,
             tr_fmt(lang, title, p.name(), &mut buf),
-            color::FOREGROUND,
+            color::foreground(),
         );
-        f.regular14.draw(&mut c, x, card.y + 54, tr(lang, text), color::MUTED);
+        f.regular14.draw(&mut c, x, card.y + 54, tr(lang, text), color::muted());
         let r = |b: Rect| Rect::new(card.x + b.x, card.y + b.y, b.w, b.h);
         ui::button(
             &mut c,

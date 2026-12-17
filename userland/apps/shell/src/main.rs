@@ -91,6 +91,15 @@ fn main() -> i32 {
     // With a saved profile, start on the lock screen; otherwise run the
     // first-boot setup and save what the user chose.
     let mut disk = profile::open();
+    // The saved theme and mode, for every program from now on.
+    let look = profile::load_appearance(&mut disk);
+    foddi_gfx::theme::set(look);
+    if look != foddi_gfx::theme::Appearance::DEFAULT {
+        match display.set_appearance(look.code()) {
+            Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
+            Err(e) => println!("shell: cannot set the appearance: error {e}"),
+        }
+    }
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
             println!("shell: ready");
@@ -105,7 +114,7 @@ fn main() -> i32 {
             (lang, name)
         }
     };
-    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name) {
+    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name, disk) {
         Ok(d) => d,
         Err(e) => {
             println!("shell: cannot create the desktop: error {e}");

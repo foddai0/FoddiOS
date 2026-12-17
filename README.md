@@ -26,6 +26,15 @@ directed and tested by me.
 | **Claude working on the disk** | **Web browser** |
 | ![Claude agent](docs/screenshots/claude-agent.png) | ![Browser](docs/screenshots/browser.png) |
 
+### Themes
+
+Settings > Appearance switches between light and dark mode and three colour
+themes, built on design tokens and checked for WCAG AA contrast.
+
+| Orange | Maestrale | Violet |
+|---|---|---|
+| ![Orange theme, dark mode](docs/screenshots/theme-orange-dark.png) | ![Maestrale theme, dark mode](docs/screenshots/theme-maestrale-dark.png) | ![Violet theme, dark mode](docs/screenshots/theme-violet-dark.png) |
+
 ## Try it
 
 ```sh

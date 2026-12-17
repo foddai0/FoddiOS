@@ -65,9 +65,8 @@ const BLINK_MS: u64 = 530;
 /// Redraw a streaming answer at most this often.
 const STREAM_REDRAW_MS: u64 = 50;
 
-/// Claude's colour, for its mark and the user's bubbles.
+/// Claude's colour, for its mark.
 const CLAUDE: Color = Color::hex(0xd97757);
-const USER_BUBBLE: Color = Color::hex(0x3f2b20);
 
 /// Where the QR code leads: the page of the Anthropic console where keys
 /// are made.
@@ -342,7 +341,7 @@ impl<'f> App<'f> {
         let Some(mut win) = self.win.take() else { return };
         let f = self.f;
         let mut c = Canvas::new(win.pixels(), win_w(), win_h(), win_w() as usize);
-        c.fill_rect(Rect::new(0, 0, win_w(), win_h()), color::CANVAS);
+        c.fill_rect(Rect::new(0, 0, win_w(), win_h()), color::canvas());
         match self.screen {
             Screen::Connect => draw_connect(&mut c, f, self),
             Screen::Chat => draw_chat(&mut c, f, self),
@@ -694,7 +693,7 @@ fn mark(c: &mut Canvas, f: &Fonts, x: i32, y: i32, d: i32) {
     c.fill_circle(x + d / 2, y + d / 2, d / 2, CLAUDE);
     let font = if d >= 40 { &f.medium20 } else { &f.medium14 };
     let gw = font.width("C");
-    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::ON_PRIMARY);
+    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::on_primary());
 }
 
 fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
@@ -706,9 +705,15 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         PAD + 64,
         HEADER_Y + 22,
         tr(lang, "claude.connect.title"),
-        color::FOREGROUND,
+        color::foreground(),
     );
-    f.regular14.draw(c, PAD + 64, HEADER_Y + 42, tr(lang, "claude.connect.subtitle"), color::MUTED);
+    f.regular14.draw(
+        c,
+        PAD + 64,
+        HEADER_Y + 42,
+        tr(lang, "claude.connect.subtitle"),
+        color::muted(),
+    );
     f.regular14.draw_wrapped(
         c,
         PAD,
@@ -716,7 +721,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         win_w() - 2 * PAD,
         20,
         tr(lang, "claude.connect.intro"),
-        color::FOREGROUND,
+        color::foreground(),
     );
 
     // The QR code and the steps beside it.
@@ -740,19 +745,26 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
     let sx = QR_BOX.right() + 24;
     let sw = qr_panel().right() - 20 - sx;
     let mut y = QR_BOX.y + 16;
-    f.semibold16.draw(c, sx, y, tr(lang, "claude.connect.scan"), color::FOREGROUND);
+    f.semibold16.draw(c, sx, y, tr(lang, "claude.connect.scan"), color::foreground());
     y += 30;
     let steps = ["claude.connect.step1", "claude.connect.step2", "claude.connect.step3"];
     for (i, step) in steps.iter().enumerate() {
         let n = [b'1' + i as u8];
         let digit = core::str::from_utf8(&n).unwrap_or("");
-        c.fill_circle(sx + 10, y - 5, 10, color::NAV_ACTIVE);
+        c.fill_circle(sx + 10, y - 5, 10, color::nav_active());
         let dw = f.medium14.width(digit);
-        f.medium14.draw(c, sx + 10 - dw / 2, y, digit, color::NAV_ACTIVE_TEXT);
-        let last =
-            f.regular14.draw_wrapped(c, sx + 30, y, sw - 30, 19, tr(lang, step), color::FOREGROUND);
+        f.medium14.draw(c, sx + 10 - dw / 2, y, digit, color::nav_active_text());
+        let last = f.regular14.draw_wrapped(
+            c,
+            sx + 30,
+            y,
+            sw - 30,
+            19,
+            tr(lang, step),
+            color::foreground(),
+        );
         if i == 0 {
-            f.medium14.draw(c, sx + 30, last + 20, KEYS_URL_SHORT, color::NAV_ACTIVE_TEXT);
+            f.medium14.draw(c, sx + 30, last + 20, KEYS_URL_SHORT, color::nav_active_text());
             y = last + 20 + 34;
         } else {
             y = last + 34;
@@ -760,7 +772,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
     }
 
     // The key field.
-    f.medium14.draw(c, PAD, LABEL_Y, tr(lang, "claude.key.label"), color::FOREGROUND);
+    f.medium14.draw(c, PAD, LABEL_Y, tr(lang, "claude.key.label"), color::foreground());
     let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), field().w - 24);
     ui::text_field(
         c,
@@ -772,12 +784,12 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         app.caret,
     );
     let (status, col) = match app.key_status {
-        KeyStatus::None => ("", color::MUTED),
-        KeyStatus::Checking => (tr(lang, "claude.key.checking"), color::MUTED),
-        KeyStatus::Refused => (tr(lang, "claude.key.refused"), color::DANGER),
-        KeyStatus::Malformed => (tr(lang, "claude.key.malformed"), color::DANGER),
-        KeyStatus::Unreachable => (tr(lang, "claude.key.unreachable"), color::DANGER),
-        KeyStatus::NoNetwork => (tr(lang, "claude.key.no_network"), color::DANGER),
+        KeyStatus::None => ("", color::muted()),
+        KeyStatus::Checking => (tr(lang, "claude.key.checking"), color::muted()),
+        KeyStatus::Refused => (tr(lang, "claude.key.refused"), color::danger()),
+        KeyStatus::Malformed => (tr(lang, "claude.key.malformed"), color::danger()),
+        KeyStatus::Unreachable => (tr(lang, "claude.key.unreachable"), color::danger()),
+        KeyStatus::NoNetwork => (tr(lang, "claude.key.no_network"), color::danger()),
     };
     f.regular14.draw(c, PAD, STATUS_Y, status, col);
     f.regular14.draw_wrapped(
@@ -787,7 +799,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
         win_w() - 2 * PAD,
         19,
         tr(lang, "claude.key.note"),
-        color::MUTED,
+        color::muted(),
     );
 
     let b = button(f, lang);
@@ -813,10 +825,10 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
             (win_w() - f.medium20.width(title)) / 2,
             cy + 30,
             title,
-            color::FOREGROUND,
+            color::foreground(),
         );
         let hint = tr(lang, "claude.empty.hint");
-        f.regular14.draw(c, (win_w() - f.regular14.width(hint)) / 2, cy + 56, hint, color::MUTED);
+        f.regular14.draw(c, (win_w() - f.regular14.width(hint)) / 2, cy + 56, hint, color::muted());
         if app.key_unsaved {
             let note = tr(lang, "claude.key.unsaved");
             f.regular14.draw(
@@ -824,7 +836,7 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
                 (win_w() - f.regular14.width(note)) / 2,
                 cy + 80,
                 note,
-                color::MUTED,
+                color::muted(),
             );
         }
     } else {
@@ -835,22 +847,22 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     c.set_clip(old);
 
     // Top bar.
-    c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::CANVAS);
+    c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::canvas());
     mark(c, f, PAD - 8, (TOP_H - 28) / 2, 28);
-    f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, "Claude", color::FOREGROUND);
+    f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, "Claude", color::foreground());
     let (new, disconnect) = top_buttons(f, lang);
     let idle = app.busy == Busy::Idle;
     let s = app.state(Target::NewChat, idle && !app.chat.is_empty());
     ui::button(c, &f.medium14, new, tr(lang, "claude.new"), ButtonKind::Secondary, s);
     let s = app.state(Target::Disconnect, idle);
     ui::button(c, &f.medium14, disconnect, tr(lang, "claude.disconnect"), ButtonKind::Secondary, s);
-    c.fill_rect(Rect::new(0, TOP_H - 1, win_w(), 1), color::SEPARATOR);
+    c.fill_rect(Rect::new(0, TOP_H - 1, win_w(), 1), color::separator());
 
     // Input row, or the confirmation question.
-    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::CANVAS);
-    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::SEPARATOR);
+    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::canvas());
+    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::separator());
     if let Some(q) = &app.confirm {
-        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1), color::SURFACE);
+        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1), color::surface());
         let (allow, deny) = confirm_buttons(f, lang);
         let text_w = deny.x - 16 - (PAD - 8);
         f.medium14.draw_wrapped(
@@ -860,7 +872,7 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
             text_w,
             19,
             q.as_str(),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let s = app.state(Target::Deny, true);
         ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), ButtonKind::Secondary, s);
@@ -879,7 +891,7 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         web().y,
         web().h,
         tr(lang, "claude.web"),
-        color::FOREGROUND,
+        color::foreground(),
     );
     let s = app.state(Target::Send, idle && app.input.len > 0);
     ui::button(c, &f.medium14, send(), tr(lang, "claude.send"), ButtonKind::Primary, s);
@@ -909,10 +921,10 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             let bh = lines * lh + 18;
             if let Some(c) = c.as_deref_mut() {
                 let r = Rect::new(win_w() - PAD - bw, y, bw, bh);
-                c.fill_round_rect(r, 14, USER_BUBBLE);
+                c.fill_round_rect(r, 14, color::nav_active());
                 let mut by = y + 9 + 15;
                 text::wrap(body, m.text, max, |l: Line| {
-                    text::draw(body, c, r.x + 14, by, l.text, color::FOREGROUND);
+                    text::draw(body, c, r.x + 14, by, l.text, color::foreground());
                     by += lh;
                 });
             }
@@ -927,10 +939,10 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                             TEXT_X + 4,
                             ly - 5,
                             3,
-                            if m.failed { color::DANGER } else { CLAUDE },
+                            if m.failed { color::danger() } else { CLAUDE },
                         );
                     }
-                    text::draw(&f.regular14, c, TEXT_X + 16, ly, l.text, color::MUTED);
+                    text::draw(&f.regular14, c, TEXT_X + 16, ly, l.text, color::muted());
                 }
                 ly += lh;
             });
@@ -938,7 +950,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
         } else {
             // Claude: its mark, then the text.
             let mut ly = y + 15;
-            let col = if m.failed { color::DANGER } else { color::FOREGROUND };
+            let col = if m.failed { color::danger() } else { color::foreground() };
             // An answer that goes on after an action keeps the mark above.
             if let Some(c) = c.as_deref_mut().filter(|_| !continued) {
                 mark(c, f, PAD, y - 3, 24);
@@ -962,7 +974,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                 };
                 if !note.is_empty() {
                     if let Some(c) = c.as_deref_mut() {
-                        text::draw(body, c, TEXT_X, ly, note, color::MUTED);
+                        text::draw(body, c, TEXT_X, ly, note, color::muted());
                     }
                     ly += lh;
                 } else if let Some(c) = c.as_deref_mut() {
@@ -998,6 +1010,7 @@ static mut CHAT: Chat = Chat::new();
 fn main() -> i32 {
     let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
     let Ok(mut d) = Display::connect(DISPLAY) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let claude = match Claude::connect(SERVER, SHARED_BUF) {
         Ok(c) => c,
         Err(e) => {
@@ -1052,6 +1065,11 @@ fn main() -> i32 {
     loop {
         let Ok(bits) = d.wait() else { return 1 };
         while let Some(e) = d.next_event() {
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                app.present(&d);
+                continue;
+            }
             if app.event(&mut d, e) {
                 return 0;
             }
