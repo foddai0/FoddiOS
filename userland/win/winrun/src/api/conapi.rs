@@ -39,9 +39,12 @@ fn output(handle: u64) -> Option<&'static mut Screen> {
     (handle == STDOUT || handle == STDERR).then(|| &mut process::get().console.screen)
 }
 
-/// The window is told about changes made by these functions.
+/// The window is told about changes made by these functions. The log
+/// line so far ends too: text written after them belongs elsewhere on the
+/// screen.
 fn changed() {
     let p = process::get();
+    p.console.finish();
     if let Some(w) = crate::window::get() {
         w.show(&mut p.console.screen);
     }
