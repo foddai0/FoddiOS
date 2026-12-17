@@ -710,6 +710,12 @@ fn main() -> i32 {
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
             continue;
         }
+        // The health test watches one leaking program: the Windows test
+        // programs (checked by the normal boot) would use up the memory
+        // the leak needs to be told apart from a full system.
+        if health_test && s.name == "winrun" {
+            continue;
+        }
         if s.start(events, 1 << i) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
