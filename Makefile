@@ -761,7 +761,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
 	  printf 'memory-growth=auto\ncpu-hog=ask\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
-	  printf 'sk-ant-api03-foddios-test' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
