@@ -11,17 +11,18 @@ use super::conio::{_cputs, _getch, _getche, _getwch, _getwche, _kbhit, _ungetch,
 use super::printf::{self, VaList, variadic};
 use super::seh::__C_specific_handler;
 use super::seh::{_setjmp, _setjmpex, longjmp};
-use super::{cstr, exports, wstr};
+use super::{cstr, exports, nls, wstr};
 use crate::memory::HEAP;
 use crate::process;
 use crate::threads::call_out;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU8, Ordering};
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp;
-    data: __initenv, __mb_cur_max, __winitenv, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, _wsetlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
+    data: __initenv, __mb_cur_max, __winitenv, _environ, _wenviron, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
 /// A static the program may write to (a C global it imports).
@@ -46,6 +47,11 @@ pub(super) static _fmode: Global<i32> = Global::new(0);
 pub(super) static _commode: Global<i32> = Global::new(0);
 static __mb_cur_max: Global<i32> = Global::new(1);
 pub(super) static __initenv: Global<u64> = Global::new(0);
+/// The C runtime's `environ` arrays, rebuilt from `crate::env` when it
+/// changes (old arrays stay valid: a program may still hold them).
+pub(super) static _environ: Global<u64> = Global::new(0);
+pub(super) static _wenviron: Global<u64> = Global::new(0);
+static ENVIRON_GENERATION: Global<[u64; 2]> = Global::new([u64::MAX; 2]);
 pub(super) static __winitenv: Global<u64> = Global::new(0);
 /// The command line, as `GetCommandLineA`/`W` return it (the start-up
 /// code of GUI programs reads these to find `WinMain`'s argument).
@@ -185,7 +191,7 @@ extern "win64" fn __getmainargs(
     _info: u64,
 ) -> i32 {
     let (n, list) = leak_array(arguments());
-    let (_, envp) = leak_array::<u8>(Vec::new());
+    let envp = narrow_environ();
     // SAFETY: the start-up code passes pointers to its variables.
     unsafe {
         put(argc, n as i32);
@@ -208,7 +214,7 @@ extern "win64" fn __wgetmainargs(
         .map(|a| alloc::string::String::from_utf8_lossy(&a).encode_utf16().collect())
         .collect();
     let (n, list) = leak_array(args);
-    let (_, envp) = leak_array::<u16>(Vec::new());
+    let envp = wide_environ();
     // SAFETY: as above.
     unsafe {
         put(argc, n as i32);
@@ -335,37 +341,196 @@ extern "win64" fn _errno() -> *mut i32 {
 
 // ---- Locale ---------------------------------------------------------------
 
+/// The code page of LC_CTYPE: 0 in the "C" locale, UTF-8 otherwise.
 extern "win64" fn ___lc_codepage_func() -> u32 {
-    0
+    if category_locale(2).is_some() { 65001 } else { 0 }
 }
 
 extern "win64" fn ___mb_cur_max_func() -> i32 {
     1
 }
 
-static C_LOCALE: &[u8] = b"C\0";
+/// The locale of each C runtime category (LC_COLLATE 1 to LC_TIME 5):
+/// 0 is "C", otherwise 1 + `nls::Locale` index.
+static CATEGORIES: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
 
-extern "win64" fn setlocale(_category: i32, _locale: *const u8) -> *const u8 {
-    C_LOCALE.as_ptr()
+const LC_ALL: i32 = 0;
+const LC_NUMERIC: i32 = 4;
+const LC_MAX: i32 = 5;
+
+fn category_locale(cat: usize) -> Option<nls::Locale> {
+    match CATEGORIES[cat].load(Ordering::Relaxed) {
+        1 => Some(nls::Locale::EnUs),
+        2 => Some(nls::Locale::ItIt),
+        _ => None,
+    }
 }
 
-/// `struct lconv` of the "C" locale: a decimal point and empty strings.
+fn locale_code(l: Option<nls::Locale>) -> u8 {
+    match l {
+        None => 0,
+        Some(nls::Locale::EnUs) => 1,
+        Some(nls::Locale::ItIt) => 2,
+    }
+}
+
+fn c_name(l: Option<nls::Locale>) -> &'static str {
+    match l {
+        None => "C",
+        Some(nls::Locale::EnUs) => "English_United States.utf8",
+        Some(nls::Locale::ItIt) => "Italian_Italy.utf8",
+    }
+}
+
+/// The name `setlocale` returns: one name when every category agrees,
+/// otherwise "LC_COLLATE=...;LC_CTYPE=...;..." as the Microsoft runtimes do.
+fn locale_name(cat: i32) -> alloc::string::String {
+    const NAMES: [&str; 5] = ["LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"];
+    if cat != LC_ALL {
+        return c_name(category_locale(cat as usize)).into();
+    }
+    let first = category_locale(1);
+    if (2..=5).all(|c| category_locale(c) == first) {
+        return c_name(first).into();
+    }
+    let parts: Vec<alloc::string::String> = (1..=5)
+        .map(|c| alloc::format!("{}={}", NAMES[c - 1], c_name(category_locale(c))))
+        .collect();
+    parts.join(";")
+}
+
+/// Where `setlocale` keeps the name it returns (valid until the next call).
+static LOCALE_NAME: Global<[u8; 160]> = Global::new([0; 160]);
+static LOCALE_WNAME: Global<[u16; 160]> = Global::new([0; 160]);
+
+/// Sets (or, for a null `locale`, queries) one category or all of them.
+/// The locales are "C" and English and Italian under any of their usual
+/// names; LC_NUMERIC moves printf's decimal point.
+fn set_locale(cat: i32, locale: Option<&str>) -> Option<alloc::string::String> {
+    if !(LC_ALL..=LC_MAX).contains(&cat) {
+        return None;
+    }
+    if let Some(name) = locale {
+        let (l, _) = nls::c_locale(name)?;
+        let cats = if cat == LC_ALL { 1..=5 } else { cat as usize..=cat as usize };
+        for c in cats {
+            CATEGORIES[c].store(locale_code(l), Ordering::Relaxed);
+        }
+        nls::set_c_numeric(category_locale(LC_NUMERIC as usize));
+    }
+    Some(locale_name(cat))
+}
+
+extern "win64" fn setlocale(cat: i32, locale: *const u8) -> *const u8 {
+    // SAFETY: null or a NUL-terminated string.
+    let arg = (!locale.is_null())
+        .then(|| alloc::string::String::from_utf8_lossy(unsafe { cstr(locale) }).into_owned());
+    let Some(name) = set_locale(cat, arg.as_deref()) else { return core::ptr::null() };
+    // SAFETY: winrun's lock is held; the buffer is static.
+    unsafe {
+        let buf = &mut *LOCALE_NAME.ptr();
+        let n = name.len().min(buf.len() - 1);
+        buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+        buf[n] = 0;
+        buf.as_ptr()
+    }
+}
+
+extern "win64" fn _wsetlocale(cat: i32, locale: *const u16) -> *const u16 {
+    // SAFETY: null or a NUL-terminated string.
+    let arg = (!locale.is_null())
+        .then(|| alloc::string::String::from_utf16_lossy(unsafe { wstr(locale) }));
+    let Some(name) = set_locale(cat, arg.as_deref()) else { return core::ptr::null() };
+    // SAFETY: as in setlocale.
+    unsafe {
+        let buf = &mut *LOCALE_WNAME.ptr();
+        let mut n = 0;
+        for u in name.encode_utf16().take(buf.len() - 1) {
+            buf[n] = u;
+            n += 1;
+        }
+        buf[n] = 0;
+        buf.as_ptr()
+    }
+}
+
+/// `struct lconv`: ten strings, eight chars, then (in the UCRT) the
+/// wide-character copies of the first, second, fourth to seventh, ninth and
+/// tenth strings.
 #[repr(C)]
 struct Lconv {
     strings: [*const u8; 10],
     chars: [u8; 8],
+    wide: [*const u16; 8],
 }
 
-static DOT: &[u8] = b".\0";
-static EMPTY: &[u8] = b"\0";
+/// Strings of one locale, NUL-terminated: decimal point, thousands
+/// separator, grouping, international currency symbol, currency symbol,
+/// monetary decimal point, monetary thousands separator, monetary grouping,
+/// positive sign, negative sign.
+type LconvStrings = [&'static [u8]; 10];
+
+const C_STRINGS: LconvStrings =
+    [b".\0", b"\0", b"\0", b"\0", b"\0", b"\0", b"\0", b"\0", b"\0", b"\0"];
+const EN_STRINGS: LconvStrings =
+    [b".\0", b",\0", b"\x03\0", b"USD\0", b"$\0", b".\0", b",\0", b"\x03\0", b"\0", b"-\0"];
+const IT_STRINGS: LconvStrings = [
+    b",\0",
+    b".\0",
+    b"\x03\0",
+    b"EUR\0",
+    "€\0".as_bytes(),
+    b",\0",
+    b".\0",
+    b"\x03\0",
+    b"\0",
+    b"-\0",
+];
+
+fn lconv_strings(l: Option<nls::Locale>) -> &'static LconvStrings {
+    match l {
+        None => &C_STRINGS,
+        Some(nls::Locale::EnUs) => &EN_STRINGS,
+        Some(nls::Locale::ItIt) => &IT_STRINGS,
+    }
+}
+
+/// int_frac_digits, frac_digits, p_cs_precedes, p_sep_by_space,
+/// n_cs_precedes, n_sep_by_space, p_sign_posn, n_sign_posn.
+fn lconv_chars(l: Option<nls::Locale>) -> [u8; 8] {
+    match l {
+        None => [127; 8],
+        Some(nls::Locale::EnUs) => [2, 2, 1, 0, 1, 0, 3, 0],
+        Some(nls::Locale::ItIt) => [2, 2, 0, 1, 0, 1, 1, 1],
+    }
+}
+
 static LCONV: Global<Option<Lconv>> = Global::new(None);
+/// Wide copies of the lconv strings, rebuilt by each `localeconv`.
+static LCONV_WIDE: Global<[[u16; 8]; 8]> = Global::new([[0; 8]; 8]);
 
 extern "win64" fn localeconv() -> *const u8 {
-    let mut strings = [EMPTY.as_ptr(); 10];
-    strings[0] = DOT.as_ptr();
-    // SAFETY: single-threaded.
+    let numeric = lconv_strings(category_locale(LC_NUMERIC as usize));
+    let monetary_locale = category_locale(3);
+    let monetary = lconv_strings(monetary_locale);
+    let mut strings = [core::ptr::null(); 10];
+    for (i, s) in strings.iter_mut().enumerate() {
+        *s = if i < 3 { numeric[i].as_ptr() } else { monetary[i].as_ptr() };
+    }
+    // SAFETY: winrun's lock is held; LCONV and LCONV_WIDE are static.
     unsafe {
-        *LCONV.ptr() = Some(Lconv { strings, chars: [127; 8] });
+        let wide = &mut *LCONV_WIDE.ptr();
+        let mut ptrs = [core::ptr::null(); 8];
+        for (w, &i) in [0usize, 1, 3, 4, 5, 6, 8, 9].iter().enumerate() {
+            let src = if i < 3 { numeric[i] } else { monetary[i] };
+            let text = core::str::from_utf8(&src[..src.len() - 1]).unwrap_or("");
+            wide[w] = [0; 8];
+            for (k, u) in text.encode_utf16().take(7).enumerate() {
+                wide[w][k] = u;
+            }
+            ptrs[w] = wide[w].as_ptr();
+        }
+        *LCONV.ptr() = Some(Lconv { strings, chars: lconv_chars(monetary_locale), wide: ptrs });
         (*LCONV.ptr()).as_ref().unwrap() as *const Lconv as *const u8
     }
 }
@@ -999,9 +1164,241 @@ extern "win64" fn fflush(_file: *const IoBuf) -> i32 {
     0
 }
 
-/// No environment variables yet.
-extern "win64" fn getenv(_name: *const u8) -> *const u8 {
-    core::ptr::null()
+// ---- Environment -----------------------------------------------------------
+
+/// The narrow `environ` array, up to date.
+pub(super) fn narrow_environ() -> u64 {
+    let generation = crate::env::generation();
+    // SAFETY: under the winrun lock.
+    unsafe {
+        if (*ENVIRON_GENERATION.ptr())[0] != generation {
+            let items = crate::env::strings().into_iter().map(|s| s.into_bytes()).collect();
+            *_environ.ptr() = leak_array::<u8>(items).1;
+            (*ENVIRON_GENERATION.ptr())[0] = generation;
+        }
+        *_environ.ptr()
+    }
+}
+
+/// The wide `_wenviron` array, up to date.
+pub(super) fn wide_environ() -> u64 {
+    let generation = crate::env::generation();
+    // SAFETY: under the winrun lock.
+    unsafe {
+        if (*ENVIRON_GENERATION.ptr())[1] != generation {
+            let items = crate::env::strings().iter().map(|s| s.encode_utf16().collect()).collect();
+            *_wenviron.ptr() = leak_array::<u16>(items).1;
+            (*ENVIRON_GENERATION.ptr())[1] = generation;
+        }
+        *_wenviron.ptr()
+    }
+}
+
+/// The value part of the `environ` entry for `name`, if any.
+fn find_env<T: Copy + Into<u32>>(list: u64, name: &str) -> *const T {
+    let name: Vec<u32> = name.chars().map(|c| c.to_ascii_uppercase() as u32).collect();
+    let mut i = 0;
+    loop {
+        // SAFETY: a NUL-terminated array of NUL-terminated strings built by
+        // `narrow_environ` or `wide_environ`.
+        let entry = unsafe { *(list as *const *const T).add(i) };
+        if entry.is_null() {
+            return core::ptr::null();
+        }
+        let mut j = 0;
+        loop {
+            // SAFETY: inside the entry, which has its NUL.
+            let c: u32 = unsafe { *entry.add(j) }.into();
+            if j == name.len() {
+                if c == '=' as u32 {
+                    // SAFETY: as above.
+                    return unsafe { entry.add(j + 1) };
+                }
+                break;
+            }
+            let upper = char::from_u32(c).map_or(c, |ch| ch.to_ascii_uppercase() as u32);
+            if c == 0 || upper != name[j] {
+                break;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+pub(super) extern "win64" fn getenv(name: *const u8) -> *const u8 {
+    // SAFETY: the program passes a NUL-terminated name.
+    let name = alloc::string::String::from_utf8_lossy(unsafe { super::cstr(name) }).into_owned();
+    find_env::<u8>(narrow_environ(), &name)
+}
+
+pub(super) extern "win64" fn _wgetenv(name: *const u16) -> *const u16 {
+    // SAFETY: as above.
+    let name = super::utf16_to_string(unsafe { super::wstr(name) });
+    find_env::<u16>(wide_environ(), &name)
+}
+
+/// `NAME=value`; an empty value removes the variable. 0 or -1.
+fn putenv(item: &str) -> i32 {
+    let Some((name, value)) = item.split_once('=') else {
+        set_errno(22);
+        return -1;
+    };
+    let value = (!value.is_empty()).then_some(value);
+    if crate::env::set(name, value) {
+        0
+    } else {
+        set_errno(22); // EINVAL
+        -1
+    }
+}
+
+pub(super) extern "win64" fn _putenv(item: *const u8) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    putenv(&alloc::string::String::from_utf8_lossy(unsafe { super::cstr(item) }))
+}
+
+pub(super) extern "win64" fn _wputenv(item: *const u16) -> i32 {
+    // SAFETY: as above.
+    putenv(&super::utf16_to_string(unsafe { super::wstr(item) }))
+}
+
+fn putenv_s(name: alloc::string::String, value: alloc::string::String) -> i32 {
+    let value = (!value.is_empty()).then_some(value.as_str());
+    if crate::env::set(&name, value) { 0 } else { 22 }
+}
+
+pub(super) extern "win64" fn _putenv_s(name: *const u8, value: *const u8) -> i32 {
+    // SAFETY: NUL-terminated strings.
+    let (n, v) = unsafe { (super::cstr(name), super::cstr(value)) };
+    putenv_s(
+        alloc::string::String::from_utf8_lossy(n).into_owned(),
+        alloc::string::String::from_utf8_lossy(v).into_owned(),
+    )
+}
+
+pub(super) extern "win64" fn _wputenv_s(name: *const u16, value: *const u16) -> i32 {
+    // SAFETY: as above.
+    let (n, v) = unsafe { (super::wstr(name), super::wstr(value)) };
+    putenv_s(super::utf16_to_string(n), super::utf16_to_string(v))
+}
+
+/// Copies a found value into `buf` (`size` characters): errno 34
+/// (ERANGE) when it does not fit; `len` gets the size needed, NUL
+/// included, or 0 when the variable does not exist.
+fn copy_env_value<T: Copy + Default + PartialEq>(
+    len: *mut usize,
+    buf: *mut T,
+    size: usize,
+    value: *const T,
+) -> i32 {
+    let n = if value.is_null() {
+        0
+    } else {
+        let mut n = 0;
+        // SAFETY: a NUL-terminated value inside an environ entry.
+        while unsafe { *value.add(n) } != T::default() {
+            n += 1;
+        }
+        n + 1
+    };
+    // SAFETY: the program passes valid pointers.
+    unsafe {
+        put(len, n);
+        if n == 0 {
+            if !buf.is_null() && size > 0 {
+                buf.write(T::default());
+            }
+            return 0;
+        }
+        if buf.is_null() || size < n {
+            return 34;
+        }
+        core::ptr::copy_nonoverlapping(value, buf, n);
+    }
+    0
+}
+
+pub(super) extern "win64" fn getenv_s(
+    len: *mut usize,
+    buf: *mut u8,
+    size: usize,
+    name: *const u8,
+) -> i32 {
+    getenv_s_generic(len, buf, size, getenv(name))
+}
+
+pub(super) extern "win64" fn _wgetenv_s(
+    len: *mut usize,
+    buf: *mut u16,
+    size: usize,
+    name: *const u16,
+) -> i32 {
+    getenv_s_generic(len, buf, size, _wgetenv(name))
+}
+
+fn getenv_s_generic<T: Copy + Default + PartialEq>(
+    len: *mut usize,
+    buf: *mut T,
+    size: usize,
+    value: *const T,
+) -> i32 {
+    copy_env_value(len, buf, size, value)
+}
+
+/// A `malloc`ed copy of the value (null when the variable does not exist).
+fn dupenv<T: Copy + Default + PartialEq>(
+    out: *mut *mut T,
+    len: *mut usize,
+    value: *const T,
+) -> i32 {
+    let mut n = 0;
+    if !value.is_null() {
+        // SAFETY: as in `getenv_s`.
+        while unsafe { *value.add(n) } != T::default() {
+            n += 1;
+        }
+        n += 1;
+    }
+    let copy = if n == 0 {
+        core::ptr::null_mut()
+    } else {
+        let p = malloc(n * core::mem::size_of::<T>()) as *mut T;
+        if p.is_null() {
+            return 12;
+        }
+        // SAFETY: a fresh block of `n` characters.
+        unsafe { core::ptr::copy_nonoverlapping(value, p, n) };
+        p
+    };
+    // SAFETY: the program passes valid pointers.
+    unsafe {
+        put(out, copy);
+        put(len, n);
+    }
+    0
+}
+
+pub(super) extern "win64" fn _dupenv_s(out: *mut *mut u8, len: *mut usize, name: *const u8) -> i32 {
+    dupenv(out, len, getenv(name))
+}
+
+pub(super) extern "win64" fn _wdupenv_s(
+    out: *mut *mut u16,
+    len: *mut usize,
+    name: *const u16,
+) -> i32 {
+    dupenv(out, len, _wgetenv(name))
+}
+
+pub(super) extern "win64" fn __p__environ() -> *mut u64 {
+    narrow_environ();
+    _environ.ptr()
+}
+
+pub(super) extern "win64" fn __p__wenviron() -> *mut u64 {
+    wide_environ();
+    _wenviron.ptr()
 }
 
 /// Low-level read: only descriptor 0 (standard input) exists.

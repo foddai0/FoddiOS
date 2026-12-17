@@ -20,7 +20,7 @@ use super::{exports, wstr};
 
 exports! {
     __acrt_iob_func, __daylight, __dstbias, __p___argc, __p___argv, __p___wargv, __p__commode,
-    __p__environ, __p__fmode, __p__wenviron, __stdio_common_vfprintf, __stdio_common_vfwprintf,
+    __p__fmode, __stdio_common_vfprintf, __stdio_common_vfwprintf,
     __stdio_common_vsnprintf_s, __stdio_common_vsprintf, __stdio_common_vsprintf_s,
     __timezone, __tzname, _callnewh, _configthreadlocale, _configure_narrow_argv,
     _configure_wide_argv, _crt_at_quick_exit, _crt_atexit, _execute_onexit_table,
@@ -43,8 +43,6 @@ pub fn lookup_all(name: &[u8]) -> Option<usize> {
 static ARGC: Global<i32> = Global::new(0);
 static ARGV: Global<u64> = Global::new(0);
 static WARGV: Global<u64> = Global::new(0);
-static ENVIRON: Global<u64> = Global::new(0);
-static WENVIRON: Global<u64> = Global::new(0);
 
 /// `_configure_narrow_argv`: builds `__argc` and `__argv` from the command
 /// line (the mode, expand wildcards or not, makes no difference here).
@@ -84,51 +82,27 @@ extern "win64" fn __p___wargv() -> *mut u64 {
     WARGV.ptr()
 }
 
-/// The environment is empty for now: a list with only its terminator.
+/// The C runtime's `environ` arrays are msvcrt's (`msvcrt::narrow_environ`).
 extern "win64" fn _initialize_narrow_environment() -> i32 {
-    let (_, envp) = msvcrt::leak_array::<u8>(Vec::new());
-    // SAFETY: single-threaded.
-    unsafe {
-        *ENVIRON.ptr() = envp;
-        *__initenv.ptr() = envp;
-    }
+    let envp = msvcrt::narrow_environ();
+    // SAFETY: under the winrun lock.
+    unsafe { *__initenv.ptr() = envp };
     0
 }
 
 extern "win64" fn _initialize_wide_environment() -> i32 {
-    let (_, envp) = msvcrt::leak_array::<u16>(Vec::new());
-    // SAFETY: single-threaded.
-    unsafe {
-        *WENVIRON.ptr() = envp;
-        *__winitenv.ptr() = envp;
-    }
+    let envp = msvcrt::wide_environ();
+    // SAFETY: under the winrun lock.
+    unsafe { *__winitenv.ptr() = envp };
     0
 }
 
 extern "win64" fn _get_initial_narrow_environment() -> u64 {
-    // SAFETY: single-threaded.
-    if unsafe { *ENVIRON.ptr() } == 0 {
-        _initialize_narrow_environment();
-    }
-    // SAFETY: as above.
-    unsafe { *ENVIRON.ptr() }
+    msvcrt::narrow_environ()
 }
 
 extern "win64" fn _get_initial_wide_environment() -> u64 {
-    // SAFETY: single-threaded.
-    if unsafe { *WENVIRON.ptr() } == 0 {
-        _initialize_wide_environment();
-    }
-    // SAFETY: as above.
-    unsafe { *WENVIRON.ptr() }
-}
-
-extern "win64" fn __p__environ() -> *mut u64 {
-    ENVIRON.ptr()
-}
-
-extern "win64" fn __p__wenviron() -> *mut u64 {
-    WENVIRON.ptr()
+    msvcrt::wide_environ()
 }
 
 // ---- Start-up and exit -----------------------------------------------------

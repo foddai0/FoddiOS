@@ -15,11 +15,13 @@ use super::kernel32::{fail, store};
 use crate::files::{self, Object};
 use crate::process::{CURRENT_THREAD, STDIN, set_last_error};
 use crate::sync::{self, Kind, Waitable};
-use crate::threads;
+use crate::{named, threads};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use libfoddi::syscall;
+use libfoddi::winobj;
 
 type BOOL = i32;
 const TRUE: BOOL = 1;
@@ -27,7 +29,9 @@ const FALSE: BOOL = 0;
 
 exports! {
     AcquireSRWLockExclusive, AcquireSRWLockShared, CreateEventA, CreateEventExW, CreateEventW,
-    CreateMutexA, CreateMutexW, CreateSemaphoreA, CreateSemaphoreW, CreateThread,
+    CreateEventExA, CreateMutexA, CreateMutexExA, CreateMutexExW, CreateMutexW, CreateSemaphoreA,
+    CreateSemaphoreExA, CreateSemaphoreExW, CreateSemaphoreW, CreateThread, OpenEventA, OpenEventW,
+    OpenMutexA, OpenMutexW, OpenSemaphoreA, OpenSemaphoreW,
     DeleteCriticalSection, DuplicateHandle, EnterCriticalSection, ExitThread,
     GetExitCodeThread, GetThreadId, GetThreadPriority, InitOnceExecuteOnce,
     InitializeConditionVariable, InitializeCriticalSection,
@@ -44,6 +48,7 @@ exports! {
 }
 
 const WAIT_OBJECT_0: u32 = 0;
+const WAIT_ABANDONED_0: u32 = 0x80;
 const WAIT_TIMEOUT: u32 = 0x102;
 const WAIT_FAILED: u32 = u32::MAX;
 const ERROR_TIMEOUT: u32 = 1460;
@@ -381,19 +386,74 @@ fn new_handle(kind: Kind) -> u64 {
     files::insert(Object::Waitable(Arc::new(Waitable::new(kind))))
 }
 
-/// Names are ignored: there is no other process to share an object with.
-extern "win64" fn CreateEventW(_sa: u64, manual: BOOL, initial: BOOL, _name: u64) -> u64 {
-    set_last_error(0);
-    new_handle(Kind::Event { manual: manual != 0, set: initial != 0 })
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_INVALID_NAME: u32 = 123;
+
+/// The Windows error for a failed `winobj` request.
+fn named_error(e: i64) -> u32 {
+    match e {
+        syscall::ENOENT => ERROR_FILE_NOT_FOUND,
+        // The name belongs to an object of another kind.
+        syscall::EBADF => error::INVALID_HANDLE,
+        syscall::EINVAL => ERROR_INVALID_NAME,
+        _ => error::NOT_ENOUGH_MEMORY,
+    }
 }
 
-extern "win64" fn CreateEventA(sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
-    CreateEventW(sa, manual, initial, name)
+/// A handle to the named object `name` of `kind`, made (with `args`, see
+/// `winobj::CREATE`) or found: `ERROR_ALREADY_EXISTS` tells which.
+fn named_handle(kind: u64, name: &str, args: [u64; 3], create: bool) -> u64 {
+    let r = if create { named::create(kind, name, args, None) } else { named::open(kind, name) };
+    match r {
+        Ok(found) => {
+            set_last_error(if create && found.existed { ERROR_ALREADY_EXISTS } else { 0 });
+            new_handle(Kind::Named { id: found.id, kind })
+        }
+        Err(e) => fail(named_error(e), 0),
+    }
+}
+
+fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
+    match name {
+        Some(n) => named_handle(winobj::KIND_EVENT, &n, [manual as u64, initial as u64, 0], true),
+        None => {
+            set_last_error(0);
+            new_handle(Kind::Event { manual, set: initial })
+        }
+    }
+}
+
+extern "win64" fn CreateEventW(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
+    create_event(manual != 0, initial != 0, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateEventA(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
+    create_event(manual != 0, initial != 0, named::name_arg(name, false))
 }
 
 /// `flags`: 1 manual reset, 2 initially set.
-extern "win64" fn CreateEventExW(sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
-    CreateEventW(sa, (flags & 1) as BOOL, (flags >> 1 & 1) as BOOL, name)
+extern "win64" fn CreateEventExW(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateEventExA(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, false))
+}
+
+fn open_named(kind: u64, name: Option<String>) -> u64 {
+    match name {
+        Some(n) => named_handle(kind, &n, [0; 3], false),
+        None => fail(error::INVALID_PARAMETER, 0),
+    }
+}
+
+extern "win64" fn OpenEventW(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_EVENT, named::name_arg(name, true))
+}
+
+extern "win64" fn OpenEventA(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_EVENT, named::name_arg(name, false))
 }
 
 extern "win64" fn SetEvent(handle: u64) -> BOOL {
@@ -410,39 +470,117 @@ extern "win64" fn ResetEvent(handle: u64) -> BOOL {
     }
 }
 
-extern "win64" fn CreateMutexW(_sa: u64, owned: BOOL, _name: u64) -> u64 {
-    set_last_error(0);
-    let (owner, count) = if owned != 0 { (threads::current_id(), 1) } else { (0, 0) };
-    new_handle(Kind::Mutex { owner, count })
+fn create_mutex(owned: bool, name: Option<String>) -> u64 {
+    let me = threads::current_id();
+    match name {
+        Some(n) => {
+            let owner = if owned { me as u64 } else { 0 };
+            named_handle(winobj::KIND_MUTEX, &n, [owner, 0, 0], true)
+        }
+        None => {
+            set_last_error(0);
+            files::insert(Object::Waitable(sync::new_mutex(if owned { me } else { 0 })))
+        }
+    }
 }
 
-extern "win64" fn CreateMutexA(sa: u64, owned: BOOL, name: u64) -> u64 {
-    CreateMutexW(sa, owned, name)
+extern "win64" fn CreateMutexW(_sa: u64, owned: BOOL, name: u64) -> u64 {
+    create_mutex(owned != 0, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateMutexA(_sa: u64, owned: BOOL, name: u64) -> u64 {
+    create_mutex(owned != 0, named::name_arg(name, false))
+}
+
+/// `flags`: 1 `CREATE_MUTEX_INITIAL_OWNER`.
+extern "win64" fn CreateMutexExW(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    create_mutex(flags & 1 != 0, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateMutexExA(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    create_mutex(flags & 1 != 0, named::name_arg(name, false))
+}
+
+extern "win64" fn OpenMutexW(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_MUTEX, named::name_arg(name, true))
+}
+
+extern "win64" fn OpenMutexA(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_MUTEX, named::name_arg(name, false))
+}
+
+fn is_mutex(o: &Waitable) -> bool {
+    matches!(o.kind(), Kind::Mutex { .. }) || o.named(winobj::KIND_MUTEX).is_some()
 }
 
 extern "win64" fn ReleaseMutex(handle: u64) -> BOOL {
     match object(handle) {
-        Some(o) if matches!(o.kind(), Kind::Mutex { .. }) => {
-            if o.release_mutex(threads::current_id()) { TRUE } else { fail(ERROR_NOT_OWNER, FALSE) }
+        Some(o) if is_mutex(&o) => {
+            if o.release_mutex(threads::current_id()) {
+                TRUE
+            } else {
+                fail(ERROR_NOT_OWNER, FALSE)
+            }
         }
         _ => fail(error::INVALID_HANDLE, FALSE),
     }
 }
 
-extern "win64" fn CreateSemaphoreW(_sa: u64, initial: i32, max: i32, _name: u64) -> u64 {
+fn create_semaphore(initial: i32, max: i32, name: Option<String>) -> u64 {
     if max <= 0 || initial < 0 || initial > max {
         return fail(error::INVALID_PARAMETER, 0);
     }
-    set_last_error(0);
-    new_handle(Kind::Semaphore { count: initial as u32, max: max as u32 })
+    match name {
+        Some(n) => named_handle(winobj::KIND_SEMAPHORE, &n, [initial as u64, max as u64, 0], true),
+        None => {
+            set_last_error(0);
+            new_handle(Kind::Semaphore { count: initial as u32, max: max as u32 })
+        }
+    }
 }
 
-extern "win64" fn CreateSemaphoreA(sa: u64, initial: i32, max: i32, name: u64) -> u64 {
-    CreateSemaphoreW(sa, initial, max, name)
+extern "win64" fn CreateSemaphoreW(_sa: u64, initial: i32, max: i32, name: u64) -> u64 {
+    create_semaphore(initial, max, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateSemaphoreA(_sa: u64, initial: i32, max: i32, name: u64) -> u64 {
+    create_semaphore(initial, max, named::name_arg(name, false))
+}
+
+extern "win64" fn CreateSemaphoreExW(
+    _sa: u64,
+    initial: i32,
+    max: i32,
+    name: u64,
+    _flags: u32,
+    _access: u32,
+) -> u64 {
+    create_semaphore(initial, max, named::name_arg(name, true))
+}
+
+extern "win64" fn CreateSemaphoreExA(
+    _sa: u64,
+    initial: i32,
+    max: i32,
+    name: u64,
+    _flags: u32,
+    _access: u32,
+) -> u64 {
+    create_semaphore(initial, max, named::name_arg(name, false))
+}
+
+extern "win64" fn OpenSemaphoreW(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_SEMAPHORE, named::name_arg(name, true))
+}
+
+extern "win64" fn OpenSemaphoreA(_access: u32, _inherit: BOOL, name: u64) -> u64 {
+    open_named(winobj::KIND_SEMAPHORE, named::name_arg(name, false))
 }
 
 extern "win64" fn ReleaseSemaphore(handle: u64, count: i32, previous: *mut u32) -> BOOL {
-    let Some(o) = object(handle).filter(|o| matches!(o.kind(), Kind::Semaphore { .. })) else {
+    let Some(o) = object(handle).filter(|o| {
+        matches!(o.kind(), Kind::Semaphore { .. }) || o.named(winobj::KIND_SEMAPHORE).is_some()
+    }) else {
         return fail(error::INVALID_HANDLE, FALSE);
     };
     match o.release_semaphore(count.max(0) as u32) {
@@ -463,6 +601,7 @@ extern "win64" fn WaitForSingleObject(handle: u64, ms: u32) -> u32 {
     }
     let Some(o) = object(handle) else { return fail(error::INVALID_HANDLE, WAIT_FAILED) };
     match sync::wait(&[o], false, ms) {
+        Some(w) if w.abandoned => WAIT_ABANDONED_0,
         Some(_) => WAIT_OBJECT_0,
         None => WAIT_TIMEOUT,
     }
@@ -491,7 +630,8 @@ extern "win64" fn WaitForMultipleObjects(
         }
     }
     match sync::wait(&objects, all != 0, ms) {
-        Some(i) => WAIT_OBJECT_0 + i as u32,
+        Some(w) if w.abandoned => WAIT_ABANDONED_0 + w.index as u32,
+        Some(w) => WAIT_OBJECT_0 + w.index as u32,
         None => WAIT_TIMEOUT,
     }
 }

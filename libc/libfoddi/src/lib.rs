@@ -17,15 +17,18 @@ pub mod fs;
 pub mod health;
 pub mod ipc;
 pub mod net;
+pub mod optimize;
 pub mod process;
 pub mod security;
 pub mod shell;
 pub mod storage;
 pub mod syscall;
 pub mod system;
+pub mod timesvc;
 pub mod update;
 pub mod vm;
 pub mod volumes;
+pub mod winobj;
 
 static mut START_ARGS: [u64; 4] = [0; 4];
 

@@ -1,0 +1,31 @@
+// Resources of osver.exe: a version resource and a manifest that declares
+// Windows 10 support, so that every version function tells the truth.
+#include <winver.h>
+
+1 VERSIONINFO
+FILEVERSION 1,2,3,4
+PRODUCTVERSION 1,2,0,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "FoddiOS project"
+            VALUE "FileDescription", "Version checks"
+            VALUE "FileVersion", "1.2.3.4"
+            VALUE "ProductName", "FoddiOS Test"
+            VALUE "ProductVersion", "1.2"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
+1 24 "osver.manifest"

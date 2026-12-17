@@ -71,8 +71,21 @@ CHECKOUT='
     git clean -ffdxq -e target/ -e /build/limine/
 '
 
+# The boot test parts: the targets that the commit's `make test` recipe
+# runs after test-host (test-boot once for each firmware), so a part added
+# there is gated here too.
+PARTS=()
+while read -r target; do
+    case "$target" in
+        test-host) ;;
+        test-boot) PARTS+=("test-boot TEST_FW=bios" "test-boot TEST_FW=uefi") ;;
+        *) PARTS+=("$target") ;;
+    esac
+done < <(git show "$COMMIT:Makefile" | sed -n '/^test: /,/^$/p' \
+    | sed -n 's/^\t@\$(MAKE) --no-print-directory \([a-z0-9-]*\)$/\1/p')
+
 # Commits from before the Makefile had test-deps can only run in sequence.
-if [[ "${FODDIOS_GATE_PARALLEL:-1}" != 1 ]] \
+if [[ "${FODDIOS_GATE_PARALLEL:-1}" != 1 ]] || [[ "${#PARTS[@]}" == 0 ]] \
     || ! git show "$COMMIT:Makefile" | grep -q '^test-deps:'; then
     in_container "$CHECKOUT tools/local-gate.sh"
     exit
@@ -83,12 +96,11 @@ in_container "$CHECKOUT"'
     make lint
     make test-deps
     make test-host
-    for i in 1 2 3 4 5; do rm -rf /work/part-$i; cp -a /work/foddios /work/part-$i; done
+    for i in $(seq 1 '"${#PARTS[@]}"'); do rm -rf /work/part-$i; cp -a /work/foddios /work/part-$i; done
 '
 
 # 2. The boot tests, side by side. -o test-deps: each part uses what step 1
 # built and remakes nothing.
-PARTS=("test-boot TEST_FW=bios" "test-boot TEST_FW=uefi" test-install test-install-disks test-nics)
 LOGS="$(mktemp -d)"
 PIDS=()
 for i in "${!PARTS[@]}"; do

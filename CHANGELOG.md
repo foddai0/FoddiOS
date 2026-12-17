@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+  disk kind, temperature, wear and usage per disk, safe eject, RAID 1
+  creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
+  disks; Settings > Optimization runs it on a schedule, with Claude or
+  built-in rules, within the user's rules.
 - Legal review: a `legal-reviewer` agent for Claude Code
   (`.claude/agents/legal-reviewer.md`) checks every change before it is
   pushed for licences, copyright, trademarks, privacy and the legal side of
@@ -83,6 +88,18 @@ release moves it under its version when `develop` is merged into `main`.
   side by side (about 13 min instead of 27 on a 12-core PC); see
   docs/LOCAL-GATE.md. The
   Dockerfile now has every package the tests need.
+- Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
+  PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
+  log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
+  report entry uses it), `make test-r710` on an emulated R710, and an
+  installation guide in `docs/hardware/dell-poweredge-r710.md`.
+- Date and time: the clock is set automatically from internet time
+  servers (SNTP, IPv4 and IPv6, by the new `timed` service, every hour),
+  and the CMOS clock is corrected too; 52 time zones with their daylight
+  saving rules (Europe/Rome by default); Settings > Date & time shows the
+  last sync, syncs now, turns the automatic time off and picks the server
+  and the zone; a click on the taskbar clock opens a calendar with a
+  button to those settings (ADR-0045).
 - Appearance: Settings > Appearance picks light or dark mode and a colour
   theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
   and the window frames follow at once, and the choice is saved
@@ -119,10 +136,61 @@ release moves it under its version when `develop` is merged into `main`.
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
 
+- Windows programs, day 4: environment variables (the variables of a
+  Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
+  `GetEnvironmentStrings`, `ExpandEnvironmentStrings`, `getenv`, `_putenv`),
+  environment blocks and `STARTUPINFO` passed to child processes, child
+  processes writing into their parent's console, files as inherited
+  standard handles, `GetStartupInfo`, `CommandLineToArgvW`, temporary files
+  (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
+  `GetComputerName`.
+
+- Windows programs, day 5: sharing modes (`ERROR_SHARING_VIOLATION`, kept
+  by the FAT server's new `FS_SHARE` request), byte-range locks
+  (`LockFile(Ex)`, `UnlockFile(Ex)`, `FS_LOCK`), file mappings of files and
+  of memory (`CreateFileMapping`, `OpenFileMapping`, `MapViewOfFile`,
+  copy-on-write views, `FlushViewOfFile`, coherence with `ReadFile` and
+  `WriteFile`), `FILE_FLAG_DELETE_ON_CLOSE`, `GetFileInformationByHandle(Ex)`,
+  `SetFileInformationByHandle` (rename, delete, end of file),
+  `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
+  `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
+
+- Windows programs, day 6: named events, mutexes, semaphores and file
+  mappings are shared by all Windows programs through the new `winobj`
+  server (single-instance programs see `ERROR_ALREADY_EXISTS`), with
+  `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
+  `WAIT_ABANDONED` for mutexes left by an ended thread or process.
+
+- Windows programs, day 7: FoddiOS reports Windows 10 22H2 (10.0.19045)
+  through `RtlGetVersion`, `GetVersionEx`, `GetVersion`, `VerifyVersionInfo`
+  and the registry, following the manifest rules of Windows; VERSION.dll
+  reads version resources (`GetFileVersionInfo`, `VerQueryValue`); ntdll
+  gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
+  and the process, system and object queries.
+
+- Windows programs, day 8: English and Italian locales following the
+  FoddiOS language, with dates, times, numbers and currency formatted as on
+  Windows (`GetDateFormatEx`, `GetNumberFormatEx`, ...), locale-aware
+  string comparison and case mapping, the code pages 1252, 437 and 850,
+  and `setlocale`/`localeconv` in the C runtimes.
+
+- Task Manager: letters typed in quick succession select the first
+  process whose name starts with all of them, as in Windows lists.
+
 ### Fixed
+- The boot test's check that `mem_unmap` gives memory back measures the
+  test program's own memory instead of the system's free memory, which
+  dozens of Windows test programs change at the same time.
 - Windows programs can no longer read FoddiOS's system folder (the API key,
   password hashes and the panel's private key); only `C:\FoddiOS\Registry`
   stays visible to them.
+- The boot tests ran out of memory under UEFI with all the Windows test
+  programs starting at once: the test machines now have 512 MiB (the
+  health test keeps 256 MiB and starts no Windows programs), and the
+  crash test types its sign-in keys once the lock screen is up.
+- With the new services and Windows test programs starting together at
+  boot, a filesystem server could run out of its 32 client slots and
+  refuse a client; servers now take 64.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it
@@ -131,6 +199,8 @@ release moves it under its version when `develop` is merged into `main`.
 ### Changed
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
+- The frame allocator keeps memory below 4 GiB for DMA buffers on machines
+  with more memory.
 - Dark mode buttons and accent fills have dark text on the accent (white
   on the orange was below AA contrast).
 - `CLAUDE.md` keeps only the technical rules for contributors; personal

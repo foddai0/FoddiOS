@@ -170,7 +170,7 @@ impl Scanner {
 
     /// Keeps a finding for the report.
     fn remember(&mut self, args: fmt::Arguments) {
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let mut f = Found { line: [0; 300], len: 0 };
         let mut o = Out { buf: &mut f.line, len: 0 };
         let _ = write!(o, "{:02}-{:02} {:02}:{:02} {args}", t.month, t.day, t.hour, t.minute);
@@ -275,7 +275,7 @@ impl Scanner {
 
     /// Moves a known malicious file into the quarantine and lists it.
     fn quarantine(&mut self, path: &Path, hash: &[u8; 32], what: &str) -> bool {
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let mut stored = [0u8; 200];
         let mut o = Out { buf: &mut stored, len: 0 };
         let _ = write!(
@@ -358,7 +358,7 @@ impl Scanner {
         let start = syscall::uptime_ms();
         self.walk(&Path::ROOT, 0);
         let took = syscall::uptime_ms() - start;
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         self.last_full = Some(((t.hour, t.minute), took));
         println!(
             "securityd: disk scanned in {took} ms: {} new or changed files, {} findings",
