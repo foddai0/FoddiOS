@@ -1,5 +1,7 @@
 /* Resources of comctl.exe: a toolbar bitmap (three 16x16 images on light
-   gray) and a string. */
+   gray) and a string. toolbar.bmp was made for this project: three plain
+   coloured 10x10 squares on C0C0C0, a 48x16 24-bit BMP; MIT like the rest
+   of FoddiOS. */
 #include <windows.h>
 #include "comctl.h"
 
