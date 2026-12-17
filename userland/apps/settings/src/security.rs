@@ -13,7 +13,7 @@ use foddi_scan::score::{self, Band, Kind, Summary};
 use libfoddi::ipc::Handle;
 
 /// securityd's endpoint (Settings' badge).
-pub const SECURITY: Handle = 7;
+pub const SECURITY: Handle = 9;
 
 const SCORE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 136);
 const LIST_CARD: Rect = Rect::new(CONTENT_X, 232, CONTENT_W, 44 + SHOWN as i32 * ROW_H + 8);

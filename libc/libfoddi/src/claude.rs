@@ -34,6 +34,14 @@ pub const CLAUDE_CONFIRM: u64 = 7;
 /// client with badge 2; others get `EPERM`).
 pub const CLAUDE_SET_FULL_CONTROL: u64 = 8;
 
+/// Starts an optimization session (ADR-0031): the report is in the
+/// buffer (`data[0]` length). Claude gets the disk maintenance tools,
+/// whose calls come back as [`PIECE_TOOL`] for the client to run.
+/// `EAGAIN` while another client's answer streams.
+pub const CLAUDE_OPTIMIZE: u64 = 9;
+/// The result of the pending [`PIECE_TOOL`]: text in the buffer
+/// (`data[0]` length), `data[1]` = 1 when it is an error.
+pub const CLAUDE_TOOL_RESULT: u64 = 10;
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;
 pub const PIECE_DONE: u64 = 3;
@@ -44,6 +52,10 @@ pub const PIECE_ACTION: u64 = 5;
 /// Claude wants to do something destructive and waits for `CONFIRM`;
 /// same layout as `PIECE_ACTION`.
 pub const PIECE_CONFIRM: u64 = 6;
+/// A tool call for the client to run (optimization sessions): the buffer
+/// holds the tool's name, a zero byte, then its input as JSON. The client
+/// answers with [`CLAUDE_TOOL_RESULT`] before the next `NEXT`.
+pub const PIECE_TOOL: u64 = 7;
 
 /// What a tool call does (paths are relative to the disk root).
 pub const ACTION_LIST: u64 = 1;
@@ -87,6 +99,8 @@ pub enum Piece<'a> {
     Action(u64, &'a str, &'a str, bool),
     /// An action waiting for the user's answer (`confirm`).
     Confirm(u64, &'a str, &'a str),
+    /// A tool call to run: name and input (JSON).
+    Tool(&'a str, &'a str),
 }
 
 /// A connection to `claude-d`.
@@ -176,6 +190,29 @@ impl Claude {
         call(self.server, &mut msg)
     }
 
+    /// Starts an optimization session with `report` (ADR-0031).
+    pub fn optimize(&mut self, report: &str) -> Result<(), i64> {
+        let r = report.as_bytes();
+        if r.is_empty() || r.len() > self.buf.len() {
+            return Err(EINVAL);
+        }
+        self.buf[..r.len()].copy_from_slice(r);
+        let mut msg = Message::new(CLAUDE_OPTIMIZE);
+        msg.data[0] = r.len() as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Answers the pending tool call.
+    pub fn tool_result(&mut self, text: &str, error: bool) -> Result<(), i64> {
+        let t = text.as_bytes();
+        let n = t.len().min(self.buf.len());
+        self.buf[..n].copy_from_slice(&t[..n]);
+        let mut msg = Message::new(CLAUDE_TOOL_RESULT);
+        msg.data[0] = n as u64;
+        msg.data[1] = error as u64;
+        call(self.server, &mut msg)
+    }
+
     /// Waits for the next piece of the answer.
     pub fn next(&mut self) -> Result<Piece<'_>, i64> {
         let mut msg = Message::new(CLAUDE_NEXT);
@@ -194,6 +231,10 @@ impl Claude {
             PIECE_CONFIRM => {
                 let (a, b) = paths();
                 Piece::Confirm(msg.data[2], a, b)
+            }
+            PIECE_TOOL => {
+                let (a, b) = paths();
+                Piece::Tool(a, b)
             }
             PIECE_TEXT => Piece::Text(text()),
             PIECE_SEARCHING => Piece::Searching,

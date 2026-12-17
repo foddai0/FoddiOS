@@ -25,6 +25,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
+  2) whose clock runs 300 seconds ahead of the host's, so the boot test
+  sees the time service move the clock by +300 s (ADR-0045).
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -313,6 +316,18 @@ APP_STEPS = [
 ]
 
 
+# An optimization session (ADR-0031): optimd sends its disk report with the
+# maintenance tools. The stand-in analyses and trims the system volume,
+# asks to defragment it (optimd must refuse: it is on a TRIM-capable
+# disk) and records a finding.
+OPT_STEPS = [
+    ("analyze_volume", {"volume": 0}),
+    ("trim_volume", {"volume": 0}),
+    ("defragment_volume", {"volume": 0}),
+    ("report_finding", {"severity": "info", "text": "Disco di sistema in buono stato."}),
+]
+
+
 def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
     name, args = steps[k]
@@ -372,6 +387,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                 and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
             k += 1
         question = str(messages[-1 - 2 * k]["content"]).lower()
+        if "trim_volume" in tools:
+            return self.agent(messages, k, OPT_STEPS)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]
@@ -558,6 +575,31 @@ openssl_server(8451, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"
 openssl_server(8452, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
 
 
+NTP_AHEAD = 300.0
+NTP_UNIX = 2208988800
+
+
+def ntp_stamp(t):
+    secs = int(t)
+    frac = int((t - secs) * (1 << 32)) & 0xFFFFFFFF
+    return struct.pack(">II", (secs + NTP_UNIX) & 0xFFFFFFFF, frac)
+
+
+def ntp_server():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 10123))
+    while True:
+        req, addr = s.recvfrom(512)
+        rx = time.time() + NTP_AHEAD
+        if len(req) < 48 or req[0] & 7 != 3:
+            continue
+        head = bytes([(4 << 3) | 4, 2, 6, 0xEC]) + b"\0" * 8 + b"GPS\0"
+        tx = time.time() + NTP_AHEAD
+        reply = head + ntp_stamp(tx - 16) + req[40:48] + ntp_stamp(rx) + ntp_stamp(tx)
+        s.sendto(reply, addr)
+
+
 def firewall_probes():
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     while True:
@@ -609,6 +651,7 @@ def old_camera():
 
 threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=ntp_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=port_scan, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()

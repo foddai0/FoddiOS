@@ -106,7 +106,7 @@ static mut STATE: State = State {
 };
 
 fn now() -> Stamp {
-    let t = time::local(syscall::time_now_ms());
+    let t = time::local(syscall::time_zone(), syscall::time_now_ms());
     Stamp {
         year: t.year as u32,
         month: t.month as u32,
