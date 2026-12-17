@@ -22,7 +22,7 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe build/win/sysinfo.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32 -lole32 -luserenv -luuid
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -601,8 +601,14 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
 	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
 	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
-	      "winrun: locales.exe exited with code 59" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: locales.exe exited with code 59" \
+	      "sysinfo.exe: time zone W. Europe Standard Time, bias -60" "sysinfo.exe: UTC and local time conversions work" \
+	      "sysinfo.exe: strftime: 2026-12-17 14:05:09 Thu Dec 351 50 50" \
+	      "sysinfo.exe: asctime: Thu Dec 17 14:05:09 2026" "sysinfo.exe: C runtime time functions work" \
+	      "sysinfo.exe: processors, caches and memory agree" "sysinfo.exe: host name foddios, Windows in C:\\Windows" \
+	      "sysinfo.exe: known folders work, documents in <profile>\\Documents" \
+	      "sysinfo.exe: All time, system and folder checks passed" "winrun: sysinfo.exe exited with code 60" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

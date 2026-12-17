@@ -262,6 +262,8 @@ fn main() -> i32 {
     let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
     const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
     let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
+    const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
+    let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -664,6 +666,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(locales_exe, rights::READ)],
             [LOCALES_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Time zones, system information, the known folders.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
+            [SYSINFO_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

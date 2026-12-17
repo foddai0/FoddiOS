@@ -149,6 +149,12 @@ release moves it under its version when `develop` is merged into `main`.
 
 - Task Manager: letters typed in quick succession select the first
   process whose name starts with all of them, as in Windows lists.
+- Windows programs, day 9: local time and the Central European time zone
+  with daylight saving (`GetLocalTime`, `GetTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`), the C runtime's `localtime`, `mktime`
+  and `strftime`, the real processor count, caches and memory
+  (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
+  profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
 
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,

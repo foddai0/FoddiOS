@@ -18,7 +18,7 @@ const FALSE: BOOL = 0;
 
 exports! {
     DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
-    GetTimeZoneInformation, GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
+    GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
     GlobalUnlock, LocalAlloc, LocalFree, LocalLock, LocalReAlloc, LocalSize, LocalUnlock,
     GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
@@ -741,23 +741,9 @@ extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
     }
 }
 
-/// The time zone is fixed to Central European Time for now: one hour
-/// ahead of UTC, no daylight saving information (`TIME_ZONE_ID_UNKNOWN`).
-extern "win64" fn GetTimeZoneInformation(info: *mut u8) -> u32 {
-    if !info.is_null() {
-        // SAFETY: the program passed a TIME_ZONE_INFORMATION (172 bytes);
-        // its first field is the bias in minutes (UTC = local + bias).
-        unsafe {
-            core::ptr::write_bytes(info, 0, 172);
-            (info as *mut i32).write_unaligned(-60);
-        }
-    }
-    0
-}
-
 // ---- System information ----------------------------------------------------
 
-/// `SYSTEM_INFO` for an x86-64 machine with one processor.
+/// `SYSTEM_INFO` for an x86-64 machine with the processors FoddiOS runs.
 pub(super) extern "win64" fn GetSystemInfo(info: *mut u8) {
     if info.is_null() {
         return;
@@ -767,8 +753,10 @@ pub(super) extern "win64" fn GetSystemInfo(info: *mut u8) {
     b[4..8].copy_from_slice(&(PAGE as u32).to_le_bytes());
     b[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes()); // lowest application address
     b[16..24].copy_from_slice(&0x7fff_fffe_ffffu64.to_le_bytes()); // highest
-    b[24..32].copy_from_slice(&1u64.to_le_bytes()); // active processor mask
-    b[32..36].copy_from_slice(&1u32.to_le_bytes()); // number of processors
+    let cpus = super::sysinfo::processors();
+    let mask = if cpus == 64 { u64::MAX } else { (1u64 << cpus) - 1 };
+    b[24..32].copy_from_slice(&mask.to_le_bytes()); // active processor mask
+    b[32..36].copy_from_slice(&cpus.to_le_bytes()); // number of processors
     b[36..40].copy_from_slice(&8664u32.to_le_bytes()); // PROCESSOR_AMD_X8664
     b[40..44].copy_from_slice(&(crate::layout::GRANULE as u32).to_le_bytes());
     b[44..46].copy_from_slice(&6u16.to_le_bytes()); // processor level

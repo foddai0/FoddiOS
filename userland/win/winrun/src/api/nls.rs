@@ -1004,6 +1004,51 @@ fn time_arg(p: *const u16) -> Option<Time> {
     Some(Time { year, month, day, weekday, hour, minute, second })
 }
 
+/// Day names, `weekday` from 0 for Sunday as C counts.
+pub fn day_name(l: Locale, weekday: usize, short: bool) -> &'static str {
+    let i = (weekday + 6) % 7;
+    match (l.it(), short) {
+        (false, false) => DAYS_EN[i],
+        (false, true) => SHORT_DAYS_EN[i],
+        (true, false) => DAYS_IT[i],
+        (true, true) => SHORT_DAYS_IT[i],
+    }
+}
+
+/// Month names, `month` from 0 for January.
+pub fn month_name(l: Locale, month: usize, short: bool) -> &'static str {
+    let i = month % 12;
+    match (l.it(), short) {
+        (false, false) => MONTHS_EN[i],
+        (false, true) => SHORT_MONTHS_EN[i],
+        (true, false) => MONTHS_IT[i],
+        (true, true) => SHORT_MONTHS_IT[i],
+    }
+}
+
+/// A locale value as text (`GetLocaleInfo`), "" when there is none.
+pub fn locale_text(l: Locale, lctype: u32) -> String {
+    info(l, lctype).unwrap_or_default()
+}
+
+/// Formats a date (`date`) or time picture for the C runtime's strftime.
+#[allow(clippy::too_many_arguments)]
+pub fn format_picture(
+    l: Locale,
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    pic: &str,
+    date: bool,
+) -> String {
+    let days = foddi_locale::time::days_from_civil(year, month, day);
+    let weekday = (days + 3).rem_euclid(7) as usize;
+    picture(l, &Time { year, month, day, weekday, hour, minute, second }, pic, date)
+}
+
 /// Expands a date or time picture. Letters are fields, `'...'` quotes
 /// text (`''` is a quote), anything else is copied.
 fn picture(l: Locale, t: &Time, pic: &str, date: bool) -> String {

@@ -8,22 +8,27 @@ pub mod advapi32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
+pub mod ctime;
 pub mod cxx;
 pub mod envapi;
 pub mod fileapi;
 pub mod fileinfo;
 pub mod filemap;
+pub mod folders;
 pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod nls;
 pub mod ntdll;
+pub mod ole32;
 pub mod printf;
 pub mod procapi;
 pub mod rsrc;
 pub mod seh;
 pub mod shell32;
 pub mod synch;
+pub mod sysinfo;
+pub mod timeapi;
 pub mod ucrt;
 pub mod user32;
 pub mod version;
@@ -34,10 +39,12 @@ pub mod error {
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_PARAMETER: u32 = 87;
     pub const BUFFER_OVERFLOW: u32 = 111;
+    pub const CALL_NOT_IMPLEMENTED: u32 = 120;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
     pub const ENVVAR_NOT_FOUND: u32 = 203;
+    pub const MORE_DATA: u32 = 234;
     pub const NO_UNICODE_TRANSLATION: u32 = 1113;
 }
 
@@ -50,7 +57,7 @@ pub struct Dll {
 pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "advapi32.dll", lookup: advapi32_lookup },
-    Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
+    Dll { name: "msvcrt.dll", lookup: msvcrt_lookup },
     Dll { name: "ntdll.dll", lookup: ntdll_lookup },
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
@@ -58,9 +65,21 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "user32.dll", lookup: user32::lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
-    Dll { name: "shell32.dll", lookup: shell32::lookup },
+    Dll { name: "shell32.dll", lookup: shell32_lookup },
+    Dll { name: "ole32.dll", lookup: ole32::lookup },
+    Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
     Dll { name: "version.dll", lookup: version::dll::lookup },
 ];
+
+/// MSVCRT.dll: the C runtime, its time functions in their own module.
+fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
+    msvcrt::lookup(name).or_else(|| ctime::lookup(name))
+}
+
+/// SHELL32.dll: command lines and the known folders.
+fn shell32_lookup(name: &[u8]) -> Option<usize> {
+    shell32::lookup(name).or_else(|| folders::lookup(name))
+}
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
@@ -90,6 +109,8 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| version::dll::lookup(name))
         .or_else(|| ntdll::kernel32_lookup(name))
         .or_else(|| nls::lookup(name))
+        .or_else(|| timeapi::lookup(name))
+        .or_else(|| sysinfo::lookup(name))
 }
 
 /// NTDLL.dll: exceptions, the native API, and `VerSetConditionMask`.
@@ -107,10 +128,16 @@ const DATA: &[&str] = &[
     "__winitenv",
     "_acmdln",
     "_commode",
+    "_daylight",
+    "_dstbias",
+    "_environ",
     "_fmode",
     "_iob",
     "_pctype",
+    "_timezone",
+    "_tzname",
     "_wcmdln",
+    "_wenviron",
     "??_7type_info@@6B@",
 ];
 
