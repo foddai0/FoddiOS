@@ -66,6 +66,8 @@ pub const ACTION_SYSTEM_EVENTS: u64 = 11;
 pub const ACTION_SYSTEM_HEALTH: u64 = 12;
 /// Read the Security Center's report (A4).
 pub const ACTION_SECURITY_STATUS: u64 = 13;
+/// Read the home network map (A5).
+pub const ACTION_NETWORK_DEVICES: u64 = 14;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

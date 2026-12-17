@@ -326,6 +326,7 @@ claude.action.focus = Brought "{}" to the front
 claude.action.system_events = Read the system's events
 claude.action.system_health = Checked the computer's health
 claude.action.security_status = Checked the Security Center
+claude.action.network_devices = Looked at the devices on the network
 
 installer.window = Install FoddiOS
 installer.title = Install FoddiOS on this computer

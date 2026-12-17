@@ -1090,6 +1090,15 @@ impl Stack {
             };
             return reply_ok(pending, &v);
         }
+        if msg.label == proto::NET_SET_DISCOVERY {
+            if !proto::is_admin(pending.badge) {
+                return reply_err(pending, EPERM);
+            }
+            return match self.lan_set_consent(msg.data[0] == 1) {
+                Ok(()) => reply_ok(pending, &[]),
+                Err(e) => reply_err(pending, e),
+            };
+        }
         if msg.label == proto::NET_DEVICES {
             let n = self.lan_records(buf);
             return reply_ok(pending, &[n as u64, self.lan.consent as u64]);

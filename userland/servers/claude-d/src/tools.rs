@@ -27,6 +27,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
     r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
@@ -120,6 +121,37 @@ fn security_status(out: &mut Out) -> Result<(), i64> {
     let buf = slot.as_deref().ok_or(EIO)?;
     let n = libfoddi::security::report(SECURITYD).map_err(|_| EIO)?;
     let _ = out.write_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    Ok(())
+}
+
+/// Writes the home network map (A5) from netd.
+fn network_devices(out: &mut Out) -> Result<(), i64> {
+    let net = crate::net()?;
+    let (n, allowed, records) = net.devices()?;
+    if !allowed {
+        let _ = write!(
+            out,
+            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network & internet > Devices"
+        );
+        return Ok(());
+    }
+    let _ = writeln!(out, "home network map: {n} device(s)");
+    for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
+        let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
+        let m = d.mac;
+        let _ = writeln!(
+            out,
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {} (seen {ago} s ago)",
+            libfoddi::net::Ipv4(d.ip),
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            m[4],
+            m[5],
+            foddi_lan::vendor(m).unwrap_or("unknown maker")
+        );
+    }
     Ok(())
 }
 
@@ -305,6 +337,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
         b"system_health" => (ACTION_SYSTEM_HEALTH, none, none),
         b"security_status" => (ACTION_SECURITY_STATUS, none, none),
+        b"network_devices" => (ACTION_NETWORK_DEVICES, none, none),
         b"system_events" => {
             let min =
                 Path::text(call.input, "min_severity").unwrap_or_else(|_| text_path("notice"));
@@ -323,6 +356,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
             | ACTION_SYSTEM_EVENTS
             | ACTION_SYSTEM_HEALTH
             | ACTION_SECURITY_STATUS
+            | ACTION_NETWORK_DEVICES
     );
     if needs_target && a.len == 0 {
         return Err("this tool cannot act on the disk root");
@@ -488,6 +522,7 @@ pub fn run(
         ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
         ACTION_SYSTEM_HEALTH => system_health(out),
         ACTION_SECURITY_STATUS => security_status(out),
+        ACTION_NETWORK_DEVICES => network_devices(out),
         _ => Ok(()),
     };
     match result {

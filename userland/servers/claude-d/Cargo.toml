@@ -13,3 +13,4 @@ foddi-json = { path = "../../../libc/json" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-events = { path = "../../../libc/events" }
 foddi-health = { path = "../../../libc/health" }
+foddi-lan = { path = "../../../libc/lan" }
