@@ -101,11 +101,11 @@ pub fn banner(data: &mut [u8]) -> Banner {
     let mut lines = data.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     let first = lines.clone().find(|l| l.iter().any(|c| c.is_ascii_graphic()));
     let Some(first) = first else { return out };
-    if first.starts_with(b"HTTP/") || first.starts_with(b"RTSP/") {
-        if let Some(server) = lines.find_map(|l| header(l, b"server")) {
-            out.push_line(server);
-            return out;
-        }
+    if (first.starts_with(b"HTTP/") || first.starts_with(b"RTSP/"))
+        && let Some(server) = lines.find_map(|l| header(l, b"server"))
+    {
+        out.push_line(server);
+        return out;
     }
     out.push_line(first);
     out
