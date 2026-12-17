@@ -600,8 +600,8 @@ impl App<'_> {
         let lang = self.lang;
         let mut c = Canvas::new(self.win.pixels(), W, H, W as usize);
         if parts & TOOLBAR != 0 {
-            c.fill_rect(Rect::new(0, 0, W, TOOLBAR_H), color::CANVAS);
-            c.fill_rect(Rect::new(0, TOOLBAR_H - 1, W, 1), color::SEPARATOR);
+            c.fill_rect(Rect::new(0, 0, W, TOOLBAR_H), color::canvas());
+            c.fill_rect(Rect::new(0, TOOLBAR_H - 1, W, 1), color::separator());
             for (i, (t, glyph)) in BUTTONS.iter().enumerate() {
                 let r = button_rect(i);
                 let enabled = match t {
@@ -610,11 +610,11 @@ impl App<'_> {
                     _ => true,
                 };
                 if enabled && pressed == Some(*t) {
-                    c.fill_round_rect(r, 8, color::CONTROL_PRESSED);
+                    c.fill_round_rect(r, 8, color::control_pressed());
                 } else if enabled && hover == Some(*t) {
-                    c.fill_round_rect(r, 8, color::CONTROL_HOVER);
+                    c.fill_round_rect(r, 8, color::control_hover());
                 }
-                let col = if enabled { color::FOREGROUND } else { color::TILE_DISABLED };
+                let col = if enabled { color::foreground() } else { color::tile_disabled() };
                 icon::draw(&mut c, *glyph, r.x + 7, r.y + 7, 20, col);
             }
             let ar = address_rect();
@@ -633,14 +633,14 @@ impl App<'_> {
                 // Selection highlight behind the whole address.
                 let w = f.regular14.width(&address);
                 let sel = Rect::new(ar.x + 9, ar.y + 8, w + 2, ar.h - 16);
-                c.fill_rect(sel, color::BRAND_SOFT);
+                c.fill_rect(sel, color::brand_soft());
                 f.regular14.draw_centered_v(
                     &mut c,
                     ar.x + 10,
                     ar.y,
                     ar.h,
                     &address,
-                    color::FOREGROUND,
+                    color::foreground(),
                 );
             }
         }
@@ -654,19 +654,19 @@ impl App<'_> {
             }
             // Scroll bar.
             let track = Rect::new(W - SCROLLBAR_W, TOOLBAR_H, SCROLLBAR_W, VIEW.h);
-            c.fill_rect(track, color::CANVAS);
+            c.fill_rect(track, color::canvas());
             if height > VIEW.h {
                 let th = (track.h * VIEW.h / height).max(24);
                 let ty = track.y + (track.h - th) * scroll / (height - VIEW.h).max(1);
-                c.fill_round_rect(Rect::new(track.x + 3, ty + 2, 4, th - 4), 2, color::MUTED);
+                c.fill_round_rect(Rect::new(track.x + 3, ty + 2, 4, th - 4), 2, color::muted());
             }
         }
         let sr = Rect::new(0, H - STATUS_H, W, STATUS_H);
         if parts & STATUS != 0 {
-            c.fill_rect(sr, color::CANVAS);
-            c.fill_rect(Rect::new(0, sr.y, W, 1), color::SEPARATOR);
+            c.fill_rect(sr, color::canvas());
+            c.fill_rect(Rect::new(0, sr.y, W, 1), color::separator());
             let old = c.set_clip(sr.inset(2));
-            f.regular14.draw_centered_v(&mut c, 12, sr.y, sr.h, &status, color::MUTED);
+            f.regular14.draw_centered_v(&mut c, 12, sr.y, sr.h, &status, color::muted());
             c.set_clip(old);
         }
         if parts == ALL {
@@ -893,6 +893,7 @@ impl App<'_> {
 fn main() -> i32 {
     let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
     let Ok(mut d) = Display::connect(DISPLAY) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let Ok(win) = d.create(
         W,
@@ -940,6 +941,11 @@ fn main() -> i32 {
     loop {
         let Ok(bits) = d.wait() else { return 1 };
         while let Some(e) = d.next_event() {
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                app.present(&d);
+                continue;
+            }
             if app.event(&d, e) {
                 println!("browser: closed");
                 return 0;

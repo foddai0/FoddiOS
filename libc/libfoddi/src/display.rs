@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::ipc::{self, Handle, Message, rights};
 
 /// Start a session: `cap` = the client's event ring (one 4 KiB memory
-/// object). Reply: `data[0]` screen width, `data[1]` height.
+/// object). Reply: `data[0]` screen width, `data[1]` height, `data[2]` the
+/// current appearance (see [`APPEARANCE_SET`]).
 pub const DISPLAY_HELLO: u64 = 1;
 /// Give the server a notification (`cap`, `SEND`) to signal with `data[0]`
 /// bits whenever events are queued.
@@ -76,6 +77,11 @@ pub const CLIPBOARD_SET: u64 = 25;
 /// text's length in bytes, `data[1]` the sequence number (it grows by one
 /// with every `CLIPBOARD_SET`).
 pub const CLIPBOARD_GET: u64 = 26;
+/// Shell and system clients: change the appearance (theme and light or
+/// dark mode) of every program: `data[0]` = theme | mode << 8 (the code of
+/// `foddi_gfx::theme::Appearance`). Every client gets
+/// [`EventKind::AppearanceChanged`] with the new code.
+pub const APPEARANCE_SET: u64 = 27;
 /// The largest text the clipboard holds, in bytes.
 pub const CLIPBOARD_MAX: u64 = 4 << 20;
 
@@ -200,6 +206,10 @@ pub enum EventKind {
     /// should redraw it `x` pixels wide and `y` high and answer with
     /// [`SURFACE_RESIZE`] (see [`Display::resize`]).
     Resize = 12,
+    /// The user changed the theme or the light/dark mode (sent to every
+    /// client): `code` is the new appearance code. Apply it and redraw
+    /// everything.
+    AppearanceChanged = 13,
 }
 
 /// One input event.
@@ -280,6 +290,9 @@ pub struct Display {
     /// Signalled (bit [`Display::EVENT_BIT`]) when events arrive. Programs
     /// may arm their own timers on it with other bits.
     pub notification: Handle,
+    /// The appearance code when the program connected
+    /// (`foddi_gfx::theme::Appearance::from_code`).
+    pub appearance: u32,
     next_addr: u64,
 }
 
@@ -333,6 +346,7 @@ impl Display {
         ipc::call(ep, &mut msg)?;
         check(&msg)?;
         let (width, height) = (msg.data[0] as u32, msg.data[1] as u32);
+        let appearance = msg.data[2] as u32;
         let notification = ipc::notify_create()?;
         let send_only = ipc::cap_dup(notification, rights::SEND | rights::GRANT)?;
         let mut msg = Message::new(DISPLAY_EVENTS);
@@ -342,7 +356,7 @@ impl Display {
         let _ = ipc::cap_close(send_only);
         result?;
         check(&msg)?;
-        Ok(Display { ep, width, height, notification, next_addr: SURFACES_ADDR })
+        Ok(Display { ep, width, height, notification, appearance, next_addr: SURFACES_ADDR })
     }
 
     fn call(&self, label: u64, data: &[u64]) -> Result<Message, i64> {
@@ -661,6 +675,11 @@ impl Display {
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// Shell and system clients: changes every program's appearance.
+    pub fn set_appearance(&self, code: u32) -> Result<(), i64> {
+        self.call(APPEARANCE_SET, &[code as u64]).map(|_| ())
     }
 }
 
