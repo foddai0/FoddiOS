@@ -192,6 +192,12 @@ def main():
     file_url = f"nfs://127.0.0.1/Disk/hello.txt?nfsport={nfs_port}&mountport={nfs_port}&version=3"
     rc, out = libnfs(["nfs-cat", file_url], nfs_port)
     check(rc == 0 and b"Ciao dal disco di FoddiOS!" in out, "nfs-cat reads a file")
+    # The shared folder Foto is marked for NFS in the panel (S6).
+    foto = f"nfs://127.0.0.1/Foto?nfsport={nfs_port}&mountport={nfs_port}&version=3"
+    rc, out = libnfs(["nfs-ls", foto], nfs_port)
+    check(rc == 0 and b"mare.txt" in out, "shared folder Foto exported")
+    if rc != 0:
+        print(out.decode(errors="replace"))
 
     with tempfile.TemporaryDirectory() as tmp:
         blob = os.urandom(150_000)

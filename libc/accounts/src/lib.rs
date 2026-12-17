@@ -11,7 +11,11 @@
 //! user anna pbkdf2=... nt=... groups=family
 //! group family
 //! share Photos on=disk nfs=0 read=g:family write=u:anna path=Photos
+//! end
 //! ```
+//!
+//! The last line, `end`, tells a reader that the file is whole: the
+//! servers may read it while the panel is writing it.
 //!
 //! - A **user** has a name, an administrator flag, a PBKDF2-SHA256 hash
 //!   of their password for the panel and the NT hash (MD4 of the UTF-16
@@ -234,10 +238,14 @@ impl Accounts {
 
     /// Reads an accounts file. Lines it does not understand are skipped,
     /// so a damaged line loses one entry, not the file. `None` when the
-    /// text is not an accounts file at all.
+    /// text is not an accounts file at all, or not a whole one (no `end`
+    /// line: it is being written).
     pub fn parse(text: &str) -> Option<Accounts> {
         let mut lines = text.lines();
         if lines.next()?.trim() != HEADER {
+            return None;
+        }
+        if text.lines().rev().find(|l| !l.trim().is_empty())?.trim() != "end" {
             return None;
         }
         let mut a = Accounts::new();
@@ -372,6 +380,7 @@ impl Accounts {
             o.str(s.path());
             o.str("\n");
         }
+        o.str("end\n");
         (!o.overflow).then_some(o.len)
     }
 
@@ -631,6 +640,16 @@ fn set_bit(bits: &mut u16, i: usize, on: bool) {
     }
 }
 
+/// A hash of a file's bytes (FNV-1a), so readers notice any change.
+/// Never 0, which readers use for "no file".
+pub fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h | 1
+}
+
 pub fn unhex(text: &str, out: &mut [u8]) -> Option<()> {
     let b = text.as_bytes();
     if b.len() != out.len() * 2 {
@@ -789,7 +808,7 @@ mod tests {
     fn damaged_lines_are_skipped() {
         let text = "foddios-accounts 1\nuser ok admin groups=nope\nuser bad?name\n\
                     share X on=disk read=u:ok,u:ghost write= path=X\nshare NoPath on=disk\n\
-                    group fam\nuser ok groups=fam\n";
+                    group fam\nuser ok groups=fam\nend\n";
         let a = Accounts::parse(text).unwrap();
         assert_eq!(a.users.iter().flatten().count(), 1);
         assert_eq!(a.user(0).unwrap().groups, 0);
@@ -797,6 +816,7 @@ mod tests {
         assert_eq!(a.direct_user_access(0, 0), Access::Read);
         assert_eq!(a.shares.iter().flatten().count(), 1);
         assert!(Accounts::parse("not accounts\n").is_none());
+        assert!(Accounts::parse("foddios-accounts 1\nuser a admin\n").is_none(), "cut short");
         assert!(Hash::parse("pbkdf2-sha256$0$00$00").is_none());
     }
 

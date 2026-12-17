@@ -122,8 +122,8 @@ pub struct Shares {
     disk: Option<Mount>,
     vols: Volumes<MAX_VOLUMES>,
     pub accounts: Accounts,
-    /// The accounts file's size and modification time when last read.
-    stamp: (u64, u32),
+    /// The hash of the accounts file when last read.
+    stamp: u64,
 }
 
 impl Shares {
@@ -131,37 +131,39 @@ impl Shares {
     /// get buffers from `vol_base` on.
     pub fn new(disk: Option<Mount>, vol_base: u64) -> Shares {
         let mut s =
-            Shares { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: (0, 0) };
+            Shares { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: 0 };
         s.reload(true);
         s
     }
 
     /// Reads the accounts again if their file changed (or `force`).
+    /// The file is read each time and compared by a hash of its bytes:
+    /// FAT times have a two-second step and a change can keep the size.
     pub fn reload(&mut self, force: bool) {
         let Some(m) = self.disk.as_mut() else { return };
-        let info = m.open(ACCOUNTS_FILE).map(|f| {
-            m.close(f);
-            (f.size, f.modified)
-        });
-        let Ok(stamp) = info else {
-            self.accounts = Accounts::new();
-            self.stamp = (0, 0);
-            return;
-        };
-        if !force && stamp == self.stamp {
-            return;
-        }
         // SAFETY: smbd is single-threaded; the buffer is only used here.
         let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
-        let n = m.read_file(ACCOUNTS_FILE, buf).unwrap_or(0);
-        match core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse) {
-            Some(a) => {
-                self.accounts = a;
-                self.stamp = stamp;
-                let count = self.accounts.shares.iter().flatten().count();
-                println!("smbd: accounts read ({count} shared folders)");
+        let n = match m.read_file(ACCOUNTS_FILE, buf) {
+            Ok(n) => n,
+            Err(_) => {
+                self.accounts = Accounts::new();
+                self.stamp = 0;
+                return;
             }
-            None => println!("smbd: {ACCOUNTS_FILE} is damaged"),
+        };
+        let stamp = foddi_accounts::fingerprint(&buf[..n]);
+        if force || stamp != self.stamp {
+            match core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse) {
+                Some(a) => {
+                    self.accounts = a;
+                    self.stamp = stamp;
+                    let count = self.accounts.shares.iter().flatten().count();
+                    println!("smbd: accounts read ({count} shared folders)");
+                }
+                None => println!(
+                    "smbd: {ACCOUNTS_FILE} is incomplete, keeping the accounts read before"
+                ),
+            }
         }
         buf[..n].fill(0);
     }

@@ -27,8 +27,8 @@ pub struct Fs {
     pub disk: Option<Mount>,
     pub vols: Volumes<MAX_VOLUMES>,
     accounts: Accounts,
-    /// Size and modification time of the accounts file when last read.
-    stamp: (u64, u32),
+    /// The hash of the accounts file when last read.
+    stamp: u64,
 }
 
 const ACCOUNTS_FILE: &str = "FoddiOS/accounts";
@@ -36,7 +36,7 @@ static mut FILE: [u8; FILE_MAX] = [0; FILE_MAX];
 
 impl Fs {
     pub fn new(disk: Option<Mount>, vol_base: u64) -> Fs {
-        Fs { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: (0, 0) }
+        Fs { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: 0 }
     }
 
     /// Brings the volumes in line with vfs and the shared folders with
@@ -47,24 +47,27 @@ impl Fs {
         changed | self.reload()
     }
 
-    /// Reads the accounts again if their file changed.
+    /// Reads the accounts again if their file changed (compared by a
+    /// hash of its bytes).
     fn reload(&mut self) -> bool {
         let Some(m) = self.disk.as_mut() else { return false };
-        let stamp = m.open(ACCOUNTS_FILE).map(|f| {
-            m.close(f);
-            (f.size, f.modified)
-        });
-        let stamp = stamp.unwrap_or((0, 0));
-        if stamp == self.stamp {
-            return false;
-        }
-        self.stamp = stamp;
         // SAFETY: nfsd is single-threaded; the buffer is only used here.
         let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
-        let n = m.read_file(ACCOUNTS_FILE, buf).unwrap_or(0);
-        self.accounts =
-            core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse).unwrap_or_default();
+        let Ok(n) = m.read_file(ACCOUNTS_FILE, buf) else {
+            let changed = self.stamp != 0;
+            self.stamp = 0;
+            self.accounts = Accounts::new();
+            return changed;
+        };
+        let stamp = foddi_accounts::fingerprint(&buf[..n]);
+        let parsed = (stamp != self.stamp)
+            .then(|| core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse))
+            .flatten();
         buf[..n].fill(0);
+        // A file being written is read again next time.
+        let Some(a) = parsed else { return false };
+        self.stamp = stamp;
+        self.accounts = a;
         true
     }
 
