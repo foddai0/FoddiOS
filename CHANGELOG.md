@@ -165,6 +165,10 @@ release moves it under its version when `develop` is merged into `main`.
   image lists, the toolbar (images, text, check buttons, drop-downs,
   tooltips), the status bar, tooltips, the progress bar, the trackbar and
   the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
+- Windows programs, day 12: the common controls of COMCTL32, part 2:
+  the list view (all four views, columns, callbacks, sorting, selection,
+  owner data, check boxes, custom draw), the tree view, the tab control
+  and the header control.
 
 ### Fixed
 - Windows programs can no longer read FoddiOS's system folder (the API key,

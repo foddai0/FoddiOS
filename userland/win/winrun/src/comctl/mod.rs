@@ -12,11 +12,15 @@
 
 pub mod bars;
 pub mod glyphs;
+pub mod header;
 pub mod imagelist;
+pub mod listview;
 pub mod status;
 pub mod subclass;
+pub mod tab;
 pub mod toolbar;
 pub mod tooltip;
+pub mod treeview;
 
 use crate::controls;
 use crate::gdi::{self, Object};
@@ -83,6 +87,10 @@ pub fn register() {
     reg("msctls_progress32", bars::progress_proc as *const () as u64, 0, 0);
     reg("msctls_trackbar32", bars::trackbar_proc as *const () as u64, 0, 0);
     reg("msctls_updown32", bars::updown_proc as *const () as u64, 0, 0);
+    reg("SysHeader32", header::header_proc as *const () as u64, 0, user::CS_DBLCLKS);
+    reg("SysListView32", listview::listview_proc as *const () as u64, 0, user::CS_DBLCLKS);
+    reg("SysTreeView32", treeview::treeview_proc as *const () as u64, 0, user::CS_DBLCLKS);
+    reg("SysTabControl32", tab::tab_proc as *const () as u64, 0, user::CS_DBLCLKS);
 }
 
 // ---- Helpers ---------------------------------------------------------------

@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -105,6 +105,11 @@ build/win/comctl.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DI
 	mkdir -p build/win
 	cd $(COMCTL_DIR) && x86_64-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Common controls, part 2: list views, tree view, tab control.
+build/win/views.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -638,8 +643,19 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
 	      "comctl.exe: subclasses called newest first (21), mouse leave seen" \
 	      "comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
-	      "comctl.exe: All common control checks passed" "winrun: comctl.exe exited with code 62" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "comctl.exe: All common control checks passed" "winrun: comctl.exe exited with code 62" \
+	      "views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views.exe: sorted by lParam and by text through the callback" \
+	      "views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views.exe: tab 1 picked by mouse after a veto" \
+	      "views.exe: All list and tree checks passed" "winrun: views.exe exited with code 63" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

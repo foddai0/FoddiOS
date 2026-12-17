@@ -268,6 +268,8 @@ fn main() -> i32 {
     let com_exe = text_object(COM_EXE, 0x5001_b000);
     const COMCTL_EXE: &[u8] = b"/boot/comctl.exe";
     let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
+    const VIEWS_EXE: &[u8] = b"/boot/views.exe";
+    let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -691,6 +693,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl_exe, rights::READ)],
             [COMCTL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls, part 2: list views, tree view, tab control.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
+            [VIEWS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
