@@ -139,6 +139,14 @@ pub fn windows_path(mount: &str, file: &str) -> String {
 const MOUNT_BUFFER_STRIDE: u64 = 0x10_0000;
 
 /// The connection to a mount, made at first use.
+/// Lets go of every filesystem server this process used (at exit), so
+/// their client slots serve other programs.
+pub fn detach_all() {
+    for (_, m) in process::get().mounts.drain(..) {
+        m.detach();
+    }
+}
+
 pub fn mount(name: &str) -> Result<&'static mut Mount, u32> {
     let p = process::get();
     if let Some(i) = p.mounts.iter().position(|(n, _)| n == name) {

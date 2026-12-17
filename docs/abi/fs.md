@@ -40,6 +40,7 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 | 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
+| 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 32 slots) |
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |

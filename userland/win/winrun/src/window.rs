@@ -233,6 +233,7 @@ impl Window {
     pub fn closed(&self) -> ! {
         println!("winrun: console window closed while the program runs");
         println!("winrun: {} exited with code {CONTROL_C_EXIT}", self.name);
+        crate::files::detach_all();
         libfoddi::syscall::exit(CONTROL_C_EXIT as i32)
     }
 

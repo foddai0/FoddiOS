@@ -24,6 +24,12 @@ release moves it under its version when `develop` is merged into `main`.
   (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
   `_kbhit` and friends of the C runtimes.
 
+### Fixed
+- Filesystem servers ran out of client slots after 32 programs had used
+  them (for example after many Windows programs): the new `FS_DETACH`
+  request frees a client's slot and closes its files, and winrun sends it
+  when a program ends.
+
 ## [0.2.1] — 2026-12-16
 
 ### Changed

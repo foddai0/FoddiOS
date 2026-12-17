@@ -260,6 +260,15 @@ fn main() -> i32 {
                 }
                 return clients.attach(badge, msg.cap as Handle);
             }
+            if msg.label == fs::FS_DETACH {
+                for slot in open.0.iter_mut() {
+                    if slot.is_some_and(|(b, _)| b == badge) {
+                        *slot = None;
+                    }
+                }
+                clients.detach(badge);
+                return Ok(());
+            }
             let buf = clients.buffer(badge).ok_or(EINVAL)?;
             if vol.is_none() && removable && libfoddi::syscall::uptime_ms() - last_try >= 1000 {
                 last_try = libfoddi::syscall::uptime_ms();
