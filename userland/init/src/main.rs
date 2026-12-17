@@ -42,7 +42,7 @@ const STABLE_MS: u64 = 60_000;
 
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 12],
+    grants: [Option<Grant>; 16],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -57,7 +57,7 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 12];
+        let mut grants = [None; 16];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -79,7 +79,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 12];
+        let mut grants = [Grant::all(0); 16];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -199,6 +199,16 @@ fn main() -> i32 {
     // Settings gets its own badge: only it may turn on full control.
     let claude_settings =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // The optimization service (ADR-0031): it may only look at disks and
+    // run maintenance (TRIM, defragmentation), never change them, so its
+    // storaged capability carries the limited badge. Its own claude-d
+    // badge keeps its optimization sessions apart from the apps'.
+    let optimd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let optimd_storage =
+        ipc::cap_mint(storaged_ep, rights::SEND | rights::GRANT, libfoddi::storage::OPTIMIZE_BADGE)
+            .expect("init: mint");
+    let optimd_claude =
+        ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // The shell's endpoint for Claude's app and window tools: the shell
     // receives on it, claude-d calls it.
     let shell_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -381,6 +391,18 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Daily disk optimization (ADR-0031), with or without Claude.
+        Service::new(
+            "optimd",
+            &[
+                Grant::only(optimd_ep, rights::RECV),
+                Grant::only(optimd_storage, rights::SEND),
+                Grant::all(optimd_claude),
+                Grant::only(vfs_ep, rights::SEND),
+            ],
+            [0; 4],
+            true,
+        ),
         // The system journal (ADR-0032): reads the kernel's log ring and
         // keeps the lines and events on the disk.
         Service::new(
@@ -451,6 +473,8 @@ fn main() -> i32 {
                 Grant::only(storaged_ep, rights::SEND | rights::GRANT),
                 // The health monitor, passed on to Settings.
                 Grant::only(health_settings, rights::SEND | rights::GRANT),
+                // The optimization service, passed on to Settings.
+                Grant::only(optimd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

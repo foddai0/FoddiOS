@@ -59,7 +59,7 @@ if [[ -n "${QEMU_DISK:-}" ]]; then
     # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
     SNAPSHOT=on
     [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT,discard=unmap")
     if [[ -n "${QEMU_RAID:-}" ]]; then
         # Virtual disk 0 of a MegaRAID controller; QEMU_DISK2 becomes
         # virtual disk 1 of the same controller.
@@ -74,7 +74,7 @@ fi
 if [[ -n "${QEMU_DISK2:-}" ]]; then
     # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
     # boots from it.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on}")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on},discard=unmap")
     if [[ -n "${QEMU_RAID:-}" ]]; then
         DEV2=(-device scsi-hd,drive=disk1,bus=raid.0,scsi-id=1)
     elif [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
@@ -104,8 +104,9 @@ if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
 fi
 if [[ -n "${QEMU_DISK3:-}" ]]; then
     # A third SATA disk; QEMU_DISK3_MODEL sets its model name.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on}")
-    QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}")
+    # QEMU_DISK3_SSD=1 makes it report itself as an SSD (no rotation).
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on},discard=unmap")
+    QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}${QEMU_DISK3_SSD:+,rotation_rate=1}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
     # User-mode networking: gateway 10.0.2.2 (the host), DNS 10.0.2.3;

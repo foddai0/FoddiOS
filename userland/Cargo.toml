@@ -13,6 +13,8 @@ members = [
     "apps/welcome",
     "apps/about",
     "apps/taskmgr",
+    "apps/disks",
+    "servers/optimd",
     "apps/settings",
     "apps/files",
     "apps/installer",
