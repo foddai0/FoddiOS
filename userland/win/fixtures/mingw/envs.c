@@ -19,7 +19,7 @@
 static int ok = 1;
 static void check(int cond, const char *what) {
     if (!cond) {
-        printf("FAILED: %s\n", what);
+        printf("FAILED: %s (error %lu)\n", what, GetLastError());
         ok = 0;
     }
 }
@@ -201,6 +201,16 @@ int main(int argc, char **argv) {
     text[strcspn(text, "\r\n")] = 0;
     printf("the child wrote: %s\n", text);
     check(code == 63 && !strcmp(text, "written by the child"), "inherited file");
+
+    /* Leave the disk as it was: the desktop test counts its folders. */
+    check(DeleteFileA("C:\\EnvTest\\child.txt") && RemoveDirectoryA("C:\\EnvTest"), "clean up");
+    for (size_t len = strlen(temp); len > 3; len = strlen(temp)) {
+        temp[len - 1] = 0; /* the final backslash, then each name */
+        char *cut = strrchr(temp, '\\');
+        if (!RemoveDirectoryA(temp) || !cut)
+            break;
+        cut[1] = 0;
+    }
 
     printf(ok ? "All environment checks passed\n" : "FAILED\n");
     return ok ? 55 : 1;
