@@ -70,6 +70,9 @@ pub const FS_REMOVE: u64 = 10;
 /// volume's first sector on that disk, and `data[4..6]` the volume label
 /// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
+/// FS: the client is done with the server: its open files are closed and
+/// its buffer slot is freed for another client.
+pub const FS_DETACH: u64 = 12;
 
 /// Longest name a directory entry reply carries, in bytes.
 pub const NAME_MAX: usize = 255;
@@ -512,6 +515,7 @@ impl Mount {
     /// Lets go of the mount: unmaps the shared buffer (its window can be
     /// used again) and closes the capability to the server.
     pub fn detach(self) {
+        let _ = ipc::call(self.server, &mut Message::new(FS_DETACH));
         let _ = ipc::mem_unmap(self.buf.as_ptr() as u64);
         let _ = ipc::cap_close(self.server);
     }
@@ -527,6 +531,8 @@ pub struct Clients {
 }
 
 pub const MAX_CLIENTS: usize = 32;
+/// The badge of a free client slot (badges are minted below it).
+const FREE: u64 = u64::MAX;
 const WINDOW: u64 = 16 << 20;
 
 impl Clients {
@@ -545,14 +551,36 @@ impl Clients {
             self.slots[i].1 = (size as usize).min(BUF_SIZE);
             return Ok(());
         }
-        if self.used == MAX_CLIENTS {
-            return Err(EINVAL);
+        // A slot a client detached from is used again first.
+        let i = match self.slots[..self.used].iter().position(|s| s.0 == FREE) {
+            Some(i) => i,
+            None if self.used < MAX_CLIENTS => {
+                self.used += 1;
+                self.used - 1
+            }
+            None => return Err(EINVAL),
+        };
+        let addr = self.base + i as u64 * WINDOW;
+        match ipc::mem_map(mem, addr) {
+            Ok(size) => {
+                self.slots[i] = (badge, (size as usize).min(BUF_SIZE));
+                Ok(())
+            }
+            Err(e) => {
+                self.slots[i] = (FREE, 0);
+                Err(e)
+            }
         }
-        let addr = self.base + self.used as u64 * WINDOW;
-        let size = ipc::mem_map(mem, addr)?;
-        self.slots[self.used] = (badge, (size as usize).min(BUF_SIZE));
-        self.used += 1;
-        Ok(())
+    }
+
+    /// `FS_DETACH`: forgets the client with `badge` and unmaps its buffer,
+    /// so the slot can serve another client. Servers close the client's
+    /// open files themselves.
+    pub fn detach(&mut self, badge: u64) {
+        if let Some(i) = self.index(badge) {
+            let _ = ipc::mem_unmap(self.base + i as u64 * WINDOW);
+            self.slots[i] = (FREE, 0);
+        }
     }
 
     /// The slot (below [`MAX_CLIENTS`]) of the client with `badge`, if it

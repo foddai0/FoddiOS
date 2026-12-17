@@ -17,6 +17,18 @@ release moves it under its version when `develop` is merged into `main`.
   `ScrollConsoleScreenBuffer`, cursor info, titles, `CONOUT$`) and virtual
   terminal sequences (cursor movement, erasing, SGR colours, the title);
   the console window shows the 16 console colours.
+- Windows programs, day 2: console input. Key records with virtual keys and
+  scan codes (`ReadConsoleInput`, `PeekConsoleInput`, `WriteConsoleInput`,
+  `GetNumberOfConsoleInputEvents`, `FlushConsoleInputBuffer`), character and
+  line input modes with or without echo, Ctrl+C handlers
+  (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
+  `_kbhit` and friends of the C runtimes.
+
+### Fixed
+- Filesystem servers ran out of client slots after 32 programs had used
+  them (for example after many Windows programs): the new `FS_DETACH`
+  request frees a client's slot and closes its files, and winrun sends it
+  when a program ends.
 
 ## [0.2.1] — 2026-12-16
 

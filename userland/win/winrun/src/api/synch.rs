@@ -571,6 +571,20 @@ pub(super) extern "win64" fn CreateThread(
     files::insert(Object::Waitable(object))
 }
 
+/// Runs `start(param)` on a new thread of the program and waits for it:
+/// the thread's exit code, which is the function's return value. Used for
+/// callbacks Windows runs on threads of their own (console control
+/// handlers).
+pub(crate) fn run_on_thread(start: u64, param: u64) -> Option<u32> {
+    let (id, object) = threads::create(start, param, 0, false)?;
+    object.set_thread_id(id);
+    sync::wait(core::slice::from_ref(&object), false, u32::MAX)?;
+    match object.kind() {
+        Kind::Thread { code, .. } => Some(*code),
+        _ => None,
+    }
+}
+
 pub(super) extern "win64" fn ExitThread(code: u32) -> ! {
     threads::exit_thread(code)
 }
