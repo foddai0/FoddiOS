@@ -27,8 +27,10 @@ impl Pci {
     pub fn new() -> Pci {
         // A host bridge: some systems (Linux among them) look for one
         // before they trust configuration mechanism 1. No driver binds to
-        // it. The virtio vendor ID; device 0x10ff is outside the virtio
-        // device range.
+        // it. The virtio vendor ID; device 0x10ff is in the range Red Hat
+        // leaves for experimental use (QEMU docs/specs/pci-ids.rst): an
+        // assigned ID is needed before the monitor leaves the experimental
+        // stage.
         let bridge = Function {
             id: 0x10ff_1af4,
             class: 0x0600_0000,
