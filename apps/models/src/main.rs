@@ -125,6 +125,8 @@ struct App<'f> {
     pressed: Option<Target>,
     caret: bool,
     rows: Vec<Row>,
+    /// The row chosen with the arrow keys (Enter presses its main button).
+    selected: Option<usize>,
     /// The loaded model's file name.
     loaded: String,
     loading: Option<usize>,
@@ -575,7 +577,23 @@ impl<'f> App<'f> {
     }
 
     fn key(&mut self, d: &Display, k: u32) {
-        if self.tab != 1 {
+        if self.tab == 0 {
+            let n = self.rows.len();
+            match key::plain(k) {
+                key::DOWN if n > 0 => {
+                    self.selected = Some(self.selected.map_or(0, |i| (i + 1).min(n - 1)));
+                }
+                key::UP if n > 0 => {
+                    self.selected = Some(self.selected.map_or(0, |i| i.saturating_sub(1)))
+                }
+                key::ENTER => {
+                    if let Some(i) = self.selected.filter(|&i| i < n) {
+                        return self.activate(d, Target::Main(i));
+                    }
+                }
+                _ => return,
+            }
+            self.present(d);
             return;
         }
         match key::plain(k) {
@@ -729,6 +747,9 @@ impl<'f> App<'f> {
                 break;
             }
             let row = &self.rows[i];
+            if self.selected == Some(i) {
+                c.fill_round_rect(r.inset(-2), size::PANEL_RADIUS + 2, color::primary());
+            }
             ui::panel(c, r);
             let (main, delete) = self.row_buttons(i);
             let text_right = delete.or(main).map_or(r.right() - 16, |b| b.x - 16);
@@ -980,6 +1001,7 @@ fn main() -> i32 {
         pressed: None,
         caret: true,
         rows: Vec::new(),
+        selected: None,
         loaded: String::new(),
         loading: None,
         download: None,

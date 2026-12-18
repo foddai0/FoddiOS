@@ -15,9 +15,11 @@
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
 //! notification card, passed on to Settings, 11 = the health monitor
-//! (passed on to Settings), 12 = the optimization service `optimd`
-//! (passed on to Settings), 13 = the time service `timed` (SEND and
-//! GRANT, passed on to Settings). Start argument 0: the system slot (0
+//! (passed on to Settings), 12 = the optimization service (passed on to
+//! Settings), 13 = the time service `timed` (SEND and GRANT, passed on to
+//! Settings), 14 = the Security Center
+//! (passed on to Settings), 15 = `llmd` (SEND and GRANT, passed on to the
+//! Local models app). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -73,6 +75,8 @@ pub const OPTIMIZE: ipc::Handle = 12;
 pub const TIME: ipc::Handle = 13;
 /// The Security Center (`securityd`), passed on to Settings.
 pub const SECURITY: ipc::Handle = 14;
+/// The local model service (`llmd`), passed on to the Local models app.
+pub const LLMD: ipc::Handle = 15;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

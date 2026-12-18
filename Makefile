@@ -364,7 +364,15 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-apps-$$fw.ppm \
   move:-2000,-2000 move:500,103 dclick until:claude:_resized_to_1278x713 wait:1 dump:build/screen-claude-maximized-$$fw.ppm \
-  $(BROWSER_SCRIPT)
+  $(BROWSER_SCRIPT) \
+  $(MODELS_SCRIPT)
+
+# Local models (part of the desktop test, ADR-0055): open the app, choose
+# the fourth row (the first model the test put on the disk by hand, after
+# the three catalog entries) with the arrow keys, use it and ask it.
+MODELS_SCRIPT = app:models until:models:_ready wait:1 dump:build/screen-models-$$fw.ppm \
+  down down down down ret until:models:_loaded wait:0.5 \
+  c i a o ret until:models:_answer_done wait:1 dump:build/screen-models-chat-$$fw.ppm
 
 # Appearance (part of the desktop test, with Settings open): the Light
 # tile, then Violet, Dark and Maestrale. Every change goes to every
@@ -624,6 +632,7 @@ test-boot: test-deps
 	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \
 	      "llmd: tiny-llama-f32.gguf saved and verified (" "llm-check: download resumed and verified (" "llm-check: downloaded model loaded" \
 	      "llmd: broken.gguf refused: SHA-256 differs" "llm-check: damaged download refused" "llm-check: downloaded model deleted, 2 models left" "llm-check: done" \
+	      "models: ready, 3 in the catalog, 2 on the disk" "models: loaded tiny-" "models: asked (" "models: answer done (" \
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
