@@ -965,7 +965,7 @@ test-boot: test-deps
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
@@ -973,6 +973,8 @@ test-boot: test-deps
 	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "netd: warning: port scan from 10.0.2.2: 10 or more ports tried in" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
+	      "netd: loss test: dropping data segments to and from port 8098" "net-check: bulk: 20000000 bytes received intact" \
+	      "net-check: bulk: upload of 4000000 bytes: server says OK 4000000" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \

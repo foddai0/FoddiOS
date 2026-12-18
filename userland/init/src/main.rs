@@ -422,7 +422,8 @@ fn main() -> i32 {
                 // The firewall's rules are saved on the disk.
                 Grant::only(vfs_ep, rights::SEND),
             ],
-            [0; 4],
+            // The network test also runs netd's loss test (backlog NET2).
+            [u64::from(net_test), 0, 0, 0],
             false,
         ),
         // Holds the Claude API key; exits when there is no network.

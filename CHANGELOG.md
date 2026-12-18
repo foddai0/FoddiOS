@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- TCP recovers from lost segments (ADR-0070): segments that arrive early are
+  kept and joined, three duplicate acknowledgements resend at once, and the
+  retransmission timeout follows the measured round-trip time; the network
+  test moves 24 MB through a lossy link.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
