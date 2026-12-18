@@ -5,8 +5,8 @@
 use foddi_frd::layout::Layout;
 use libfoddi::display::remote::{Damage, Dirty};
 use libfoddi::display::{
-    INPUT_KEY, INPUT_POINTER, MAX_OUTPUTS, REMOTE_BEGIN, REMOTE_COMMIT, REMOTE_END, REMOTE_OUTPUT,
-    pack,
+    INPUT_CODE, INPUT_POINTER, KEYBOARD_LAYOUT, MAX_OUTPUTS, REMOTE_BEGIN, REMOTE_COMMIT,
+    REMOTE_END, REMOTE_OUTPUT, pack,
 };
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::syscall::{EINVAL, uptime_ms};
@@ -163,8 +163,21 @@ impl Screens {
         unsafe { core::slice::from_raw_parts((base + at as u64) as *const u32, w as usize) }
     }
 
-    pub fn key(&self, usage: u8, mods: u8) {
-        let _ = call(self.display, INPUT_KEY, &[usage as u64, mods as u64], None);
+    /// A key code of `foddi_keymap` for the window that has the focus.
+    pub fn code(&self, code: u32) {
+        let _ = call(self.display, INPUT_CODE, &[code as u64], None);
+    }
+
+    /// The keyboard layout of the machine, for clients that do not tell
+    /// theirs.
+    pub fn machine_layout(&self) -> Option<foddi_keymap::Layout> {
+        let mut msg = Message::new(KEYBOARD_LAYOUT);
+        msg.data[0] = u64::MAX;
+        ipc::call(self.display, &mut msg).ok()?;
+        if msg.label != 0 {
+            return None;
+        }
+        foddi_keymap::Layout::from_index(msg.data[0])
     }
 
     /// The pointer at `at` (desktop coordinates), with the buttons held

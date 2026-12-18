@@ -84,7 +84,7 @@ from waiting behind pictures.
 | 7 | `PING` | both | 8 | `token: u64`; answered by `PONG` with the same token |
 | 8 | `PONG` | both | 8 | `token: u64` |
 | 9 | `BYE` | both | 64 | `reason: u8` (0 user asked, 1 protocol error, 2 signed in elsewhere, 3 switched off, 4 idle), `text_len: u8`, text for the log |
-| 10 | `KEYBOARD` | client | 8 | `layout: [u8; 4]` (a layout code such as "it" or "us", zero padded), sent after sign-in if the client knows it |
+| 10 | `KEYBOARD` | client | 8 | `layout: [u8; 4]` (a layout code such as "it" or "us", zero padded), sent after sign-in if the client knows it, and again when it changes |
 
 Order: `HELLO`, `WELCOME`, `SIGN_IN`, `SIGNED_IN` (the last two repeat
 after results 1 and 2, on the same connection, at most five times),
@@ -136,7 +136,13 @@ text. A sender never uses a feature the other side did not announce.
 | 5 | `RELEASE_ALL` | 0 | the client lost the keyboard focus: every key and button counts as released |
 
 Modifier keys are ordinary keys with their own usages; the server keeps
-the state. A client sends `RELEASE_ALL` when its window stops being
+the state, and turns key positions into characters with the layout the
+client named in `KEYBOARD` (the server's own layout if the client named
+none or one the server does not have; this draft's server has `us` and
+`it`). A client repeats `KEY` with `down` 1 while a key is held, as its
+own system repeats keys. `TEXT` carries characters that have no key
+position; line feed and tab count as the Enter and Tab keys, other
+control characters and private-use characters are dropped. A client sends `RELEASE_ALL` when its window stops being
 active, so no key stays held.
 
 ## Pointer channel (2), server to client

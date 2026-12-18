@@ -776,7 +776,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "display: remote screens gone" "remote-check: done" \
 	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: unexpected message, closing" \
 	      "remoted: 10.0.2.2: 'frd-check' connected, protocol 0" "remoted: 10.0.2.2: wrong name or password" \
-	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: 'admin' signed in" "remoted: 10.0.2.2: sign-in is paused for 60 s" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
+	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: 'admin' signed in" "remoted: 10.0.2.2: sign-in is paused for 60 s" "remoted: 10.0.2.2: keyboard layout us" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
 	      "remoted: 10.0.2.2: session on 2 screen(s), desktop 1664x768" "remoted: 10.0.2.2: the client left (reason 0)" \
 	      "storaged: ready, 3 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \

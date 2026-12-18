@@ -1652,6 +1652,10 @@ impl Server {
                 self.pointer_at(x, y, msg.data[1]);
                 self.wheel(msg.data[2] as i64);
             }
+            INPUT_CODE if badge == BADGE_REMOTE => {
+                let code = u32::try_from(msg.data[0]).map_err(|_| EINVAL)?;
+                self.key(code);
+            }
             INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
@@ -1710,7 +1714,7 @@ impl Server {
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
             | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE | REMOTE_BEGIN
-            | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER => {
+            | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER | INPUT_CODE => {
                 return Err(EPERM);
             }
             _ => return Err(EINVAL),

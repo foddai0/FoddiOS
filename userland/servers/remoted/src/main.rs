@@ -26,7 +26,7 @@ use foddi_frd::input::{self, Input};
 use foddi_frd::layout::{self, Layout};
 use foddi_frd::screen::{self, Message as Picture, TILE, encoding};
 use foddi_frd::{HEADER, Header, MAX_MONITORS, channel};
-use foddi_keymap::mods;
+use foddi_keymap::{Layout as Keyboard, code, mods, translate};
 use foddi_netfilter::{Proto, Rule, Scope};
 use foddi_tls::server::Server as Tls;
 use identity::Keys;
@@ -173,6 +173,8 @@ struct Session {
     turn: usize,
     /// Modifier keys held and Caps Lock, as `foddi_keymap::mods` bits.
     mods: u8,
+    /// The layout of the client's keyboard.
+    keyboard: Keyboard,
     buttons: u64,
     pointer: (i32, i32),
     /// Wheel movement not yet worth a whole notch.
@@ -211,6 +213,7 @@ impl Session {
             acked: [0; MAX_OUTPUTS],
             turn: 0,
             mods: 0,
+            keyboard: Keyboard::Us,
             buttons: 0,
             pointer: (0, 0),
             wheel: 0,
@@ -240,6 +243,7 @@ impl Session {
         self.acked = [0; MAX_OUTPUTS];
         self.turn = 0;
         self.mods = 0;
+        self.keyboard = Keyboard::Us;
         self.buttons = 0;
         self.pointer = (0, 0);
         self.wheel = 0;
@@ -502,6 +506,7 @@ impl Server {
                     SignIn::Ok(account) => {
                         println!("remoted: {}: '{account}' signed in", s.peer);
                         s.phase = Phase::Monitors;
+                        s.keyboard = self.screens.machine_layout().unwrap_or(Keyboard::Us);
                         return Ok(s.control(&Control::SignedIn {
                             result: result::WELCOME,
                             wait_seconds: 0,
@@ -541,7 +546,16 @@ impl Server {
                 s.pending = Some((list, count));
                 Ok(true)
             }
-            (Phase::Active, Control::Keyboard(_)) => Ok(true),
+            (Phase::Monitors | Phase::Active, Control::Keyboard(name)) => {
+                // A layout FoddiOS does not have leaves the machine's.
+                let end = name.iter().position(|&b| b == 0).unwrap_or(4);
+                let known = core::str::from_utf8(&name[..end]).ok().and_then(Keyboard::from_code);
+                if let Some(k) = known {
+                    s.keyboard = k;
+                    println!("remoted: {}: keyboard layout {}", s.peer, k.code());
+                }
+                Ok(true)
+            }
             _ => Err("control message out of order"),
         }
     }
@@ -599,8 +613,11 @@ impl Server {
                 };
                 if bit != 0 {
                     s.mods = if down { s.mods | bit } else { s.mods & !bit };
-                } else if down && (4..0xe0).contains(&usage) {
-                    self.screens.key(usage as u8, s.mods);
+                } else if down
+                    && (4..0xe0).contains(&usage)
+                    && let Some(c) = translate(s.keyboard, usage as u8, s.mods)
+                {
+                    self.screens.code(c);
                 }
             }
             Some(Input::Pointer { screen, buttons, x, y }) => {
@@ -624,8 +641,23 @@ impl Server {
                     self.screens.pointer(s.pointer, 0, 0);
                 }
             }
-            // Text without key positions comes with the input work.
-            Some(Input::Text(_)) | None => {}
+            Some(Input::Text(text)) => {
+                for c in text.chars() {
+                    match c {
+                        '\n' => self.screens.code(code::ENTER),
+                        '\t' => self.screens.code(code::TAB),
+                        // Private-use characters would read as named keys.
+                        c if !c.is_control()
+                            && !('\u{e000}'..='\u{f8ff}').contains(&c)
+                            && (c as u32) < 0xf_0000 =>
+                        {
+                            self.screens.code(c as u32)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None => {}
         }
         Ok(true)
     }
@@ -912,6 +944,10 @@ fn main() -> i32 {
             t.close();
             let _ = send_tls(&mut server.net, s.socket, t);
             server.net.tcp_close(s.socket);
+            // No button stays held on the machine after the client left.
+            if s.buttons != 0 && s.phase == Phase::Active {
+                server.screens.pointer(s.pointer, 0, 0);
+            }
             server.screens.end();
             println!(
                 "remoted: {}: disconnected ({} frames, {} bytes sent)",

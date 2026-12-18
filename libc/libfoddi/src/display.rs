@@ -125,6 +125,10 @@ pub const REMOTE_END: u64 = 37;
 /// `data[2]` wheel steps; `data[4]` as for [`INPUT_MOUSE`]. The remote
 /// server may also send [`INPUT_KEY`].
 pub const INPUT_POINTER: u64 = 38;
+/// Remote desktop server: a key already translated to a key code of
+/// `foddi_keymap` (`data[0]`), with the layout of the client's keyboard
+/// rather than this machine's, or a character typed without a key.
+pub const INPUT_CODE: u64 = 39;
 
 /// Badge of the input driver's capability.
 pub const BADGE_INPUT: u64 = 1;

@@ -21,6 +21,9 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   that touch, and each arrives whole and is acknowledged;
 - the pointer moved to the third screen changes that screen;
 - without acknowledgements at most two frames of a screen arrive;
+- keys and typed text reach the welcome screen, which greets the name;
+- the Welcome window is dragged by its title bar from the first screen to
+  the third;
 - a new monitor list during the session gives a new layout.
 
 The screens are saved as `<out-prefix>-<n>.ppm`.
@@ -40,6 +43,7 @@ CONTROL, INPUT = 0, 1
 SCREEN = 16
 HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1, 10)
 KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
+KEYBOARD = 10
 FRAME, PART, DONE, ACK = range(1, 5)
 RAW, FILL = 0, 1
 TILE = 64
@@ -193,6 +197,15 @@ class Screen:
                 # Tiles count as covered when a part holds them whole (edge tiles are smaller).
                 if x <= tx and y <= ty and x + w >= min(tx + TILE, self.w) and y + h >= min(ty + TILE, self.h):
                     self.covered.add((tx, ty))
+
+    def grey(self):
+        """How many pixels are the neutral dark grey of a window (the wallpaper is brown)."""
+        p = self.pixels
+        return sum(
+            1
+            for i in range(0, len(p), 4)
+            if 25 < p[i] < 70 and abs(p[i] - p[i + 1]) < 6 and abs(p[i + 1] - p[i + 2]) < 6
+        )
 
     def colours(self):
         return len({bytes(self.pixels[i : i + 3]) for i in range(0, len(self.pixels), 4 * 7)})
@@ -395,9 +408,56 @@ def run(log, port, switch, prefix, first):
     got = s.screens[2].last - before
     check(got == 2, f"{got} frames arrived without acknowledgement, expected 2")
     s.ack = True
-    s.acknowledge(2)
+    for n in range(len(s.screens)):
+        s.acknowledge(n)
     s.until(lambda: s.screens[2].last > before + 2, "a frame after the acknowledgement", 60)
     print("frd-check: two frames without acknowledgement, the rest after it")
+
+    # A name for the welcome screen: Shift+F, R, D by key position on a US
+    # keyboard, a letter no key of it has as text, then Enter.
+    c.send(CONTROL, KEYBOARD, b"us\0\0")
+    shown = s.screens[0].last
+    key = lambda usage, down: c.send(INPUT, KEY, struct.pack("<HBB", usage, down, 0))
+    key(0xE1, 1)
+    key(0x09, 1)
+    key(0x09, 0)
+    key(0xE1, 0)
+    for usage in (0x15, 0x07):
+        key(usage, 1)
+        key(usage, 0)
+    c.send(INPUT, TEXT, "è".encode())
+    s.quiet(1)
+    key(0x28, 1)
+    key(0x28, 0)
+    end = time.time() + 60
+    while not re.search("shell: name 'Frdè' language en".encode(), open(log, "rb").read()):
+        check(time.time() < end, "the welcome screen did not get the name typed")
+        s.quiet(0.5)
+    # The desktop replaces the welcome window on the first screen.
+    s.until(lambda: s.screens[0].last > shown, "a new picture of the first screen after the name", 60)
+    s.quiet(5)
+    print("frd-check: keys and text typed a name into the welcome screen")
+
+    # Drag the Welcome window by its title bar from the first screen to the
+    # third: press, move in steps (a client reports the pointer per screen),
+    # release.
+    before = (s.screens[0].grey(), s.screens[2].grey())
+    check(before[0] > 50000 and before[1] < 5000, f"no window on the first screen to drag: {before}")
+    s.pointer(0, 200, 84)
+    s.quiet(0.5)
+    s.pointer(0, 200, 84, 1)
+    s.quiet(0.5)
+    for i in range(1, 9):
+        s.pointer(0, 200 + 70 * i, 84 + 10 * i, 1)
+        s.quiet(0.2)
+    for i in range(0, 8):
+        s.pointer(2, 30 + 40 * i, 170 + 5 * i, 1)
+        s.quiet(0.2)
+    s.pointer(2, 310, 205, 0)
+    s.quiet(4)
+    after = (s.screens[0].grey(), s.screens[2].grey())
+    check(after[1] > 50000 and after[0] < before[0] // 2, f"the window did not move to the third screen: {before} -> {after}")
+    print("frd-check: the Welcome window was dragged from the first screen to the third")
 
     for n, x in enumerate(s.screens):
         x.save(f"{prefix}-{n}.ppm")

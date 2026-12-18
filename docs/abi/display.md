@@ -20,7 +20,7 @@ badge identifies it:
 | 1 | PS/2 driver (from init) | `INPUT_*` |
 | 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 | 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
-| 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY` |
+| 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY`, `INPUT_CODE` |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
 | 16+ with bit 32 | System apps (Settings), minted with `CLIENT_NEW` bit 0 | `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 
@@ -223,6 +223,7 @@ gives the memory and polls, so a slow network cannot hold up the desktop.
 | 36 | `REMOTE_COMMIT` | – | – (`EINVAL` if the screens overlap or do not all touch: the list is dropped and nothing changes) |
 | 37 | `REMOTE_END` | – | – |
 | 38 | `INPUT_POINTER` | `data[0]` x,y in desktop coordinates, `data[1]` buttons (bit 0 left, 1 right, 2 middle), `data[2]` wheel steps, `data[4]` time of the event in ms since boot (0 = now) | – |
+| 39 | `INPUT_CODE` | `data[0]` a key code of `foddi_keymap` (a character, or a named key with its modifier bits): the remote server translated the key with the layout of the client's keyboard | – (`EINVAL` above 32 bits) |
 
 `REMOTE_COMMIT` makes the listed screens the desktop's screens, numbered
 in the order they were listed, with one primary (the first marked, else
