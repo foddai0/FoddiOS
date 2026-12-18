@@ -1,6 +1,6 @@
 # Security watch reports
 
-The `security-watch` agent (`.claude/agents/security-watch.md`, ADR-0060)
+The `security-watch` agent (`.claude/agents/security-watch.md`, ADR-0074)
 runs twice a week. It reads public vulnerability sources, maps what it finds
 to FoddiOS components and audits FoddiOS's own code for the same bug classes.
 

@@ -1,4 +1,4 @@
-# ADR-0060: A security watch agent, twice a week
+# ADR-0074: A security watch agent, twice a week
 
 - Status: accepted (2026-12-17)
 

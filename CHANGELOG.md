@@ -51,7 +51,7 @@ release moves it under its version when `develop` is merged into `main`.
   (`.claude/agents/security-watch.md`) reads public vulnerability sources
   twice a week, maps them to FoddiOS components and audits the matching
   code; public reports in `docs/security/reports/`, serious findings in
-  private advisories (ADR-0060).
+  private advisories (ADR-0074).
 - Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
