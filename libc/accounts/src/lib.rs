@@ -1,6 +1,6 @@
 //! Accounts of a FoddiOS server: users, groups and shared folders, and who
 //! may read or change each shared folder. See
-//! `docs/decisions/ADR-0050-users-groups-and-shares.md`.
+//! `docs/decisions/ADR-0067-users-groups-and-shares.md`.
 //!
 //! Everything lives in one text file, `FoddiOS/accounts`, which the web
 //! panel writes and the file servers (SMB, NFS) read:

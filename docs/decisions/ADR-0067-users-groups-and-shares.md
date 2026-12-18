@@ -1,4 +1,4 @@
-# ADR-0050: Users, groups and shared folders; the server console
+# ADR-0067: Users, groups and shared folders; the server console
 
 - Status: accepted (2026-12-17; roadmap milestones S2, S3 and S6)
 

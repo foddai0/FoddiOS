@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- Users, groups and shared folders (S6, ADR-0050): `FoddiOS/accounts` with
+- Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
   change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
