@@ -99,6 +99,10 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+On a PC with a supported NVIDIA card, the driver contacts gitlab.com only
+when you ask to see NVIDIA's firmware licence, and downloads the firmware
+(about 64 MB, from the linux-firmware project) only after you accept it;
+gitlab.com sees your internet address.
 
 ## Security
 
@@ -114,7 +118,9 @@ dual-use export controls (Regulation (EU) 2021/821) and is not subject to the
 US Export Administration Regulations (15 CFR 742.15(b); FoddiOS uses only
 standard, published algorithms, so no notification under 742.15(b)(2) is
 needed). Check your own
-country's rules before redistributing it.
+country's rules before redistributing it. NVIDIA's firmware, which the
+NVIDIA driver downloads with your agreement, is not part of FoddiOS and
+comes under NVIDIA's own licence and export terms.
 
 ## Trademarks
 

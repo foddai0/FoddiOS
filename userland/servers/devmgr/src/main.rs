@@ -10,7 +10,14 @@
 //! 7 = the display server endpoint with the GPU badge (for the GPU driver),
 //! 8 = system control (to give the GPU driver the display's priority),
 //! 9 = the display server endpoint with the input badge (for USB keyboards
-//! and mice), 10 = the USB disk's block endpoint (for the USB driver).
+//! and mice), 10 = the USB disk's block endpoint (for the USB driver),
+//! 11 = netd with the NVIDIA driver's badge and 12 = the NVIDIA driver's
+//! endpoint (RECV), both for the NVIDIA driver (ADR-0049).
+//!
+//! Start arguments: 1 = text mode (a short device list), 2 = the internal
+//! disks are read only (the hardware test session), 3 = 1 under the
+//! network boot test (the NVIDIA driver is started without a card,
+//! against the test firmware server).
 //!
 //! Disks: one driver per disk controller (virtio-blk, AHCI, NVMe). With a
 //! single controller its driver serves the block endpoint itself; with
@@ -44,6 +51,8 @@ const DISPLAY_GPU: Handle = 7;
 const SYSTEM: Handle = 8;
 const DISPLAY_INPUT: Handle = 9;
 const USB_BLOCK_ENDPOINT: Handle = 10;
+const NVGPU_NET: Handle = 11;
+const NVGPU_ENDPOINT: Handle = 12;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -543,6 +552,10 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
 /// decoding off while the firmware framebuffer in another BAR is on the
 /// screen): every NVIDIA card's BAR0 is at least 16 MiB.
 fn start_nvgpu(bus: u8, dev: u8, func: u8, device: u32) {
+    if NVGPU_STARTED.load(Ordering::Relaxed) {
+        println!("devmgr: nvgpu: only the first NVIDIA card is driven");
+        return;
+    }
     let Some(base) = memory_bar(bus, dev, func, 0) else {
         println!("devmgr: nvgpu: card without a register BAR, skipped");
         return;
@@ -561,13 +574,39 @@ fn start_nvgpu(bus: u8, dev: u8, func: u8, device: u32) {
         }
     };
     let address = (bus as u64) << 8 | (dev as u64) << 3 | func as u64;
-    match process::spawn("nvgpu", &[Grant::all(mem)], [size, device as u64, address, 0]) {
-        Ok(p) => println!(
-            "devmgr: started nvgpu (pid {}) for {bus:02x}:{dev:02x}.{func}",
-            process::pid(p)
-        ),
+    spawn_nvgpu(
+        &[Grant::all(NVGPU_NET), Grant::only(NVGPU_ENDPOINT, rights::RECV), Grant::all(mem)],
+        [size, device as u64, address, 0],
+        &format_args!("for {bus:02x}:{dev:02x}.{func}"),
+    );
+}
+
+static NVGPU_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn spawn_nvgpu(grants: &[Grant], args: [u64; 4], what: &core::fmt::Arguments) {
+    match process::spawn("nvgpu", grants, args) {
+        Ok(p) => {
+            NVGPU_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started nvgpu (pid {}) {what}", process::pid(p));
+        }
         Err(e) => println!("devmgr: cannot start nvgpu: error {e}"),
     }
+}
+
+/// After the scan: under the network boot test, starts the NVIDIA driver
+/// without a card (it stands in for one). Then drops devmgr's own hold
+/// on the driver's endpoint, so that without a driver Settings' calls fail
+/// at once (no NVIDIA card) instead of waiting.
+fn finish_nvgpu(test: bool) {
+    if test && !NVGPU_STARTED.load(Ordering::Relaxed) {
+        spawn_nvgpu(
+            &[Grant::all(NVGPU_NET), Grant::only(NVGPU_ENDPOINT, rights::RECV)],
+            [0, 0, 0, 1],
+            &format_args!("without a card (boot test)"),
+        );
+    }
+    let _ = libfoddi::ipc::cap_close(NVGPU_ENDPOINT);
+    let _ = libfoddi::ipc::cap_close(NVGPU_NET);
 }
 
 /// Sets up plain MSI (for devices without MSI-X): one message, the
@@ -744,7 +783,7 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
 }
 
 fn main() -> i32 {
-    let [mode, summary, readonly, _] = libfoddi::start_args();
+    let [mode, summary, readonly, net_test] = libfoddi::start_args();
     if mode == NO_DEVICE {
         return serve_no_device();
     }
@@ -845,6 +884,7 @@ fn main() -> i32 {
         disk_controllers[0] = Some(DiskController::Ahci(bus, dev, func));
     }
     start_disks(&disk_controllers, readonly);
+    finish_nvgpu(net_test == 1);
     // One driver serves the NIC endpoint: virtio-net if there is one,
     // otherwise the first Intel gigabit card.
     if !NIC_STARTED.load(Ordering::Relaxed)

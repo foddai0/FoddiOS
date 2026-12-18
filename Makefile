@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -48,11 +48,18 @@ $(TEST_KEYS): tools/mktestkeys.sh
 	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
 test-keys: $(TEST_KEYS)
 
+# Stand-in GSP firmware files and licence for the NVIDIA driver's
+# download test (ADR-0049): random bytes, never NVIDIA's files.
+NVGPU_TEST := build/nvgpu-test/manifest
+$(NVGPU_TEST): tools/nvgen/mktestfw.py
+	rm -rf build/nvgpu-test
+	python3 tools/nvgen/mktestfw.py build/nvgpu-test
+
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
 
-userland: $(TEST_KEYS)
+userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
 
 # What the installer and the updater copy to a disk, besides the initrd
@@ -982,7 +989,10 @@ test-boot: test-deps
 	      "net-check: https-tls12-rsa: TLS 1.2 handshake ok, certificate valid for www.foddios.test" "net-check: https-tls12-rsa: HTTP 200 with" \
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
-	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
+	      "gpu-check: the driver waits for the licence, nothing downloaded" "gpu-check: licence declined, nothing downloaded" \
+	      "gpu-check: acceptance of a different text refused" "nvgpu: nvidia/ga102/gsp/gsp-570.144.bin refused: 300000 bytes, checksum wrong" \
+	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
 	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
@@ -1340,7 +1350,7 @@ test-release: release-iso $(DISK)
 	  echo "release image ($$fw): ok"; \
 	done
 
-lint: $(TEST_KEYS)
+lint: $(TEST_KEYS) $(NVGPU_TEST)
 	@v=$$(cat VERSION); \
 	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
 	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }

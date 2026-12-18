@@ -196,6 +196,13 @@ fn main() -> i32 {
     let securityd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // The NVIDIA driver downloads its firmware licence and, once the user
+    // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to
+    // the driver; init keeps only a capability to call it, so that without
+    // a driver the calls fail at once.
+    let nvgpu_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
+    let nvgpu_ep = ipc::endpoint_create().expect("init: endpoint");
+    let nvgpu_client = ipc::cap_dup(nvgpu_ep, rights::SEND | rights::GRANT).expect("init: dup");
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -357,8 +364,11 @@ fn main() -> i32 {
                 // For USB keyboards and mice, and the USB disk.
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
+                // For the NVIDIA driver.
+                Grant::all(nvgpu_net),
+                Grant::all(nvgpu_ep),
             ],
-            [0, u64::from(text_mode), u64::from(readonly_disks), 0],
+            [0, u64::from(text_mode), u64::from(readonly_disks), u64::from(net_test)],
             false,
         ),
         Service::new(
@@ -794,6 +804,15 @@ fn main() -> i32 {
             [ICONS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Checks the NVIDIA driver's licence and firmware download against
+        // the test server (network boot test only; devmgr starts the driver
+        // without a card then).
+        Service::new(
+            "gpu-check",
+            &[Grant::only(nvgpu_client, rights::SEND | rights::GRANT)],
+            [0; 4],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -838,6 +857,9 @@ fn main() -> i32 {
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
             continue;
         }
+        if s.name == "gpu-check" && (!net_test || RELEASE) {
+            continue;
+        }
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
         if RELEASE
@@ -862,6 +884,8 @@ fn main() -> i32 {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
     }
+    // devmgr has the NVIDIA driver's endpoint now (and is not restarted).
+    let _ = ipc::cap_close(nvgpu_ep);
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");

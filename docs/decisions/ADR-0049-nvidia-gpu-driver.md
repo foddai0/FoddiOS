@@ -106,7 +106,7 @@ It is built in three milestones:
 
 | # | Milestone | What | Done when |
 |---|-----------|------|-----------|
-| G1 | Detection and GSP boot | BAR mapping and the chip id, VRAM size from the card, the firmware fetched and checked by hash, the GSP booted (FWSEC, booter and the RISC-V core), the RPC channel opened, the GPU's name and memory read from GSP-RM and shown in Settings > About; inactive and harmless when no NVIDIA card is present | On the RTX 3060 Ti, booted from a USB stick, Settings > About shows the card and 8 GB read from the GSP; in QEMU `make test` still passes and the driver is not started |
+| G1 | Detection and GSP boot | BAR mapping and the chip id, VRAM size from the card, the firmware fetched and checked by hash, the GSP booted (FWSEC, booter and the RISC-V core), the RPC channel opened, the GPU's name and memory read from GSP-RM and shown in Settings > About; inactive and harmless when no NVIDIA card is present | On the RTX 3060 Ti, booted from a USB stick, Settings > About shows the card and 8 GB read from the GSP; in QEMU `make test` still passes, and the driver runs only in the network boot test, without a card |
 | G2 | Modesetting | Display engine through GSP-RM: monitors and their modes (EDID), native resolution and refresh rate, several monitors, hot-plug, the display server's outputs | On the RTX 3060 Ti the desktop runs at 3440x1440 at the monitor's native refresh rate, and a second monitor is arranged in Settings > Displays |
 | G3 | Acceleration | VRAM memory manager, GPU channels, copy engine; the display server composes with GPU copies instead of the CPU; groundwork for 3D (shaders and Vulkan stay in "Later") | On the RTX 3060 Ti, dragging a window over a 3440x1440 desktop uses the copy engine, and the frame time is measured lower than with CPU composition |
 
@@ -133,6 +133,44 @@ covers what FoddiOS writes; it does not cover the disks' own firmware (for
 example SMART counters) or the PC's firmware settings. The QEMU test covers
 SATA; NVMe, RAID and virtio go through the same multiplexer code. The hardware test is the one step only he can do, and he decides
 when.
+
+### The firmware download (G1 step 3b)
+
+FoddiOS never ships NVIDIA's firmware; the driver downloads it, and only
+with the user's agreement to the licence it comes with:
+
+- The driver's endpoint goes from init through devmgr to `nvgpu`
+  (`libfoddi::gpu`); devmgr drops its own hold after the scan, so without a
+  supported card the calls fail at once (`EPIPE`) and Settings shows no
+  NVIDIA section. The driver gets netd under its own badge (9), and no
+  file system access: nothing is written to disk.
+- Nothing goes over the network until the user asks to see the licence
+  (`GPU_FETCH_LICENCE`). The driver then downloads `LICENCE.nvidia` from
+  linux-firmware at the pinned commit (gitlab.com, HTTPS with the built-in
+  roots) and checks its size and SHA-256 against `foddi_nvgpu::firmware`,
+  so the text shown is exactly the one the hash names. Settings shows the
+  whole text (`GPU_READ_LICENCE`) with Accept and Decline, and a line saying
+  that accepting downloads about 64 MB from gitlab.com.
+- Accepting sends the SHA-256 of the text that was shown (`GPU_ACCEPT`); the
+  driver refuses any other value, so a firmware download can only follow
+  acceptance of the pinned licence. Declining downloads nothing.
+- The four files then go into memory (16 MiB objects mapped back to back,
+  each file at a page boundary); a file is refused if it is larger than
+  listed or its size or SHA-256 differ at the end, and the request can be
+  repeated.
+- The firmware is used as downloaded, unmodified, and stays in memory; it is
+  downloaded again at each boot (G1 keeps no copy, so nothing is
+  redistributed and no licence record is needed on disk yet). Whether to
+  remember the acceptance and keep a copy on an installed system is decided
+  with the Settings page (step 3c), with a new legal review.
+- Test: under the network boot test devmgr starts the driver without a card
+  (a stand-in GA104) against a stand-in server in `tools/nethelper.py`
+  (port 8450) that serves random files and a stand-in licence made at build
+  time by `tools/nvgen/mktestfw.py`, and corrupts every other download of
+  the GSP image. `gpu-check` checks the order: nothing is downloaded before
+  the licence is shown, an acceptance before that or of another text is
+  refused, declining downloads nothing, a corrupted file is refused, and
+  the second try verifies all four files.
 
 ## Consequences
 

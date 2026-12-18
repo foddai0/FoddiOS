@@ -310,7 +310,9 @@ dependencies = [
 name = "nvgpu"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-nvgpu",
+ "foddi-tls",
  "libfoddi",
 ]
 
@@ -442,6 +444,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-tls",
  "libfoddi",
 ]

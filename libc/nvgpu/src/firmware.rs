@@ -17,12 +17,22 @@ pub const VERSION: &str = "570.144";
 /// The linux-firmware commit the files and hashes below were taken from.
 pub const SOURCE_COMMIT: &str = "af1629cc577b2c04e16fffe5b930ae9a6a0b0a83";
 
-/// Where the files are downloaded from: `{BASE_URL}{SOURCE_COMMIT}/nvidia/{path}`.
-pub const BASE_URL: &str = "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/";
+/// The server the files are downloaded from, over HTTPS.
+pub const HOST: &str = "gitlab.com";
 
-/// The licence the files come with, at the same commit (shown to the user
-/// and kept next to the files).
-pub const LICENCE_PATH: &str = "LICENSES/LICENCE.nvidia";
+/// The path of a file on [`HOST`]: `{RAW_PATH}{SOURCE_COMMIT}/{File::path}`.
+pub const RAW_PATH: &str = "/kernel-firmware/linux-firmware/-/raw/";
+
+/// The licence the files come with, at the same commit. The driver
+/// downloads it (only when the user asks to see it), checks it against
+/// this size and hash, and shows it; no firmware is downloaded before the
+/// user accepts exactly this text.
+pub const LICENCE: File = file(
+    Role::Licence,
+    "LICENSES/LICENCE.nvidia",
+    6_212,
+    "bc5225a57f49c5249dcf238e4ae6437811677a2a8a7f579c3d839e058653ee44",
+);
 
 /// What each file is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +45,28 @@ pub enum Role {
     /// Run on the SEC2 engine to start the GSP, and to stop it.
     BooterLoad,
     BooterUnload,
+    /// The licence text (`LICENCE.nvidia`).
+    Licence,
+}
+
+impl Role {
+    /// The role's name in a manifest ([`Manifest::parse`]).
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Gsp => "gsp",
+            Role::Bootloader => "bootloader",
+            Role::BooterLoad => "booter_load",
+            Role::BooterUnload => "booter_unload",
+            Role::Licence => "licence",
+        }
+    }
 }
 
 /// One file to download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File {
     pub role: Role,
-    /// Path under `nvidia/` in linux-firmware.
+    /// Path in linux-firmware, such as `nvidia/ga102/gsp/...`.
     pub path: &'static str,
     pub size: u64,
     pub sha256: [u8; 32],
@@ -75,25 +100,25 @@ const fn file(role: Role, path: &'static str, size: u64, sha256: &str) -> File {
 const TU10X: [File; 4] = [
     file(
         Role::Gsp,
-        "tu102/gsp/gsp-570.144.bin",
+        "nvidia/tu102/gsp/gsp-570.144.bin",
         28_542_040,
         "3052aee2872182a14d8d7c069e3a14fe4642405894b24692c4aca4101dfb1809",
     ),
     file(
         Role::Bootloader,
-        "tu102/gsp/bootloader-570.144.bin",
+        "nvidia/tu102/gsp/bootloader-570.144.bin",
         4_196,
         "12e987b636c2f00fa40f42fd95097515c0817b158119c584049a37faf38f8f96",
     ),
     file(
         Role::BooterLoad,
-        "tu102/gsp/booter_load-570.144.bin",
+        "nvidia/tu102/gsp/booter_load-570.144.bin",
         59_272,
         "7bb181f544a942299bbf4642da6d9bb58bfed8459725094e2ace56647cd3ec8c",
     ),
     file(
         Role::BooterUnload,
-        "tu102/gsp/booter_unload-570.144.bin",
+        "nvidia/tu102/gsp/booter_unload-570.144.bin",
         39_304,
         "5c7f1aa37d045cc20bb81584a830e8dfa4483f1cd63943de83a58c4be19a1782",
     ),
@@ -103,25 +128,25 @@ const TU10X: [File; 4] = [
 const GA10X: [File; 4] = [
     file(
         Role::Gsp,
-        "ga102/gsp/gsp-570.144.bin",
+        "nvidia/ga102/gsp/gsp-570.144.bin",
         63_571_696,
         "a8c3ebeed280323aedb51c061f321e73379cce7a9ae643a33dd03915df027f7f",
     ),
     file(
         Role::Bootloader,
-        "ga102/gsp/bootloader-570.144.bin",
+        "nvidia/ga102/gsp/bootloader-570.144.bin",
         24_684,
         "82428f532240727e95bb3083fbaaba9b2cc7b937314323f2d546ce7245f27fad",
     ),
     file(
         Role::BooterLoad,
-        "ga102/gsp/booter_load-570.144.bin",
+        "nvidia/ga102/gsp/booter_load-570.144.bin",
         61_304,
         "4497e3eff7e95c774b8a569d17b27c08c9650158d10b229d2be81cdcad9a085b",
     ),
     file(
         Role::BooterUnload,
-        "ga102/gsp/booter_unload-570.144.bin",
+        "nvidia/ga102/gsp/booter_unload-570.144.bin",
         41_080,
         "8e63db5b78d7d3e349f20a2d11099c3d7109081393cb09ffc0a28133324ae009",
     ),
@@ -136,6 +161,70 @@ pub fn for_chip(chip: &Chip) -> Option<(&'static [File; 4], &'static str)> {
         (Family::Ampere, 2 | 3 | 4 | 6 | 7) => Some((&GA10X, ".fwsignature_ga10x")),
         _ => None,
     }
+}
+
+/// A set of files to download: the licence and a chip's four firmware
+/// files, in [`Role`] order (GSP image, boot loader, booter load and
+/// unload).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub licence: File,
+    pub files: [File; 4],
+}
+
+impl Manifest {
+    /// The real files for `chip` ([`for_chip`]).
+    pub fn for_chip(chip: &Chip) -> Option<Manifest> {
+        for_chip(chip).map(|(files, _)| Manifest { licence: LICENCE, files: *files })
+    }
+
+    /// Reads a manifest written as one `role path size sha256` line per
+    /// file, licence first, then the firmware files in [`Role`] order (the
+    /// boot tests' stand-in files, made at build time by
+    /// `tools/nvgen/mktestfw.py`). `None` for anything else.
+    pub fn parse(text: &'static str) -> Option<Manifest> {
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+        let mut next = |role: Role| -> Option<File> {
+            let mut words = lines.next()?.split_whitespace();
+            if words.next()? != role.name() {
+                return None;
+            }
+            let path = words.next()?;
+            let size = words.next()?.parse().ok()?;
+            let sha256 = parse_hex32(words.next()?)?;
+            words.next().is_none().then_some(File { role, path, size, sha256 })
+        };
+        let licence = next(Role::Licence)?;
+        let files = [
+            next(Role::Gsp)?,
+            next(Role::Bootloader)?,
+            next(Role::BooterLoad)?,
+            next(Role::BooterUnload)?,
+        ];
+        lines.next().is_none().then_some(Manifest { licence, files })
+    }
+
+    /// The bytes all five files take.
+    pub fn total(&self) -> u64 {
+        self.licence.size + self.files.iter().map(|f| f.size).sum::<u64>()
+    }
+}
+
+fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = digit(b[2 * i])? << 4 | digit(b[2 * i + 1])?;
+    }
+    Some(out)
 }
 
 /// Where a section is inside an ELF file: byte offset and size.
@@ -258,12 +347,47 @@ mod tests {
         let (files, signature) = for_chip(&ga104).unwrap();
         assert_eq!(signature, ".fwsignature_ga10x");
         assert_eq!(files[0].role, Role::Gsp);
-        assert!(files.iter().all(|f| f.path.starts_with("ga102/gsp/") && f.path.contains(VERSION)));
+        assert!(
+            files
+                .iter()
+                .all(|f| f.path.starts_with("nvidia/ga102/gsp/") && f.path.contains(VERSION))
+        );
         assert_eq!(files[0].sha256[..2], [0xa8, 0xc3]);
         let tu104 = Chip::decode(0, 0x16 << 24 | 4 << 20).unwrap();
         assert_eq!(for_chip(&tu104).unwrap().1, ".fwsignature_tu10x");
         let ad102 = Chip::decode(0, 0x19 << 24 | 2 << 20).unwrap();
         assert!(for_chip(&ad102).is_none());
+    }
+
+    #[test]
+    fn manifests() {
+        let ga104 = Chip::decode(0, 0x17 << 24 | 4 << 20).unwrap();
+        let m = Manifest::for_chip(&ga104).unwrap();
+        assert_eq!(m.licence, LICENCE);
+        assert_eq!(m.total(), 6_212 + 63_571_696 + 24_684 + 61_304 + 41_080);
+        let text = "licence LICENSES/LICENCE.nvidia 12 \
+                    0000000000000000000000000000000000000000000000000000000000000001\n\
+                    gsp nvidia/ga102/gsp/gsp.bin 300 \
+                    ff00000000000000000000000000000000000000000000000000000000000000\n\
+                    bootloader b 1 0000000000000000000000000000000000000000000000000000000000000000\n\
+                    booter_load c 2 0000000000000000000000000000000000000000000000000000000000000000\n\
+                    booter_unload d 3 0000000000000000000000000000000000000000000000000000000000000000\n";
+        let m = Manifest::parse(text).unwrap();
+        assert_eq!(m.licence.size, 12);
+        assert_eq!(m.licence.sha256[31], 1);
+        assert_eq!(m.files[0].role, Role::Gsp);
+        assert_eq!(m.files[0].path, "nvidia/ga102/gsp/gsp.bin");
+        assert_eq!(m.files[0].sha256[0], 0xff);
+        assert_eq!(m.files[3].size, 3);
+        assert_eq!(m.total(), 318);
+        // Wrong order, a missing file, a bad hash, an extra line.
+        assert!(Manifest::parse(&text[text.find("gsp ").unwrap()..]).is_none());
+        assert!(Manifest::parse(&text[..text.rfind("booter_unload").unwrap()]).is_none());
+        let leaked: &'static str =
+            std::string::String::from(text).replacen("ff00", "fg00", 1).leak();
+        assert!(Manifest::parse(leaked).is_none());
+        let leaked: &'static str = std::format!("{text}extra x 1 00\n").leak();
+        assert!(Manifest::parse(leaked).is_none());
     }
 
     /// Checks the parser on a real GSP image, when one is given:

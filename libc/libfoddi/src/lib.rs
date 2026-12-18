@@ -14,6 +14,7 @@ pub mod claude;
 pub mod device;
 pub mod display;
 pub mod fs;
+pub mod gpu;
 pub mod health;
 pub mod ipc;
 pub mod net;

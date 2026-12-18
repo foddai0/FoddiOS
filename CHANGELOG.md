@@ -20,6 +20,12 @@ release moves it under its version when `develop` is merged into `main`.
 - `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
   chip needs (version 570.144, pinned linux-firmware commit, sizes and
   SHA-256) and an ELF section reader for the GSP image.
+- `nvgpu` firmware download, G1 step 3b (ADR-0049): on request the driver
+  downloads NVIDIA's firmware licence from linux-firmware and checks it by
+  SHA-256; only after the licence is accepted does it download the GSP
+  firmware files into memory, refusing any file whose size or hash differs.
+  The network boot test checks the order against a stand-in server
+  (`gpu-check`).
 - `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
   controllers; it reads the boot registers and logs the chip (for example
   GA104, Ampere) without touching the screen. Register definitions are
