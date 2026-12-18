@@ -1,6 +1,7 @@
 //! Security events (backlog SEC6, ADR-0075): which lines of the system
 //! log are security events, and of what kind. `eventd` copies them to
-//! `FoddiOS/security.log`; Settings and Claude read that file.
+//! `FoddiOS/security.log`; Settings shows it. Claude may read it only
+//! through a redacting tool (ADR-0042).
 //!
 //! The rules name a source and a phrase of its text, so only the lines
 //! the system's own servers print for these cases match. Sources are not

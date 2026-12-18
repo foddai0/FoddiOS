@@ -272,6 +272,8 @@ impl Settings<'_> {
         let log = &self.security.log;
         let r = LOG_CARD;
         Self::card(c, r, State::Normal);
+        let note = tr(l, "settings.security.log.note");
+        f.regular14.draw_wrapped(c, r.x + 4, r.bottom() + 24, r.w - 8, 18, note, color::muted());
         let total: u32 = log.counts.iter().sum();
         if total == 0 {
             let none = tr(l, "settings.security.log.none");
