@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- TCP recovers from lost segments (ADR-0070): segments that arrive early are
+  kept and joined, three duplicate acknowledgements resend at once, and the
+  retransmission timeout follows the measured round-trip time; the network
+  test moves 24 MB through a lossy link.
 - Chat and calls between devices, step 1 (A11, ADR-0059): `libc/talk`, the
   FoddiOS Talk protocol library with the Noise XX handshake and transport
   (checked against the Cacophony test vector), message framing, chat

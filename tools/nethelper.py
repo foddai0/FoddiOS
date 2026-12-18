@@ -4,6 +4,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 
 - DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2.
 - HTTP on TCP 127.0.0.1:8080: serves a short page.
+- Bulk TCP on 127.0.0.1:8098 (backlog NET2): "GET n" sends n bytes of a
+  pattern with a period of 1 MiB; "PUT n" reads n bytes, checks them
+  against the same pattern and answers "OK n" or "BAD k" (the first wrong
+  byte). netd's loss test drops segments of these connections.
 - HTTPS on TCP 127.0.0.1:8443 and 8444: the same page over TLS 1.3 for
   "foddios.test", with certificates from build/test-keys (made by
   tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
@@ -1081,6 +1085,54 @@ threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
+BULK_PATTERN = bytes((k * 7 + (k >> 8)) & 0xFF for k in range(1 << 20))
+
+
+def bulk_client(conn):
+    with conn:
+        conn.settimeout(600)
+        f = conn.makefile("rb")
+        word, _, count = f.readline().decode("ascii", "replace").strip().partition(" ")
+        n = int(count) if count.isdigit() else 0
+        if word == "GET":
+            sent = 0
+            while sent < n:
+                k = sent % len(BULK_PATTERN)
+                piece = BULK_PATTERN[k:k + min(n - sent, 65536)]
+                conn.sendall(piece)
+                sent += len(piece)
+        elif word == "PUT":
+            got = 0
+            bad = -1
+            while got < n:
+                piece = f.read1(min(65536, n - got))
+                if not piece:
+                    break
+                if bad < 0:
+                    k = got % len(BULK_PATTERN)
+                    want = (BULK_PATTERN[k:] + BULK_PATTERN)[:len(piece)]
+                    if piece != want:
+                        bad = got + next(i for i in range(len(piece)) if piece[i] != want[i])
+                got += len(piece)
+            if bad >= 0:
+                conn.sendall(b"BAD %d\n" % bad)
+            elif got < n:
+                conn.sendall(b"SHORT %d\n" % got)
+            else:
+                conn.sendall(b"OK %d\n" % got)
+
+
+def bulk_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 8098))
+    srv.listen(4)
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=bulk_client, args=(conn,), daemon=True).start()
+
+
+threading.Thread(target=bulk_server, daemon=True).start()
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
