@@ -9,6 +9,9 @@
 > spend more time writing what I want. I'd like an operating system that works
 > the same way: less interface, more writing. You say what you need, it does it.
 
+The project website, with the roadmap and progress, is at
+[foddios.valeriofoddai.com](https://foddios.valeriofoddai.com) (in Italian for now).
+
 ## What it is
 
 FoddiOS is an operating system written from scratch in Rust: a microkernel for
