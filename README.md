@@ -83,16 +83,28 @@ open an issue, suggest an idea or send a pull request. See
 ## Privacy
 
 FoddiOS has no telemetry. By itself it only asks an internet time server for
-the time (pool.ntp.org by default, about once an hour; like any connection,
-this shows the server your IP address); you can pick another server or turn
-it off in Settings > Date & time. When you
+the time, about once an hour: Cloudflare's time.cloudflare.com by default, or
+Google's time.google.com if that does not answer. Like any connection, this
+shows the server your IP address (see Cloudflare's
+[privacy policy](https://www.cloudflare.com/privacypolicy/) and Google's
+[privacy policy](https://policies.google.com/privacy)). You can pick another
+server or turn this off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
-Updates are checked only against an update server named when the image is
-built or on the installed system (none by default). If you turn on network
+To look for updates, an installed FoddiOS downloads a small signed file from
+the project's GitHub Releases (github.com, which redirects to GitHub's storage
+server release-assets.githubusercontent.com) when it starts and then every six
+hours, and then the signed system and bundled-app packages it lists when they
+are newer. It sends no data about you or your computer: each request carries only
+the file name and the program name "FoddiOS". Like any connection, it shows
+GitHub (GitHub, Inc., a Microsoft company in the US) your IP address, handled
+under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+The live system from the ISO does not check. A different update server can be
+set in `/system/foddios/server`, checks are turned off by writing `off` there,
+and an image built with `make UPDATE_URL=` never checks. If you turn on network
 discovery (Settings > Network & internet > Devices), the Security Center
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those

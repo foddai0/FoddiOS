@@ -33,6 +33,7 @@ mod dhcp6;
 mod dns;
 mod ipv6;
 mod lan;
+mod nat;
 mod switch;
 mod tcp;
 mod udp;
@@ -187,6 +188,8 @@ pub struct Stack {
     pub tcp: &'static mut tcp::Sockets,
     /// The virtual switch for virtual machines' network cards.
     sw: &'static mut switch::Switch,
+    /// The gateways' address translation for the NAT switch.
+    nat: nat::Nat,
     /// The home network map (A5).
     pub lan: lan::Lan,
 }
@@ -224,7 +227,9 @@ impl Stack {
     /// Sends the frame in the NIC buffer from the local stack: through the
     /// switch to virtual machines and, unless it is only for them, the wire.
     pub fn send_frame(&mut self, len: usize) {
-        if self.sw.has_ports() && !self.sw.forward(&self.nic[..len], None, false, self.mac).wire {
+        if self.sw.has_ports()
+            && !self.sw.forward(&self.nic[..len], None, false, self.mac, nat::GATEWAYS).wire
+        {
             return;
         }
         self.wire_send(len);
@@ -771,6 +776,9 @@ impl Stack {
                     return;
                 }
                 let payload = &p[ihl..total];
+                if self.sw.has_ports() && self.nat_in(src, dst, p[9], payload) {
+                    return;
+                }
                 match p[9] {
                     PROTO_ICMP => self.icmp_input(src, dst, payload),
                     PROTO_UDP => self.udp_input(src, dst, payload),
@@ -793,7 +801,9 @@ impl Stack {
             }
             let n = (msg.data[0] as usize).min(frame.len());
             frame[..n].copy_from_slice(&self.nic[..n]);
-            if self.sw.has_ports() && !self.sw.forward(&frame[..n], None, true, self.mac).local {
+            if self.sw.has_ports()
+                && !self.sw.forward(&frame[..n], None, true, self.mac, nat::GATEWAYS).local
+            {
                 continue;
             }
             self.frame_input(&frame[..n]);
@@ -1149,15 +1159,25 @@ impl Stack {
                 for (i, b) in mac.iter_mut().enumerate() {
                     *b = (msg.data[0] >> (8 * i)) as u8;
                 }
+                let Some(kind) = switch::Kind::from_code(msg.data[1]) else {
+                    return reply_err(pending, EINVAL);
+                };
                 if msg.cap == NO_CAP
                     || mac == self.mac
-                    || !self.sw.open(badge, mac, msg.cap as Handle)
+                    || nat::GATEWAYS.contains(&mac)
+                    || !self.sw.open(badge, kind, mac, msg.cap as Handle)
                 {
                     return reply_err(pending, EINVAL);
                 }
                 println!(
-                    "netd: switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+                    "netd: {} switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    kind.name(),
+                    mac[0],
+                    mac[1],
+                    mac[2],
+                    mac[3],
+                    mac[4],
+                    mac[5]
                 );
                 return reply_ok(pending, &[]);
             }
@@ -1175,7 +1195,8 @@ impl Stack {
                 if self.sw.port(badge).is_some_and(|p| frame[6..12] != p.mac) {
                     return reply_err(pending, EINVAL);
                 }
-                let route = self.sw.forward(&frame[..n], Some(badge), false, self.mac);
+                let route =
+                    self.sw.forward(&frame[..n], Some(badge), false, self.mac, nat::GATEWAYS);
                 reply_ok(pending, &[]);
                 if route.wire {
                     self.nic[..n].copy_from_slice(&frame[..n]);
@@ -1183,6 +1204,9 @@ impl Stack {
                 }
                 if route.local {
                     self.frame_input(&frame[..n]);
+                }
+                if let Some(kind) = route.gateway {
+                    self.gateway_input(kind, &frame[..n]);
                 }
                 return;
             }
@@ -1213,6 +1237,10 @@ impl Stack {
         if msg.label == proto::NET_DEVICES {
             let n = self.lan_records(buf);
             return reply_ok(pending, &[n as u64, self.lan.consent as u64]);
+        }
+        if msg.label == proto::NET_LISTENING {
+            let n = tcp::listening(self, buf);
+            return reply_ok(pending, &[n as u64]);
         }
         if msg.label == proto::NET_STATUS {
             let n = self.status(buf);
@@ -1380,6 +1408,7 @@ fn main() -> i32 {
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
             // SAFETY: the only reference to SWITCH, held by the stack.
             sw: &mut *core::ptr::addr_of_mut!(SWITCH),
+            nat: nat::Nat::new(),
             lan: lan::Lan::new(),
         })
     };
