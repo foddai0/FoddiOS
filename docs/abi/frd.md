@@ -111,7 +111,10 @@ further five, up to an hour, until someone signs in. The server ends a
 connection after its fifth refused attempt. It logs the account name and the client's address of a
 successful sign-in in the system journal (kept on the machine like every
 other log line); it does not log the names of refused attempts, because
-people type passwords into the name field.
+people type passwords into the name field. It also logs the name each
+client gives in `HELLO` (FoddiOS Remote for Windows sends the computer's
+name) with the client's address, before sign-in; these lines stay in the
+system journal on the machine.
 
 Known limit of this draft: the pause is shared, so any device on the
 local network can keep everybody out of remote desktop by sending wrong

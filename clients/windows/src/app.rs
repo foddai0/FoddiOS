@@ -253,9 +253,9 @@ fn connect(hwnd: HWND) {
         0x10 => "it",
         _ => "us",
     };
-    let job = Job { hwnd, address: known::with_port(&address), user, password, layout, size };
+    let job = Job { hwnd, address: known::with_port(&address), user, layout, size };
     std::thread::spawn(move || {
-        let code = job.run(rx, shared);
+        let code = job.run(password, rx, shared);
         // SAFETY: posting to a window handle is allowed from any thread;
         // a window that is gone makes the call fail, nothing else.
         unsafe { PostMessageW(job.hwnd, WM_STATUS, code.0, code.1) };
@@ -310,7 +310,6 @@ struct Job {
     hwnd: HWND,
     address: String,
     user: String,
-    password: String,
     layout: &'static str,
     size: (u16, u16),
 }
@@ -340,7 +339,13 @@ impl Job {
     }
 
     /// Runs the connection until it ends; returns the status to show.
-    fn run(&self, rx: Receiver<Input>, shared: Arc<Mutex<Shared>>) -> (usize, isize) {
+    /// The password is dropped once the server has answered the sign-in.
+    fn run(
+        &self,
+        password: String,
+        rx: Receiver<Input>,
+        shared: Arc<Mutex<Shared>>,
+    ) -> (usize, isize) {
         let failed = (status::NO_CONNECTION, 0);
         let Some(stream) = self
             .address
@@ -360,7 +365,9 @@ impl Job {
             Err(Error::Version(_)) => return (status::OTHER_VERSION, 0),
             Err(_) => return failed,
         };
-        match c.sign_in(&self.user, self.password.as_bytes()) {
+        let answer = c.sign_in(&self.user, password.as_bytes());
+        drop(password);
+        match answer {
             Ok(SignIn::Welcome { .. }) => {}
             Ok(SignIn::Wrong) => return (status::WRONG, 0),
             Ok(SignIn::Wait(seconds)) => return (status::WAIT, seconds as isize),
@@ -656,7 +663,8 @@ fn on_trust(hwnd: HWND, changed: bool, fingerprint: &str) -> bool {
     let question = text(l, if changed { T::TrustChanged } else { T::TrustNew });
     let (body, title) =
         (wide(&question.replace("{}", &grouped(fingerprint))), wide(text(l, T::Title)));
-    let kind = MB_YESNO | if changed { MB_ICONWARNING | MB_DEFBUTTON2 } else { MB_ICONQUESTION };
+    // "No" is the answer of a key pressed without reading.
+    let kind = MB_YESNO | MB_DEFBUTTON2 | if changed { MB_ICONWARNING } else { MB_ICONQUESTION };
     // SAFETY: zero-terminated strings that outlive the call.
     unsafe { MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), kind) == IDYES }
 }

@@ -131,6 +131,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 f => format!("the server's fingerprint is {f}, not the one given: not connected"),
             }
         })?;
+    if fingerprint == "any" {
+        eprintln!(
+            "frd-headless: warning: fingerprint not checked ('any'): nothing proves which machine answered"
+        );
+    }
     println!("frd-headless: connected to '{}', fingerprint {}", c.server, seen.borrow());
     match c.sign_in(user, password.as_bytes()).map_err(|e| format!("{e:?}"))? {
         SignIn::Welcome { .. } => {}
