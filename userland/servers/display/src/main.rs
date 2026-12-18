@@ -544,8 +544,8 @@ impl Server {
     fn remote_output(&mut self, mem: Handle, rect: Rect, primary: bool) -> Result<(), i64> {
         let index = self.remote_pending.iter().position(|o| o.is_none()).ok_or(ENOMEM)?;
         if self.remote_pending_ring == 0
-            || !(200..=8192).contains(&rect.w)
-            || !(200..=8192).contains(&rect.h)
+            || !(320..=7680).contains(&rect.w)
+            || !(320..=7680).contains(&rect.h)
         {
             return Err(EINVAL);
         }

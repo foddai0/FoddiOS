@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""A FoddiOS Remote Desktop client for the boot tests.
+
+Written from docs/abi/frd.md alone, in another language than the server
+and sharing no code with it, so that a mistake in the Rust protocol crate
+does not hide itself by being on both sides.
+
+Waits for remoted in the serial log, then through the QEMU port forward on
+127.0.0.1:`port`:
+
+- a connection that starts with something else than HELLO is refused;
+- the certificate has the fingerprint remoted logged;
+- a wrong password is refused, the right one accepted (the test account
+  whose password the Makefile made up for this run, read from
+  `switch-file`);
+- PING is answered, a message of an unknown kind is skipped;
+- three monitors with a gap and negative coordinates become three screens
+  that touch, and each arrives whole and is acknowledged;
+- the pointer moved to the third screen changes that screen;
+- without acknowledgements at most two frames of a screen arrive;
+- a new monitor list during the session gives a new layout.
+
+The screens are saved as `<out-prefix>-<n>.ppm`.
+
+Usage: frd-check.py <serial-log> <port> <switch-file> <out-prefix> [<line to wait for first>]
+"""
+import hashlib
+import re
+import socket
+import ssl
+import struct
+import sys
+import time
+
+CONTROL, INPUT = 0, 1
+SCREEN = 16
+HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1, 10)
+KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
+FRAME, PART, DONE, ACK = range(1, 5)
+RAW, FILL = 0, 1
+TILE = 64
+
+
+class Failed(Exception):
+    pass
+
+
+def check(ok, what):
+    if not ok:
+        raise Failed(what)
+
+
+def wait_log(log, pattern, limit=240):
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            with open(log, "rb") as f:
+                m = re.search(pattern, f.read())
+                if m:
+                    return m
+        except FileNotFoundError:
+            pass
+        time.sleep(0.5)
+    raise Failed(f"the serial log never showed {pattern!r}")
+
+
+class Client:
+    def __init__(self, port):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        raw = socket.create_connection(("127.0.0.1", port), timeout=60)
+        self.tls = ctx.wrap_socket(raw)
+        self.fingerprint = hashlib.sha256(self.tls.getpeercert(binary_form=True)).hexdigest()
+        self.buf = b""
+
+    def send(self, channel, kind, body=b""):
+        self.tls.sendall(struct.pack("<BBI", kind, channel, len(body)) + body)
+
+    def recv(self, limit=60):
+        """The next message as (channel, kind, body); None when the server closed."""
+        self.tls.settimeout(limit)
+        while True:
+            if len(self.buf) >= 6:
+                kind, channel, length = struct.unpack_from("<BBI", self.buf)
+                check(length <= 1 << 20, f"message of {length} bytes")
+                if len(self.buf) >= 6 + length:
+                    body = self.buf[6 : 6 + length]
+                    self.buf = self.buf[6 + length :]
+                    return channel, kind, body
+            try:
+                data = self.tls.recv(65536)
+            except (ConnectionResetError, ssl.SSLError):
+                # An SSL error here is the connection ending without a close alert.
+                return None
+            if not data:
+                return None
+            self.buf += data
+
+    def expect(self, channel, kind, limit=60):
+        """Waits for a message, answering pings and skipping pictures on the way."""
+        end = time.time() + limit
+        while time.time() < end:
+            try:
+                m = self.recv(max(0.1, end - time.time()))
+            except socket.timeout:
+                break
+            check(m is not None, f"closed while waiting for message {kind} on channel {channel}")
+            if m[0] == CONTROL and m[1] == PING:
+                self.send(CONTROL, PONG, m[2])
+                continue
+            if m[0] == CONTROL and m[1] == BYE and kind != BYE:
+                raise Failed(f"the server said goodbye: {m[2]!r}")
+            if (m[0], m[1]) == (channel, kind):
+                return m[2]
+        raise Failed(f"no message {kind} on channel {channel}")
+
+    def close(self):
+        try:
+            self.tls.close()
+        except OSError:
+            pass
+
+
+def hello(name=b"frd-check"):
+    return b"FRD0" + struct.pack("<HIB", 0, 0, len(name)) + name
+
+
+def sign_in(user, password):
+    return struct.pack("<B", len(user)) + user + struct.pack("<H", len(password)) + password
+
+
+def monitors(mons):
+    body = struct.pack("<B3x", len(mons))
+    for x, y, w, h, primary in mons:
+        body += struct.pack("<iiHHHH8x", x, y, w, h, 100, 1 if primary else 0)
+    return body
+
+
+def parse_screens(body):
+    count, layout_id = struct.unpack_from("<BB2x", body)
+    check(len(body) == 4 + 16 * count, "SCREENS has the wrong size")
+    out = []
+    for i in range(count):
+        monitor, x, y, w, h = struct.unpack_from("<B3xiiHH", body, 4 + 16 * i)
+        out.append((monitor, x, y, w, h))
+    return layout_id, out
+
+
+class Screen:
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        self.pixels = bytearray(w * h * 4)
+        self.covered = set()
+        self.frame = None
+        self.parts = 0
+        self.last = 0
+        self.changed = []
+
+    def tiles(self):
+        return {(tx, ty) for ty in range(0, self.h, TILE) for tx in range(0, self.w, TILE)}
+
+    def part(self, body):
+        check(self.frame is not None, "PART outside a frame")
+        check(len(body) >= 12, "PART too short")
+        enc, x, y, w, h = struct.unpack_from("<B3xHHHH", body)
+        data = body[12:]
+        check(w > 0 and h > 0 and x + w <= self.w and y + h <= self.h, f"part {x},{y} {w}x{h} outside the screen")
+        if enc == RAW:
+            check(w <= TILE and h <= TILE and x % TILE == 0 and y % TILE == 0, "raw part is not a tile")
+            check(len(data) == w * h * 4, "raw part has the wrong size")
+            check(all(data[i] == 0 for i in range(3, len(data), 4)), "fourth byte of a pixel is not 0")
+            for r in range(h):
+                at = ((y + r) * self.w + x) * 4
+                self.pixels[at : at + w * 4] = data[r * w * 4 : (r + 1) * w * 4]
+        elif enc == FILL:
+            check(len(data) == 4 and data[3] == 0, "fill part is not one pixel")
+            row = data * w
+            for r in range(h):
+                at = ((y + r) * self.w + x) * 4
+                self.pixels[at : at + w * 4] = row
+        else:
+            raise Failed(f"encoding {enc} was not announced")
+        self.parts += 1
+        self.changed.append((x, y, w, h))
+        for ty in range(y - y % TILE, y + h, TILE):
+            for tx in range(x - x % TILE, x + w, TILE):
+                # Tiles count as covered when a part holds them whole (edge tiles are smaller).
+                if x <= tx and y <= ty and x + w >= min(tx + TILE, self.w) and y + h >= min(ty + TILE, self.h):
+                    self.covered.add((tx, ty))
+
+    def colours(self):
+        return len({bytes(self.pixels[i : i + 3]) for i in range(0, len(self.pixels), 4 * 7)})
+
+    def save(self, path):
+        rgb = bytearray(self.w * self.h * 3)
+        rgb[0::3] = self.pixels[2::4]
+        rgb[1::3] = self.pixels[1::4]
+        rgb[2::3] = self.pixels[0::4]
+        with open(path, "wb") as f:
+            f.write(b"P6\n%d %d\n255\n" % (self.w, self.h) + rgb)
+
+
+class Session:
+    """Receives pictures for a layout and keeps count of frames."""
+
+    def __init__(self, client, layout_id, screens):
+        self.c = client
+        self.layout_id = layout_id
+        self.screens = [Screen(w, h) for _, _, _, w, h in screens]
+        self.ack = True
+        self.unacked = [[] for _ in screens]
+
+    def step(self, limit):
+        """Handles one message; False on a timeout."""
+        try:
+            m = self.c.recv(limit)
+        except socket.timeout:
+            return False
+        check(m is not None, "the server closed the connection")
+        channel, kind, body = m
+        if channel == CONTROL:
+            if kind == PING:
+                self.c.send(CONTROL, PONG, body)
+            elif kind == BYE:
+                raise Failed(f"the server said goodbye: {body!r}")
+            return True
+        check(SCREEN <= channel < SCREEN + len(self.screens), f"message on channel {channel}")
+        n = channel - SCREEN
+        s = self.screens[n]
+        if kind == FRAME:
+            layout_id, frame = struct.unpack("<B3xI", body)
+            check(layout_id == self.layout_id, f"frame of layout {layout_id}, expected {self.layout_id}")
+            check(s.frame is None, "FRAME inside a frame")
+            check(frame == s.last + 1 or s.last == 0, f"frame {frame} after {s.last}")
+            s.frame, s.parts = frame, 0
+            self.unacked[n].append(frame)
+            check(len(self.unacked[n]) <= 2, f"{len(self.unacked[n])} frames of screen {n} without acknowledgement")
+        elif kind == PART:
+            s.part(body)
+        elif kind == DONE:
+            frame, parts = struct.unpack("<II", body)
+            check(frame == s.frame and parts == s.parts, "DONE does not match its frame")
+            s.last, s.frame = frame, None
+            if self.ack:
+                self.acknowledge(n)
+        return True
+
+    def acknowledge(self, n):
+        s = self.screens[n]
+        if self.unacked[n] and s.frame is None:
+            self.c.send(SCREEN + n, ACK, struct.pack("<II", s.last, 5))
+            self.unacked[n] = []
+
+    def until(self, done, what, limit=120):
+        end = time.time() + limit
+        while not done():
+            check(time.time() < end, f"timed out: {what}")
+            self.step(1)
+
+    def quiet(self, seconds):
+        """Handles messages until nothing arrives for a while."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.step(0.3)
+
+    def pointer(self, n, x, y, buttons=0):
+        self.c.send(INPUT, POINTER, struct.pack("<BBHH6x", n, buttons, x, y))
+
+
+def refused(port):
+    c = Client(port)
+    c.send(INPUT, POINTER, struct.pack("<BBHH6x", 0, 0, 10, 10))
+    body = c.expect(CONTROL, BYE, 30)
+    check(body[0] == 1, "an early input message was not called a protocol error")
+    check(c.recv(30) is None, "the connection stayed open after BYE")
+    c.close()
+    c = Client(port)
+    c.send(CONTROL, HELLO, b"NOPE" + hello()[4:])
+    check(c.expect(CONTROL, BYE, 30)[0] == 1, "a wrong HELLO was not called a protocol error")
+    check(c.recv(30) is None, "the connection stayed open after BYE")
+    c.close()
+
+
+def run(log, port, switch, prefix, first):
+    if first:
+        wait_log(log, re.escape(first.encode()))
+    fingerprint = wait_log(log, rb"remoted: fingerprint ([0-9a-f]{64})").group(1).decode()
+    wait_log(log, rb"remoted: ready at ")
+    with open(switch, "rb") as f:
+        password = f.read().strip().split(b" ", 1)[1]
+
+    refused(port)
+    print("frd-check: connections that do not start with HELLO are refused")
+
+    c = Client(port)
+    check(c.fingerprint == fingerprint, "the certificate is not the one remoted logged")
+    c.send(CONTROL, HELLO, hello())
+    version, features, auth, name_len = struct.unpack_from("<HIBB", c.expect(CONTROL, WELCOME))
+    check((version, auth) == (0, 1), f"WELCOME says version {version}, sign-in {auth}")
+    check(features == 0, "the server announced features the client does not have")
+    c.send(CONTROL, SIGN_IN, sign_in(b"test", b"not the password"))
+    check(c.expect(CONTROL, SIGNED_IN)[0] == 1, "a wrong password was not refused")
+    c.send(CONTROL, SIGN_IN, sign_in(b"nobody", password))
+    check(c.expect(CONTROL, SIGNED_IN)[0] == 1, "a wrong name was not refused")
+    c.send(CONTROL, SIGN_IN, sign_in(b"test", password))
+    result, _, max_screens = struct.unpack("<BHB", c.expect(CONTROL, SIGNED_IN))
+    check(result == 0 and max_screens >= 3, f"sign-in result {result}, {max_screens} screens")
+    print("frd-check: signed in after two refusals")
+
+    c.send(CONTROL, PING, struct.pack("<Q", 0x1122334455667788))
+    check(c.expect(CONTROL, PONG) == struct.pack("<Q", 0x1122334455667788), "PONG with another token")
+    c.send(CONTROL, 200, b"from a later version")
+
+    # The primary monitor in the middle, one on its left, and one on the
+    # right after a gap of 100 pixels, which the server must close.
+    c.send(CONTROL, MONITORS, monitors([(-800, 0, 800, 600, False), (0, 0, 800, 600, True), (900, 0, 800, 600, False)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    check(
+        screens == [(1, 800, 0, 800, 600), (0, 0, 0, 800, 600), (2, 1600, 0, 800, 600)],
+        f"unexpected screens {screens}",
+    )
+    s = Session(c, layout_id, screens)
+    s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the three screens whole")
+    check(s.screens[0].colours() >= 20, "the primary screen is not a desktop")
+    print(f"frd-check: three screens received whole ({s.screens[0].colours()} colours on the first)")
+
+    s.quiet(2)
+    for x in s.screens:
+        x.changed.clear()
+    s.pointer(2, 400, 300)
+    near = lambda: any(x < 420 and x + w > 380 and y < 330 and y + h > 280 for x, y, w, h in s.screens[2].changed)
+    s.until(near, "the pointer on the third screen", 60)
+    print("frd-check: the pointer moved to the third screen and was drawn there")
+
+    # No acknowledgements: after two frames the server must wait.
+    s.quiet(1)
+    s.ack = False
+    before = s.screens[2].last
+    for i in range(12):
+        s.pointer(2, 100 + 40 * i, 100 + 20 * i)
+        s.quiet(0.4)
+    got = s.screens[2].last - before
+    check(got == 2, f"{got} frames arrived without acknowledgement, expected 2")
+    s.ack = True
+    s.acknowledge(2)
+    s.until(lambda: s.screens[2].last > before + 2, "a frame after the acknowledgement", 60)
+    print("frd-check: two frames without acknowledgement, the rest after it")
+
+    for n, x in enumerate(s.screens):
+        x.save(f"{prefix}-{n}.ppm")
+
+    # Two other monitors, as when the client's window moves.
+    s.quiet(1)
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 1024, 768, True), (1024, 0, 640, 480, False)]))
+    old = layout_id
+    while True:
+        m = c.recv(60)
+        check(m is not None, "closed while waiting for the new layout")
+        if m[0] == CONTROL and m[1] == PING:
+            c.send(CONTROL, PONG, m[2])
+        if m[0] == CONTROL and m[1] == SCREENS:
+            layout_id, screens = parse_screens(m[2])
+            break
+        # Frames of the old layout may still be finishing; they need no answer.
+    check(layout_id == (old + 1) % 256, f"layout {layout_id} after {old}")
+    check(screens == [(0, 0, 0, 1024, 768), (1, 1024, 0, 640, 480)], f"unexpected screens {screens}")
+    s = Session(c, layout_id, screens)
+    s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the two new screens whole")
+    print("frd-check: new layout with two screens received whole")
+
+    c.send(CONTROL, BYE, bytes([0, 0]))
+    end = time.time() + 30
+    while c.recv(30) is not None:
+        check(time.time() < end, "the server kept the connection after BYE")
+    c.close()
+    print("frd-check: done")
+
+
+def main():
+    if len(sys.argv) < 5:
+        sys.exit(__doc__)
+    log, port, switch, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    first = sys.argv[5] if len(sys.argv) > 5 else None
+    try:
+        run(log, port, switch, prefix, first)
+    except Failed as e:
+        print(f"frd-check: FAILED: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

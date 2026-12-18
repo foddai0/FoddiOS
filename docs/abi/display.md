@@ -219,7 +219,7 @@ gives the memory and polls, so a slow network cannot hold up the desktop.
 | Label | Name | Request | Reply |
 |-------|------|---------|-------|
 | 34 | `REMOTE_BEGIN` | `cap` = 4 KiB of memory for the damage ring | – (a list started earlier and not committed is dropped) |
-| 35 | `REMOTE_OUTPUT` | `cap` = memory of `w * h * 4` bytes (`0x00RRGGBB`, rows of `w` pixels), `data[0]` x,y, `data[1]` w,h, `data[2]` bit 0 primary | – (`EINVAL` without a ring or for a side outside 200–8192, `ENOMEM` after 5 screens) |
+| 35 | `REMOTE_OUTPUT` | `cap` = memory of `w * h * 4` bytes (`0x00RRGGBB`, rows of `w` pixels), `data[0]` x,y, `data[1]` w,h, `data[2]` bit 0 primary | – (`EINVAL` without a ring or for a side outside 320–7680, `ENOMEM` after 5 screens) |
 | 36 | `REMOTE_COMMIT` | – | – (`EINVAL` if the screens overlap or do not all touch: the list is dropped and nothing changes) |
 | 37 | `REMOTE_END` | – | – |
 | 38 | `INPUT_POINTER` | `data[0]` x,y in desktop coordinates, `data[1]` buttons (bit 0 left, 1 right, 2 middle), `data[2]` wheel steps, `data[4]` time of the event in ms since boot (0 = now) | – |

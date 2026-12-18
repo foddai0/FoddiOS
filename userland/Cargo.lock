@@ -134,6 +134,10 @@ name = "foddi-fatfmt"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-frd"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-gfx"
 version = "0.1.0"
 
@@ -325,6 +329,18 @@ dependencies = [
 name = "r8169"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "remoted"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-frd",
+ "foddi-keymap",
+ "foddi-netfilter",
+ "foddi-tls",
  "libfoddi",
 ]
 

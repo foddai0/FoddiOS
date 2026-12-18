@@ -1,0 +1,176 @@
+//! The session's screens: memory the display server draws remote screens
+//! into, the ring of changed rectangles, and input sent the other way
+//! (`REMOTE_*`, `INPUT_*` in `libfoddi::display`).
+
+use foddi_frd::layout::Layout;
+use libfoddi::display::remote::{Damage, Dirty};
+use libfoddi::display::{
+    INPUT_KEY, INPUT_POINTER, MAX_OUTPUTS, REMOTE_BEGIN, REMOTE_COMMIT, REMOTE_END, REMOTE_OUTPUT,
+    pack,
+};
+use libfoddi::ipc::{self, Handle, Message, rights};
+use libfoddi::syscall::{EINVAL, uptime_ms};
+
+/// Where the damage ring is mapped.
+const RING_ADDR: u64 = 0x3000_0000;
+/// Where screen `i`'s picture is mapped: room for the largest screen (7680 x 7680 pixels) each.
+const SCREEN_ADDR: u64 = 0x1_0000_0000;
+const SCREEN_STEP: u64 = 0x1000_0000;
+
+#[derive(Clone, Copy)]
+struct Screen {
+    w: i32,
+    h: i32,
+}
+
+pub struct Screens {
+    display: Handle,
+    screens: [Screen; MAX_OUTPUTS],
+    count: usize,
+    ring: bool,
+}
+
+fn call(ep: Handle, label: u64, data: &[u64], cap: Option<Handle>) -> Result<(), i64> {
+    let mut msg = Message::new(label);
+    msg.data[..data.len()].copy_from_slice(data);
+    if let Some(c) = cap {
+        msg.cap = c as u64;
+    }
+    ipc::call(ep, &mut msg)?;
+    match msg.label as i64 {
+        0 => Ok(()),
+        e => Err(e),
+    }
+}
+
+impl Screens {
+    pub const fn new(display: Handle) -> Screens {
+        Screens { display, screens: [Screen { w: 0, h: 0 }; MAX_OUTPUTS], count: 0, ring: false }
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn size(&self, i: usize) -> (i32, i32) {
+        (self.screens[i].w, self.screens[i].h)
+    }
+
+    fn unmap(&mut self) {
+        for i in 0..self.count {
+            let _ = ipc::mem_unmap(SCREEN_ADDR + i as u64 * SCREEN_STEP);
+        }
+        if self.ring {
+            let _ = ipc::mem_unmap(RING_ADDR);
+        }
+        self.count = 0;
+        self.ring = false;
+    }
+
+    fn share(&self, mem: Handle, label: u64, data: &[u64]) -> Result<(), i64> {
+        let dup = ipc::cap_dup(mem, rights::READ | rights::WRITE | rights::GRANT)?;
+        let r = call(self.display, label, data, Some(dup));
+        let _ = ipc::cap_close(dup);
+        r
+    }
+
+    /// Moves the desktop to the screens of `layout`; the first one is the
+    /// primary. On an error the desktop is back on the machine's own
+    /// screens and no screen is kept here.
+    pub fn set(&mut self, layout: &Layout) -> Result<(), i64> {
+        if layout.count == 0 || layout.count > MAX_OUTPUTS {
+            return Err(EINVAL);
+        }
+        // The display server lets go of the previous screens first.
+        if self.count > 0 || self.ring {
+            self.end();
+        }
+        let ring = ipc::mem_create(4096)?;
+        let mapped = ipc::mem_map(ring, RING_ADDR);
+        let shared = mapped.and_then(|_| self.share(ring, REMOTE_BEGIN, &[]));
+        let _ = ipc::cap_close(ring);
+        if let Err(e) = shared {
+            let _ = ipc::mem_unmap(RING_ADDR);
+            return Err(e);
+        }
+        self.ring = true;
+        for (i, s) in layout.screens().iter().enumerate() {
+            let (w, h) = (s.w as i32, s.h as i32);
+            let size = w as u64 * h as u64 * 4;
+            let made = ipc::mem_create(size).and_then(|mem| {
+                let r = ipc::mem_map(mem, SCREEN_ADDR + i as u64 * SCREEN_STEP).and_then(|_| {
+                    self.count = i + 1;
+                    self.share(mem, REMOTE_OUTPUT, &[pack(s.x, s.y), pack(w, h), (i == 0) as u64])
+                });
+                let _ = ipc::cap_close(mem);
+                r
+            });
+            if let Err(e) = made {
+                let _ = call(self.display, REMOTE_END, &[], None);
+                self.unmap();
+                return Err(e);
+            }
+            self.screens[i] = Screen { w, h };
+        }
+        if let Err(e) = call(self.display, REMOTE_COMMIT, &[], None) {
+            let _ = call(self.display, REMOTE_END, &[], None);
+            self.unmap();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The session ended: the desktop goes back to the machine's screens.
+    pub fn end(&mut self) {
+        if self.count > 0 || self.ring {
+            let _ = call(self.display, REMOTE_END, &[], None);
+        }
+        self.unmap();
+    }
+
+    fn damage(&mut self) -> Option<&mut Damage> {
+        // SAFETY: while `ring` is set, 4 KiB of shared memory are mapped at
+        // RING_ADDR; `Damage` fits them, is valid for any bit pattern, and
+        // this single-threaded program is the only consumer.
+        self.ring.then(|| unsafe { &mut *(RING_ADDR as *mut Damage) })
+    }
+
+    pub fn next_dirty(&mut self) -> Option<Dirty> {
+        self.damage()?.pop()
+    }
+
+    pub fn take_lost(&mut self) -> bool {
+        self.damage().is_some_and(|d| d.take_lost())
+    }
+
+    /// `w` pixels of row `y` of screen `i`, from column `x`; empty if the
+    /// run is not inside the screen.
+    pub fn row(&self, i: usize, x: i32, y: i32, w: i32) -> &[u32] {
+        if i >= self.count {
+            return &[];
+        }
+        let s = &self.screens[i];
+        if x < 0 || y < 0 || w < 0 || x + w > s.w || y >= s.h {
+            return &[];
+        }
+        let base = SCREEN_ADDR + i as u64 * SCREEN_STEP;
+        let at = (y as usize * s.w as usize + x as usize) * 4;
+        // SAFETY: screen `i`'s memory of `s.w * s.h` pixels is mapped at
+        // `base` while it is counted, and the bounds were checked above.
+        // The display server writes it at the same time: a torn row only
+        // shows pixels of two frames, and the changed rectangle comes
+        // again through the ring.
+        unsafe { core::slice::from_raw_parts((base + at as u64) as *const u32, w as usize) }
+    }
+
+    pub fn key(&self, usage: u8, mods: u8) {
+        let _ = call(self.display, INPUT_KEY, &[usage as u64, mods as u64], None);
+    }
+
+    /// The pointer at `at` (desktop coordinates), with the buttons held
+    /// and wheel steps.
+    pub fn pointer(&self, at: (i32, i32), buttons: u64, wheel: i64) {
+        let data = [pack(at.0, at.1), buttons, wheel as u64, 0, uptime_ms()];
+        let _ = call(self.display, INPUT_POINTER, &data, None);
+    }
+}

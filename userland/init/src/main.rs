@@ -183,6 +183,11 @@ fn main() -> i32 {
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
             .expect("init: mint");
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
+    // The remote desktop server opens its own firewall rule while it is
+    // on (ADR-0063), so its capability may change the firewall.
+    let remoted_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN | 9)
+            .expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
@@ -748,6 +753,18 @@ fn main() -> i32 {
                 Grant::all(webadmin_net),
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(storaged_ep, rights::SEND),
+            ],
+            [0; 4],
+            false,
+        ),
+        // FoddiOS Remote Desktop server: ends at once unless it was
+        // turned on.
+        Service::new(
+            "remoted",
+            &[
+                Grant::all(remoted_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(display_remote, rights::SEND),
             ],
             [0; 4],
             false,

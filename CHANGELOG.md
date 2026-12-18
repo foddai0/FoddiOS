@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, first working server (ADR-0063, day 2):
+  `remoted` shares the desktop over TLS with the protocol of
+  `docs/abi/frd.md` (crate `foddi-frd`), one screen per monitor of the
+  client, with a test account only for now; `tools/frd-check.py` is an
+  independent client for the boot tests.
 - Remote screens in the display server (ADR-0063, day 1): screens that
   exist only in memory for a remote desktop session, a shared list of
   changed rectangles and absolute pointer input; first draft of the

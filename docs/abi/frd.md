@@ -7,9 +7,10 @@ Design and reasons are in ADR-0063. This document is meant to be enough
 to write either side; it is a draft until the first release that ships
 the feature, and messages may still change with the version number.
 
-Nothing here is taken from another remote desktop protocol's documents.
-Where a technique was published by others, the table at the end names
-the publication.
+No message format, name or constant here is taken from another remote
+desktop protocol; the design is our own. Where a technique was published
+by others, the table at the end names the publication. This lowers the
+risk; it is not a statement that no patent of anyone applies (ADR-0063).
 
 ## Conventions
 
@@ -17,14 +18,16 @@ the publication.
 - Text is UTF-8, never zero terminated; its length travels beside it.
 - Coordinates are pixels. A **screen** is one monitor of the client and
   one output of FoddiOS; screens are numbered from 0 in the order of the
-  client's latest monitor list. The **desktop** is the plane holding all
+  server's latest `SCREENS` list. The **desktop** is the plane holding all
   screens, with the top left corner of their bounding box at 0,0.
 - Pixels are `u32` values `0x00RRGGBB`, sent as four bytes B, G, R, 0.
 - A receiver that finds a length above the cap of its message type, an
   unknown value in a field that lists its values, or a message that is not
-  allowed in the current state, ends the connection with `BYE`. Unknown
-  *message types* on a known channel are skipped (their length says how),
-  so that later versions can add messages.
+  allowed in the current state, ends the connection with `BYE`. Messages of
+  an unknown type or on an unknown channel are skipped (their length says
+  how, up to 64 KiB), so that later versions can add messages; before the
+  session starts (`SCREENS`) only the control channel exists and anything
+  else ends the connection.
 
 ## Transport
 
@@ -32,10 +35,13 @@ One TCP connection to the server's port (provisional: 5791; the number is
 checked against the IANA registry before the first release), secured with
 TLS 1.3 from the first byte. The server's certificate is self-signed; the
 client does not check it against any authority. Instead it shows the
-SHA-256 fingerprint of the certificate's public key the first time, the
-user compares it with the one the server's Settings show, and the client
-stores it; a different key on a later connection is refused until the
-user accepts the new fingerprint explicitly.
+SHA-256 fingerprint of the certificate (of its DER bytes) the first time,
+the user compares it with the one the server's Settings show, and the
+client stores it; a different certificate on a later connection is
+refused until the user accepts the new fingerprint explicitly. The server
+keeps its key and certificate on its disk so the fingerprint stays the
+same. (Until the sign-in work of ADR-0063's plan is done the server makes
+a new certificate at every start and has a single test account.)
 
 ## Messages
 
@@ -48,11 +54,12 @@ Every message has a 6-byte header:
 | `length` | `u32` | bytes of body after the header |
 
 A large body may be cut into several messages of the same kind where the
-message's description says so; otherwise a body is whole. A sender with
-messages waiting on several channels sends at most 16 KiB of one channel
-before giving the others a turn, in this order of priority: control,
-input, pointer, clipboard, screens. This is what keeps a key press from
-waiting behind a picture.
+message's description says so; otherwise a body is whole. Messages are
+never interleaved: a sender finishes the message it is sending and then
+takes the next one from the waiting channel with the highest priority, in
+this order: control, input, pointer, clipboard, screens. Since a picture
+message is small (a tile), this is what keeps a key press or a `PONG`
+from waiting behind pictures.
 
 | Channel | Name | Direction |
 |---|---|---|
@@ -86,13 +93,21 @@ about the desktop before result 0. A password-authenticated key exchange
 will later be offered as `auth` 2 with its own messages (kinds 16–19 are
 reserved for it).
 
-`MONITORS` may be sent again at any time: the server answers with a new
-`SCREENS` carrying the next `layout_id`, and every picture message after
-that `SCREENS` belongs to the new layout. The server uses at most
+A side that has sent nothing for 10 seconds sends a `PING`; a side that
+has received nothing for 30 seconds may end the connection (`BYE` with
+reason 4). Before `SCREENS` the server allows two minutes in all.
+
+`MONITORS` may be sent again at any time: the server finishes the frame
+it is sending, then answers with a new `SCREENS` carrying the next
+`layout_id` (it wraps from 255 to 0), and every picture message after
+that `SCREENS` belongs to the new layout, starting with every screen
+whole. Frames of the old layout need no `ACK` any more. The server uses at most
 `max_screens` monitors (the primary one always; then in the client's
 order), moves the layout so that its bounding box starts at 0,0, and
 closes gaps between monitors that do not touch, since FoddiOS screens
-must touch. A monitor side outside 200–8192 pixels is refused with `BYE`.
+must touch. A monitor side outside 320–7680 pixels is refused with `BYE`.
+These limits are FoddiOS's own: the smallest desktop its shell lays out,
+and the width of an 8K monitor.
 
 Features (bits of `features`): 0 = palette tiles, 1 = compressed tiles,
 2 = copies, 3 = client draws the pointer, 4 = lossy tiles, 5 = clipboard
@@ -129,13 +144,17 @@ screen since the previous frame of that screen.
 
 | Kind | Name | From | Cap | Body |
 |---|---|---|---|---|
-| 1 | `FRAME` | server | 12 | `layout_id: u8`, 3 reserved, `frame: u32` (counts up per screen), `parts: u32` |
+| 1 | `FRAME` | server | 8 | `layout_id: u8`, 3 reserved, `frame: u32` (counts up per screen, from 1, and goes on across layouts) |
 | 2 | `PART` | server | 1 MiB | one part, see below |
-| 3 | `DONE` | server | 4 | `frame: u32`: show it |
+| 3 | `DONE` | server | 8 | `frame: u32`, `parts: u32` (how many parts the frame had): show it |
 | 4 | `ACK` | client | 8 | `frame: u32`, `shown_ms: u32` (time from `DONE` arriving to the picture being on the monitor) |
 
 The client applies the parts of a frame in order and shows the result
-only at `DONE`, so a half-drawn frame is never visible. The server keeps
+only at `DONE`, so a half-drawn frame is never visible. Frames of
+different screens are not mixed: after `FRAME` on one screen's channel no
+picture message of another screen comes before its `DONE`. An `ACK`
+acknowledges that frame and every earlier one of the screen. `shown_ms`
+is informational; this draft's server does not use it. The server keeps
 at most two frames per screen unacknowledged; when the limit is reached
 it keeps collecting changes and sends them as one frame once an `ACK`
 arrives, so a slow link gets fewer, larger frames instead of old ones.
@@ -174,8 +193,10 @@ line ends. Either side may have clipboard sharing off: it then sends no
 
 ADR-0063's rule: every technique is our own plain engineering, or was
 published more than 22 years ago, or is published for royalty-free use.
-This table is kept current as the codec grows; an entry marked "lawyer"
-is not implemented until that question is answered (BACKLOG LEG6).
+This table is kept current as the codec grows. An entry marked "lawyer:
+before use" is not implemented until that question is answered (BACKLOG
+LEG6); an entry marked "lawyer: to confirm" is implemented only in its
+plainest form meanwhile.
 
 | Technique | Where used | Source |
 |---|---|---|
@@ -183,14 +204,20 @@ is not implemented until that question is answered (BACKLOG LEG6).
 | TLS 1.3 | transport | RFC 8446 (IETF) |
 | Remembering a server's key at first contact | trust | the practice of SSH clients since the 1990s (RFC 4251 section 4.1 describes it, 2006) |
 | Key positions as USB HID usages | input | USB HID Usage Tables (USB-IF, 1.0 in 1996), free to implement |
-| Changed rectangles reported by the window system; comparing a tile with the sender's own previous frame | frames | ordinary engineering; rectangle updates are in the RFB protocol document (Richardson, Wood, "The RFB Protocol", ORL/AT&T, 1998) |
+| Changed rectangles reported by the window system; comparing a tile with the sender's own previous frame at the same position (the comparison is not implemented yet) | frames | ordinary engineering; rectangle updates are in the RFB protocol document (Richardson, Wood, "The RFB Protocol", ORL/AT&T, 1998) |
 | Fill of one colour, raw pixels | parts | RFB 1998 (Raw, RRE, Hextile) |
 | Small palettes with run lengths on 64 × 64 tiles | parts | RFB's ZRLE and Tight encodings (about 2000–2003; exact publication dates to be recorded here before the codec ships) |
 | LZ77 with Huffman coding in the DEFLATE format, one stream per screen | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream as in RFB's Zlib and ZRLE encodings |
 | Copying a rectangle the receiver already shows, when the window system reports a move or scroll | parts | RFB 1998 (CopyRect) |
-| Finding moved content by searching with hashes; caches of tiles keyed by hash | **not used** | active patents exist (legal review of 2026-12-18) |
-| Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s); lawyer question open in LEG6, design kept simple meanwhile |
+| Finding moved content by searching with hashes; caches of tiles keyed by hash | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG6) |
+| Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG6) |
 | Pointer drawn by the client from shapes sent once | pointer | RFB cursor pseudo-encodings (about 2000); X11 and others earlier |
-| Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988) |
-| Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer (LEG6) before anything beyond the reduced form of ADR-0063 |
+| Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988–1989) |
+| Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG6), for anything beyond the reduced form of ADR-0063 |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
+
+Windows is a trademark of the Microsoft group of companies; VNC and RFB
+are trademarks of RealVNC. Other names are trademarks of their owners and
+are used only to describe published techniques. FoddiOS is not affiliated
+with or endorsed by any of them; FRD is not compatible with RDP or with
+RFB/VNC.
