@@ -10,6 +10,7 @@ members = [
     "drivers/ps2",
     "servers/display",
     "apps/shell",
+    "apps/srvcon",
     "apps/welcome",
     "apps/about",
     "apps/vms",
@@ -44,7 +45,7 @@ members = [
     "servers/nfsd",
     "servers/storaged",
     "servers/mirror",
-    "apps/browser",
+    "../apps/browser",
     "vm/vmm",
     "vm/guest",
 ]

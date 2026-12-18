@@ -15,6 +15,29 @@ release moves it under its version when `develop` is merged into `main`.
   "start with FoddiOS" at boot. The Virtual machines app (English and
   Italian) lists the machines, creates new ones, changes their guest,
   network switch, memory and start option, and starts and stops them.
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
+  `https://github.com/foddai0/foddios/releases/latest/download` by default,
+  and the updater follows HTTPS redirects.
+- Bundled apps that update on their own (ADR-0052): the browser lives in
+  `apps/browser` with its own version (1.0.0) and package; installed
+  systems install newer apps from the release without a system update, the
+  shell starts the newest copy, and Settings > Updates lists the apps. New
+  system call `proc_spawn_image` (56).
+- The app registry (ADR-0054): every app has an `app.txt` (names in
+  English and Italian, icon, colour, service, order, pinned); the Start
+  menu and the taskbar are built from them, and apps can keep their own
+  string catalogs. The Start menu searches as you type, and Ctrl+Escape
+  opens it from anywhere. Boot tests open apps with `app:<id>`.
+- Settings > Updates: "Restart by itself at night", for servers (off by
+  default).
+
+- The power button (ADR-0071): pressing it, or an "ACPI shutdown" from a
+  hypervisor, shuts FoddiOS down like Start > Shut down; machines with
+  hardware-reduced ACPI can power off through the sleep control register
+  (not yet tried on such a machine).
 - Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
   a Linux kernel directly (64-bit boot protocol) and emulates a 16550
   serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
@@ -30,7 +53,49 @@ release moves it under its version when `develop` is merged into `main`.
   ping traffic out from its own address. The boot tests ping between
   machines and FoddiOS on every switch, and the Linux guest reaches a
   server on the host through the NAT switch.
+- Security watch: a `security-watch` agent for Claude Code
+  (`.claude/agents/security-watch.md`) reads public vulnerability sources
+  twice a week, maps them to FoddiOS components and audits the matching
+  code; public reports in `docs/security/reports/`, serious findings in
+  private advisories (ADR-0074).
+- Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
+  references, digests, image indexes, manifests and configurations, registry
+  token challenges, and applies tar layers with whiteouts onto a file tree,
+  refusing paths that would leave it.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it; a Linux kernel NFS mount reads and
+  writes them (S3 done).
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
+- Weekly research of Windows user feedback (ADR-0066): first report in
+  `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
+  answer, and backlog tier W (WF1-WF11).
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
+  default look; a shared motion module (`foddi_gfx::anim`: durations,
+  easing curves, timelines) that follows a new "animations" setting saved
+  in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
+- Plan for a remote desktop with several screens (ADR-0063, roadmap
+  milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
+  client for Windows and for FoddiOS, so a FoddiOS machine without a
+  monitor is used from a PC, with one FoddiOS screen per monitor of the
+  client.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0048):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
   disks; Settings > Optimization runs it on a schedule, with Claude or
@@ -90,6 +155,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Security Center: the TCP ports this computer listens on, the service
+  behind each (web panel, file sharing) and whether the firewall lets other
+  devices reach it, in Claude's security report and on the Security page.
 - Settings > Security: a score from 0 to 100 and the Security Center's
   findings (malicious and disguised files, port scans, risks and known
   vulnerabilities on the home network, ports open to anyone), each with
@@ -231,8 +299,21 @@ release moves it under its version when `develop` is merged into `main`.
   placement, deferred positions, the z order of child and top-level
   windows, windows under a point, the monitor, DPI awareness, DWMAPI
   and UXTHEME basics.
+- Windows programs, day 14: icons, cursors and bitmap images. `LoadIcon`,
+  `LoadCursor`, `LoadImage` and `LoadBitmap` read group resources (8-bit,
+  32-bit with alpha and PNG pictures), `.ico`, `.cur` and `.bmp` files;
+  `CreateIconIndirect`, `CreateIcon`, `CreateCursor`, `CopyImage`,
+  `GetIconInfo` and `DrawIconEx`; the cursor is chosen through
+  `WM_SETCURSOR` and shown by the display server, which has new pointer
+  shapes (text, wait, cross, hand, move, not allowed) that programs pick
+  per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
 - The update test could fail when the installed system restarted into the
   update within a second of printing its last expected line;
   `tools/qemu-test.sh` now accepts a system that ends by itself once every
@@ -267,6 +348,11 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0051).
+- The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
+- The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
 - The frame allocator keeps memory below 4 GiB for DMA buffers on machines

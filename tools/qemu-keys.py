@@ -16,6 +16,10 @@ Actions:
                   point where the previous until matched; _ is a space)
   wait:SECONDS    pause
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
+  app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
+                  Start menu's search: Ctrl+Escape, the id, Enter; then waits
+                  for the shell to say it opened it. Use it instead of clicking
+                  taskbar or menu coordinates, which change as apps are added.
 
 Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
 button change, so a click lands in the wrong place or a double click
@@ -32,6 +36,20 @@ import sys
 import time
 
 sock_path, log_path, marker, *actions = sys.argv[1:]
+
+KEY_NAMES = {"-": "minus"}
+
+
+def expand(action):
+    """`app:ID` becomes the keys that open it through the Start menu."""
+    if not action.startswith("app:"):
+        return [action]
+    app = action[4:]
+    keys = [KEY_NAMES.get(c, c) for c in app]
+    return ["ctrl-esc", "wait:0.5", *keys, "ret", f"until:start_menu_search_'{app}'_opens_"]
+
+
+actions = [a for action in actions for a in expand(action)]
 
 # How long an `until` waits before its mouse actions are sent again, and
 # how often. The last attempt waits the full UNTIL_SECONDS.

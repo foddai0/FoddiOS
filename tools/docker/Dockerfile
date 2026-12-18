@@ -10,8 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         clang lld llvm nasm mtools dosfstools gdisk xorriso \
         gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 \
         qemu-system-x86 ovmf openssl \
-        flex bison bc libelf-dev libssl-dev cpio \
         python3 python3-pip zbar-tools smbclient libnfs-utils \
+        flex bison bc libelf-dev libssl-dev cpio \
     && rm -rf /var/lib/apt/lists/*
 
 # Newer than the Ubuntu packages: the TLS tests need cryptography >= 42.

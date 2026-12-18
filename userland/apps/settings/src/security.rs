@@ -115,6 +115,19 @@ impl Settings<'_> {
             tr(l, "settings.security.list"),
             color::foreground(),
         );
+        // What this computer offers to the network: a fact, not a finding.
+        let mut n = Text::<8>::new();
+        let _ = write!(n, "{}", s.listening);
+        let mut b1 = [0u8; 64];
+        let listening = tr_fmt(l, "settings.security.listening", n.as_str(), &mut b1);
+        let mut n = Text::<8>::new();
+        let _ = write!(n, "{}", s.exposed);
+        let mut b2 = [0u8; 64];
+        let reachable = tr_fmt(l, "settings.security.reachable", n.as_str(), &mut b2);
+        let mut line = Text::<160>::new();
+        let _ = write!(line, "{listening} \u{2022} {reachable}");
+        let w = f.regular14.width(line.as_str());
+        f.regular14.draw(c, r.right() - 20 - w, r.y + 30, line.as_str(), color::muted());
         if s.findings() == 0 {
             let clean = tr(l, "settings.security.clean");
             f.regular14.draw(c, r.x + 20, r.y + 58, clean, color::muted());

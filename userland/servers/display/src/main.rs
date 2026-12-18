@@ -118,6 +118,8 @@ struct Surface {
     asked: Option<(Rect, u8)>,
     /// The smallest size the program answered with (its own minimum).
     min: (i32, i32),
+    /// The pointer picture over the content (`SURFACE_CURSOR`).
+    cursor: Cursor,
 }
 
 /// A button of the title bar.
@@ -910,11 +912,15 @@ impl Server {
         if let Some(z) = self.sizing {
             return edge_cursor(z.edges);
         }
-        if self.drag.is_some() || self.capture.is_some() {
+        if self.drag.is_some() {
             return Cursor::Arrow;
+        }
+        if let Some(i) = self.capture {
+            return self.surfaces[i].map_or(Cursor::Arrow, |s| s.cursor);
         }
         match self.hit(self.x, self.y) {
             Hit::Edge(_, e) => edge_cursor(e),
+            Hit::Content(i) => self.surfaces[i].map_or(Cursor::Arrow, |s| s.cursor),
             _ => Cursor::Arrow,
         }
     }
@@ -1198,12 +1204,18 @@ impl Server {
     }
 
     fn key(&mut self, code: u32) {
-        if code == key::ASK_CLAUDE {
+        if code == key::ASK_CLAUDE || code == key::OPEN_START {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
             return;
         }
-        if let Some(i) = self.focus {
+        // An open popup of the shell (the Start menu, which searches as the
+        // user types) takes the keys.
+        let (order, n) = self.order();
+        let popup = order[..n].iter().rev().copied().find(|&i| {
+            self.surfaces[i].is_some_and(|s| s.visible && s.popup && s.owner == BADGE_SHELL)
+        });
+        if let Some(i) = popup.or(self.focus) {
             self.send_to(i, EventKind::Key, code, self.x, self.y);
         }
     }
@@ -1260,6 +1272,7 @@ impl Server {
             want: None,
             asked: None,
             min: (0, 0),
+            cursor: Cursor::Arrow,
         });
         Ok(self.next_id as u64)
     }
@@ -1399,6 +1412,18 @@ impl Server {
             SURFACE_DESTROY => {
                 let i = surface(self)?;
                 self.destroy(i);
+            }
+            SURFACE_CURSOR => {
+                let i = surface(self)?;
+                let shape = Cursor::from_code(msg.data[1]);
+                let s = self.surfaces[i].as_mut().unwrap();
+                if s.cursor != shape {
+                    s.cursor = shape;
+                    println!("display: window '{}' pointer {}", s.title(), shape.name());
+                    let old = self.pointer_rect();
+                    self.cursor = self.cursor_now();
+                    self.flush(old.union(&self.pointer_rect()));
+                }
             }
             SURFACE_RESIZE => {
                 let mem = (msg.cap != ipc::NO_CAP).then_some(msg.cap as Handle);

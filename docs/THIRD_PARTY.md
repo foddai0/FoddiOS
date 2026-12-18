@@ -35,5 +35,7 @@ installed systems and update packages carry it too.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic are
 trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft group of
-companies. Other names are trademarks of their owners and are used only to
-describe compatibility.
+companies. Docker and Docker Hub are trademarks or registered trademarks of
+Docker, Inc. in the United States and/or other countries. GitHub is a trademark
+of GitHub, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
+are trademarks of their owners and are used only to describe compatibility.

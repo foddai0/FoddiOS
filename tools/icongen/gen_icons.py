@@ -32,7 +32,7 @@ ICONS = [
     # Commands
     "arrow-left", "arrow-right", "arrow-up", "rotate-cw", "search", "plus", "scissors",
     "copy", "clipboard-paste", "pencil", "share-2", "trash-2", "arrow-up-down", "list",
-    "ellipsis", "panel-right", "chevron-right", "chevron-down", "chevron-left", "check",
+    "ellipsis", "panel-right", "chevron-right", "chevron-down", "chevron-left", "chevron-up", "check",
     "x", "minus", "square", "external-link", "log-out", "lock", "lock-open", "power", "moon", "rotate-ccw",
     "eye", "eye-off", "key-round", "copy-check", "circle-alert", "circle-check",
     # Settings sections
