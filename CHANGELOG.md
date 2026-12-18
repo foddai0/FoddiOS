@@ -17,7 +17,12 @@ release moves it under its version when `develop` is merged into `main`.
   and off, goes back to a window, minimizes or disconnects; a FoddiOS
   window is dragged from monitor to monitor; the system key, Alt+Tab,
   Alt+Esc, Ctrl+Esc and Alt+F4 go to the FoddiOS machine while in full
-  screen; the form follows the monitor's scale.
+  screen; the form follows the monitor's scale. While in full screen
+  the program asks Windows to show it every key press so that it can
+  take these keys; it looks at them only while a FoddiOS Remote window
+  is in front, passes all others on untouched, and stores nothing.
+  Ctrl+Alt+Del always stays with Windows; Ctrl+Alt+Enter or the bar
+  leaves full screen.
 - FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
   and cross-built, not yet tried on a Windows computer): `clients/windows`
   builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
