@@ -48,6 +48,17 @@ fn wallpaper_tile(i: usize) -> Rect {
     Rect::new(c.x + 20 + col * (w + 16), c.y + 76 + row * (h + 12), w, h)
 }
 
+/// A two-way choice of the Taskbar page: icon, title and description
+/// keys, the two labels, which one is on, and the target of each.
+type BarOption = (
+    foddi_gfx::icon::Icon,
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    usize,
+    fn(usize) -> Target,
+);
+
 fn option_card(i: usize) -> Rect {
     Rect::new(CONTENT_X, EDGE_CARD.bottom() + 12 + i as i32 * (OPTION_H + 12), CONTENT_W, OPTION_H)
 }
@@ -305,7 +316,7 @@ impl Settings<'_> {
             });
         }
         // Style, icon style and icon shape: two choices each.
-        let options: [(_, &str, &str, [&str; 2], usize, fn(usize) -> Target); 3] = [
+        let options: [BarOption; 3] = [
             (
                 icons::MONITOR,
                 "taskbar.style",
