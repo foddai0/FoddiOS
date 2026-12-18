@@ -10,6 +10,8 @@
 
 #![no_std]
 
+pub mod history;
+
 use core::fmt;
 
 /// Processes followed at once.

@@ -1,0 +1,171 @@
+//! The history of what FoddiOS did by itself (ADR-0061): one line per
+//! action in `FoddiOS/actions.log`, written by healthd, shown in Settings
+//! > System > Health > History.
+//!
+//! A line is tab-separated: `YYYY-MM-DD HH:MM`, the family (as in the
+//! repair rules), `auto` or `asked` (done under an Automatic rule or after
+//! the user said yes), the undo (`-` when it cannot be undone), the action
+//! (a word such as `end`, which Settings translates), its subject (a
+//! program's name) and the details in English (for Claude and the log).
+//! Tabs and line breaks in the text become spaces.
+
+use core::fmt::{self, Write};
+
+pub const PATH: &str = "FoddiOS/actions.log";
+
+/// How an action came about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum How {
+    /// Under an Automatic rule.
+    Auto,
+    /// The user said yes to a proposal.
+    Asked,
+}
+
+impl How {
+    pub fn name(self) -> &'static str {
+        match self {
+            How::Auto => "auto",
+            How::Asked => "asked",
+        }
+    }
+}
+
+/// One line of the history, borrowed from the file's text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entry<'a> {
+    pub when: &'a str,
+    pub family: &'a str,
+    pub how: How,
+    /// `None` when the action cannot be undone.
+    pub undo: Option<&'a str>,
+    pub action: &'a str,
+    pub subject: &'a str,
+    pub detail: &'a str,
+}
+
+impl<'a> Entry<'a> {
+    pub fn parse(line: &'a str) -> Option<Entry<'a>> {
+        let mut f = line.split('\t');
+        let when = f.next()?;
+        let family = f.next()?;
+        let how = match f.next()? {
+            "auto" => How::Auto,
+            "asked" => How::Asked,
+            _ => return None,
+        };
+        let undo = match f.next()? {
+            "-" => None,
+            u => Some(u),
+        };
+        let (action, subject, detail) = (f.next()?, f.next()?, f.next()?);
+        (when.len() == 16 && !family.is_empty() && !action.is_empty() && f.next().is_none())
+            .then_some(Entry { when, family, how, undo, action, subject, detail })
+    }
+}
+
+/// Writes text with tabs and line breaks turned into spaces.
+struct Flat<'w, W: Write>(&'w mut W);
+
+impl<W: Write> Write for Flat<'_, W> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.chars() {
+            self.0.write_char(if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c })?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes one line (with its line break) into `out`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_line(
+    out: &mut impl Write,
+    (year, month, day, hour, minute): (u32, u32, u32, u32, u32),
+    family: &str,
+    how: How,
+    undo: Option<&str>,
+    (action, subject): (&str, &str),
+    detail: fmt::Arguments,
+) -> fmt::Result {
+    write!(out, "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}\t")?;
+    Flat(out).write_str(family)?;
+    write!(out, "\t{}\t", how.name())?;
+    match undo {
+        Some(u) if !u.is_empty() => Flat(out).write_str(u)?,
+        _ => out.write_str("-")?,
+    }
+    out.write_str("\t")?;
+    Flat(out).write_str(action)?;
+    out.write_str("\t")?;
+    Flat(out).write_str(subject)?;
+    out.write_str("\t")?;
+    Flat(out).write_fmt(detail)?;
+    out.write_str("\n")
+}
+
+/// The entries of the file's text, newest first.
+pub fn newest_first(text: &str) -> impl Iterator<Item = Entry<'_>> {
+    text.lines().rev().filter_map(Entry::parse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct S([u8; 256], usize);
+    impl Write for S {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0[self.1..self.1 + s.len()].copy_from_slice(s.as_bytes());
+            self.1 += s.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn line_round_trips() {
+        let mut s = S([0; 256], 0);
+        let t = (2026, 12, 18, 1, 2);
+        let end = |p| ("end", p);
+        write_line(
+            &mut s,
+            t,
+            "memory-growth",
+            How::Auto,
+            None,
+            end("leak"),
+            format_args!("pid\t31"),
+        )
+        .unwrap();
+        write_line(
+            &mut s,
+            t,
+            "cpu-hog",
+            How::Asked,
+            Some("start spin"),
+            end("spin"),
+            format_args!(""),
+        )
+        .unwrap();
+        let text = core::str::from_utf8(&s.0[..s.1]).unwrap();
+        assert_eq!(
+            text,
+            "2026-12-18 01:02\tmemory-growth\tauto\t-\tend\tleak\tpid 31\n2026-12-18 01:02\tcpu-hog\tasked\tstart spin\tend\tspin\t\n"
+        );
+        let mut e = newest_first(text);
+        let first = e.next().unwrap();
+        assert_eq!(
+            (first.family, first.how, first.undo),
+            ("cpu-hog", How::Asked, Some("start spin"))
+        );
+        let second = e.next().unwrap();
+        assert_eq!((second.subject, second.detail, second.undo), ("leak", "pid 31", None));
+        assert!(e.next().is_none());
+    }
+
+    #[test]
+    fn bad_lines_are_skipped() {
+        assert!(Entry::parse("").is_none());
+        assert!(Entry::parse("2026-12-18 01:02\tx\tmaybe\t-\tend\ta\tb").is_none());
+        assert!(Entry::parse("2026-12-18\tx\tauto\t-\tend\ta\tb").is_none());
+    }
+}

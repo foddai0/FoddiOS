@@ -41,8 +41,11 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    automatic fix and a link to the History ("Last fix by FoddiOS: ...").
 
 ## Steps
-1. History file, healthd's writer and Settings' History list with Undo (no new families yet:
-   the existing end-program repairs are logged).
+1. History file, healthd's writer and Settings' History list (no new families yet: the
+   existing end-program repairs are logged). Done. An ended program has no Undo button: healthd
+   cannot start a desktop app with the handles the shell gives it, so the line says "To undo
+   this, open it again". The Undo button and healthd's undo call come with the first families
+   whose fixes can be undone exactly (step 4: restore from quarantine, put a firewall rule back).
 2. Notifications from healthd through the notification centre (after D8 lands).
 3. `idle-memory` (healthd knows memory per process; the display knows which have visible windows).
 4. `suspicious-file` and `exposed-service` (securityd proposes, healthd applies under the rules).

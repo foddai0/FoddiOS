@@ -56,6 +56,8 @@ release moves it under its version when `develop` is merged into `main`.
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
   refusing paths that would leave it.
+- History of automatic repairs (ADR-0061): healthd writes each fix to
+  `FoddiOS/actions.log`; Settings > System > Health > History lists them.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in

@@ -25,6 +25,7 @@
 
 use core::fmt::{self, Write};
 
+use foddi_health::history::{self, How as History};
 use foddi_health::{
     FAMILIES, Incident, Limits, Mode, Monitor, Proc, Repair, Rules, Sample, protected,
 };
@@ -258,6 +259,12 @@ impl State {
                         i.family()
                     );
                     let _ = write!(action, "the program was ended automatically (user's rule)");
+                    self.log_action(
+                        i.family(),
+                        History::Auto,
+                        ("end", i.name()),
+                        format_args!("pid {pid}: {i}"),
+                    );
                 }
                 Err(e) => {
                     println!("healthd: error: cannot end {} (pid {pid}): error {e}", i.name());
@@ -310,6 +317,38 @@ impl State {
     }
 
     /// Saves the rules where Settings and the next start find them.
+    /// Adds a line to the history of what FoddiOS did (ADR-0061).
+    fn log_action(
+        &mut self,
+        family: &str,
+        how: History,
+        action: (&str, &str),
+        detail: fmt::Arguments,
+    ) {
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let mut line = [0u8; 256];
+        let mut out = Out { buf: &mut line, len: 0 };
+        let when = (t.year as u32, t.month, t.day, t.hour, t.minute);
+        let _ = history::write_line(&mut out, when, family, how, None, action, detail);
+        let n = out.len;
+        let Some(disk) = self.disk.as_mut() else { return };
+        let saved = (|| {
+            let mut f = match disk.open(history::PATH) {
+                Ok(f) => f,
+                Err(ENOENT) => disk.create(history::PATH, false)?,
+                Err(e) => return Err(e),
+            };
+            let at = f.size;
+            let r = disk.write_all(&mut f, at, &line[..n]);
+            disk.close(f);
+            r
+        })();
+        match saved {
+            Ok(()) => println!("healthd: history: {family} action saved in {}", history::PATH),
+            Err(e) => println!("healthd: history: cannot save: error {e}"),
+        }
+    }
+
     fn save_rules(&mut self) -> Result<(), i64> {
         let mut text = [0u8; 256];
         let mut out = Out { buf: &mut text, len: 0 };
@@ -492,6 +531,13 @@ impl State {
                         "healthd: repair: ended {} (pid {}) at the user's request",
                         p.name(),
                         p.pid
+                    );
+                    let family = FAMILIES.get(p.family as usize).copied().unwrap_or("repair");
+                    self.log_action(
+                        family,
+                        History::Asked,
+                        ("end", p.name()),
+                        format_args!("pid {}, at the user's request", p.pid),
                     );
                 } else {
                     println!("healthd: the user left {} (pid {}) running", p.name(), p.pid);
