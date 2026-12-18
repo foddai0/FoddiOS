@@ -119,6 +119,8 @@ Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V
 
 From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" the default once the setup flow shows the certificate fingerprint on `srvcon` and in the setup page (today `FoddiOS/panel` starts with `https_only=0` and the overview says "not encrypted"); make `..` at the root of an NFS-exported shared folder stay at the folder's root, so ticking NFS on one folder does not expose the rest of its disk; add macOS and Linux to the README's trademark notes when it is next changed.
 
+From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the monitor at once, like pulling the power cord, which can corrupt a Linux guest's `disk.img`. Add a confirmation before Stop for Linux guests (string `vms.stop_confirm`, EN and IT), together with a clean ACPI shutdown request to the guest.
+
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).

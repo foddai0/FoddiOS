@@ -1,0 +1,8 @@
+id vms
+name.en Virtual machines
+name.it Macchine virtuali
+icon MONITOR
+color f97316
+service vms
+order 90
+pinned no

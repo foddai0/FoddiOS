@@ -16,6 +16,13 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
+  keeps each virtual machine's settings in its own folder on the disk,
+  runs one monitor per running machine and starts the machines marked
+  "start with FoddiOS" at boot. The Virtual machines app (English and
+  Italian) lists the machines, creates new ones, changes their guest,
+  network switch, memory and start option, starts and stops them, and
+  shows a machine's screen in a window.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
@@ -310,6 +317,9 @@ Release (`docs/RELEASING.md`).
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
+  when they are complete, so a failed initramfs build is redone by the next
+  `make` instead of leaving a guest that panics.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"

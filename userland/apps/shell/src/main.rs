@@ -73,6 +73,9 @@ pub const OPTIMIZE: ipc::Handle = 12;
 pub const TIME: ipc::Handle = 13;
 /// The Security Center (`securityd`), passed on to Settings.
 pub const SECURITY: ipc::Handle = 14;
+/// The virtual machine manager (`vmmd`), passed on to the Virtual
+/// machines app.
+pub const VMS: ipc::Handle = 15;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
