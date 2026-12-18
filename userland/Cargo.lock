@@ -44,6 +44,7 @@ dependencies = [
 name = "claude-d"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-claude",
  "foddi-events",
  "foddi-health",
@@ -112,6 +113,10 @@ dependencies = [
  "foddi-locale",
  "libfoddi",
 ]
+
+[[package]]
+name = "foddi-agents"
+version = "0.1.0"
 
 [[package]]
 name = "foddi-claude"
@@ -345,6 +350,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
  "foddi-lan",
  "foddi-locale",

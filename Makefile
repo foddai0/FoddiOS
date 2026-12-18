@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -319,7 +319,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:740,225 press release wait:0.3 move:-2000,-2000 move:930,225 press release wait:0.3 \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
   move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
-  move:-2000,-2000 move:262,474 press release until:settings:_page_claude wait:0.5 \
+  move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
   move:-2000,-2000 move:773,300 press release until:full_control_on wait:1 dump:build/screen-settings-claude-$$fw.ppm \
   move:-2000,-2000 move:262,512 press release until:settings:_page_optimization wait:0.5 \
   move:-2000,-2000 move:1022,371 press release until:optimd:_rules_changed:_on,_suggestions_only wait:0.3 \
@@ -327,6 +327,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:1 dump:build/screen-settings-optimization-$$fw.ppm \
   move:-2000,-2000 move:1025,613 press release until:settings:_optimization_on,_suggestions_only wait:0.3 \
   move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:0.5 \
+  move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
+  move:-2000,-2000 move:780,454 press release until:settings:_page_usage wait:0.5 \
+  move:-2000,-2000 move:681,342 press release until:settings:_AI_budget_50_cent wait:1 dump:build/screen-settings-usage-$$fw.ppm \
   $(APPEARANCE_SCRIPT) \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
@@ -558,9 +561,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "claude-d: asking (3 turns, web search on, round 0)" \
 	      "claude-d: tool list  (ok)" "claude-d: tool create folder Claude (ok)" "claude-d: tool write Claude/nota.txt (ok)" \
 	      "claude-d: tool move Claude/nota.txt (ok)" "claude-d: asking the user to confirm Claude" "claude: the user did not allow it" \
-	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page claude" "optimd: ready, on at 03:00 every 1 day(s), suggestions only" \
+	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page agents" "optimd: ready, on at 03:00 every 1 day(s), suggestions only" \
 	      "optimd: rules changed: on, suggestions only, every 1 day(s), TRIM true, defragmentation true, Claude true" \
 	      "settings: page optimization" "claude-d: optimization session (" "claude-d: optimization tool trim_volume" \
+	      "claude-d: budget of the system's AI work: " "claude-d: usage chat claude-opus-5-5: 1310 input (0 cached, 1200 written to the cache), 30 output" \
+	      "claude-d: usage optimization claude-sonnet-5-5: 1310 input (0 cached, 1200 written to the cache), 20 output" \
+	      "claude-d: usage optimization claude-sonnet-5-5: 1330 input (1200 cached, 0 written to the cache), 20 output" \
+	      "settings: page usage" "settings: usage this month: system " "claude-d: budget set to 50 cent(s) a day, 300 a month" "settings: AI budget 50 cent(s) a day, 300 a month" \
 	      "fat: trimmed " "optimd: proposal: defragment_volume 0 (this volume is on flash or a disk that gets TRIM instead)" \
 	      "optimd: run finished (with Claude): 1 action(s), 1 proposal(s), 1 finding(s)" "settings: optimization finished: 1 action(s), 1 proposal(s)" \
 	      "optimd: rules changed: on, suggestions only" "optimd: run finished (with Claude): 0 action(s), 2 proposal(s), 1 finding(s)" \
@@ -761,6 +768,11 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=ec7a32 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat anthropic claude-opus-5-5 [0-9]* " || { echo "FAIL: the chats are not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* optimization anthropic claude-sonnet-5-5 [0-9]* " || { echo "FAIL: the optimization is not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf | grep -qx "budget daily=500000000 monthly=3000000000" || { echo "FAIL: the AI budget was not saved"; exit 1; }; \
+	  ! { mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt; mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf; } | grep -q "foddios-test-key" || { echo "FAIL: a key in the usage files"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-settings-usage-$$fw.ppm 900,300=27262b 700,405=27262b has=f2f1f4 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/journal/events.log | grep -q " notice eventd: boot" || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/FoddiOS/journal | grep -q "20[0-9][0-9]-[01][0-9]-[0-3][0-9]" || exit 1; \
@@ -957,6 +969,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
+	    "claude-d: usage diagnosis claude-haiku-5-5: 110 input (0 cached, 0 written to the cache), 30 output" \
 	    "healthd: notice: incident over: memory-growth: leak" \
 	    "securityd: warning: malicious file 'Downloads/eicar.com' (the EICAR antivirus test file) moved to the quarantine as '" \
 	    "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe': a program or script with a document's extension" \
@@ -982,6 +995,12 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Claude's diagnosis:" || { echo "FAIL: no diagnosis in the day's report"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (stand-in): the program kept taking memory" || { echo "FAIL: the diagnosis request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 1 110 0 0 30 26000 0$$" || { echo "FAIL: the diagnosis is not in the usage ledger"; exit 1; }; \
+	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \

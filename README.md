@@ -68,6 +68,9 @@ it off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
+FoddiOS keeps a local record of how many tokens each AI feature used and
+their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
+and no key and is never sent anywhere.
 Updates are checked only against an update server named when the image is
 built or on the installed system (none by default). If you turn on network
 discovery (Settings > Network & internet > Devices), the Security Center

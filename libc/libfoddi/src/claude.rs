@@ -42,6 +42,17 @@ pub const CLAUDE_OPTIMIZE: u64 = 9;
 /// The result of the pending [`PIECE_TOOL`]: text in the buffer
 /// (`data[0]` length), `data[1]` = 1 when it is an error.
 pub const CLAUDE_TOOL_RESULT: u64 = 10;
+/// The usage ledger (ADR-0063): the reply's buffer holds its text
+/// (`foddi_agents::usage`, `data[0]` bytes); `data[1]` and `data[2]` are
+/// the daily and monthly caps of the system's own AI work in
+/// nano-dollars (0: no cap), `data[3]` is 0 while that work may go on, 1
+/// when today's cap stopped it, 2 when the month's did, `data[4]` is
+/// today and `data[5]` the first day of this month (days since 1970,
+/// local time).
+pub const CLAUDE_USAGE: u64 = 11;
+/// Sets the caps: `data[0]` daily, `data[1]` monthly, in nano-dollars.
+/// Only for Settings (`EPERM` for others).
+pub const CLAUDE_SET_BUDGET: u64 = 12;
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;
 pub const PIECE_DONE: u64 = 3;
@@ -88,6 +99,20 @@ pub const STOP_END: u64 = 0;
 pub const STOP_MAX_TOKENS: u64 = 1;
 pub const STOP_REFUSAL: u64 = 2;
 pub const STOP_OTHER: u64 = 3;
+
+/// The budget of the system's own AI work, from [`CLAUDE_USAGE`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Budget {
+    /// Caps in nano-dollars (0: none).
+    pub daily: u64,
+    pub monthly: u64,
+    /// 0: the work may go on; 1: stopped by the daily cap; 2: by the
+    /// monthly one.
+    pub stopped: u64,
+    /// Days since 1970, local time.
+    pub today: u32,
+    pub month_start: u32,
+}
 
 /// A piece of an answer.
 pub enum Piece<'a> {
@@ -138,6 +163,30 @@ impl Claude {
         let mut msg = Message::new(CLAUDE_STATUS);
         call(self.server, &mut msg)?;
         Ok((msg.data[0] == 1, msg.data[1] == 1))
+    }
+
+    /// The usage ledger as text, and the budget of the system's own AI
+    /// work.
+    pub fn usage(&mut self) -> Result<(&str, Budget), i64> {
+        let mut msg = Message::new(CLAUDE_USAGE);
+        call(self.server, &mut msg)?;
+        let len = (msg.data[0] as usize).min(self.buf.len());
+        let budget = Budget {
+            daily: msg.data[1],
+            monthly: msg.data[2],
+            stopped: msg.data[3],
+            today: msg.data[4] as u32,
+            month_start: msg.data[5] as u32,
+        };
+        Ok((core::str::from_utf8(&self.buf[..len]).unwrap_or(""), budget))
+    }
+
+    /// Sets the daily and monthly caps (nano-dollars, 0 for none).
+    pub fn set_budget(&mut self, daily: u64, monthly: u64) -> Result<(), i64> {
+        let mut msg = Message::new(CLAUDE_SET_BUDGET);
+        msg.data[0] = daily;
+        msg.data[1] = monthly;
+        call(self.server, &mut msg)
     }
 
     /// Answers the pending confirmation.

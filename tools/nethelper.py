@@ -338,6 +338,41 @@ def agent_round_blocks(k, steps=AGENT_STEPS):
     ]
 
 
+# Token counts of the stand-in API (ADR-0063), so the tests can check what
+# claude-d records: the first request of a question that uses the prompt
+# cache writes 1200 tokens to it, the later rounds of its tool loop read
+# them back; 100 more input tokens per request plus 10 per message; the
+# answer is 30 tokens (20 for a round that calls tools).
+def start_usage(request, k):
+    cached = "cache_control" in request
+    return {"input_tokens": 100 + 10 * len(request["messages"]),
+            "cache_creation_input_tokens": 1200 if cached and k == 0 else 0,
+            "cache_read_input_tokens": 1200 if cached and k > 0 else 0,
+            "output_tokens": 1}
+
+
+# What FoddiOS must send for each kind of work (ADR-0063): the assistant
+# on Claude Opus 5.5 with the prompt cache, the storage optimization on
+# Claude Sonnet 5.5 at low effort with the cache, a diagnosis on Claude
+# Haiku 5.5 at low effort, with a small answer limit, without the cache
+# and without the fallbacks field.
+def bad_request(request, tools):
+    model, system = request["model"], request.get("system")
+    cached = (request.get("cache_control") == {"type": "ephemeral"} and isinstance(system, list)
+              and system[-1].get("cache_control") == {"type": "ephemeral"})
+    effort = request.get("output_config", {}).get("effort")
+    if "diagnosis service" in str(system):
+        ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request
+              and "cache_control" not in request and isinstance(system, str)
+              and request.get("max_tokens", 0) <= 2048)
+        return None if ok else "diagnosis: wrong model or settings"
+    if "trim_volume" in tools:
+        ok = model == "claude-sonnet-5-5" and effort == "low" and cached and request.get("fallbacks") == "default"
+        return None if ok else "optimization: wrong model or settings"
+    ok = model == "claude-opus-5-5" and cached and request.get("fallbacks") == "default"
+    return None if ok else "chat: wrong model or settings"
+
+
 class ClaudeHandler(http.server.BaseHTTPRequestHandler):
     """Answers like the Claude Messages API, from canned text."""
     protocol_version = "HTTP/1.1"
@@ -381,6 +416,10 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return
         tools = [t.get("name") for t in request.get("tools", [])]
         messages = request["messages"]
+        why = bad_request(request, tools)
+        if why:
+            self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": why}})
+            return
         # The tool loop: count the rounds since the last plain question.
         k = 0
         while len(messages) >= 2 * (k + 1) + 1 and isinstance(messages[-1 - 2 * k]["content"], list) \
@@ -388,9 +427,9 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             k += 1
         question = str(messages[-1 - 2 * k]["content"]).lower()
         if "trim_volume" in tools:
-            return self.agent(messages, k, OPT_STEPS)
+            return self.agent(request, k, OPT_STEPS)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
-            return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
+            return self.agent(request, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]
         if isinstance(question, list):
             question = " ".join(b.get("text", "") for b in question)
@@ -401,7 +440,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.event({"type": "message_start", "message": {"id": "msg_test", "type": "message", "role": "assistant",
-                    "model": request["model"], "content": [], "stop_reason": None}})
+                    "model": request["model"], "content": [], "stop_reason": None,
+                    "usage": start_usage(request, 0)}})
         self.event({"type": "ping"})
         index = 0
         web = any(t.get("name") == "web_search" for t in request.get("tools", [])) and "web" in question.lower()
@@ -437,7 +477,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
-    def agent(self, messages, k, steps):
+    def agent(self, request, k, steps):
+        messages = request["messages"]
         # Every earlier round must come back unchanged, with its results.
         for j in range(k):
             sent = messages[len(messages) - 2 * (k - j)]
@@ -471,7 +512,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.event({"type": "message_start", "message": {"id": "msg_agent", "type": "message", "role": "assistant",
-                    "model": "claude-opus-5-5", "content": [], "stop_reason": None}})
+                    "model": request["model"], "content": [], "stop_reason": None,
+                    "usage": start_usage(request, k)}})
         if k < len(steps):
             blocks = agent_round_blocks(k, steps)
             self.event({"type": "content_block_start", "index": 0,

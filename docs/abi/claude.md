@@ -26,7 +26,12 @@ success or a negative error code.
 | 9 | `CLAUDE_OPTIMIZE` | disk report in the buffer, `data[0]` length | – (an optimization session, ADR-0031; `EAGAIN` while another client's answer streams) |
 | 10 | `CLAUDE_TOOL_RESULT` | result text in the buffer, `data[0]` length, `data[1]` = 1 for an error | – (answers the last `PIECE_TOOL`; the next `NEXT` goes on) |
 
+| 11 | `CLAUDE_USAGE` | – | the usage ledger as text in the buffer (`data[0]` bytes, format of `foddi_agents::usage`); `data[1]`, `data[2]` the daily and monthly caps of the system's own AI work in nano-dollars (0: none); `data[3]` 0 while that work may go on, 1 stopped by the daily cap, 2 by the monthly one; `data[4]` today, `data[5]` the first day of the month (days since 1970, local time) |
+| 12 | `CLAUDE_SET_BUDGET` | `data[0]` daily cap, `data[1]` monthly cap, in nano-dollars | – (`EPERM` except from Settings' badge 2) |
+
 `CLAUDE_STATUS` also replies `data[1]` = 1 when full control is on.
+`CLAUDE_OPTIMIZE` fails with `EDQUOT` when the budget of the system's own AI
+work is used up (ADR-0063): the client then uses its built-in rules.
 
 The conversation of `ASK` is a list of turns, oldest first. Each turn is
 one byte for the author (0 the user, 1 Claude), the text length as 4 bytes
@@ -73,6 +78,20 @@ host) and trusts the test root made by `tools/mktestkeys.sh`; the boot tests put
 file on their copy of the disk. The stand-in accepts only the key
 `foddios-test-key-not-real`.
 
-Requests use the model `claude-opus-5-5`, stream the answer, enable the
-`web_search_20260318` server tool (at most 5 searches) when asked, and turn
-on server-side fallbacks for refusals.
+Requests stream the answer and turn on server-side fallbacks for refusals
+where the model has them. The assistant (`ASK`) uses `claude-opus-5-5` and
+enables the `web_search_20260318` server tool (at most 5 searches) when
+asked; an optimization session uses `claude-sonnet-5-5` at low effort; a
+diagnosis uses `claude-haiku-5-5` at low effort with at most 2,048 answer
+tokens. The assistant and the optimization mark the tools and the system
+prompt for the prompt cache and cache the conversation as it grows.
+
+## Usage and budget (ADR-0063)
+
+After each request `claude-d` adds the tokens the API reported to the
+ledger in `/disk/FoddiOS/ai-usage.txt`, under the feature that asked
+(`chat`, `diagnosis`, `optimization`), with the cost estimated from
+`foddi_agents::pricing`. The caps are in `/disk/FoddiOS/agents.conf`
+(`budget daily=… monthly=…`, nano-dollars). Neither file holds a key. In
+test mode the stand-in reports fixed token counts and answers 400 to a
+request whose model or settings do not fit its feature.

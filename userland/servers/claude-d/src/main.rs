@@ -16,6 +16,12 @@
 //! healthd keeps for it, when the user turned that on (`diagnose.rs`,
 //! ADR-0034).
 //!
+//! Every request is recorded with the tokens it used, under the feature
+//! that asked for it, and the system's own work (diagnoses, optimization)
+//! stops when it reaches the user's daily or monthly budget
+//! (`account.rs`, ADR-0063). The assistant runs on Claude Opus 5.5; the
+//! background work uses cheaper models.
+//!
 //! One answer streams at a time; `NEXT` blocks the server while it waits
 //! for the network. When Claude calls tools (ADR-0012), `claude-d` runs
 //! them on the disk (`tools.rs`), asks the app to confirm destructive ones
@@ -25,12 +31,14 @@
 #![no_std]
 #![no_main]
 
+mod account;
 mod diagnose;
 mod tools;
 
 use core::fmt::Write;
 
-use foddi_claude::{Answer, Event, Stop, Turn, build_request, check_key};
+use foddi_agents::usage::Feature;
+use foddi_claude::{Answer, Event, MODEL_BALANCED, Request, Stop, Turn, build_request, check_key};
 use foddi_json as json;
 use foddi_locale::time;
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
@@ -40,7 +48,7 @@ use libfoddi::fs::{BUF_SIZE, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EAGAIN, EINVAL, EIO, ENODEV, ENOENT};
+use libfoddi::syscall::{self, EACCES, EAGAIN, EDQUOT, EINVAL, EIO, ENODEV, ENOENT};
 use tools::{Call, Out, Plan};
 
 libfoddi::entry!(main);
@@ -265,6 +273,28 @@ struct Session {
     optimize: bool,
 }
 
+impl Session {
+    /// What the request asks for: the assistant on the default model, the
+    /// optimization on the cheaper one at low effort. Both send the same
+    /// tools and system prompt again in every round, so both use the
+    /// prompt cache.
+    fn request(&self) -> Request<'static> {
+        if self.optimize {
+            Request {
+                model: MODEL_BALANCED,
+                effort: Some("low"),
+                ..Request::chat(OPT_SYSTEM, false, OPT_DEFINITIONS)
+            }
+        } else {
+            Request::chat(SYSTEM, self.web, tools::DEFINITIONS)
+        }
+    }
+
+    fn feature(&self) -> Feature {
+        if self.optimize { Feature::Optimization } else { Feature::Chat }
+    }
+}
+
 static mut ANSWER: Answer = Answer::new();
 
 fn tls_error(e: Error) -> i64 {
@@ -345,12 +375,7 @@ impl Session {
                 return Err(EINVAL);
             }
             let turns = &self.turns[first..self.count];
-            let (system, defs) = if self.optimize {
-                (OPT_SYSTEM, OPT_DEFINITIONS)
-            } else {
-                (SYSTEM, tools::DEFINITIONS)
-            };
-            if let Some(n) = build_request(turns, system, self.web, defs, tail, body) {
+            if let Some(n) = build_request(&self.request(), turns, tail, body) {
                 break n;
             }
             if !tail.is_empty() && first + 1 == self.count {
@@ -490,6 +515,7 @@ fn main() -> i32 {
         }
         Err(_) => false,
     };
+    account::load(&mut disk);
     println!(
         "claude-d: ready, API at {}:{}, {}{}",
         ep.host,
@@ -655,6 +681,10 @@ fn main() -> i32 {
                         if session.is_some() && owner != badge {
                             return Err(EAGAIN);
                         }
+                        // The client falls back to its built-in rules.
+                        if !account::allowed("the optimization report") {
+                            return Err(EDQUOT);
+                        }
                         session = None;
                         let len = msg.data[0] as usize;
                         // SAFETY: one thread; the previous session, the only
@@ -719,6 +749,34 @@ fn main() -> i32 {
                             results: results + 1,
                             confirm: Confirm::None,
                         };
+                        Ok(())
+                    }
+                    CLAUDE_USAGE => {
+                        let (today, month_start) = account::today();
+                        let caps = account::caps();
+                        reply.data[0] = account::write_ledger(buf) as u64;
+                        reply.data[1] = caps.daily;
+                        reply.data[2] = caps.monthly;
+                        reply.data[3] = match account::verdict() {
+                            foddi_agents::Verdict::Allowed => 0,
+                            foddi_agents::Verdict::DailyCap => 1,
+                            foddi_agents::Verdict::MonthlyCap => 2,
+                        };
+                        reply.data[4] = u64::from(today);
+                        reply.data[5] = u64::from(month_start);
+                        Ok(())
+                    }
+                    CLAUDE_SET_BUDGET => {
+                        if badge != SETTINGS_BADGE {
+                            return Err(libfoddi::syscall::EPERM);
+                        }
+                        let caps = foddi_agents::Caps { daily: msg.data[0], monthly: msg.data[1] };
+                        account::set_caps(&mut disk, caps)?;
+                        println!(
+                            "claude-d: budget set to {} cent(s) a day, {} a month",
+                            account::caps().daily / foddi_agents::budget::CENT,
+                            account::caps().monthly / foddi_agents::budget::CENT
+                        );
                         Ok(())
                     }
                     CLAUDE_CONFIRM => {
@@ -815,7 +873,13 @@ fn next_piece(
         match s.phase {
             Phase::Stream => {
                 let Some(tls) = s.tls.as_mut() else { return Err(EIO) };
-                let event = match s.answer.next(tls) {
+                let event = s.answer.next(tls);
+                // The request is over, one way or another: what it used
+                // is known (an answer that broke off was still billed).
+                if !matches!(event, Ok(Some(Event::Text | Event::Searching))) {
+                    account::record(disk, s.feature(), s.request().model, s.answer.usage());
+                }
+                let event = match event {
                     Ok(e) => e,
                     Err(e) => {
                         println!("claude-d: answer broken off: {e}");
