@@ -478,6 +478,7 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
   move:-2000,-2000 move:461,241 press release until:settings:_backup:_kind_Folder wait:0.5 move:-2000,-2000 move:500,461 press release wait:0.5 \
   $(BACKUP_TEST_KEYS) ret until:settings:_backup:_set_up_to wait:2 dump:build/screen-backup-code-$$fw.ppm \
   ret wait:1 ret until:settings:_backup:_done wait:2 dump:build/screen-backup-$$fw.ppm \
+  move:-2000,-2000 move:762,208 press release until:settings:_backup:_forget_armed wait:1 dump:build/screen-backup-forget-$$fw.ppm \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
   mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
@@ -945,7 +946,7 @@ test-boot: test-deps
 	      "backup-check: set up, recovery code of 30 characters" "backup-check: first run: 3 files, 300013 bytes, primary 1, replica 2" \
 	      "backup-check: 2 snapshots" "backup-check: first snapshot restored, files match" \
 	      "backupd: joined the backup in /disk/FoddiOS-Replica" "backup-check: restored from the replica alone" "backupd: plan forgotten" "backup-check: done" \
-	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Folder" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
+	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Folder" "settings: backup: forget armed" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
 	      "settings: backup: run now" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
 	  mdir -i build/usb-$$fw.img ::/BackupCheck/config >/dev/null || exit 1; \

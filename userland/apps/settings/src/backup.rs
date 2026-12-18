@@ -175,6 +175,8 @@ pub struct Page {
     pub running: bool,
     /// Set up pressed: runs after the next redraw, which says so.
     pub setting_up: bool,
+    /// Forget was pressed once: the next press forgets the plan.
+    pub forget_armed: bool,
 }
 
 impl Page {
@@ -195,6 +197,7 @@ impl Page {
             note: None,
             running: false,
             setting_up: false,
+            forget_armed: false,
         }
     }
 
@@ -488,7 +491,7 @@ impl Settings<'_> {
         }
         if let Some((key, error)) = b.note {
             let tint = if error { color::danger() } else { color::muted() };
-            f.regular14.draw(c, r.x + 4, r.bottom() + 24, tr(l, key), tint);
+            f.regular14.draw_wrapped(c, r.x + 4, r.bottom() + 24, r.w - 8, 18, tr(l, key), tint);
         }
     }
 
@@ -562,6 +565,9 @@ impl Settings<'_> {
                 dest.starts_with("https://")
                     && dest.len() > 8
                     && !dest.contains(char::is_whitespace)
+                    // No user info in the address: it would be kept and
+                    // logged outside the secrets file.
+                    && !dest[8..].split('/').next().unwrap_or("").contains('@')
             }
         };
         if !dest_ok || (!copy.is_empty() && !folder_ok(copy)) {
@@ -585,6 +591,8 @@ impl Settings<'_> {
         // The whole data disk, but not the backups and restores kept on it.
         let mut req = Text::<1024>::new();
         let _ = write!(req, "{pass}\nname System\nsource /disk\nexclude {RESTORE_DIR}\n");
+        // Keys that only work on this computer stay out of the backups.
+        let _ = req.write_str("exclude /disk/FoddiOS/claude-key\nexclude /disk/FoddiOS/tls\n");
         for d in [dest, copy] {
             if d.starts_with("/disk/") {
                 let _ = writeln!(req, "exclude {d}");
@@ -662,6 +670,9 @@ impl Settings<'_> {
     }
 
     pub fn backup_activate(&mut self, a: Action) {
+        if !matches!(a, Action::Forget) {
+            self.backup.forget_armed = false;
+        }
         match a {
             Action::Kind(k) => {
                 let b = &mut self.backup;
@@ -670,6 +681,10 @@ impl Settings<'_> {
                     b.note = None;
                     // A folder path is no address, and the other way round.
                     b.fields[F_DEST] = Text::new();
+                    // An account of one kind is no account of the other.
+                    b.fields[F_SECRET].wipe();
+                    b.fields[F_USER] = Text::new();
+                    b.fields[F_REGION] = Text::new();
                     if k == Kind::Folder {
                         let _ = b.fields[F_DEST].write_str(DEFAULT_DEST);
                     }
@@ -680,7 +695,13 @@ impl Settings<'_> {
             Action::Field(i) => self.backup.focus = i,
             Action::SetUp => self.backup.setting_up = true,
             Action::RunNow => self.backup.running = true,
+            Action::Forget if !self.backup.forget_armed => {
+                self.backup.forget_armed = true;
+                self.backup.note = Some(("backup.forget.confirm", true));
+                println!("settings: backup: forget armed");
+            }
             Action::Forget => {
+                self.backup.forget_armed = false;
                 // The plan, the saved passphrase and secrets go; the backups
                 // stay where they are.
                 let ok = bk::call(BACKUP, bk::BK_FORGET).is_ok();
