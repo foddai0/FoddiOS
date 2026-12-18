@@ -791,15 +791,16 @@ impl Settings<'_> {
 
     fn draw_sidebar(&self, c: &mut Canvas) {
         let f = self.f;
-        // The system on top: its mark, name and version.
-        ui::logo(c, &f.medium20, Rect::new(26, 30, 44, 44));
-        f.semibold16.draw(c, 84, 48, "FoddiOS", color::foreground());
-        // Only the version number fits here; About has the build too.
+        // The system on top: its mark, name, and the version on two
+        // lines (number, then build) so it never leaves the column.
+        ui::logo(c, &f.medium20, Rect::new(26, 22, 44, 44));
+        f.semibold16.draw(c, 84, 36, "FoddiOS", color::foreground());
         let full = self.version_text();
-        let short = full.as_str().split(" (").next().unwrap_or("");
+        let (number, build) = full.as_str().split_once(" (").unwrap_or((full.as_str(), ""));
         let mut vbuf = [0u8; 64];
-        let version = tr_fmt(self.lang, "settings.device.version", short, &mut vbuf);
-        f.regular14.draw(c, 84, 68, version, color::muted());
+        let version = tr_fmt(self.lang, "settings.device.version", number, &mut vbuf);
+        f.regular14.draw(c, 84, 56, version, color::muted());
+        f.regular14.draw(c, 84, 76, build.trim_end_matches(')'), color::muted());
         // The user at the foot.
         c.fill_circle(26 + 16, USER_Y + 16, 16, color::brand_soft());
         let initial = self.name.as_str().get(..1).unwrap_or("?");

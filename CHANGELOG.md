@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Settings has a Home of its own: a greeting, a "This computer" card with
+  one status line each for displays, Claude and updates, and four shortcut
+  tiles. The sidebar shows FoddiOS and its version (two lines) on top and
+  the user at the foot; "Network & internet" is now "Network". The page no
+  longer follows the layout or the wording of another system's settings.
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >
