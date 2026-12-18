@@ -20,7 +20,7 @@ exports! {
     DefSubclassProc, DrawStatusTextA, DrawStatusTextW, GetWindowSubclass, ImageList_Add,
     ImageList_AddMasked, ImageList_Create, ImageList_Destroy, ImageList_Draw, ImageList_DrawEx,
     ImageList_Duplicate, ImageList_GetBkColor, ImageList_GetIconSize, ImageList_GetImageCount,
-    ImageList_LoadImageA, ImageList_LoadImageW, ImageList_Remove, ImageList_Replace,
+    ImageList_LoadImageA, ImageList_LoadImageW, ImageList_GetIcon, ImageList_Remove, ImageList_Replace, ImageList_ReplaceIcon,
     ImageList_SetBkColor, ImageList_SetIconSize, ImageList_SetImageCount, InitCommonControls,
     InitCommonControlsEx, InitMUILanguage, RemoveWindowSubclass, SetWindowSubclass,
     _TrackMouseEvent,
@@ -259,6 +259,36 @@ extern "win64" fn ImageList_Add(h: u64, image: u64, mask: u64) -> i32 {
 
 extern "win64" fn ImageList_AddMasked(h: u64, image: u64, colour: u32) -> i32 {
     imagelist::add_bitmap(h, image, 0, Some(colour))
+}
+
+/// `ImageList_ReplaceIcon` (and `ImageList_AddIcon`, its macro with
+/// index -1): the icon scaled to the list's size; pixels less than half
+/// opaque become transparent.
+extern "win64" fn ImageList_ReplaceIcon(h: u64, i: i32, icon: u64) -> i32 {
+    let Some(ic) = crate::icons::get(icon) else { return -1 };
+    let Some(l) = imagelist::get(h) else { return -1 };
+    let px = crate::icons::scale(&ic.px, ic.width, ic.height, l.w, l.h);
+    let image =
+        (px.iter().map(|p| p & 0x00ff_ffff).collect(), px.iter().map(|p| p >> 24 < 128).collect());
+    if i == -1 {
+        l.images.push(image);
+        return l.images.len() as i32 - 1;
+    }
+    match l.images.get_mut(i as usize) {
+        Some(slot) if i >= 0 => {
+            *slot = image;
+            i
+        }
+        _ => -1,
+    }
+}
+
+/// `ImageList_GetIcon`: a new icon of image `i`.
+extern "win64" fn ImageList_GetIcon(h: u64, i: i32, _flags: u32) -> u64 {
+    let Some(l) = imagelist::get(h) else { return 0 };
+    let Some((px, mask)) = usize::try_from(i).ok().and_then(|i| l.images.get(i)) else { return 0 };
+    let argb = px.iter().zip(mask).map(|(p, &m)| if m { 0 } else { 0xff00_0000 | p }).collect();
+    crate::icons::from_pixels(l.w, l.h, argb)
 }
 
 extern "win64" fn ImageList_Replace(h: u64, i: i32, image: u64, mask: u64) -> BOOL {
