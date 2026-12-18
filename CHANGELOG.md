@@ -13,6 +13,9 @@ release moves it under its version when `develop` is merged into `main`.
   FoddiOS Talk protocol library with the Noise XX handshake and transport
   (checked against the Cacophony test vector), message framing, chat
   messages, the 20-digit safety code and the contact list format.
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
