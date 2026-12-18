@@ -884,7 +884,8 @@ fn main() -> i32 {
         disk_controllers[0] = Some(DiskController::Ahci(bus, dev, func));
     }
     start_disks(&disk_controllers, readonly);
-    finish_nvgpu(net_test == 1);
+    // Release images (ADR-0050) have no test trust paths.
+    finish_nvgpu(net_test == 1 && option_env!("FODDIOS_RELEASE").is_none());
     // One driver serves the NIC endpoint: virtio-net if there is one,
     // otherwise the first Intel gigabit card.
     if !NIC_STARTED.load(Ordering::Relaxed)

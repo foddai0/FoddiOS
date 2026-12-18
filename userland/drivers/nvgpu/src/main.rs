@@ -560,7 +560,8 @@ fn identify(size: u64, device: u64, address: u64) -> Option<Chip> {
 
 fn main() -> i32 {
     let [size, device, address, test] = libfoddi::start_args();
-    let test = test == 1;
+    // Release images (ADR-0050) never use the test server and root.
+    let test = test == 1 && option_env!("FODDIOS_RELEASE").is_none();
     let chip = if test {
         // A GA104's PMC_BOOT_42: architecture 0x17, implementation 4.
         let boot42 = 0x17 << 24 | 4 << 20;
