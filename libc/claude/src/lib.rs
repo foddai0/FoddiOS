@@ -16,8 +16,14 @@ use foddi_json as json;
 use foddi_tls::Error;
 use foddi_tls::http::{Stream, Streaming};
 
-/// The model FoddiOS uses.
+/// The model of the assistant the user talks to.
 pub const MODEL: &str = "claude-opus-5-5";
+/// The model for background work that needs judgement with tools (the
+/// storage optimization): half the price of [`MODEL`].
+pub const MODEL_BALANCED: &str = "claude-sonnet-5-5";
+/// The cheapest model, for short background answers from data it is
+/// given (the diagnosis of an incident).
+pub const MODEL_SMALL: &str = "claude-haiku-5-5";
 /// API version header.
 pub const API_VERSION: &str = "2026-10-21";
 /// Beta enabling the server-side fallback on a safety decline
@@ -31,24 +37,83 @@ pub struct Turn<'a> {
     pub text: &'a str,
 }
 
+/// What a request asks for, besides its messages.
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    pub model: &'a str,
+    pub system: &'a str,
+    /// The most tokens the answer may take (thinking included).
+    pub max_tokens: u32,
+    /// How much effort the model puts in (`"low"`, `"medium"`, ...);
+    /// `None` leaves the model's default.
+    pub effort: Option<&'a str>,
+    /// Offer the web search server tool.
+    pub web_search: bool,
+    /// Client tool definitions (JSON objects separated by commas, or empty).
+    pub tools: &'a str,
+    /// Use the prompt cache: the tools and the system prompt are marked
+    /// as a cached prefix, and the conversation is cached as it grows.
+    /// Worth it when the same prefix is sent again within five minutes (a
+    /// chat, a tool loop); a single short request should leave it off,
+    /// because writing to the cache costs more than plain input.
+    pub cache: bool,
+}
+
+impl<'a> Request<'a> {
+    /// A request of the assistant: [`MODEL`], its default effort, cached.
+    pub const fn chat(system: &'a str, web_search: bool, tools: &'a str) -> Request<'a> {
+        Request {
+            model: MODEL,
+            system,
+            max_tokens: 16000,
+            effort: None,
+            web_search,
+            tools,
+            cache: true,
+        }
+    }
+}
+
 /// Writes the JSON body of a Messages request into `out`; `None` if it
-/// does not fit. `tools` holds client tool definitions (JSON objects
-/// separated by commas, or empty); `tail` holds more messages after the
-/// turns (each starting with a comma): the assistant turns and tool
-/// results of a tool loop.
-pub fn build_request(
-    turns: &[Turn],
-    system: &str,
-    web_search: bool,
-    tools: &str,
-    tail: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
+/// does not fit. `tail` holds more messages after the turns (each
+/// starting with a comma): the assistant turns and tool results of a tool
+/// loop.
+pub fn build_request(req: &Request, turns: &[Turn], tail: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut w = json::Writer::new(out);
     w.raw("{\"model\":");
-    w.string(MODEL);
-    w.raw(",\"max_tokens\":16000,\"stream\":true,\"fallbacks\":\"default\",\"system\":");
-    w.string(system);
+    w.string(req.model);
+    w.raw(",\"max_tokens\":");
+    let mut digits = [0u8; 10];
+    let mut n = digits.len();
+    let mut v = req.max_tokens.max(1);
+    while v > 0 {
+        n -= 1;
+        digits[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    w.bytes(&digits[n..]);
+    w.raw(",\"stream\":true");
+    // Claude Haiku 5.5 has no server-side fallback for refusals.
+    if !req.model.starts_with("claude-haiku") {
+        w.raw(",\"fallbacks\":\"default\"");
+    }
+    if let Some(effort) = req.effort {
+        w.raw(",\"output_config\":{\"effort\":");
+        w.string(effort);
+        w.raw("}");
+    }
+    if req.cache {
+        // The cache is a prefix match in the order tools, system,
+        // messages: the mark on the system prompt covers the tools too,
+        // and the top-level field moves a second mark along the messages.
+        w.raw(",\"cache_control\":{\"type\":\"ephemeral\"}");
+        w.raw(",\"system\":[{\"type\":\"text\",\"text\":");
+        w.string(req.system);
+        w.raw(",\"cache_control\":{\"type\":\"ephemeral\"}}]");
+    } else {
+        w.raw(",\"system\":");
+        w.string(req.system);
+    }
     w.raw(",\"messages\":[");
     for (i, t) in turns.iter().enumerate() {
         if i > 0 {
@@ -64,19 +129,58 @@ pub fn build_request(
     }
     w.bytes(tail);
     w.raw("]");
-    if web_search || !tools.is_empty() {
+    if req.web_search || !req.tools.is_empty() {
         w.raw(",\"tools\":[");
-        if web_search {
+        if req.web_search {
             w.raw("{\"type\":\"web_search_20260318\",\"name\":\"web_search\",\"max_uses\":5}");
-            if !tools.is_empty() {
+            if !req.tools.is_empty() {
                 w.raw(",");
             }
         }
-        w.raw(tools);
+        w.raw(req.tools);
         w.raw("]");
     }
     w.raw("}");
     if w.overflow { None } else { Some(w.len) }
+}
+
+/// The tokens a request was billed for, as the API reports them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Usage {
+    /// Input tokens that were neither read from nor written to the cache.
+    pub input: u64,
+    /// Input tokens written to the prompt cache.
+    pub cache_write: u64,
+    /// Input tokens read from the prompt cache.
+    pub cache_read: u64,
+    pub output: u64,
+}
+
+/// A JSON number that is a plain count.
+fn count(v: Option<&[u8]>) -> Option<u64> {
+    let v = v?;
+    if v.is_empty() || v.len() > 18 || !v.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(v.iter().fold(0u64, |n, b| n * 10 + u64::from(b - b'0')))
+}
+
+impl Usage {
+    /// Takes the counts a `usage` object carries; the ones it leaves out
+    /// keep their value (the stream reports the input first and the
+    /// output, as a running total, at the end).
+    fn update(&mut self, usage: &[u8]) {
+        for (key, slot) in [
+            ("input_tokens", &mut self.input),
+            ("cache_creation_input_tokens", &mut self.cache_write),
+            ("cache_read_input_tokens", &mut self.cache_read),
+            ("output_tokens", &mut self.output),
+        ] {
+            if let Some(n) = count(json::field(usage, key)) {
+                *slot = n;
+            }
+        }
+    }
 }
 
 /// Why an answer ended.
@@ -119,6 +223,7 @@ pub struct Answer {
     raw_start: usize,
     raw_end: usize,
     stopped: Option<Stop>,
+    usage: Usage,
     // The content blocks, rebuilt as a JSON array (see `content`).
     content: [u8; CONTENT_SIZE],
     content_len: usize,
@@ -190,6 +295,7 @@ impl Answer {
             raw_start: 0,
             raw_end: 0,
             stopped: None,
+            usage: Usage { input: 0, cache_write: 0, cache_read: 0, output: 0 },
             content: [0; CONTENT_SIZE],
             content_len: 0,
             content_lost: false,
@@ -230,6 +336,7 @@ impl Answer {
         self.raw_start = 0;
         self.raw_end = 0;
         self.stopped = None;
+        self.usage = Usage::default();
         self.content[0] = b'[';
         self.content_len = 1;
         self.content_lost = false;
@@ -240,6 +347,11 @@ impl Answer {
             return Ok(Err((status, n)));
         }
         Ok(Ok(()))
+    }
+
+    /// The tokens of the answer so far: complete once the stream stopped.
+    pub fn usage(&self) -> Usage {
+        self.usage
     }
 
     /// The text of the last `Text` or `Failed` event.
@@ -441,7 +553,14 @@ impl Answer {
                 }
             } else if json::is(kind, "content_block_stop") {
                 self.end_block();
+            } else if json::is(kind, "message_start") {
+                if let Some(u) = json::path(data, &["message", "usage"]) {
+                    self.usage.update(u);
+                }
             } else if json::is(kind, "message_delta") {
+                if let Some(u) = json::field(data, "usage") {
+                    self.usage.update(u);
+                }
                 if let Some(reason) = json::path(data, &["delta", "stop_reason"]) {
                     self.stopped = Some(if json::is(Some(reason), "end_turn") {
                         Stop::EndTurn

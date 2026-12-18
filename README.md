@@ -94,6 +94,9 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+FoddiOS keeps a local record of how many tokens each AI feature used and
+their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
+and no key and is never sent anywhere.
 To look for updates, an installed FoddiOS downloads a small signed file from
 the project's GitHub Releases (github.com, which redirects to GitHub's storage
 server release-assets.githubusercontent.com) when it starts and then every six

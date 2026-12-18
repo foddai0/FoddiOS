@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
+  Settings is now "AI agents", with a "Usage and budget" page: tokens and
+  estimated cost of each feature (diagnosis, storage optimization, the
+  user's chats) and provider for today and this month, and daily and
+  monthly limits ($0.25 and $3.00 by default) that stop the system's own
+  AI work when reached. Background work uses cheaper models (Claude Haiku
+  5.5 for diagnoses, Claude Sonnet 5.5 for the optimization), the prompt
+  cache where it pays, and does not ask again about an incident it
+  diagnosed in the last week. Costs are estimates from the providers'
+  public price lists.
 - Automatic updates from GitHub Releases (ADR-0051): every image checks
   `https://github.com/foddai0/foddios/releases/latest/download` by default,
   and the updater follows HTTPS redirects.

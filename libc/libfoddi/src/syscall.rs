@@ -244,6 +244,8 @@ pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
 pub const EACCES: i64 = -13;
 pub const ENAMETOOLONG: i64 = -36;
+/// A budget or quota is used up.
+pub const EDQUOT: i64 = -122;
 /// No such device (for example no disk attached).
 pub const ENODEV: i64 = -19;
 pub const MSI_ALLOC: u64 = 35;

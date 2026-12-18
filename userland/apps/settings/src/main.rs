@@ -22,6 +22,7 @@
 #![no_std]
 #![no_main]
 
+mod agents;
 mod appearance;
 mod datetime;
 mod devices;
@@ -75,7 +76,7 @@ const NAV: [(&str, Icon); 12] = [
     ("settings.nav.apps", icons::LAYOUT_GRID),
     ("settings.nav.accounts", icons::USER),
     ("settings.nav.time", icons::GLOBE),
-    ("settings.nav.claude", icons::SPARKLES),
+    ("settings.nav.agents", icons::SPARKLES),
     ("settings.nav.optimization", icons::SLIDERS_HORIZONTAL),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
@@ -121,7 +122,7 @@ const TIME: libfoddi::ipc::Handle = 8;
 /// the page they open.
 const HOME_ROWS: [(&str, Icon, Page); 3] = [
     ("settings.displays", icons::MONITOR, Page::Displays),
-    ("settings.nav.claude", icons::SPARKLES, Page::Section(NAV_CLAUDE)),
+    ("settings.nav.agents", icons::SPARKLES, Page::Section(NAV_CLAUDE)),
     ("settings.nav.about", icons::INFO, Page::Section(NAV_ABOUT)),
 ];
 /// The Home page's cards.
@@ -272,6 +273,8 @@ enum Page {
     Health,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
+    /// AI agents > Usage: tokens, estimated cost and the budget.
+    Usage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -343,6 +346,11 @@ enum Target {
     Server(usize),
     ZoneRow,
     Zone(usize),
+    /// The row of the AI agents page that opens the Usage page.
+    UsageLink,
+    /// The Usage page: daily cap down (0) and up (1), monthly cap down
+    /// (2) and up (3).
+    BudgetStep(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -465,6 +473,7 @@ struct Settings<'a> {
     /// newer run has finished.
     opt_waiting: Option<u64>,
     health: health::Page,
+    usage: agents::Page,
     devices: devices::Page,
     security: security::Page,
 }
@@ -553,6 +562,7 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
+            Page::Usage => NAV_CLAUDE,
             _ => NAV_SYSTEM,
         }
     }
@@ -684,8 +694,14 @@ impl Settings<'_> {
                         return Some(Target::Connect);
                     }
                 }
+                if self.usage_link().contains(x, y) {
+                    return Some(Target::UsageLink);
+                }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
+            Page::Usage => self
+                .usage_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Storage => self.storage_target(x, y),
             Page::Section(NAV_OPTIMIZE) => {
                 let st = self.opt_status?;
@@ -754,6 +770,11 @@ impl Settings<'_> {
         Rect::new(CONTENT_X, y, CONTENT_W, 92)
     }
 
+    /// The row of the AI agents page that opens the Usage page.
+    fn usage_link(&self) -> Rect {
+        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, CONTENT_W, ROW_H)
+    }
+
     fn state(&self, t: Target) -> State {
         match (self.hover == Some(t), self.pressed == Some(t)) {
             (true, true) => State::Pressed,
@@ -786,6 +807,7 @@ impl Settings<'_> {
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
+            Page::Usage => self.draw_usage(c),
         }
     }
 
@@ -804,6 +826,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
+            Page::Usage => NAV_CLAUDE,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -1926,7 +1949,7 @@ impl Settings<'_> {
 
     fn draw_claude(&self, c: &mut Canvas) {
         let f = self.f;
-        self.title(c, tr(self.lang, "settings.nav.claude"));
+        self.title(c, tr(self.lang, "settings.nav.agents"));
         // Connection.
         let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
@@ -2018,6 +2041,25 @@ impl Settings<'_> {
             note,
             color::muted(),
         );
+        // Usage and budget.
+        let r = self.usage_link();
+        Self::card(c, r, self.state(Target::UsageLink));
+        self.icon(c, r.x + 18, r.y + 16, icons::SLIDERS_HORIZONTAL, true);
+        f.medium14.draw(
+            c,
+            r.x + 66,
+            r.y + 28,
+            tr(self.lang, "settings.usage"),
+            color::foreground(),
+        );
+        f.regular14.draw(
+            c,
+            r.x + 66,
+            r.y + 48,
+            tr(self.lang, "settings.usage.desc"),
+            color::muted(),
+        );
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
     }
 
     fn draw_about(&self, c: &mut Canvas) {
@@ -2223,6 +2265,10 @@ impl Settings<'_> {
                 self.health.reload();
                 "health"
             }
+            Page::Usage => {
+                self.load_usage();
+                "usage"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
@@ -2260,7 +2306,7 @@ impl Settings<'_> {
                     self.claude = Claude::connect(1, CLAUDE_BUF).ok();
                 }
                 self.claude_status = self.claude.as_mut().and_then(|c| c.status().ok());
-                "claude"
+                "agents"
             }
             Page::Section(NAV_NETWORK) => {
                 self.load_network();
@@ -2432,6 +2478,8 @@ impl Settings<'_> {
             }
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
+            Target::UsageLink => self.open(Page::Usage),
+            Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
@@ -2708,6 +2756,7 @@ fn main() -> i32 {
         opt_status: None,
         opt_waiting: None,
         health: health::Page::new(),
+        usage: agents::Page::new(),
         devices: devices::Page::new(),
         security: security::Page::new(),
         update_status: None,
