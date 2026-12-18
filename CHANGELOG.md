@@ -100,6 +100,12 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
+  (Windows with Docker Desktop too), with the parts of `make test` side
+  by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see
+  docs/LOCAL-GATE.md. The
+  Dockerfile now has every package the tests need.
 - Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
   PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
   log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware

@@ -90,6 +90,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | H3 | USB (PR #34) then EHCI for pre-2012 PCs, USB tablet (absolute pointer), several USB disks through the storage manager (S1) | QEMU `usb-tablet` moves the pointer | M | todo |
 | H4 | Real hardware report tool: a boot option that writes PCI devices, ACPI tables summary and driver results to a USB stick, so Valerio's server and PCs tell us what to write next | The report file appears on the test USB disk | S | todo |
 | H5 | GPU: VMSVGA (VirtualBox), Bochs/QEMU std VGA mode setting, Intel integrated graphics mode setting later | Resolution change in Settings under VirtualBox | M | todo |
+| H6 | `test-r710` under KVM on an AMD host: the first BIOS boot of the system just installed on the emulated PERC H700 writes nothing to the serial log (a second boot of the same disk works); under TCG it passes. `tools/qemu-test.sh` keeps `QEMU_R710` on TCG until then | `QEMU_R710=1 QEMU_ACCEL=kvm make test-r710` passes on an AMD host, or the cause is shown to be QEMU's | S | todo |
 
 ## Tier 4 — server, NAS and virtual machines
 
