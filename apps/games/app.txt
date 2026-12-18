@@ -2,7 +2,7 @@ id games
 version 1.0.0
 name.en Games
 name.it Giochi
-icon STAR
+icon GAMEPAD_2
 color 2f6fe6
 service none
 order 65
