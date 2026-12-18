@@ -5,7 +5,7 @@
 //! from `foddi_scan::score`. Claude reads the full report when asked.
 //!
 //! Its "Security log" button opens the latest security events that
-//! eventd keeps in `FoddiOS/security.log` (SEC6, ADR-0075), newest first.
+//! eventd keeps in `FoddiOS/security.log` (SEC6, ADR-0078), newest first.
 
 use crate::{CONTENT_W, CONTENT_X, Settings};
 use core::fmt::Write;
@@ -37,7 +37,6 @@ const LOG_TAIL: usize = 8 * 1024;
 const LOG: &str = "FoddiOS/security.log";
 
 /// One line of `security.log`, split for drawing.
-#[derive(Clone, Copy)]
 pub struct LogLine {
     pub kind: EventKind,
     /// `YYYY-MM-DD HH:MM`.
@@ -64,12 +63,15 @@ pub struct Page {
 
 impl Page {
     pub const fn new() -> Page {
-        Page { summary: None, log: Log { lines: [None; LOG_SHOWN], counts: [0; 4], found: false } }
+        Page {
+            summary: None,
+            log: Log { lines: [const { None }; LOG_SHOWN], counts: [0; 4], found: false },
+        }
     }
 
     /// Reads the end of `FoddiOS/security.log`.
     pub fn reload_log(&mut self) {
-        self.log = Log { lines: [None; LOG_SHOWN], counts: [0; 4], found: false };
+        self.log = Log { lines: [const { None }; LOG_SHOWN], counts: [0; 4], found: false };
         let Ok(mut m) = libfoddi::fs::Mount::connect(crate::VFS, "disk", crate::DISK_BUF) else {
             return;
         };

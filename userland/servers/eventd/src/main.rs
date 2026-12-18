@@ -14,7 +14,7 @@
 //!
 //! - copies the security events (`foddi_events::security`: refused
 //!   connections, wrong passwords, refused requests, refused updates) to
-//!   `FoddiOS/security.log`, which Settings shows (SEC6, ADR-0075), and
+//!   `FoddiOS/security.log`, which Settings shows (SEC6, ADR-0078), and
 //!   says the first of each kind in a boot (`eventd: security event: ...`).
 //!
 //! Day files older than [`KEEP_DAYS`] are removed; `events.log` moves to

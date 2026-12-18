@@ -16,7 +16,7 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
-- A security log (SEC6, ADR-0075): eventd copies refused connections, wrong passwords,
+- A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in

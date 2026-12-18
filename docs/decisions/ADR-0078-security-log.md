@@ -1,4 +1,4 @@
-# ADR-0075: The security log
+# ADR-0078: The security log
 
 - Status: accepted (2026-12-18; backlog item SEC6)
 
