@@ -9,17 +9,17 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- A taskbar you can move and restyle (ADR-0064): Settings > Appearance >
+- A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
   the right; "Floating" turns it into a pill with round ends; icons can be
   coloured tiles or minimal one-colour icons, rounded squares or circles,
   on the bar only or in the whole system. Maximized windows, the Start
   menu, the calendar and the cards follow the bar.
-- Frosted glass (ADR-0065): the taskbar, the Start menu, the calendar and
+- Frosted glass (ADR-0070): the taskbar, the Start menu, the calendar and
   the cards blur what is behind them. Programs ask the display server for
   it with `SURFACE_GLASS`; the blur (`foddi_gfx::frost`) reads and writes
   each pixel once, so its cost grows only with the area.
-- Wallpapers that move and follow the theme (ADR-0063): Aurora (the new
+- Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >
   Background picks one; the lock and sign-in screens show it too. A moving

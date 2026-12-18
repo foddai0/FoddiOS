@@ -266,9 +266,9 @@ enum Page {
     Health,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
-    /// Appearance > Background: the wallpapers (ADR-0063).
+    /// Appearance > Background: the wallpapers (ADR-0068).
     Background,
-    /// Appearance > Taskbar: its place, style and icons (ADR-0064).
+    /// Appearance > Taskbar: its place, style and icons (ADR-0069).
     Taskbar,
 }
 

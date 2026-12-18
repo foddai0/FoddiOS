@@ -786,7 +786,7 @@ impl Server {
         let o =
             self.outputs().find(|o| o.rect.contains(cx, cy)).or(self.outputs().find(|o| o.primary));
         let Some(o) = o else { return s.rect };
-        // The taskbar's edge of the main screen stays free (ADR-0064).
+        // The taskbar's edge of the main screen stays free (ADR-0069).
         let (top, bottom, left, right) = if o.primary {
             Appearance::from_code(self.appearance).taskbar.insets()
         } else {
@@ -1294,7 +1294,7 @@ impl Server {
             let k = self.placed % 6;
             self.placed += 1;
             let p = self.primary();
-            // Keep clear of the taskbar wherever it is (ADR-0064); at the
+            // Keep clear of the taskbar wherever it is (ADR-0069); at the
             // bottom that is the space windows always left free.
             let (top, bottom, left, right) =
                 Appearance::from_code(self.appearance).taskbar.insets();

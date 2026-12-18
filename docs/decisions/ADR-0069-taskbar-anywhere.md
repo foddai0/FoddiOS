@@ -1,4 +1,4 @@
-# ADR-0064: A taskbar on any edge, a floating style and icon shapes
+# ADR-0069: A taskbar on any edge, a floating style and icon shapes
 
 - Status: accepted (2026-12-18)
 
@@ -34,7 +34,7 @@ and the cards with coordinates that assumed the bottom edge.
   than at the bottom (48); on the sides it is 56 wide.
 - **The floating style** is a pill with round ends, centred on its edge
   with a 10 pixel margin, a soft shadow and a light rim, over frosted
-  glass (ADR-0065) with a lighter tint than the docked bar. Choosing it in
+  glass (ADR-0070) with a lighter tint than the docked bar. Choosing it in
   Settings also turns on the one-colour icons, which the user can turn
   back.
 - **The display server reserves what the bar takes.** `Taskbar::insets`

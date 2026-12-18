@@ -103,7 +103,7 @@ impl Mode {
     }
 }
 
-/// The desktop background (ADR-0063). Every one takes its colours from
+/// The desktop background (ADR-0068). Every one takes its colours from
 /// the theme and the mode.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -161,7 +161,7 @@ impl Wallpaper {
     }
 }
 
-/// The screen edge the taskbar sits on (ADR-0064).
+/// The screen edge the taskbar sits on (ADR-0069).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum BarEdge {
@@ -212,7 +212,7 @@ impl BarEdge {
     }
 }
 
-/// Where the taskbar is and what it looks like (ADR-0064).
+/// Where the taskbar is and what it looks like (ADR-0069).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Taskbar {
     pub edge: BarEdge,
@@ -617,7 +617,7 @@ pub struct Brand {
     pub wall_top: Color,
     pub wall_bottom: Color,
     pub wall_glows: [Color; 3],
-    /// The moving wallpapers (ADR-0063): sky top and bottom, three lights.
+    /// The moving wallpapers (ADR-0068): sky top and bottom, three lights.
     pub aurora_sky: [Color; 2],
     pub aurora_lights: [Color; 3],
 }

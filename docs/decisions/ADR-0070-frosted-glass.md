@@ -1,4 +1,4 @@
-# ADR-0065: Frosted glass for the taskbar, menus and cards
+# ADR-0070: Frosted glass for the taskbar, menus and cards
 
 - Status: accepted (2026-12-18)
 

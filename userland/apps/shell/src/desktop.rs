@@ -122,7 +122,7 @@ fn tile_color(c: Color) -> Color {
 
 include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
-/// Where the taskbar is and how its buttons are laid out (ADR-0064),
+/// Where the taskbar is and how its buttons are laid out (ADR-0069),
 /// worked out from the setting and the main screen's size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct BarGeom {

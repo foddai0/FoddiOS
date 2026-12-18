@@ -326,7 +326,7 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
   dump:build/screen-appearance-maestrale-$$fw.ppm \
   $(WALLPAPER_SCRIPT)
 
-# Background (ADR-0063), from the Appearance page: open Background, pick
+# Background (ADR-0068), from the Appearance page: open Background, pick
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
@@ -337,7 +337,7 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
   dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm \
   $(TASKBAR_SCRIPT)
 
-# Taskbar (ADR-0064), from the Appearance page: open Taskbar, move the bar
+# Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
 # to the top, make it a floating pill (which also picks one-colour icons)
 # with round icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.

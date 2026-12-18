@@ -2,7 +2,7 @@
 //! (ADR-0031). Each choice is a tile with a small picture of the desktop
 //! drawn with that choice's own tokens. Picking one asks the display
 //! server to switch every program; the shell saves it. The Background
-//! sub-page picks the wallpaper (ADR-0063): each one is shown in the
+//! sub-page picks the wallpaper (ADR-0068): each one is shown in the
 //! current theme's colours, since they all follow it.
 
 use foddi_gfx::theme::{self, Appearance, BarEdge, Mode, Taskbar, Theme, Wallpaper};

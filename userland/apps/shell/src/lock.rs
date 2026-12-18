@@ -4,7 +4,7 @@
 //! passwords yet (one local user): signing in just opens the desktop.
 //! They appear at boot once a profile is saved on the disk, and from the
 //! F menu ("Lock"). A moving wallpaper keeps moving behind them
-//! (ADR-0063), at the pace the desktop uses.
+//! (ADR-0068), at the pace the desktop uses.
 
 use core::fmt::Write;
 

@@ -320,7 +320,7 @@ pub fn icon_radius(size: i32, usual: i32) -> i32 {
     if bar.round_icons && bar.shape_everywhere { size / 2 } else { usual }
 }
 
-/// An app icon's tile (ADR-0064): `fill` as a soft top-to-bottom gradient
+/// An app icon's tile (ADR-0069): `fill` as a soft top-to-bottom gradient
 /// (a little lighter at the top, a little deeper at the bottom) with a
 /// faint light rim at the top, so the tile reads as a lit surface rather
 /// than a flat block of colour. The glyph goes on top.
