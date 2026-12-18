@@ -330,7 +330,7 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
-WALLPAPER_SCRIPT = move:-2000,-2000 move:565,666 press release until:settings:_page_background wait:0.5 \
+WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
   dump:build/screen-wallpaper-glow-$$fw.ppm \
   move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
@@ -342,16 +342,16 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:565,666 press release until:settings:_p
 # with round icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
-  move:-2000,-2000 move:809,664 press release until:settings:_page_taskbar wait:0.5 \
-  move:-2000,-2000 move:581,278 press release until:shell:_taskbar_top_docked wait:1 \
+  move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
+  move:-2000,-2000 move:725,280 press release until:shell:_taskbar_top_docked wait:1 \
   dump:build/screen-taskbar-top-$$fw.ppm \
-  move:-2000,-2000 move:879,381 press release until:shell:_taskbar_top_floating wait:0.5 \
-  move:-2000,-2000 move:879,557 press release until:one-colour_icons,_round_icons wait:1 \
+  move:-2000,-2000 move:1023,383 press release until:shell:_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
   dump:build/screen-taskbar-floating-$$fw.ppm \
-  move:-2000,-2000 move:766,557 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
-  move:-2000,-2000 move:766,469 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
-  move:-2000,-2000 move:766,381 press release until:shell:_taskbar_top_docked wait:0.5 \
-  move:-2000,-2000 move:436,278 press release until:shell:_taskbar_buttons_at wait:1 \
+  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
   dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
