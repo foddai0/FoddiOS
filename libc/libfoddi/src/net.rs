@@ -164,7 +164,7 @@ pub const UDP_EXCHANGE: u64 = 21;
 /// `data[0]` how many. Whether the firewall lets anyone reach them is in
 /// its rules (`FW_RULES`).
 pub const NET_LISTENING: u64 = 22;
-/// netd: traffic on the network card since boot (ADR-0066). Reply:
+/// netd: traffic on the network card since boot (ADR-0072). Reply:
 /// `data[0]` bytes received, `data[1]` bytes sent, `data[2]` frames
 /// received, `data[3]` frames sent, `data[4]` 1 when an address is set.
 pub const NET_COUNTERS: u64 = 23;

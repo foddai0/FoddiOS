@@ -69,7 +69,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 | 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
 | 57 | `power_button` | `system`, notification, bits | 1 if the machine has a power button the kernel armed (ACPI fixed power button), 0 if not; from then on each press sets `bits` on the notification (needs `SEND` on it and the system control capability). Only the last binding is kept (ADR-0071) |
-| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0066) |
+| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0072) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -106,7 +106,7 @@ mode.
 
 ## Performance record
 
-`sys_perf` (ADR-0066) feeds the Task Manager's Performance view. Its record is little-endian
+`sys_perf` (ADR-0072) feeds the Task Manager's Performance view. Its record is little-endian
 64-bit words: the record's length in words (46); flags (bit 0 core temperature present, bit 1
 package temperature present, bit 2 APERF/MPERF present, bit 3 the processor throttles because
 of heat, bit 4 running under a hypervisor); thread switches, hardware interrupts and system

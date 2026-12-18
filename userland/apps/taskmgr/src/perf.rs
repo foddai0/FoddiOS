@@ -4,7 +4,7 @@
 //! Every second [`Monitor::sample`] reads the counters (`sys_info`,
 //! `sys_perf`, netd's `NET_COUNTERS`, storaged's `STG_IO`, the display
 //! server's `DISPLAY_STATS`) and turns their growth into rates; between
-//! two samples the charts slide left smoothly (ADR-0066).
+//! two samples the charts slide left smoothly (ADR-0072).
 
 use core::cell::{Cell, UnsafeCell};
 use core::fmt::Write;

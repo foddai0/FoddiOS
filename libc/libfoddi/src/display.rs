@@ -85,7 +85,7 @@ pub const POINTER_EASE: u64 = 22;
 /// display server then drives the outputs through the GPU protocol.
 pub const GPU_REGISTER: u64 = 24;
 
-/// Any client: composition counters (ADR-0066). Reply: `data[0]` frames
+/// Any client: composition counters (ADR-0072). Reply: `data[0]` frames
 /// composed since start, `data[1]` pixels composed, `data[2]` time spent
 /// composing in time-stamp counter ticks, `data[3]` 1 when a GPU driver
 /// (virtio-gpu) drives the screens, 0 on the firmware framebuffer,

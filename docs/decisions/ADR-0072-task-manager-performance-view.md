@@ -1,4 +1,4 @@
-# ADR-0066: The Task Manager's Performance view
+# ADR-0072: The Task Manager's Performance view
 
 - Status: accepted (2026-12-18; asked by Valerio: "usage charts, CPU, GPU, computer data, temperatures, every data we get")
 

@@ -4,7 +4,7 @@
 //! how much memory is in use, with their last minute as small charts; the
 //! list below has one row per process with its state, its share of the
 //! processor over the last second and its memory. **Performance**
-//! (`perf.rs`, ADR-0066): live charts of the processor (per core),
+//! (`perf.rs`, ADR-0072): live charts of the processor (per core),
 //! memory, each disk, the network, graphics and the sensors, with the
 //! facts of each device; the charts slide smoothly between samples. Tab
 //! (or a click on the tabs) switches between them; on Performance the
