@@ -253,7 +253,7 @@ in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT.
 ## Program layout
 
 User programs are static ELF64 executables linked at `0x400000`
-(`userland/user.ld`). The kernel maps a 64 KiB stack ending at
+(`userland/user.ld`). The kernel maps a 128 KiB stack ending at
 `0x7fff_ffff_0000` and starts the program at its ELF entry point with all
 general-purpose registers cleared. `libfoddi` provides the `_start` entry
 point (`libfoddi::entry!(main)`), the system call wrappers and

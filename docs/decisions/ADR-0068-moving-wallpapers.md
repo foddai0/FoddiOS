@@ -10,7 +10,7 @@ follow the accent colour (blue with Maestrale, orange with Orange), on the
 desktop and behind the lock and sign-in screens.
 
 Everything is drawn by the CPU (there is no GPU acceleration yet), the
-shell has a 64 KiB stack and no heap, and the boot tests run under
+shell had a 64 KiB stack (128 KiB since the aurora preview went into Settings) and no heap, and the boot tests run under
 emulation, where the same code is tens of times slower. A wallpaper that
 moves must not make the desktop slower to use, on any of these.
 

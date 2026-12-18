@@ -1204,7 +1204,7 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Claude's diagnosis:" || { echo "FAIL: no diagnosis in the day's report"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (stand-in): the program kept taking memory" || { echo "FAIL: the diagnosis request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 1 110 0 0 30 26000 0$$" || { echo "FAIL: the diagnosis is not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 2 220 0 0 60 52000 0$$" || { echo "FAIL: the two diagnoses (leak, idle program) are not in the usage ledger"; exit 1; }; \
 	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
