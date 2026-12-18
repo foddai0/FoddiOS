@@ -112,6 +112,7 @@ fn launch(
     std: [Option<u64>; 3],
     env: &[String],
     startup: &Startup,
+    console: Option<u64>,
 ) -> Result<(ipc::Handle, u32), u32> {
     let r = files::resolve(path)?;
     let foddi_path = alloc::format!("/{}/{}", r.mount, r.path);
@@ -160,12 +161,17 @@ fn launch(
     // Standard handles that are pipes: capabilities 2, 3... and two bits
     // each in start argument 3 (see `adopt_std_handles`).
     let mut passed = alloc::vec::Vec::new();
+    // A pipe that stands for the console (the parent's, or the one this
+    // process got from its own parent) is marked as such.
+    let own_console = crate::process::get().console_out;
     let mut bits = 0u64;
     for (i, h) in std.iter().enumerate() {
         if let Some(Object::Pipe(end)) = h.and_then(files::get) {
             grants.push(Grant::all(end.pass_on()));
             passed.push(h.unwrap());
-            bits |= (1 + end.write as u64) << (2 * i);
+            let is_console = end.write && (*h == console || (h.is_some() && *h == own_console));
+            let kind = if is_console { 3 } else { 1 + end.write as u64 };
+            bits |= kind << (2 * i);
         }
     }
     let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
@@ -262,7 +268,7 @@ pub(crate) fn create_process(
         pump = Some((files::insert(Object::Pipe(read)), w));
     }
     let env = environment.unwrap_or_else(crate::env::strings);
-    let launched = launch(&full, &line, &cwd, std, &env, &startup_data);
+    let launched = launch(&full, &line, &cwd, std, &env, &startup_data, pump.map(|(_, w)| w));
     if let Some((read, write)) = pump {
         // The child holds its own write end now (or failed to start).
         files::close(write);
@@ -390,8 +396,9 @@ fn std_handles(inherit: BOOL, startup: *const u8) -> [Option<u64>; 3] {
 }
 
 /// Opens the standard handles the parent passed on (start argument 3, two
-/// bits per handle: 1 = read end of a pipe, 2 = write end; their
-/// capabilities follow the launch block and the display, in order).
+/// bits per handle: 1 = read end of a pipe, 2 = write end, 3 = write end
+/// that carries the parent's console; their capabilities follow the launch
+/// block and the display, in order).
 pub fn adopt_std_handles(bits: u64, first_cap: ipc::Handle) {
     let mut cap = first_cap;
     for i in 0..3 {
@@ -399,8 +406,20 @@ pub fn adopt_std_handles(bits: u64, first_cap: ipc::Handle) {
         if kind == 0 {
             continue;
         }
-        if let Some(end) = pipe::adopt(cap, kind == 2) {
-            crate::process::get().std[i] = Some(files::insert(Object::Pipe(end)));
+        let console = kind == 3;
+        if let Some(end) = pipe::adopt(cap, kind >= 2) {
+            let h = files::insert(Object::Pipe(end));
+            let p = crate::process::get();
+            p.std[i] = Some(h);
+            if console {
+                // Output and error usually share one pipe; the first marked
+                // handle stands for the console, a second one too.
+                if p.console_out.is_none() {
+                    p.console_out = Some(h);
+                } else {
+                    p.console_err = Some(h);
+                }
+            }
         }
         cap += 1;
     }

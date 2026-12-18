@@ -257,6 +257,12 @@ release moves it under its version when `develop` is merged into `main`.
   the Common Item Dialog (`IFileOpenDialog`, `IFileSaveDialog`,
   `IShellItem`). Text in Windows programs advances by whole pixels, so
   character widths add up to text extents. xnote.exe has a Format menu.
+- Windows programs, day 16: the shell. `ShellExecute(Ex)` opens folders
+  and documents in Files and starts programs; `SHFileOperation` copies,
+  moves, renames and deletes with wildcards; shell links (`.lnk`) through
+  `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
+  `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
+  and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
 
 ### Fixed
 - The setup screen shows the real version (it said "0.1 preview"), and

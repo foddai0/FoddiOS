@@ -91,6 +91,10 @@ pub struct Process {
     /// Standard input, output and error when they are not the console:
     /// a file or pipe handle (`SetStdHandle`, or passed on by the parent).
     pub std: [Option<u64>; 3],
+    /// Pipe handles that carry the parent's console (output and error),
+    /// so that console functions such as `WriteConsoleW` accept them.
+    pub console_out: Option<u64>,
+    pub console_err: Option<u64>,
     pub startup: Startup,
 }
 
@@ -141,6 +145,8 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         mounts: Vec::new(),
         handles: Vec::new(),
         std: [None; 3],
+        console_out: None,
+        console_err: None,
         startup: Startup::default(),
         dlls: Vec::new(),
         dll_order: Vec::new(),
