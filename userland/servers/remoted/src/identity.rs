@@ -1,6 +1,7 @@
 //! The server's key and certificate. They are made at the first start and
 //! kept in `FoddiOS/remote-tls` (magic, key, certificate), so the
-//! fingerprint clients remember stays the same. The certificate names no
+//! fingerprint clients remember stays the same. The private key is stored
+//! unencrypted, like the web panel's. The certificate names no
 //! address: clients trust it by its fingerprint, not by a name.
 
 use foddi_tls::cert::{self, Params};

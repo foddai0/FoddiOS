@@ -43,6 +43,15 @@ makes its key and certificate once and keeps them on its disk, so the
 fingerprint stays the same; the certificate names no address and clients
 do not go by its dates.
 
+The private key is stored unencrypted in `FoddiOS/remote-tls`, like the
+web panel's in `FoddiOS/tls`: anyone who can read the machine's disk can
+pretend to be this server, and deleting the file makes a new key and
+fingerprint. The password travels inside TLS to whichever server the
+client accepted, so a user who accepts a fingerprint without comparing it
+may give the administrator password, which also opens the web panel, to
+another machine; the password-authenticated key exchange reserved below
+removes this. This is unaudited, experimental code (see SECURITY.md).
+
 ## Messages
 
 Every message has a 6-byte header:
@@ -89,7 +98,7 @@ from waiting behind pictures.
 Order: `HELLO`, `WELCOME`, `SIGN_IN`, `SIGNED_IN` (the last two repeat
 after results 1 and 2, on the same connection, at most five times),
 `MONITORS`, `SCREENS`, then everything else. The server sends nothing
-about the desktop before result 0. 
+about the desktop before result 0.
 
 The account is the machine's administrator: the name `admin` and the
 password set in the web administration panel. Result 4 means nobody can
@@ -100,6 +109,12 @@ whatever the password, for one minute, then twice as long after each
 further five, up to an hour, until someone signs in. The server ends a
 connection after its fifth refused attempt. It does not log the names of
 refused attempts.
+
+Known limit of this draft: the pause is shared, so any device on the
+local network can keep everybody out of remote desktop by sending wrong
+passwords; the web panel and the machine's own screen are not affected,
+and a restart clears the pause. A pause per address is planned with the
+hardening work.
 
 A password-authenticated key exchange
 will later be offered as `auth` 2 with its own messages (kinds 16–19 are
@@ -229,6 +244,9 @@ plainest form meanwhile.
 | Copying a rectangle the receiver already shows, when the window system reports a move or scroll | parts | RFB 1998 (CopyRect) |
 | Finding moved content by searching with hashes; caches of tiles keyed by hash | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG6) |
 | Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG6) |
+| A pause after repeated wrong passwords, doubling up to a limit | sign-in | ordinary engineering (binary exponential back-off as in Ethernet, 1970s; growing delays after failed logins in time-sharing systems) |
+| The client names its keyboard layout; the server turns key positions into characters with its own layout tables | input | ordinary engineering (key positions with a separate keyboard mapping, as in the X Window System protocol of the 1980s); layout tables written for FoddiOS (`foddi_keymap`) |
+| Characters sent as text when they have no key position | input | ordinary engineering; RFB 1998 sends keys as character symbols |
 | Pointer drawn by the client from shapes sent once | pointer | RFB cursor pseudo-encodings (about 2000); X11 and others earlier |
 | Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988–1989) |
 | Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG6), for anything beyond the reduced form of ADR-0063 |

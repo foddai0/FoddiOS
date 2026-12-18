@@ -95,6 +95,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 ## Tier 4 — server, NAS and virtual machines
 
 Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V6, ADR-0015 virtual machines) keep the order and criteria given in `ROADMAP.md`. Notes for the security tier: the web panel (S2) must sit behind SEC1 (its port is opened by a rule, local network only by default) and move to HTTPS in S6; file sharing (S3) opens its ports only while a share is enabled; the virtual switch (V4) applies the firewall to FoddiOS's own address, not to guests on an external switch.
+- remoted's log lines carry client addresses; strip or shorten them before any journal excerpt is sent to Claude (legal review of S8 days 3-4).
 
 ## Waiting on Valerio (do not block on these)
 
