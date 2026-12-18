@@ -1,0 +1,63 @@
+# ADR-0061: Claude's background care: automatic fixes, notifications, undo
+
+- Status: proposed (2026-12-18, A track: A3 self-repair and A4 Security Center); plan in steps
+
+## Context
+Valerio does not want to ask Claude about security or performance (2026-12-18): FoddiOS should
+find and fix problems by itself, in the background, and tell the user afterwards through the
+notification centre, for example "Claude improved your system's security: fixed 2 issues" or
+"Claude freed 600 MB of memory: 2 background programs were not using it". Everything it does must
+follow the user's rules (Off / Ask / Automatic, ADR-0033) and be undoable from a history.
+
+Today healthd ends runaway programs under the repair rules (A3), securityd quarantines known
+malicious files and reports the rest (A4), and the Security page shows a score with advice. The
+notification centre (D8, ADR-0044 on its branch) is about to land.
+
+## Decision
+1. **One action history** (`foddi-health::history`, host-tested): every automatic or accepted
+   action is a line in `FoddiOS/actions.log`: time, family, what was done, why, and how to undo it
+   (`undo=restore <quarantine name>`, `undo=allow tcp 445 local`, `undo=start <program>`). healthd
+   owns the file; securityd sends its actions to healthd, so there is one writer. Settings >
+   System > Health gets a **History** list with an **Undo** button per line; undoing is itself
+   logged.
+2. **Notifications, batched**: healthd posts one notice per run of actions to the notification
+   centre (at most one every 10 minutes per family), in the user's language from the catalogs:
+   "FoddiOS freed 600 MB of memory (2 programs)", "FoddiOS fixed 2 security issues". The notice
+   opens the History. With the Claude diagnosis switch on (ADR-0034), Claude writes one sentence of
+   explanation for the notice; without it the notice is plain text. Claude never acts outside the
+   rules: it explains and, for problems without a rule, proposes (an Ask card).
+3. **New repair families**, each Off / Ask / Automatic in Settings > System > Health, default Ask:
+   - `idle-memory`: a user program (never a system service) with no visible window for 15 minutes
+     that holds 128 MiB or more. Fix: end it; undo: start it again (its unsaved state is gone, so
+     the rule's text says so, and programs with an open document are only proposed).
+   - `suspicious-file`: a disguised program in a downloads folder. Fix: move it to the quarantine
+     (known malicious files already are, always); undo: restore it.
+   - `exposed-service`: a firewall rule that opens a FoddiOS service nobody uses (SMB or NFS with
+     no shared folder, the web panel never signed in to for 30 days). Fix: remove the rule; undo:
+     add it back.
+   - Risks on other devices of the home network cannot be fixed from here: they stay findings on
+     the Security page, with a notice once when a new one appears.
+4. **Security page**: the line that asks the user to ask Claude goes; in its place the last
+   automatic fix and a link to the History ("Last fix by FoddiOS: ...").
+
+## Steps
+1. History file, healthd's writer and Settings' History list with Undo (no new families yet:
+   the existing end-program repairs are logged).
+2. Notifications from healthd through the notification centre (after D8 lands).
+3. `idle-memory` (healthd knows memory per process; the display knows which have visible windows).
+4. `suspicious-file` and `exposed-service` (securityd proposes, healthd applies under the rules).
+5. Claude's one-line explanations of notices, and the Security page's "Last fix" line.
+
+Each step extends `make test` in the `healthtest` boots.
+
+## Alternatives
+- *Claude decides each fix*: needs the network and a key for every action and is harder to
+  predict; plain rules decide, Claude explains.
+- *A separate history per service*: one file is what the user sees and undoes; one writer avoids
+  two programs racing on it.
+
+## Consequences
+- healthd grows a small IPC for other services' actions and for undo; securityd gets a healthd
+  badge.
+- Some fixes cannot be undone completely (an ended program loses unsaved work): those default to
+  Ask and say so in their rule's description.
