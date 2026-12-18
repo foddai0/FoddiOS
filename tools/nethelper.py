@@ -26,8 +26,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
 - On 8443, local model downloads (ADR-0055): /models/NAME redirects to
-  /lfs/NAME, which serves build/llm/NAME with range requests. The first
-  full request for a file stops half way, so the download must resume;
+  /lfs/NAME, which serves build/llm/NAME with range requests. A request
+  without a Range header stops half way, so the download must resume;
   /lfs/broken.gguf is tiny-llama-f32.gguf with one byte changed, which
   FoddiOS must refuse.
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
@@ -79,8 +79,6 @@ def dns_server():
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
 LLM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "llm")
-LLM_STARTED = set()
-LLM_LOCK = threading.Lock()
 
 
 def llm_file(name):
@@ -278,9 +276,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
         start = int(m.group(1)) if m else 0
-        with LLM_LOCK:
-            first = name not in LLM_STARTED and start == 0
-            LLM_STARTED.add(name)
         self.send_response(206 if m else 200)
         if m:
             self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
@@ -289,8 +284,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         body = data[start:]
-        # The first full download of a file breaks off half way.
-        self.wfile.write(body[:len(body) // 2] if first and name != "broken.gguf" else body)
+        # A download from the start (no Range) always breaks off half way,
+        # so every boot (BIOS, then UEFI, against the same helper) must
+        # resume it; the damaged copy is sent whole, to be refused.
+        cut = not m and name != "broken.gguf"
+        self.wfile.write(body[:len(body) // 2] if cut else body)
         self.wfile.flush()
         self.close_connection = True
 
