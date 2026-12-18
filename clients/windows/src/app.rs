@@ -120,6 +120,8 @@ struct Session {
     monitors: Vec<Monitor>,
     /// The monitor the pointer was last on.
     pointer: u8,
+    /// The pointer report last sent: monitor, place, buttons.
+    sent: (u8, u16, u16, u8),
 }
 
 #[derive(Default)]
@@ -342,6 +344,7 @@ fn connect(hwnd: HWND) {
             sizing: false,
             monitors: monitors.clone(),
             pointer: 0,
+            sent: (0, u16::MAX, u16::MAX, 0),
         });
     });
     // SAFETY: asks for this thread's keyboard layout; no pointers.
@@ -679,11 +682,15 @@ fn pointer(hwnd: HWND, w: WPARAM, l: LPARAM) {
         }
     }
     // While a button is down the pointer stays ours outside the window.
-    // SAFETY: a window of this thread.
+    // Only when that changes: taking or giving back the pointer makes
+    // the system report its place again, and doing it for every report
+    // would never end.
+    // SAFETY: windows of this thread; no pointers.
     unsafe {
-        if buttons != 0 {
+        let held = GetCapture() == hwnd;
+        if buttons != 0 && !held {
             SetCapture(hwnd);
-        } else {
+        } else if buttons == 0 && held {
             ReleaseCapture();
         }
     }
@@ -701,12 +708,18 @@ fn pointer(hwnd: HWND, w: WPARAM, l: LPARAM) {
         let (w, h) = client_size(hwnd);
         (0, low(l).clamp(0, (w - 1).max(0)) as u16, high(l).clamp(0, (h - 1).max(0)) as u16)
     };
-    ui(|u| {
-        if let Some(s) = u.session.as_mut() {
-            s.pointer = monitor as u8;
+    // The system repeats a place now and then; the server gets it once.
+    let now = (monitor as u8, x, y, buttons);
+    let new = ui(|u| match u.session.as_mut() {
+        Some(s) if s.sent != now => {
+            (s.pointer, s.sent) = (now.0, now);
+            true
         }
+        _ => false,
     });
-    send(Input::Pointer { monitor: monitor as u8, x, y, buttons });
+    if new {
+        send(Input::Pointer { monitor: now.0, x, y, buttons });
+    }
     if full && y == 0 && buttons == 0 {
         show_bar(monitor);
     }

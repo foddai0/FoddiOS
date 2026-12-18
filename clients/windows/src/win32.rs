@@ -255,6 +255,7 @@ unsafe extern "system" {
     pub fn GetKeyboardLayout(thread: u32) -> HANDLE;
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> i32;
+    pub fn GetCapture() -> HWND;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, ex_style: u32) -> i32;
     pub fn SetProcessDpiAwarenessContext(context: isize) -> i32;
