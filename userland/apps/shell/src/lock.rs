@@ -18,7 +18,7 @@ use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{Display, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::{ipc, println, syscall};
 
-use crate::desktop::{WALL_SHARE, WallClock};
+use crate::desktop::{WallClock, frame_wait};
 use crate::setup::Name;
 use crate::{TIMER_CLOCK, TIMER_WALL};
 
@@ -262,7 +262,7 @@ pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()>
             s.draw(d);
             dirty = false;
             let took = syscall::uptime_ms().saturating_sub(start);
-            motion.arm(d, (took * WALL_SHARE).max(aurora::FRAME_MS));
+            motion.arm(d, frame_wait(took));
         }
         if dirty {
             s.draw(d);

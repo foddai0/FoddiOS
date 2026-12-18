@@ -559,8 +559,9 @@ impl<'a> Desktop<'a> {
 
     /// Draws the next frame of a moving wallpaper and asks for the one
     /// after it. The wait grows with the time the frame took (drawing it
-    /// and composing the screen), so the wallpaper never takes more than
-    /// about an eighth of one processor, however slow the computer is.
+    /// and composing the screen, see [`frame_wait`]), so the wallpaper
+    /// never takes more than about an eighth of one processor, and far
+    /// less on a slow computer.
     fn wall_frame(&mut self, d: &Display) {
         self.motion.fired();
         if !foddi_gfx::theme::get().wallpaper.moves() {
@@ -574,10 +575,12 @@ impl<'a> Desktop<'a> {
         }
         let took = syscall::uptime_ms().saturating_sub(start);
         self.motion.frames += 1;
-        if self.motion.frames == 3 {
-            println!("shell: wallpaper moving, {took} ms a frame");
+        match self.motion.frames {
+            3 => println!("shell: wallpaper moving, {took} ms a frame"),
+            6 => println!("shell: wallpaper still moving"),
+            _ => {}
         }
-        self.motion.arm(d, (took * WALL_SHARE).max(aurora::FRAME_MS));
+        self.motion.arm(d, frame_wait(took));
     }
 
     // ---- layout -------------------------------------------------------------
@@ -1680,8 +1683,21 @@ fn hover_pill(c: &mut Canvas, r: Rect, state: State, radius: i32) {
     c.fill_round_rect_alpha(r, radius, color::overlay(), alpha);
 }
 
-/// A moving wallpaper may use one part in this many of a processor.
-pub const WALL_SHARE: u64 = 8;
+/// A moving wallpaper may use one part in this many of a processor: an
+/// eighth where a frame is quick, much less where it is slow (an old
+/// computer, or an emulated one), since there the frames are few anyway
+/// and each one holds up the display server for longer.
+const WALL_SHARE: u64 = 8;
+const WALL_SHARE_SLOW: u64 = 40;
+/// A frame that takes longer than this many milliseconds is slow.
+const SLOW_FRAME_MS: u64 = 50;
+
+/// How long to wait for the next frame after one that took `took` ms to
+/// draw and compose.
+pub fn frame_wait(took: u64) -> u64 {
+    let share = if took > SLOW_FRAME_MS { WALL_SHARE_SLOW } else { WALL_SHARE };
+    (took * share).max(aurora::FRAME_MS)
+}
 
 /// The clock of the moving wallpapers: where in their motion they are,
 /// and whether the timer for the next frame is running.
