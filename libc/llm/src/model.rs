@@ -446,6 +446,17 @@ impl Model<'_> {
     /// every possible next token in `s.logits`. Returns false if the
     /// context is full.
     pub fn forward(&self, s: &mut State, token: u32) -> bool {
+        self.step(s, token, true)
+    }
+
+    /// Like [`forward`](Self::forward), but without the scores, for prompt
+    /// tokens before the last: the output layer, as many rows as the
+    /// vocabulary, is a large part of the work of small models.
+    pub fn feed(&self, s: &mut State, token: u32) -> bool {
+        self.step(s, token, false)
+    }
+
+    fn step(&self, s: &mut State, token: u32, logits: bool) -> bool {
         let c = &self.config;
         if s.pos >= s.ctx || token as usize >= c.vocab {
             return false;
@@ -521,13 +532,16 @@ impl Model<'_> {
                 s.x[i] += s.xb[i];
             }
         }
+        s.pos += 1;
+        if !logits {
+            return true;
+        }
         rmsnorm(&mut s.xb, &s.x, &self.out_norm, c.eps);
         let out = self.output.as_ref().unwrap_or(&self.embed);
         if out.quantized() {
             s.xq.set(&s.xb);
         }
         out.matvec(&s.xb, &s.xq, &mut s.logits);
-        s.pos += 1;
         true
     }
 }

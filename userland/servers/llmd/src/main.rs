@@ -261,7 +261,13 @@ impl Llmd {
         {
             if a.done < a.prompt.len() {
                 let t = a.prompt[a.done];
-                if !l.model.forward(&mut l.state, t) {
+                let last = a.done + 1 == a.prompt.len();
+                let ok = if last {
+                    l.model.forward(&mut l.state, t)
+                } else {
+                    l.model.feed(&mut l.state, t)
+                };
+                if !ok {
                     a.state = STATE_FULL;
                     break;
                 }

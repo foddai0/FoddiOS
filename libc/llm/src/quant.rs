@@ -122,7 +122,8 @@ impl Type {
     }
 }
 
-fn half(b: &[u8], at: usize) -> f32 {
+#[inline(always)]
+pub(crate) fn half(b: &[u8], at: usize) -> f32 {
     f16_to_f32(u16::from_le_bytes([b[at], b[at + 1]]))
 }
 
@@ -168,7 +169,7 @@ impl QVec {
 /// From the block description: groups 0-3 use the low 6 bits of bytes 0-3
 /// (scales) and 4-7 (minimums); groups 4-7 combine the nibbles of bytes
 /// 8-11 with the top 2 bits of bytes 0-7.
-fn k_group_scale_min(j: usize, s: &[u8]) -> (i32, i32) {
+pub(crate) fn k_group_scale_min(j: usize, s: &[u8]) -> (i32, i32) {
     if j < 4 {
         ((s[j] & 63) as i32, (s[j + 4] & 63) as i32)
     } else {
@@ -321,6 +322,19 @@ pub fn dequantize(ty: Type, row: &[u8], out: &mut [f32]) {
 /// The dot product of one quantized row (any block type) with the
 /// quantized vector `x`.
 pub fn dot_row(ty: Type, row: &[u8], x: &QVec) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::kernels::dot_row(ty, row, x)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        dot_row_ref(ty, row, x)
+    }
+}
+
+/// [`dot_row`] with the weights unpacked to memory first: the plain
+/// version, kept for other processors and as the tests' reference.
+pub fn dot_row_ref(ty: Type, row: &[u8], x: &QVec) -> f32 {
     let n = x.q.len();
     debug_assert_eq!(row.len(), ty.row_bytes(n));
     let mut sum = 0.0f32;
@@ -464,6 +478,43 @@ mod tests {
                 ty.name()
             );
         }
+    }
+
+    /// The fused kernels (SSE2 and, where the processor has it, SSSE3)
+    /// against the plain version, on rows of every block type.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_kernels_match() {
+        let mut rng = Rng(0x1234_5678_9abc_def1);
+        for sse2 in [true, false] {
+            crate::kernels::force_sse2(sse2);
+            for ty in [
+                Type::Q4_0,
+                Type::Q4_1,
+                Type::Q5_0,
+                Type::Q5_1,
+                Type::Q8_0,
+                Type::Q4K,
+                Type::Q5K,
+                Type::Q6K,
+            ] {
+                for _ in 0..20 {
+                    let n = 768;
+                    let row = random_row(ty, n, &mut rng);
+                    let x: Vec<f32> = (0..n).map(|_| rng.float()).collect();
+                    let mut qx = QVec::new(n);
+                    qx.set(&x);
+                    let want = dot_row_ref(ty, &row, &qx);
+                    let got = crate::kernels::dot_row(ty, &row, &qx);
+                    assert!(
+                        (got - want).abs() <= 1e-4 * want.abs().max(1.0),
+                        "{} (sse2 {sse2}): {got} vs {want}",
+                        ty.name()
+                    );
+                }
+            }
+        }
+        crate::kernels::force_sse2(false);
     }
 
     #[test]
