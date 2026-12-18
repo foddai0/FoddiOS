@@ -55,8 +55,8 @@ pub const POINTER_NONE: u64 = 11;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
-/// bit 1 visible), `data[2..6]` up to 32 title bytes, length in
-/// `data[1] >> 8`.
+/// bit 1 visible), `data[2..6]` up to 32 title bytes, length in bits
+/// 8..16 of `data[1]`, the owner's client id in its bits 32..64.
 pub const WINDOW_LIST: u64 = 16;
 /// Shell only: show, raise and focus window `data[0]`; if it is already
 /// focused, hide it (minimize).
@@ -606,8 +606,9 @@ impl Display {
             id: msg.data[0] as u32,
             focused: msg.data[1] & 1 != 0,
             visible: msg.data[1] & 2 != 0,
+            client: msg.data[1] >> 32,
             title,
-            title_len: ((msg.data[1] >> 8) as usize).min(32),
+            title_len: ((msg.data[1] >> 8) as usize & 0xff).min(32),
         }))
     }
 
@@ -736,6 +737,8 @@ pub struct WindowInfo {
     pub id: u32,
     pub focused: bool,
     pub visible: bool,
+    /// The client id (from `CLIENT_NEW`) of the program that owns it.
+    pub client: u64,
     title: [u8; 32],
     title_len: usize,
 }
