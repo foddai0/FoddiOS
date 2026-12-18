@@ -123,6 +123,10 @@ pub struct App {
     pub load: Load,
     /// First hour shown in the hourly strip.
     pub hour_scroll: usize,
+    /// How far the forecast page is scrolled down, in pixels.
+    pub page_scroll: i32,
+    /// The whole forecast page, taller than the window (`view::page_height`).
+    pub page_image: Vec<u32>,
     // The map.
     pub base: BaseMap,
     pub view: View,
@@ -180,6 +184,7 @@ impl App {
     }
 
     pub fn select(&mut self, p: Place) {
+        self.page_scroll = 0;
         println!("weather: place {} ({:.2}, {:.2})", p.name, p.lat, p.lon);
         self.view.lon = p.lon;
         self.view.lat = p.lat;
@@ -338,6 +343,17 @@ impl App {
         self.particles.reset(self.grid.as_ref(), &self.view, self.hour);
     }
 
+    /// Draws the forecast page, which scrolls, into `page_image`.
+    pub fn render_page(&mut self, f: &Fonts) {
+        let h = view::page_height(self);
+        self.page_scroll = self.page_scroll.clamp(0, h - H);
+        let mut image = core::mem::take(&mut self.page_image);
+        image.resize((W * h) as usize, 0);
+        let mut c = Canvas::new(&mut image, W, h, W as usize);
+        view::draw_page(&mut c, f, self);
+        self.page_image = image;
+    }
+
     pub fn animating(&self) -> bool {
         self.page == Page::Map
             && self.window_focused
@@ -399,6 +415,8 @@ fn main() -> i32 {
         updated: 0,
         load: Load::Idle,
         hour_scroll: 0,
+        page_scroll: 0,
+        page_image: Vec::new(),
         base: BaseMap::load(),
         view,
         layer: Layer::Wind,
@@ -422,6 +440,9 @@ fn main() -> i32 {
         // While the map is dragged its old image is shifted instead.
         if app.page == Page::Map && !app.dragged {
             app.render_map(&f);
+        }
+        if app.page == Page::Forecast {
+            app.render_page(&f);
         }
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);
         view::draw(&mut c, &f, app);
