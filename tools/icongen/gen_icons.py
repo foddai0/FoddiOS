@@ -42,6 +42,8 @@ ICONS = [
     "mouse-pointer-2", "mouse", "sun", "sun-moon", "monitor-smartphone", "bot",
     "brain", "message-circle", "layers", "sliders-horizontal", "calendar",
     "picture-in-picture", "type", "server", "package",
+    # Games
+    "gamepad-2",
 ]
 
 UNIT = 64  # fixed-point units per icon unit

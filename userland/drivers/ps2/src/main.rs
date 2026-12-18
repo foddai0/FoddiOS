@@ -129,7 +129,9 @@ impl Keyboard {
 
     /// Turns a scancode byte into a key position and the modifiers held,
     /// if it completes a key press.
-    fn byte(&mut self, code: u8) -> Option<(u8, u8)> {
+    /// Takes a scancode byte; returns the key's usage, the modifiers held
+    /// and whether it was released.
+    fn byte(&mut self, code: u8) -> Option<(u8, u8, bool)> {
         if code == 0xe0 {
             self.extended = true;
             return None;
@@ -147,8 +149,7 @@ impl Keyboard {
             (set1::CTRL, true) => self.ctrl_right = !released,
             (set1::ALT, true) => self.altgr = !released,
             (set1::CAPS_LOCK, false) if !released => self.caps = !self.caps,
-            _ if released => {}
-            _ => return set1_usage(k, extended).map(|u| (u, self.mods())),
+            _ => return set1_usage(k, extended).map(|u| (u, self.mods(), released)),
         }
         None
     }
@@ -276,9 +277,9 @@ fn main() -> i32 {
                         }
                     }
                 }
-            } else if let Some((usage, mods)) = kbd.byte(b) {
+            } else if let Some((usage, mods, released)) = kbd.byte(b) {
                 flush(&mut pending);
-                send(INPUT_KEY, &[usage as u64, mods as u64]);
+                send(INPUT_KEY, &[usage as u64, mods as u64, released as u64]);
             }
         }
     }
