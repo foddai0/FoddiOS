@@ -75,6 +75,8 @@ const LIST_Y: i32 = DAILY.y + DAILY.h + 12;
 const LIST_HEAD: i32 = 40;
 const LIST_DAY: i32 = 34;
 const LIST_ROW: i32 = 40;
+/// The strip at the bottom with the data credit, over the scrolled page.
+const FOOTER_H: i32 = 22;
 const HOURS_SHOWN: usize = 24;
 const HOURS_MAX: usize = 48;
 
@@ -382,7 +384,7 @@ fn centered(c: &mut Canvas, f: &Font, cx: i32, y: i32, text: &str, col: Color) {
 pub fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
     match app.page {
-        Page::Forecast => draw_scrolled(c, app),
+        Page::Forecast => draw_scrolled(c, f, app),
         Page::Map => draw_map(c, f, app),
     }
     draw_header(c, f, app);
@@ -390,7 +392,7 @@ pub fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
 
 /// The part of the forecast page under the header, and a scroll bar when
 /// the page is taller than the window.
-fn draw_scrolled(c: &mut Canvas, app: &App) {
+fn draw_scrolled(c: &mut Canvas, f: &Fonts, app: &App) {
     let h = page_height(app);
     if app.page_image.len() < (W * h) as usize {
         return;
@@ -401,7 +403,11 @@ fn draw_scrolled(c: &mut Canvas, app: &App) {
         c.put_row(0, y, &app.page_image[row..row + W as usize]);
     }
     if h > H {
-        let view = H - HEADER_H;
+        // The data credit stays in view while the page scrolls.
+        c.fill_rect(Rect::new(0, H - FOOTER_H, W, FOOTER_H), color::canvas());
+        c.fill_rect(Rect::new(0, H - FOOTER_H, W, 1), color::separator());
+        draw_attribution(c, f, app);
+        let view = H - HEADER_H - FOOTER_H;
         let len = (view * view / (h - HEADER_H)).max(30);
         let top = HEADER_H + (view - len) * scroll / (h - H);
         c.fill_round_rect(Rect::new(W - 7, top + 2, 4, len - 4), 2, color::control_border());
@@ -523,11 +529,8 @@ fn draw_message(c: &mut Canvas, f: &Fonts, glyph: icon::Icon, title: &str, body:
 }
 
 fn draw_attribution(c: &mut Canvas, f: &Fonts, app: &App) {
-    draw_attribution_at(c, f, app, H - 10);
-}
-
-fn draw_attribution_at(c: &mut Canvas, f: &Fonts, app: &App, y: i32) {
     let lang = app.lang;
+    let y = H - 10;
     f.regular14.draw(c, PAD, y, tr(lang, "weather.attribution"), color::muted());
     if app.updated > 0
         && let Some(fc) = &app.forecast
@@ -690,15 +693,14 @@ fn draw_forecast(c: &mut Canvas, f: &Fonts, app: &App) {
 
     draw_hourly(c, f, app, fc);
     draw_daily(c, f, app, fc);
-    let bottom = draw_hour_list(c, f, app, fc);
-    draw_attribution_at(c, f, app, bottom + 30);
+    draw_hour_list(c, f, app, fc);
 }
 
 /// The height of the forecast page: the window, or more with a forecast
 /// (the hour-by-hour list).
 pub fn page_height(app: &App) -> i32 {
     match &app.forecast {
-        Some(fc) if app.place.is_some() => list_bottom(fc) + 40,
+        Some(fc) if app.place.is_some() => list_bottom(fc) + 12 + FOOTER_H,
         _ => H,
     }
 }
@@ -726,8 +728,7 @@ pub fn draw_page(c: &mut Canvas, f: &Fonts, app: &App) {
 
 /// Hour by hour, simpler than the strip: the hour, the sky, the
 /// temperature, rain and wind on one line, with a heading for each day.
-/// Returns where it ends.
-fn draw_hour_list(c: &mut Canvas, f: &Fonts, app: &App, fc: &crate::api::Forecast) -> i32 {
+fn draw_hour_list(c: &mut Canvas, f: &Fonts, app: &App, fc: &crate::api::Forecast) {
     let lang = app.lang;
     let units = app.units;
     let bottom = list_bottom(fc);
@@ -776,7 +777,6 @@ fn draw_hour_list(c: &mut Canvas, f: &Fonts, app: &App, fc: &crate::api::Forecas
         y += LIST_ROW;
         c.fill_rect(Rect::new(p.x + 16, y - 1, p.w - 32, 1), color::separator());
     }
-    bottom
 }
 
 /// The hours from now on.
