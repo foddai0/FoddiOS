@@ -1,4 +1,4 @@
-# ADR-0050: Respect for the user, learned from Windows feedback
+# ADR-0066: Respect for the user, learned from Windows feedback
 
 - Status: accepted
 - Date: 2026-12-17

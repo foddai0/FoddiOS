@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- Weekly research of Windows user feedback (ADR-0050): first report in
+- Weekly research of Windows user feedback (ADR-0066): first report in
   `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
   answer, and backlog tier W (WF1-WF11).
 - Release image (ADR-0050): `make release-iso` builds

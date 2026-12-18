@@ -55,7 +55,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 
 ## Tier W — lessons from Windows user feedback (asked by Valerio on 2026-12-17)
 
-Weekly research in `docs/research/windows-feedback/` (ADR-0050). Each item answers a complaint in that folder's index (`C<n>`). Before adding an item, check the index: a complaint gets one item only.
+Weekly research in `docs/research/windows-feedback/` (ADR-0066). Each item answers a complaint in that folder's index (`C<n>`). Before adding an item, check the index: a complaint gets one item only.
 
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|
