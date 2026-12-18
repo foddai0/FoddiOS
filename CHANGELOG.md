@@ -19,7 +19,7 @@ Release (`docs/RELEASING.md`).
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
-- Automatic updates from GitHub Releases (ADR-0051): every image checks
+- Automatic updates from GitHub Releases (ADR-0077): every image checks
   `https://github.com/foddai0/foddios/releases/latest/download` by default,
   and the updater follows HTTPS redirects.
 - Bundled apps that update on their own (ADR-0052): the browser lives in
