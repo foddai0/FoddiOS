@@ -20,7 +20,8 @@ NAME="$(basename "$ISO" .iso)-$FIRMWARE"
 LOG="$(dirname "$ISO")/$NAME.log"
 TIMEOUT="${QEMU_TIMEOUT:-60}"
 # "timeout" runs: QEMU_IDLE_TIMEOUT is the most they may last; they end
-# early once the expected lines are all in the log.
+# early once the expected lines are all in the log, QEMU_SETTLE seconds
+# later (default 1; more when the guest must still write to its disk).
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
 QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}"
@@ -42,6 +43,14 @@ fi
 if [[ -n "${QEMU_COM2:-}" ]]; then
     # A second serial port (COM2) written to $LOG.com2.
     QEMU_ARGS+=(-serial "file:$LOG.com2")
+fi
+# QEMU_ACCEL=kvm runs the guest on the host CPU's virtualization instead of
+# emulating it (tools/docker-gate.sh sets it when /dev/kvm is usable). The
+# default stays TCG, which every machine has. The R710 machine stays on TCG:
+# its Intel Westmere CPU model is not faithful under KVM on an AMD host, and
+# there the first boot of the installed system shows nothing (BACKLOG.md).
+if [[ -n "${QEMU_ACCEL:-}" && -z "${QEMU_R710:-}" ]]; then
+    QEMU_ARGS+=(-accel "$QEMU_ACCEL")
 fi
 if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
     # An installed system on the second disk (which gets the boot index).
@@ -205,7 +214,7 @@ if [[ "$EXPECT" == "timeout" ]]; then
             grep -qF -- "$text" "$LOG" 2>/dev/null || { all=0; break; }
         done
         if [[ $all -eq 1 ]]; then
-            sleep 1
+            sleep "${QEMU_SETTLE:-1}"
             EARLY=1
             kill "$QEMU_PID" 2>/dev/null
             break

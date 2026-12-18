@@ -173,7 +173,7 @@ pub fn log_read(system: Handle, from: u64, buf: &mut [u8]) -> Result<(u64, usize
 pub const PERF_CPUS: usize = 16;
 
 /// Counters and sensors for the Task Manager's performance view
-/// ([`perf`], ADR-0066). Temperatures are in thousandths of a degree
+/// ([`perf`], ADR-0068). Temperatures are in thousandths of a degree
 /// Celsius and 0 when the machine does not report them.
 #[derive(Clone, Copy, Default)]
 pub struct Perf {

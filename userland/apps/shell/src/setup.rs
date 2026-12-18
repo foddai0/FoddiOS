@@ -4,7 +4,7 @@
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Rect};
-use foddi_locale::{Lang, tr};
+use foddi_locale::{Lang, tr, tr_fmt};
 use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::ipc;
 use libfoddi::println;
@@ -185,7 +185,8 @@ impl Setup<'_> {
         ui::text_field(&mut c, &f.regular16, l.field, name.as_str(), placeholder, true, caret);
         let label = tr(lang, "setup.continue");
         ui::button(&mut c, &f.medium14, l.button, label, ButtonKind::Primary, state);
-        let footer = tr(lang, "footer.version");
+        let mut buf = [0u8; 64];
+        let footer = tr_fmt(lang, "footer.version", libfoddi::VERSION, &mut buf);
         let fw = f.regular14.width(footer);
         f.regular14.draw(&mut c, (w - fw) / 2, l.footer_y, footer, color::muted());
         let r = region.intersect(&c.bounds());

@@ -281,6 +281,28 @@ impl Bitmap {
         self.bits.as_mut_ptr()
     }
 
+    /// A bitmap holding `px` (top-down, `width` per row), alpha byte kept.
+    pub fn from_pixels(width: i32, height: i32, px: &[u32], dib: bool) -> Bitmap {
+        let mut b = Bitmap::new(width, height, false, dib);
+        let n = b.bits.len().min(px.len());
+        b.bits[..n].copy_from_slice(&px[..n]);
+        b
+    }
+
+    /// The pixels top-down as stored, with the alpha byte a program may
+    /// have written into a 32-bit DIB section.
+    pub fn top_down(&self) -> Vec<u32> {
+        let w = self.width as usize;
+        if !self.bottom_up {
+            return self.bits.to_vec();
+        }
+        let mut out = Vec::with_capacity(self.bits.len());
+        for row in self.bits.chunks(w).rev() {
+            out.extend_from_slice(row);
+        }
+        out
+    }
+
     pub fn pixels(&mut self) -> Pixels {
         let (w, h) = (self.width, self.height);
         let base = self.bits.as_mut_ptr();
@@ -1173,6 +1195,24 @@ pub fn draw_pixels(
                 Some((colour, alpha)) => mix(colour, c, alpha),
                 None => c,
             };
+        }
+    }
+    dst.damage(&dv, target);
+}
+
+/// Draws a `w` x `h` block of `0xAARRGGBB` pixels (top-down) at logical
+/// (x, y), each blended over what is there by its alpha.
+pub fn draw_argb(dst: &Dc, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
+    let Some(dv) = dst.view() else { return };
+    let (dx, dy) = dst.point_px(&dv, x, y);
+    if w <= 0 || h <= 0 || px.len() < (w * h) as usize {
+        return;
+    }
+    let target = Rect::new(dx, dy, w, h).intersect(&dv.clip);
+    for yy in target.y..target.bottom() {
+        for xx in target.x..target.right() {
+            let p = px[((yy - dy) * w + (xx - dx)) as usize];
+            dv.blend(xx, yy, p, p >> 24);
         }
     }
     dst.damage(&dv, target);

@@ -95,7 +95,7 @@ fn main() -> i32 {
         return fail("implausible time accounting");
     }
 
-    // The performance record (ADR-0066): counters only grow, one
+    // The performance record (ADR-0068): counters only grow, one
     // processor's times fit in the time since boot.
     let p1 = system::perf();
     syscall::sleep_ms(20);

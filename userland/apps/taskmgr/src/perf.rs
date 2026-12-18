@@ -4,7 +4,7 @@
 //! Every second [`Monitor::sample`] reads the counters (`sys_info`,
 //! `sys_perf`, netd's `NET_COUNTERS`, storaged's `STG_IO`, the display
 //! server's `DISPLAY_STATS`) and turns their growth into rates; between
-//! two samples the charts slide left smoothly (ADR-0066).
+//! two samples the charts slide left smoothly (ADR-0068).
 
 use core::cell::{Cell, UnsafeCell};
 use core::fmt::Write;
@@ -512,7 +512,7 @@ fn draw_entry(
     hover: bool,
     phase: u32,
 ) {
-    let line = chart::series(e.series);
+    let line = color::series(e.series);
     let spark = Rect::new(r.right() - 70, r.y + 10, 60, r.h - 20);
     // Inside the rounded corners, so it can be redrawn on its own.
     let inner = spark.inset(3);
@@ -576,7 +576,7 @@ fn chart_card(
         fr.redrew(inner);
     }
     for (k, &(h, s, _)) in lines.iter().enumerate() {
-        let mut style = Style::large(chart::series(s));
+        let mut style = Style::large(color::series(s));
         if k > 0 {
             // The second line: less fill, so the first stays readable.
             style.fill_top = 50;
@@ -603,7 +603,7 @@ fn draw_caption(
     if lines.len() > 1 {
         let mut x = r.x + f.regular14.width(caption) + 18;
         for &(_, s, name) in lines {
-            c.fill_circle(x + 4, r.y + 9, 4, chart::series(s));
+            c.fill_circle(x + 4, r.y + 9, 4, color::series(s));
             f.regular14.draw(c, x + 13, r.y + 14, name, color::muted());
             x += 13 + f.regular14.width(name) + 16;
         }

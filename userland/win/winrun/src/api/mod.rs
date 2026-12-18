@@ -19,6 +19,7 @@ pub mod fileinfo;
 pub mod filemap;
 pub mod folders;
 pub mod gdi32;
+pub mod iconapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod nls;
@@ -92,11 +93,12 @@ fn ole32_lookup(name: &[u8]) -> Option<usize> {
     ole32::lookup(name).or_else(|| com::lookup(name))
 }
 
-/// SHELL32.dll: command lines and the known folders.
+/// USER32.dll: windows, their placement, icons and cursors.
 fn user32_lookup(name: &[u8]) -> Option<usize> {
-    user32::lookup(name).or_else(|| winposapi::lookup(name))
+    user32::lookup(name).or_else(|| winposapi::lookup(name)).or_else(|| iconapi::lookup(name))
 }
 
+/// SHELL32.dll: command lines and the known folders.
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
     shell32::lookup(name).or_else(|| folders::lookup(name))
 }

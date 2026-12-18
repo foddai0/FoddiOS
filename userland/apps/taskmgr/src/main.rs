@@ -4,7 +4,7 @@
 //! how much memory is in use, with their last minute as small charts; the
 //! list below has one row per process with its state, its share of the
 //! processor over the last second and its memory. **Performance**
-//! (`perf.rs`, ADR-0066): live charts of the processor (per core),
+//! (`perf.rs`, ADR-0068): live charts of the processor (per core),
 //! memory, each disk, the network, graphics and the sensors, with the
 //! facts of each device; the charts slide smoothly between samples. Tab
 //! (or a click on the tabs) switches between them; on Performance the
@@ -101,10 +101,9 @@ enum Tab {
     Performance,
 }
 
-/// Whether charts move between samples. The design system's
-/// `anim::enabled()` (Settings > Appearance > Animations) replaces this.
+/// Whether charts move between samples (Settings > Appearance > Animations).
 fn animations() -> bool {
-    true
+    foddi_gfx::anim::enabled()
 }
 
 struct App {
@@ -342,7 +341,7 @@ fn meter(
     phase: u32,
 ) {
     ui::panel(c, r);
-    let line = chart::series(series);
+    let line = color::series(series);
     icon::draw(c, glyph, r.x + 16, r.y + 15, 18, line);
     f.medium14.draw(c, r.x + 42, r.y + 29, title, color::muted());
     let vw = f.medium20.width(value);
@@ -488,7 +487,7 @@ fn draw_processes(c: &mut Canvas, f: &Fonts, app: &App, phase: u32) {
         // A small bar behind the CPU figure shows the share at a glance.
         if row.cpu > 0 {
             let bar = Rect::new(x0 + COL_CPU.0 + 8, r.y + r.h / 2 - 2, 40, 4);
-            chart::bar(c, bar, row.cpu, chart::series(0));
+            chart::bar(c, bar, row.cpu, color::series(0));
         }
         let busy = if row.cpu >= 500 { color::warning() } else { text };
         right(c, COL_CPU, percent_text(row.cpu).as_str(), busy);

@@ -1,30 +1,18 @@
 //! Live charts: a history of samples drawn as a filled area with a line on
 //! top, sliding left smoothly while the next sample is awaited (the Task
-//! Manager's Performance view, ADR-0066).
+//! Manager's Performance view, ADR-0068).
 //!
 //! A chart is drawn immediate-mode style like the widgets: the program
 //! keeps a [`History`] per quantity, pushes a sample at every refresh and
 //! redraws with `phase` going from 0 (sample just arrived) to [`ONE`]
-//! (time for the next one). With animations off, it draws at `ONE` only.
+//! (time for the next one). With animations off (`anim::enabled()`), it
+//! draws at `ONE` only. Series colours are `ui::color::series`.
 
 use crate::ui::color;
 use crate::{Canvas, Color, Rect};
 
 /// Fixed-point one for `phase` (as the easing functions of the design system).
 pub const ONE: u32 = 1024;
-
-/// Colour of chart series `i` (0 is the accent). The design system's
-/// `color::series` will replace this one with the same name.
-pub fn series(i: usize) -> Color {
-    match i % 6 {
-        0 => color::primary(),
-        1 => color::by_mode(0x22d3ee, 0x0e7490),
-        2 => color::by_mode(0x4ade80, 0x15803d),
-        3 => color::by_mode(0xfbbf24, 0xb45309),
-        4 => color::by_mode(0xa78bfa, 0x6d28d9),
-        _ => color::by_mode(0xfb7185, 0xbe123c),
-    }
-}
 
 /// The last `N` samples of one quantity, oldest first.
 #[derive(Clone, Copy)]
