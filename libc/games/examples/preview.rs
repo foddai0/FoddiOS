@@ -13,8 +13,35 @@ fn save(path: &std::path::Path, w: i32, h: i32, pixels: &[u32]) {
     std::fs::write(path, out).unwrap();
 }
 
+fn pieces(dir: &std::path::Path) {
+    use foddi_gfx::{Canvas, Color, Rect};
+    let (w, h) = (70 * 8, 70 * 4);
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut c = Canvas::new(&mut px, w, h, w as usize);
+    let p = foddi_games::art::Pieces::new(70);
+    for row in 0..4 {
+        for col in 0..8 {
+            let dark = (row + col) % 2 == 1;
+            let sq = Rect::new(col * 70, row * 70, 70, 70);
+            c.fill_rect(sq, Color(if dark { 0x4f74ad } else { 0xc8d5e8 }));
+            if row < 2 {
+                if col < 6 {
+                    p.chess(&mut c, sq.x, sq.y, col as u8 + 1, row == 0, 255);
+                }
+            } else if col < 4 {
+                p.disc(&mut c, sq.x, sq.y, col % 2 == 0, col >= 2);
+            }
+        }
+    }
+    save(&dir.join("pieces.ppm"), w, h, &px);
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".".into()));
+    pieces(&dir);
+    if std::env::args().nth(2).as_deref() == Some("pieces") {
+        return;
+    }
     let mut race = Race::new(Pace::Steady, 3, 1);
     let world = World::new(&race.track);
     let mut r = Renderer::new(896, 504);
