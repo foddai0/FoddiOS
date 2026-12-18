@@ -9,6 +9,21 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
+  a Linux kernel directly (64-bit boot protocol) and emulates a 16550
+  serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
+  clock, a PCI bus, a virtio disk backed by an image file, a virtio
+  network card on the virtual switch, both with interrupts, and an
+  800x600 framebuffer. The boot test starts a small Linux with BusyBox in
+  a VM: it reaches its shell, reads and writes its disk, gets an address
+  by DHCP, pings the gateway and draws its console on the screen.
+- Internal and NAT virtual switches (V4, ADR-0015): besides the external
+  switch, a virtual machine can join an internal network with FoddiOS
+  only (192.168.138.0/24) or the NAT network (192.168.137.0/24), where
+  FoddiOS gives addresses by DHCP and carries the machines' TCP, UDP and
+  ping traffic out from its own address. The boot tests ping between
+  machines and FoddiOS on every switch, and the Linux guest reaches a
+  server on the host through the NAT switch.
 - Security watch: a `security-watch` agent for Claude Code
   (`.claude/agents/security-watch.md`) reads public vulnerability sources
   twice a week, maps them to FoddiOS components and audits the matching
