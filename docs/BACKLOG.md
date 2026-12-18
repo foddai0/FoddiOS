@@ -133,6 +133,7 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 ## Legal review follow-ups for A14 step 2 (ADR-0064)
 
 - When another provider becomes usable: name OpenAI and Moonshot AI in About (`about.trademarks`, with "Other names are trademarks of their owners"), in the README Trademarks section and in the website footer, and extend "not affiliated with" to them.
+- Gate for the Settings page that adds a provider: a destination-and-terms screen per provider (legal entity, country or "location not stated by the provider", links to its terms and privacy policy, what is sent, the date checked), shown before the key is saved; the diagnosis and optimization switches (`settings.health.diagnose_desc`, `settings.opt.claude.desc`) name the assigned service; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
 - Before the first send to a new provider, show its company, country and terms (Moonshot AI is a Chinese company; a custom host can be anyone). Read each provider's API terms and brand guidelines then, and add its prices only with the exact source page.
 
 ## Waiting on Valerio (do not block on these)

@@ -360,8 +360,20 @@ fn ask_compatible(
         let started =
             answer.start(&mut tls, host, path, auth, &body[..len], &mut err).map_err(tls_error)?;
         if let Err((status, n)) = started {
+            // A service's error message may repeat part of the key it
+            // was sent: such a message is never logged.
             let text = core::str::from_utf8(&err[..n]).unwrap_or("");
-            println!("claude-d: {name} answered {status}: {text}");
+            let key = auth.as_bytes().get(7..).unwrap_or(&[]);
+            let has =
+                |part: &[u8]| !part.is_empty() && err[..n].windows(part.len()).any(|w| w == part);
+            let echoed = key.len() >= 6 && (has(&key[..6]) || has(&key[key.len() - 4..]));
+            if status == 401 || status == 403 {
+                println!("claude-d: {name} refused the key (status {status}): enter it again");
+            } else if echoed {
+                println!("claude-d: {name} answered {status}");
+            } else {
+                println!("claude-d: {name} answered {status}: {text}");
+            }
             return Err(EIO);
         }
         println!("claude-d: asking {name} for a diagnosis ({} bytes of context)", question.len());
