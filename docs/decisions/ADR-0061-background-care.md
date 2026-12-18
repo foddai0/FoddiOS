@@ -73,7 +73,17 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    lines: Settings asks securityd (`SECURITY_RESTORE`) to put the file back; the file's hash goes
    to `FoddiOS/quarantine/allowed`, so it is not moved again, and the restore is logged; the
    original line then says "Undone". `HEALTH_RULES` now packs the modes 2 bits a family, so there
-   is room for more families. `exposed-service` is step 4b.
+   is room for more families.
+   `exposed-service` done (step 4b), for NFS first: NFS serves nobody while `FoddiOS/nfs` has no
+   `allow=` line, yet the default firewall opens its ports (111 and 2049) to the local network.
+   Under `exposed-service=auto` securityd closes them after each full scan (its netd capability
+   now carries the administrator bit) and logs one line whose undo (`allow:...`) puts back exactly
+   the rules it removed; Ask reports it once on the Security page. Once `FoddiOS/nfs` allows a
+   network, securityd opens the ports again by itself (logged) unless the user already undid it.
+   Its netd capability can change any firewall rule; a capability limited to closing and opening
+   rules would be narrower (backlog). Settings' Undo sends the line's
+   undo to securityd (`SECURITY_UNDO`, which replaces `SECURITY_RESTORE`). SMB is left alone: it
+   always shares the disk with the administrators, so an open SMB port is not proof of waste.
 5. Claude's one-line explanations of notices, and the Security page's "Last fix" line.
 
 Each step extends `make test` in the `healthtest` boots.

@@ -19,21 +19,22 @@ use libfoddi::syscall::ENOENT;
 pub const HEALTH: Handle = 5;
 
 /// The families shown, as in `foddi_health::FAMILIES`.
-pub const FAMILIES: [(&str, &str); 6] = [
+pub const FAMILIES: [(&str, &str); 7] = [
     ("memory-growth", "settings.health.memory_growth"),
     ("cpu-hog", "settings.health.cpu_hog"),
     ("low-memory", "settings.health.low_memory"),
     ("low-disk", "settings.health.low_disk"),
     ("idle-memory", "settings.health.idle_memory"),
     ("suspicious-file", "settings.health.suspicious_file"),
+    ("exposed-service", "settings.health.exposed_service"),
 ];
 
 /// Families that are only in the history (no rule of their own).
 const HISTORY_ONLY: [(&str, &str); 1] = [("malicious-file", "settings.history.malicious_file")];
 
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
-const RULES_Y: i32 = 200;
-const RULE_H: i32 = 48;
+const RULES_Y: i32 = 192;
+const RULE_H: i32 = 45;
 const SEG_W: i32 = 252;
 
 pub struct Page {
@@ -82,7 +83,7 @@ pub fn rule_rect(i: usize) -> Rect {
 
 /// The row of the diagnosis switch, below the rules.
 pub fn diagnose_rect() -> Rect {
-    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 84)
+    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 76)
 }
 
 pub fn seg_rect(i: usize) -> Rect {
@@ -169,11 +170,12 @@ impl Settings<'_> {
             let note = match FAMILIES[i].0 {
                 "idle-memory" => Some(tr(l, "settings.health.idle_memory.note")),
                 "suspicious-file" => Some(tr(l, "settings.health.suspicious_file.note")),
+                "exposed-service" => Some(tr(l, "settings.health.exposed_service.note")),
                 _ => None,
             };
             if let Some(note) = note {
-                f.medium14.draw(c, r.x + 20, r.y + 16, tr(l, key), color::foreground());
-                f.regular14.draw(c, r.x + 20, r.y + 33, note, color::muted());
+                f.medium14.draw(c, r.x + 20, r.y + 15, tr(l, key), color::foreground());
+                f.regular14.draw(c, r.x + 20, r.y + 31, note, color::muted());
             } else {
                 f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::foreground());
             }
@@ -297,7 +299,7 @@ impl Settings<'_> {
                 .find(|(name, _)| *name == e.family)
                 .map_or(e.family, |(_, key)| tr(l, key));
             let how = match e.how {
-                _ if e.action == "restore" => tr(l, "settings.history.by_you"),
+                _ if matches!(e.action, "restore" | "allow") => tr(l, "settings.history.by_you"),
                 history::How::Auto => tr(l, "settings.history.auto"),
                 history::How::Asked => tr(l, "settings.history.asked"),
             };
@@ -309,6 +311,8 @@ impl Settings<'_> {
                 "quarantine" if e.undo.is_some() => "settings.history.quarantine",
                 "quarantine" => "settings.history.quarantine_known",
                 "restore" => "settings.history.restore",
+                "close" => "settings.history.close",
+                "allow" => "settings.history.allow",
                 _ => "settings.history.other",
             };
             match undo_state(text, &e) {
@@ -354,15 +358,16 @@ enum Undo {
     Done,
 }
 
-/// The quarantined file of an undoable line (`restore:<stored>`).
+/// The undo of a line that securityd can undo (`restore:` a file,
+/// `allow:` firewall rules).
 fn restorable<'a>(e: &history::Entry<'a>) -> Option<&'a str> {
-    e.undo.and_then(|u| u.strip_prefix("restore:"))
+    e.undo.filter(|u| u.starts_with("restore:") || u.starts_with("allow:"))
 }
 
 fn undo_state(text: &str, e: &history::Entry) -> Undo {
-    let Some(stored) = restorable(e) else { return Undo::None };
-    // Putting a file back is logged with its stored name as the detail.
-    if history::newest_first(text).any(|r| r.action == "restore" && r.detail == stored) {
+    let Some(token) = restorable(e) else { return Undo::None };
+    // An undo is logged with the undone line's token as its detail.
+    if history::newest_first(text).any(|r| r.undo.is_none() && r.detail == token) {
         Undo::Done
     } else {
         Undo::Can
@@ -392,7 +397,8 @@ impl Settings<'_> {
             .map(|(i, _)| Target::HistoryUndo(i))
     }
 
-    /// Undoes the `i`-th row shown: puts its file back from the quarantine.
+    /// Undoes the `i`-th row shown: puts its file back from the quarantine
+    /// or opens its firewall rules again.
     pub fn history_undo(&mut self, i: usize) {
         let text = self.health.history_text();
         let Some(stored) = history::newest_first(text).nth(i).as_ref().and_then(restorable) else {
@@ -408,7 +414,7 @@ impl Settings<'_> {
             *slot = libfoddi::security::attach(crate::security::SECURITY, SECURITY_BUF).ok();
         }
         let r = match slot.as_mut() {
-            Some(buf) => libfoddi::security::restore(crate::security::SECURITY, buf, stored),
+            Some(buf) => libfoddi::security::undo(crate::security::SECURITY, buf, stored),
             None => Err(ENOENT),
         };
         match r {

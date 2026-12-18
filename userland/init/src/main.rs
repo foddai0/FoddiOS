@@ -202,8 +202,11 @@ fn main() -> i32 {
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
     // The Security Center probes the home network's devices (A5).
+    // It may also close firewall rules nobody needs under the user's
+    // exposed-service rule, and open them again (ADR-0061).
     let securityd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
+            .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
     // Backups to WebDAV and S3 destinations (ADR-0058).
     let backupd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");

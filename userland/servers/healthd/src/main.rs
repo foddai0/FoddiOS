@@ -64,7 +64,7 @@ const MAX_PROPOSALS: usize = 4;
 /// Incidents waiting for Claude's diagnosis at once.
 const MAX_DIAGNOSES: usize = 4;
 /// The families whose fixes securityd logs through `HEALTH_LOG`.
-const SECURITY_FAMILIES: [&str; 2] = ["suspicious-file", "malicious-file"];
+const SECURITY_FAMILIES: [&str; 3] = ["suspicious-file", "malicious-file", "exposed-service"];
 /// Desktop programs followed for idle memory.
 const MAX_APPS: usize = 16;
 

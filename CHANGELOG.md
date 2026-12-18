@@ -162,6 +162,9 @@ Release (`docs/RELEASING.md`).
 - Disguised downloads moved to the quarantine under the new
   `suspicious-file` rule (ADR-0061), with Undo in Settings > System > Health >
   History; every quarantine is logged in the history.
+- Unused network services closed under the new `exposed-service` rule
+  (ADR-0061): the NFS ports while NFS allows no network, with Undo in the
+  History.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Task Manager Performance view (ADR-0072): live animated charts of the
   processor (per core), memory, each disk, the network, graphics and the

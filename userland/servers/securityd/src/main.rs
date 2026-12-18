@@ -21,11 +21,14 @@
 //!
 //! Background care (ADR-0061): under the user's `suspicious-file=auto`
 //! rule a disguised program in a downloads folder is moved to the
-//! quarantine too, and Settings can put it back (`SECURITY_RESTORE`).
+//! quarantine too, and Settings can put it back (`SECURITY_UNDO`). Under
+//! `exposed-service=auto` the firewall's NFS ports are closed while NFS
+//! allows no network (`FoddiOS/nfs`), and can be opened again the same way.
 //! Every move and every restore is a line in the history, which healthd
 //! writes (`HEALTH_LOG`).
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd,
+//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (with
+//! the administrator bit, to close and open firewall rules),
 //! 3 = healthd (SEND, badge `BADGE_SECURITY`).
 
 #![no_std]
@@ -82,6 +85,10 @@ const INDEX: &str = "FoddiOS/quarantine/index";
 /// lines. They are not moved again.
 const ALLOWED: &str = "FoddiOS/quarantine/allowed";
 const RULES_PATH: &str = "FoddiOS/repair-rules";
+/// NFS's settings: it serves nobody without an `allow=` line.
+const NFS_CONF: &str = "FoddiOS/nfs";
+/// The firewall ports NFS needs (TCP).
+const NFS_PORTS: [u16; 2] = [111, 2049];
 const HEALTH: Handle = 3;
 const HEALTH_BUF: u64 = 0x3800_0000;
 static mut HEALTH_LOG_BUF: Option<&'static mut [u8]> = None;
@@ -168,6 +175,8 @@ struct Scanner {
     /// Local time and length of the last full scan.
     last_full: Option<((u32, u32), u64)>,
     clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
+    /// The unused NFS ports were reported (under the Ask rule).
+    nfs_reported: bool,
 }
 
 /// FNV-1a of a file's path, size and change time: a new value means a new
@@ -495,8 +504,146 @@ impl Scanner {
             How::Asked,
             None,
             ("restore", original),
-            format_args!("{stored}"),
+            format_args!("restore:{stored}"),
         );
+        Ok(())
+    }
+
+    /// Closes the firewall's NFS ports while NFS allows no network, under
+    /// the user's `exposed-service` rule (ADR-0061). Ask only reports it.
+    fn care_for_exposed(&mut self) {
+        let mode = self.rules().mode("exposed-service");
+        let mut buf = [0u8; 512];
+        let n = self.read_small(NFS_CONF, &mut buf, false);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        if text.lines().any(|l| l.trim().starts_with("allow=")) {
+            // NFS is in use now: ports this care closed are opened again.
+            self.nfs_reported = false;
+            self.reopen_for_nfs();
+            return;
+        }
+        if mode == Mode::Off {
+            return;
+        }
+        let Ok(n) = net() else { return };
+        let mut rules = [None; foddi_netfilter::MAX_RULES];
+        let Ok(count) = n.firewall_rules(&mut rules) else { return };
+        let mut open = [None; NFS_PORTS.len()];
+        for r in rules[..count].iter().flatten() {
+            if r.proto == Proto::Tcp
+                && r.scope != Scope::Nobody
+                && let Some(i) = NFS_PORTS.iter().position(|&p| p == r.port)
+                && !r.name().contains([',', '/', '\t', '\n'])
+            {
+                open[i] = Some(*r);
+            }
+        }
+        if open.iter().all(Option::is_none) {
+            return;
+        }
+        if mode == Mode::Ask {
+            if !self.nfs_reported {
+                self.nfs_reported = true;
+                println!(
+                    "securityd: notice: the firewall opens the NFS ports, but NFS allows no network"
+                );
+                self.remember(format_args!(
+                    "the firewall opens the NFS ports, but NFS allows no network (left open)"
+                ));
+            }
+            return;
+        }
+        // The undo puts back exactly the rules that were removed.
+        let mut undo = [0u8; 160];
+        let mut u = Out { buf: &mut undo, len: 0 };
+        let _ = write!(u, "allow:");
+        let mut ports = [0u8; 32];
+        let mut p = Out { buf: &mut ports, len: 0 };
+        let mut closed = 0;
+        for r in open.iter().flatten() {
+            if n.firewall_remove(r.proto, r.port).is_ok() {
+                let sep = if closed > 0 { "," } else { "" };
+                let _ =
+                    write!(u, "{sep}{}/{}/{}/{}", r.proto as u8, r.port, r.scope as u8, r.name());
+                let _ = write!(p, "{}{}", if closed > 0 { " and " } else { "" }, r.port);
+                closed += 1;
+            }
+        }
+        let plen = p.len;
+        if closed == 0 {
+            println!("securityd: error: cannot close the NFS ports");
+            return;
+        }
+        let ulen = u.len;
+        println!("securityd: warning: NFS allows no network: closed its {closed} firewall port(s)");
+        self.remember(format_args!("NFS allows no network: its firewall ports were closed"));
+        self.log(
+            "exposed-service",
+            How::Auto,
+            core::str::from_utf8(&undo[..ulen]).ok(),
+            ("close", "NFS"),
+            format_args!(
+                "port(s) {}; NFS allows no network in {NFS_CONF}",
+                core::str::from_utf8(&ports[..plen]).unwrap_or("")
+            ),
+        );
+    }
+
+    /// Once NFS allows a network, opens again the ports the newest
+    /// `exposed-service` fix closed, unless that was undone already.
+    fn reopen_for_nfs(&mut self) {
+        let mut buf = [0u8; 4096];
+        let n = self.read_small(history::PATH, &mut buf, true);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let Some(token) = history::newest_first(text)
+            .find(|e| e.family == "exposed-service" && e.action == "close")
+            .and_then(|e| e.undo)
+        else {
+            return;
+        };
+        if history::newest_first(text).any(|e| e.undo.is_none() && e.detail == token) {
+            return;
+        }
+        let mut copy = [0u8; 220];
+        let len = token.len().min(copy.len());
+        copy[..len].copy_from_slice(&token.as_bytes()[..len]);
+        let token = core::str::from_utf8(&copy[..len]).unwrap_or("");
+        match self.reopen(token, How::Auto) {
+            Ok(()) => {
+                println!("securityd: NFS allows a network now: its firewall ports are open again")
+            }
+            Err(e) => println!("securityd: error: cannot open the NFS ports again: error {e}"),
+        }
+    }
+
+    /// Opens again the firewall rules a fix removed (`allow:` undo).
+    fn reopen(&mut self, token: &str, how: How) -> Result<(), i64> {
+        let list = token.strip_prefix("allow:").ok_or(EINVAL)?;
+        let n = net()?;
+        for item in list.split(',') {
+            let mut f = item.splitn(4, '/');
+            let (Some(proto), Some(port), Some(scope), Some(name)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err(EINVAL);
+            };
+            let proto = match proto {
+                "6" => Proto::Tcp,
+                "17" => Proto::Udp,
+                _ => return Err(EINVAL),
+            };
+            let scope = match scope {
+                "1" => Scope::Local,
+                "2" => Scope::Anyone,
+                _ => return Err(EINVAL),
+            };
+            let port: u16 = port.parse().map_err(|_| EINVAL)?;
+            n.firewall_allow(&foddi_netfilter::Rule::new(proto, port, scope, name))?;
+        }
+        if how == How::Asked {
+            println!("securityd: opened the NFS ports again at the user's request");
+        }
+        self.log("exposed-service", how, None, ("allow", "NFS"), format_args!("{token}"));
         Ok(())
     }
 
@@ -804,7 +951,7 @@ impl Scanner {
                 let words = self.summary().pack();
                 reply.data[..3].copy_from_slice(&words);
             }
-            SECURITY_RESTORE if badge == BADGE_SETTINGS => {
+            SECURITY_UNDO if badge == BADGE_SETTINGS => {
                 let buf = self
                     .clients
                     .iter()
@@ -812,14 +959,18 @@ impl Scanner {
                     .find(|c| c.0 == badge)
                     .map(|c| &c.1[..])
                     .ok_or(ENOENT)?;
-                let mut name = [0u8; 200];
-                let n = (msg.data[0] as usize).min(name.len()).min(buf.len());
-                name[..n].copy_from_slice(&buf[..n]);
-                let name = core::str::from_utf8(&name[..n]).map_err(|_| EINVAL)?;
-                if name.is_empty() || name.contains('/') {
-                    return Err(EINVAL);
+                let mut token = [0u8; 220];
+                let n = (msg.data[0] as usize).min(token.len()).min(buf.len());
+                token[..n].copy_from_slice(&buf[..n]);
+                let token = core::str::from_utf8(&token[..n]).map_err(|_| EINVAL)?;
+                if let Some(name) = token.strip_prefix("restore:") {
+                    if name.is_empty() || name.contains('/') {
+                        return Err(EINVAL);
+                    }
+                    self.restore(name)?;
+                } else {
+                    self.reopen(token, How::Asked)?;
                 }
-                self.restore(name)?;
             }
             _ => return Err(EINVAL),
         }
@@ -865,6 +1016,7 @@ static mut SCANNER: Scanner = Scanner {
     next_finding: 0,
     last_full: None,
     clients: [const { None }; MAX_CLIENTS],
+    nfs_reported: false,
 };
 
 fn main() -> i32 {
@@ -896,6 +1048,7 @@ fn main() -> i32 {
             if s.disk.is_some() {
                 if now >= next_full {
                     s.full_scan();
+                    s.care_for_exposed();
                     next_full = syscall::uptime_ms() + FULL_MS;
                     next_quick = syscall::uptime_ms() + QUICK_MS;
                 } else if now >= next_quick {
