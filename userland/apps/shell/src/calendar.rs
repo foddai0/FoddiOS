@@ -182,8 +182,7 @@ impl Calendar {
         c.clear();
         let panel = Rect::new(MARGIN, MARGIN, PANEL_W, PANEL_H);
         c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(panel, 12, color::control_border());
-        c.fill_round_rect(panel.inset(1), 11, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, panel, 12);
         let (x0, y0) = (MARGIN + PAD, MARGIN);
 
         // The time, large, and today's full date.
@@ -306,6 +305,7 @@ impl Calendar {
             label,
             color::foreground(),
         );
+        let _ = d.set_glass(&self.surface, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.surface);
     }
 }

@@ -134,8 +134,7 @@ impl Notice {
         c.clear();
         let card = Rect::new(MARGIN, MARGIN, CARD_W, CARD_H);
         c.drop_shadow(card, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(card, 10, color::control_border());
-        c.fill_round_rect(card.inset(1), 9, color::surface());
+        let (glass, round) = foddi_gfx::ui::glass_panel(&mut c, card, 10);
         let accent = if failing { color::danger() } else { color::warning() };
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, accent);
         icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, accent);
@@ -153,6 +152,7 @@ impl Notice {
         f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
+        let _ = d.set_glass(&self.surface, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.surface);
     }
 }

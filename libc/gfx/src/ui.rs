@@ -221,6 +221,24 @@ pub fn panel(c: &mut Canvas, r: Rect) {
     c.fill_round_rect(r, size::PANEL_RADIUS, color::surface());
 }
 
+/// How opaque the tint of a glass panel is: text stays easy to read while
+/// the blurred desktop still shows through.
+pub const GLASS_TINT: u32 = 196;
+
+/// A panel of frosted glass on an alpha canvas: a rim, a translucent tint
+/// in the surface colour and a faint light along the top edge. Returns the
+/// area and radius to hand to the display server (`Display::set_glass`),
+/// which blurs what is below it.
+pub fn glass_panel(c: &mut Canvas, r: Rect, radius: i32) -> (Rect, i32) {
+    let inner = r.inset(1);
+    c.fill_round_rect(r, radius, color::control_border());
+    c.clear_round_rect(inner, radius - 1);
+    c.fill_round_rect_alpha(inner, radius - 1, color::surface(), GLASS_TINT);
+    let light = Rect::new(inner.x + radius, inner.y, inner.w - 2 * radius, 1);
+    c.fill_rect_alpha(light, color::taskbar_edge(), color::taskbar_edge_alpha());
+    (inner, radius - 1)
+}
+
 /// The background of a popup menu.
 pub fn menu_background(c: &mut Canvas, r: Rect) {
     c.fill_round_rect(r, size::MENU_RADIUS, color::control_border());
@@ -242,7 +260,7 @@ pub fn menu_item(
     }
     let tile = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
     let tile_color = if state == State::Disabled { color::tile_disabled() } else { tile_color };
-    c.fill_round_rect(tile, 6, tile_color);
+    app_tile(c, tile, icon_radius(24, 6), tile_color);
     icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::on_tile());
     let text = if state == State::Disabled { color::muted() } else { color::foreground() };
     font.draw_centered_v(c, tile.right() + 10, r.y, r.h, label, text);
@@ -250,7 +268,7 @@ pub fn menu_item(
 
 /// The FoddiOS mark: a primary rounded square with a white "F".
 pub fn logo(c: &mut Canvas, font: &Font, r: Rect) {
-    c.fill_round_rect(r, r.w * 3 / 10, color::primary());
+    c.fill_round_rect(r, icon_radius(r.w, r.w * 3 / 10), color::primary());
     let x = r.x + (r.w - font.width("F")) / 2;
     font.draw_centered_v(c, x, r.y, r.h, "F", color::on_primary());
 }
@@ -292,6 +310,14 @@ pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
     let d = if state == State::Hover { 14 } else { 12 };
     let cx = if on { r.right() - rad } else { r.x + rad };
     c.fill_circle(cx, r.y + rad, d / 2, knob);
+}
+
+/// The corner radius of an icon tile `size` pixels wide outside the
+/// taskbar: `usual`, or a full circle when the user asked for round icons
+/// everywhere (Settings > Appearance > Taskbar).
+pub fn icon_radius(size: i32, usual: i32) -> i32 {
+    let bar = crate::theme::get().taskbar;
+    if bar.round_icons && bar.shape_everywhere { size / 2 } else { usual }
 }
 
 /// An app icon's tile (ADR-0064): `fill` as a soft top-to-bottom gradient

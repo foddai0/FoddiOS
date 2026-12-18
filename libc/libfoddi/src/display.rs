@@ -34,6 +34,12 @@ pub const SURFACE_DESTROY: u64 = 8;
 /// drawn: in the memory it had, or in new memory `cap` when that was too
 /// small. Programs send it to answer [`EventKind::Resize`].
 pub const SURFACE_RESIZE: u64 = 9;
+/// Frosted glass: before blending alpha surface `data[0]`, the server
+/// blurs what is below the rounded rectangle `data[1]` = `x << 32 | y`,
+/// `data[2]` = `w << 32 | h` (surface coordinates), corner radius
+/// `data[3]`. A width of 0 turns it off. The surface draws its own
+/// translucent tint over that area.
+pub const SURFACE_GLASS: u64 = 10;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
@@ -437,6 +443,17 @@ impl Display {
 
     pub fn move_to(&self, s: &Surface, x: i32, y: i32) -> Result<(), i64> {
         self.call(SURFACE_MOVE, &[s.id as u64, pack(x, y)]).map(|_| ())
+    }
+
+    /// Asks for frosted glass below the rounded rectangle (x, y, w, h) of
+    /// alpha surface `s` (see [`SURFACE_GLASS`]); `w` = 0 turns it off.
+    pub fn set_glass(
+        &self,
+        s: &Surface,
+        (x, y, w, h): (i32, i32, i32, i32),
+        radius: i32,
+    ) -> Result<(), i64> {
+        self.call(SURFACE_GLASS, &[s.id as u64, pack(x, y), pack(w, h), radius as u64]).map(|_| ())
     }
 
     /// First half of a resize (see [`EventKind::Resize`]): gives `s` room

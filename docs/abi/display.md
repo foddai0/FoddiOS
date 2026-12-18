@@ -140,6 +140,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
+| 10 | `SURFACE_GLASS` | `data[0]` id, `data[1]` x,y and `data[2]` w,h of a rounded rectangle in surface coordinates (w = 0: off), `data[3]` corner radius | – (alpha surfaces only: the server blurs what is below that shape before blending the surface, ADR-0065) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
@@ -163,7 +164,9 @@ the wrong badge), `ENOMEM` (no free slot).
 The server keeps the appearance every program draws with (ADR-0031): a
 code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
 mode in bits 8–15 (0 dark, 1 light) and the wallpaper in bits 20–23
-(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0063), as `foddi_gfx::theme::Appearance`
+(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0063) and the taskbar in bits 24–29
+(edge in 24–25: 0 bottom, 1 top, 2 left, 3 right; 26 floating; 27 round icons;
+28 round icons everywhere; 29 one-colour icons; ADR-0064), as `foddi_gfx::theme::Appearance`
 encodes it. Programs read it from `DISPLAY_HELLO` and apply it with
 `foddi_gfx::theme::apply` before drawing; the server draws window frames
 with the same tokens. The shell sets the saved appearance at boot and

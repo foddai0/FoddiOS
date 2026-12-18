@@ -935,7 +935,7 @@ impl Settings<'_> {
         let r = HOME_RIGHT;
         Self::card(c, r, State::Normal);
         let t = Rect::new(r.x + 20, r.y + 20, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         f.semibold16.draw(
             c,
@@ -1047,7 +1047,7 @@ impl Settings<'_> {
     fn head_in(&self, c: &mut Canvas, r: Rect, state: State, glyph: Icon, title: &str, desc: &str) {
         Self::card(c, r, state);
         let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::nav_active_text());
         self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
         self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
@@ -1742,7 +1742,7 @@ impl Settings<'_> {
         let r = OPT_HEAD;
         Self::card(c, r, State::Normal);
         let t = Rect::new(r.x + 20, r.y + 26, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, icons::SLIDERS_HORIZONTAL, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let Some(st) = self.opt_status else {
             let title = tr(l, "settings.opt.unavailable");
@@ -1927,7 +1927,7 @@ impl Settings<'_> {
         let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
         let t = Rect::new(head.x + 20, head.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let (title, desc) = match self.claude_status {
             Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),

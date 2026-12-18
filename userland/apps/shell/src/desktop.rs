@@ -48,6 +48,10 @@ const LANG_W: i32 = 44;
 const CLOCK_W: i32 = 96;
 /// The clock on one line, in the slim bar at the top.
 const CLOCK_W_SLIM: i32 = 132;
+/// How much of the taskbar tint's opacity stays over frosted glass, in
+/// percent: docked, and floating (which shows more of the desktop).
+const DOCK_TINT: u32 = 80;
+const FLOAT_TINT: u32 = 58;
 /// A floating bar: space between its round ends and the first and last
 /// button, and between the apps and the tray.
 const FLOAT_PAD: i32 = 10;
@@ -655,7 +659,8 @@ impl<'a> Desktop<'a> {
         let clock_state = if clock_open { State::Hover } else { self.state(Target::TrayClock) };
         let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         let tip = match self.hover {
-            Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
+            // Not over the open menu, which the tip would poke out of.
+            Some(Target::Start) if !menu_open => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
@@ -679,7 +684,7 @@ impl<'a> Desktop<'a> {
                 3 * color::taskbar_edge_alpha(),
             );
             c.clear_round_rect(bar.inset(1), round - 1);
-            let alpha = color::taskbar_alpha() * 62 / 100;
+            let alpha = color::taskbar_alpha() * FLOAT_TINT / 100;
             c.fill_round_rect_alpha(bar.inset(1), round - 1, color::taskbar(), alpha);
             // A hairline between the apps and the tray.
             let n = PINNED as i32 + 1;
@@ -688,7 +693,7 @@ impl<'a> Desktop<'a> {
             c.fill_rect_alpha(line, color::taskbar_edge(), 2 * color::taskbar_edge_alpha());
         } else {
             // Translucent, with a hairline on the side facing the desktop.
-            c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
+            c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha() * DOCK_TINT / 100);
             let edge = match cfg.edge {
                 BarEdge::Bottom => Rect::new(bar.x, bar.y, bar.w, 1),
                 BarEdge::Top => Rect::new(bar.x, bar.bottom() - 1, bar.w, 1),
@@ -858,6 +863,10 @@ impl<'a> Desktop<'a> {
                 color::foreground(),
             );
         }
+        // Glass: the server blurs the desktop below the bar itself.
+        let (glass, round) =
+            if cfg.floating { (bar.inset(1), bar.w.min(bar.h) / 2 - 1) } else { (bar, 0) };
+        let _ = d.set_glass(&self.bar, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.bar);
     }
 
@@ -945,8 +954,7 @@ impl<'a> Desktop<'a> {
         c.clear();
         let panel = Rect::new(m, m, MENU_W, h - 2 * m);
         c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(panel, 12, color::control_border());
-        c.fill_round_rect(panel.inset(1), 11, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, panel, 12);
         // Header: avatar with the initial, name, system name.
         let avatar = Rect::new(m + 16, m + 16, 40, 40);
         c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::primary());
@@ -1020,6 +1028,7 @@ impl<'a> Desktop<'a> {
             icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::foreground());
             f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::foreground());
         }
+        let _ = d.set_glass(&self.menu, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.menu);
     }
 

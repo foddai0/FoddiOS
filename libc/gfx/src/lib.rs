@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod aurora;
+pub mod frost;
 pub mod font;
 pub mod fonts;
 pub mod icon;

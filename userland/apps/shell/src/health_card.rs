@@ -112,8 +112,7 @@ impl HealthCard {
         c.clear();
         let card = Rect::new(MARGIN, MARGIN, CARD_W, CARD_H);
         c.drop_shadow(card, 12, 14, 4, Color::hex(0x000000), 140);
-        c.fill_round_rect(card, 10, color::control_border());
-        c.fill_round_rect(card.inset(1), 9, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, card, 10);
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, color::warning());
         icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, color::warning());
         let (title, text) = match p.family {
@@ -147,6 +146,7 @@ impl HealthCard {
             ButtonKind::Secondary,
             State::Normal,
         );
+        let _ = d.set_glass(&self.surface, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.surface);
     }
 }

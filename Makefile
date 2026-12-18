@@ -330,11 +330,29 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
-WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
+WALLPAPER_SCRIPT = move:-2000,-2000 move:565,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
   dump:build/screen-wallpaper-glow-$$fw.ppm \
   move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
-  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm
+  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm \
+  $(TASKBAR_SCRIPT)
+
+# Taskbar (ADR-0064), from the Appearance page: open Taskbar, move the bar
+# to the top, make it a floating pill (which also picks one-colour icons)
+# with round icons, then put everything back: bar, coloured rounded
+# squares, bottom. The tests after this one click the bar at the bottom.
+TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
+  move:-2000,-2000 move:809,664 press release until:settings:_page_taskbar wait:0.5 \
+  move:-2000,-2000 move:581,278 press release until:shell:_taskbar_top_docked wait:1 \
+  dump:build/screen-taskbar-top-$$fw.ppm \
+  move:-2000,-2000 move:879,381 press release until:shell:_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:879,557 press release until:one-colour_icons,_round_icons wait:1 \
+  dump:build/screen-taskbar-floating-$$fw.ppm \
+  move:-2000,-2000 move:766,557 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:766,469 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:766,381 press release until:shell:_taskbar_top_docked wait:0.5 \
+  move:-2000,-2000 move:436,278 press release until:shell:_taskbar_buttons_at wait:1 \
+  dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -559,7 +577,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "settings: page taskbar" "shell: taskbar top docked, buttons at " "shell: taskbar top floating, buttons at " "taskbar top floating, one-colour icons, round icons" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
@@ -700,6 +718,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "taskbar=bottom" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "icons=square" || exit 1; \
 	  python3 tools/check-screen.py build/screen-wallpaper-later-$$fw.ppm moved=build/screen-wallpaper-aurora-$$fw.ppm || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=bb5214 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \

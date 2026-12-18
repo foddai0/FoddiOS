@@ -27,7 +27,7 @@ use pointer::Cursor;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::theme::{self, Appearance};
 use foddi_gfx::ui::color;
-use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
+use foddi_gfx::{Canvas, Color, Rect, frost, icon, icons, round_rect_coverage};
 use foddi_keymap::Layout;
 use libfoddi::display::*;
 use libfoddi::ipc::{self, Handle, Message, rights};
@@ -96,6 +96,9 @@ struct Surface {
     decorated: bool,
     popup: bool,
     alpha: bool,
+    /// Frosted glass (`SURFACE_GLASS`): the rounded rectangle, in surface
+    /// coordinates, below which the desktop is blurred, and its radius.
+    glass: Option<(Rect, i32)>,
     visible: bool,
     /// Stacking order within the layer (higher is on top).
     z: u32,
@@ -142,6 +145,13 @@ impl Surface {
     }
 
     /// Everything the surface may paint, shadow included.
+    /// The glass pane on screen, if the surface has one.
+    fn glass_rect(&self) -> Option<Rect> {
+        let (g, _) = self.glass.filter(|_| self.alpha)?;
+        let r = Rect::new(self.rect.x + g.x, self.rect.y + g.y, g.w, g.h).intersect(&self.rect);
+        (!r.is_empty()).then_some(r)
+    }
+
     fn footprint(&self) -> Rect {
         if !self.decorated {
             return self.rect;
@@ -572,6 +582,22 @@ impl Server {
     /// and shows it.
     fn compose(&mut self, r: Rect) {
         let (order, n) = self.order();
+        // Glass is blurred from what is below it, which is only on the
+        // back buffer while the whole pane is being redrawn: grow the area
+        // to every pane it touches (and the panes those touch).
+        let mut r = r;
+        for _ in 0..MAX_SURFACES {
+            let mut grown = r;
+            for s in self.surfaces.iter().flatten().filter(|s| s.visible) {
+                if let Some(g) = s.glass_rect().filter(|g| !g.intersect(&grown).is_empty()) {
+                    grown = grown.union(&g);
+                }
+            }
+            if grown == r {
+                break;
+            }
+            r = grown;
+        }
         for o in self.outputs.iter().flatten() {
             let area = r.intersect(&o.rect);
             if area.is_empty() {
@@ -597,6 +623,10 @@ impl Server {
                         _ => None,
                     };
                     draw_frame(&mut c, &t, focused, over, &self.fonts.medium14);
+                }
+                if let (Some(g), Some((_, radius))) = (t.glass_rect(), t.glass) {
+                    // Too large for the working memory: plain translucency.
+                    frost::frost(&mut c, g, radius, frost_scratch());
                 }
                 copy_content(&mut c, &t, local);
             }
@@ -1285,6 +1315,7 @@ impl Server {
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
             alpha: msg.data[2] & FLAG_ALPHA != 0,
+            glass: None,
             visible: false,
             z: 0,
             title: [0; 32],
@@ -1430,6 +1461,17 @@ impl Server {
                 let (after, visible) = (s.footprint(), s.visible);
                 if visible {
                     self.compose(before.union(&after));
+                }
+            }
+            SURFACE_GLASS => {
+                let i = surface(self)?;
+                let ((x, y), (w, h)) = (unpack(msg.data[1]), unpack(msg.data[2]));
+                let radius = (msg.data[3] as i32).clamp(0, 4096);
+                let s = self.surfaces[i].as_mut().unwrap();
+                let before = s.glass;
+                s.glass = (w > 0 && h > 0 && s.alpha).then_some((Rect::new(x, y, w, h), radius));
+                if s.visible && s.glass != before {
+                    self.compose_surface(i);
                 }
             }
             SURFACE_DESTROY => {
@@ -1690,6 +1732,18 @@ fn draw_frame(
         let (x, y) = (r.x + (r.w - BUTTON_ICON) / 2, r.y + (r.h - BUTTON_ICON) / 2);
         icon::draw_weight(c, shape, x, y, BUTTON_ICON, mark, 3);
     }
+}
+
+/// Cells of working memory for frosted glass: enough for a pane of
+/// 1024 x 640 pixels, or a taskbar across an 8K screen.
+const FROST_WORDS: usize = 2 * 256 * 160;
+
+/// The working memory of [`frost::frost`].
+fn frost_scratch() -> &'static mut [u32] {
+    static mut SCRATCH: [u32; FROST_WORDS] = [0; FROST_WORDS];
+    // SAFETY: the server has one thread, and the slice is used only for
+    // the length of one `frost` call, so no two borrows are alive at once.
+    unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }
 }
 
 /// Copies a surface's pixels inside `clip`, rounding a window's bottom
