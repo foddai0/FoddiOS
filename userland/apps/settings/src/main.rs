@@ -1645,10 +1645,12 @@ impl Settings<'_> {
         c.fill_round_rect(t, 10, color::nav_fill());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, tint);
         let mut buf = [0u8; 96];
+        // The version the title names: the waiting one, or the one just
+        // applied without a restart.
         let pending = self
             .update_status
             .as_ref()
-            .map_or("", |s| if s.state == UpToDate { s.name() } else { s.pending_name() });
+            .map_or("", |s| if live && s.state == UpToDate { s.name() } else { s.pending_name() });
         let title = tr_fmt(l, title, pending, &mut buf);
         f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::foreground());
         // "FoddiOS 0.19.0 (build ...)", then "Last checked at 14:05".
@@ -1693,7 +1695,7 @@ impl Settings<'_> {
             );
         }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 268);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 228);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,

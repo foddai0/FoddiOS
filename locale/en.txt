@@ -377,7 +377,7 @@ settings.updates.auto.desc = For servers: restarts into a ready update between 3
 settings.updates.apps = Bundled apps
 settings.updates.app_system = {}, with the system
 settings.updates.app_updated = {}, updated on its own
-settings.updates.how.text = Updates are signed by the FoddiOS project and verified before they are installed. They download in the background into a spare copy of the system, and FoddiOS does not restart by itself unless you turn on Restart by itself at night: restart when it suits you. If the new version does not start, FoddiOS goes back to the previous one. Updates that change only apps and a few system services apply without a restart: apps use the new version the next time you open them. Other changes, such as the kernel, drivers and most system services, still need a restart. Bundled apps such as the browser also update on their own, signed and verified the same way. FoddiOS checks github.com for updates when it starts and every six hours; GitHub sees your internet address.
+settings.updates.how.text = Updates are signed by the FoddiOS project and verified before they are installed. They download in the background into a spare copy of the system, and FoddiOS does not restart by itself unless you turn on Restart by itself at night: restart when it suits you. If the new version does not start, FoddiOS goes back to the previous one. Apps and a few system services update without a restart, signed and verified the same way; the kernel, drivers and most services need a restart. FoddiOS checks github.com for updates when it starts and every six hours; GitHub sees your internet address.
 installer.disk.choose = Disk {}: click or use the arrow keys to choose another
 # Web administration panel (webadmin)
 web.title = FoddiOS Server
