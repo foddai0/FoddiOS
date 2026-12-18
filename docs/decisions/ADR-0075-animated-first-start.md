@@ -1,4 +1,4 @@
-# ADR-0071: An animated first start
+# ADR-0075: An animated first start
 
 - Status: accepted (2026-12-18)
 

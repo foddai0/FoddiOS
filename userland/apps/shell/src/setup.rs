@@ -1,7 +1,7 @@
 //! The first-boot welcome screen: a full-screen step with the language
 //! choice and the user's name, over the moving wallpaper. The panel rises
 //! into place when the screen opens, and a greeting with the user's name
-//! closes it (ADR-0071). With animations off both are skipped.
+//! closes it (ADR-0075). With animations off both are skipped.
 
 use foddi_gfx::anim::{self, Ease, Timeline};
 use foddi_gfx::fonts::Fonts;

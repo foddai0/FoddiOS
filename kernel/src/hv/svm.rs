@@ -192,6 +192,26 @@ fn set_segment(vmcb: u64, offset: usize, selector: u16, attrib: u16, limit: u32,
     w64(vmcb, offset + 8, base);
 }
 
+/// Lets the guest read and write `msr` without an exit. The MSR
+/// permission map has two bits per MSR (read, write) in three 2 KiB
+/// ranges: 0-0x1fff, 0xc0000000-0xc0001fff, 0xc0010000-0xc0011fff (APM
+/// vol. 2, 15.11).
+pub fn pass_msr(msrpm: u64, msr: u32) {
+    let (range, index) = match msr {
+        0..=0x1fff => (0, msr),
+        0xc000_0000..=0xc000_1fff => (1, msr - 0xc000_0000),
+        0xc001_0000..=0xc001_1fff => (2, msr - 0xc001_0000),
+        _ => return,
+    };
+    let bit = range * 0x800 * 8 + index as usize * 2;
+    // SAFETY: `msrpm` is the VM's 8 KiB permission map, reached through
+    // the direct map; the byte is inside its first 6 KiB.
+    unsafe {
+        let byte = (phys_to_virt(msrpm) as *mut u8).add(bit / 8);
+        byte.write_volatile(byte.read_volatile() & !(3 << (bit % 8)));
+    }
+}
+
 /// Fills a new VMCB: intercepts, nested paging, and the processor state
 /// after reset (real mode, CS:IP = F000:FFF0 with base FFFF0000).
 pub fn init_vmcb(vmcb: u64, npt_root: u64, iopm: u64, msrpm: u64) {
