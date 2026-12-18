@@ -1303,6 +1303,11 @@ static mut STACK: Option<Stack> = None;
 static mut SWITCH: switch::Switch = switch::Switch::new();
 
 fn main() -> i32 {
+    // Start argument 0, bit 0: the network test's loss test (tcp::LOSS_PORT).
+    if libfoddi::start_args()[0] & 1 != 0 {
+        tcp::LOSS_TEST.store(true, core::sync::atomic::Ordering::Relaxed);
+        println!("netd: loss test: dropping data segments to and from port {}", tcp::LOSS_PORT);
+    }
     // Share a buffer with the driver and learn our MAC.
     let setup = (|| {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
