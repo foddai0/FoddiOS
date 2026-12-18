@@ -1,0 +1,8 @@
+[package]
+name = "foddi-llm"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS local language models: GGUF reader, quantized weights, tokenizers and transformer inference on the CPU"
+publish = false
+
+[dependencies]

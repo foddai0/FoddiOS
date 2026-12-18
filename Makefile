@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check llm-check llmd models devmgr \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -18,7 +18,10 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci
+HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/llm
+# Tiny random models and the reference answers for the local model engine
+# (ADR-0055), made by tools/llm/mktiny.py.
+LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -33,7 +36,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
+.PHONY: llm-fixtures release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
 
 all: iso
 
@@ -47,6 +50,12 @@ $(TEST_KEYS): tools/mktestkeys.sh
 	rm -rf build/test-keys
 	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
 test-keys: $(TEST_KEYS)
+
+$(LLM_FIXTURES): tools/llm/mktiny.py
+	mkdir -p build/llm
+	python3 tools/llm/mktiny.py build/llm
+
+llm-fixtures: $(LLM_FIXTURES)
 
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
@@ -355,7 +364,15 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-claude-agent-$$fw.ppm a p r i spc i n f o r m a z i o n i ret until:claude:_answer_done wait:1 \
   dump:build/screen-claude-apps-$$fw.ppm \
   move:-2000,-2000 move:500,103 dclick until:claude:_resized_to_1278x713 wait:1 dump:build/screen-claude-maximized-$$fw.ppm \
-  $(BROWSER_SCRIPT)
+  $(BROWSER_SCRIPT) \
+  $(MODELS_SCRIPT)
+
+# Local models (part of the desktop test, ADR-0055): open the app, choose
+# the fourth row (the first model the test put on the disk by hand, after
+# the three catalog entries) with the arrow keys, use it and ask it.
+MODELS_SCRIPT = app:models until:models:_ready wait:1 dump:build/screen-models-$$fw.ppm \
+  down down down down ret until:models:_loaded wait:0.5 \
+  c i a o ret until:models:_answer_done wait:1 dump:build/screen-models-chat-$$fw.ppm
 
 # Appearance (part of the desktop test, with Settings open): the Light
 # tile, then Violet, Dark and Maestrale. Every change goes to every
@@ -584,13 +601,15 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS)
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(LLM_FIXTURES)
 
 # The host-side unit tests of the libc crates.
-test-host:
+test-host: $(LLM_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
+# The desktop boot may last 540 s at most: without KVM the local model
+# checks and the Models app's chat (ADR-0055) took it past the old 360 s.
 test-boot: test-deps
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
@@ -599,11 +618,23 @@ test-boot: test-deps
 	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
+	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
+	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
+	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
+	  QEMU_IDLE_TIMEOUT=540 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
+	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
+	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
+	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
+	      "llm-check: llmd answered as the reference" "llm-check: llmd reused " \
+	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \
+	      "llmd: tiny-llama-f32.gguf saved and verified (" "llm-check: download resumed and verified (" "llm-check: downloaded model loaded" \
+	      "llmd: broken.gguf refused: SHA-256 differs" "llm-check: damaged download refused" "llm-check: downloaded model deleted, 2 models left" "llm-check: done" \
+	      "models: ready, 3 in the catalog, 2 on the disk" "models: loaded tiny-" "models: asked (" "models: answer done (" \
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \

@@ -118,6 +118,13 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+If you download a model in the Local models app, FoddiOS fetches it from the
+publisher's repository on Hugging Face (huggingface.co, a US company, and its
+storage servers). Like any web request, Hugging Face sees your internet
+address and which model files you download, under its
+[privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
+account, no key, only the request for the file. What you write to a local
+model never leaves your computer.
 
 ## Security
 
@@ -140,7 +147,9 @@ country's rules before redistributing it.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
-group of companies. Other names are trademarks of their owners and are used
+group of companies. Qwen is a trademark of Alibaba Cloud; Hugging Face and
+SmolLM are trademarks of Hugging Face, Inc.; FoddiOS is not affiliated with or
+endorsed by them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 
 ## Disclaimer

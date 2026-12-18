@@ -97,6 +97,8 @@ enum Service {
     Net,
     /// Disk management (`storaged`): the Disk Manager.
     Storage,
+    /// The local model service (`llmd`): the Local models app.
+    Models,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -976,6 +978,7 @@ impl<'a> Desktop<'a> {
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
+            Service::Models => &[Grant::all(cap), Grant::only(crate::LLMD, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
