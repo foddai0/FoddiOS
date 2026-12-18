@@ -207,6 +207,75 @@ impl Screens {
         unsafe { core::slice::from_raw_parts_mut((base + at as u64) as *mut u32, w as usize) }
     }
 
+    /// How many pixels of the rectangle `to` = (x, y, w, h) of screen `i`
+    /// are now what the client shows at `from`: what a copy would get
+    /// right. Zero if either rectangle is not inside the screen.
+    pub fn moved_right(&mut self, i: usize, to: (i32, i32, i32, i32), from: (i32, i32)) -> usize {
+        let (x, y, w, h) = to;
+        let mut right = 0;
+        for r in 0..h {
+            let now = self.row(i, x, y + r, w);
+            let (at, len) = (now.as_ptr(), now.len());
+            let old = self.shadow(i, from.0, from.1 + r, w);
+            if len == 0 || old.len() != len {
+                return 0;
+            }
+            // SAFETY: `row` gave these `len` pixels of the screen's
+            // memory, which stays mapped and is another mapping than the
+            // shadow that `old` borrows.
+            let now = unsafe { core::slice::from_raw_parts(at, len) };
+            right += now.iter().zip(old.iter()).filter(|(n, o)| *n & 0x00ff_ffff == **o).count();
+        }
+        right
+    }
+
+    /// The client copied `from` to `to`: the same in the copy of what it
+    /// shows. The rectangles may overlap.
+    pub fn shadow_move(&mut self, i: usize, to: (i32, i32, i32, i32), from: (i32, i32)) {
+        let (x, y, w, h) = to;
+        if i >= self.shadows || i >= self.count {
+            return;
+        }
+        let s = &self.screens[i];
+        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x + w <= s.w && y + h <= s.h;
+        if w <= 0 || h <= 0 || !inside(x, y) || !inside(from.0, from.1) {
+            return;
+        }
+        let base = (SHADOW_ADDR + i as u64 * SCREEN_STEP) as *mut u32;
+        let stride = s.w as usize;
+        for k in 0..h {
+            // Downwards moves start at the bottom row, so no row is read
+            // after it was written.
+            let r = if y > from.1 { h - 1 - k } else { k };
+            let src = (from.1 + r) as usize * stride + from.0 as usize;
+            let dst = (y + r) as usize * stride + x as usize;
+            // SAFETY: both runs of `w` pixels are inside the screen's
+            // copy (checked above), which only this single-threaded
+            // program has; `copy` allows them to overlap within a row.
+            unsafe { core::ptr::copy(base.add(src), base.add(dst), w as usize) };
+        }
+    }
+
+    /// Adler-32 (RFC 1950) of the copy of what the client shows on screen
+    /// `i`, as the bytes of its pixels. For the boot tests.
+    pub fn shadow_sum(&mut self, i: usize) -> u32 {
+        let (w, h) = self.size(i);
+        let (mut a, mut b) = (1u32, 0u32);
+        for y in 0..h {
+            for p in self.shadow(i, 0, y, w).iter() {
+                for byte in p.to_le_bytes() {
+                    a += byte as u32;
+                    b += a;
+                }
+                // Far below the 5552 bytes after which the sums could
+                // overflow.
+                a %= 65521;
+                b %= 65521;
+            }
+        }
+        b << 16 | a
+    }
+
     /// A key code of `foddi_keymap` for the window that has the focus.
     pub fn code(&self, code: u32) {
         let _ = call(self.display, INPUT_CODE, &[code as u64], None);

@@ -23,7 +23,9 @@ Waits for remoted in the serial log, then through the QEMU port forward on
 - without acknowledgements at most two frames of a screen arrive;
 - keys and typed text reach the welcome screen, which greets the name;
 - the Welcome window is dragged by its title bar from the first screen to
-  the third;
+  the third, and across the third: the moves arrive as copy parts with
+  few bytes, and the pictures built from them equal the ones the server
+  sends whole afterwards;
 - a new monitor list during the session gives a new layout.
 
 The screens are saved as `<out-prefix>-<n>.ppm`.
@@ -46,8 +48,8 @@ HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1
 KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
 KEYBOARD = 10
 FRAME, PART, DONE, ACK = range(1, 5)
-RAW, FILL, PALETTE, COMPRESSED = 0, 1, 2, 3
-FEATURES = 3  # palette tiles and compressed tiles
+RAW, FILL, PALETTE, COMPRESSED, COPY = 0, 1, 2, 3, 4
+FEATURES = 7  # palette tiles, compressed tiles, copies
 TILE = 64
 
 
@@ -191,6 +193,13 @@ class Screen:
         self.stream = zlib.decompressobj(-15)
         self.kinds = {}
         self.bytes = 0
+        # What the screen showed before the frame now arriving (kept when
+        # the frame has a copy part), and bytes of the frames with one.
+        self.before = None
+        self.copy_frames = []
+        # Bytes of the other parts that lie inside the copied rectangle.
+        self.copied = None
+        self.inside = []
 
     def tiles(self):
         return {(tx, ty) for ty in range(0, self.h, TILE) for tx in range(0, self.w, TILE)}
@@ -202,7 +211,7 @@ class Screen:
         data = body[12:]
         check(w > 0 and h > 0 and x + w <= self.w and y + h <= self.h, f"part {x},{y} {w}x{h} outside the screen")
         if enc == RAW:
-            check(w <= TILE and h <= TILE and x % TILE == 0 and y % TILE == 0, "raw part is not a tile")
+            check(x // TILE == (x + w - 1) // TILE and y // TILE == (y + h - 1) // TILE, "raw part crosses tiles")
             check(len(data) == w * h * 4, "raw part has the wrong size")
             check(all(data[i] == 0 for i in range(3, len(data), 4)), "fourth byte of a pixel is not 0")
             for r in range(h):
@@ -215,7 +224,7 @@ class Screen:
                 at = ((y + r) * self.w + x) * 4
                 self.pixels[at : at + w * 4] = row
         elif enc in (PALETTE, COMPRESSED):
-            check(w <= TILE and h <= TILE and x % TILE == 0 and y % TILE == 0, "packed part is not a tile")
+            check(x // TILE == (x + w - 1) // TILE and y // TILE == (y + h - 1) // TILE, "packed part crosses tiles")
             if enc == COMPRESSED:
                 check(data[-4:] == b"\0\0\xff\xff", "compressed part does not end with an empty stored block")
                 pixels = self.stream.decompress(data)
@@ -227,10 +236,29 @@ class Screen:
             for r in range(h):
                 at = ((y + r) * self.w + x) * 4
                 self.pixels[at : at + w * 4] = pixels[r * w * 4 : (r + 1) * w * 4]
+        elif enc == COPY:
+            check(len(data) == 4, "copy part without a place")
+            fx, fy = struct.unpack("<HH", data)
+            check(fx + w <= self.w and fy + h <= self.h, f"copy from {fx},{fy} {w}x{h} outside the screen")
+            check((fx, fy) != (x, y), "copy onto itself")
+            check(self.parts == 0, "a copy part after other parts of its frame")
+            self.before = bytes(self.pixels)
+            for r in range(h):
+                at = ((y + r) * self.w + x) * 4
+                src = ((fy + r) * self.w + fx) * 4
+                self.pixels[at : at + w * 4] = self.before[src : src + w * 4]
+            self.copy_frames.append(0)
+            self.copied = (x + 8, y + 8, x + w - 8, y + h - 8)
+            self.inside.append(0)
         else:
             raise Failed(f"encoding {enc} is not known")
         self.kinds[enc] = self.kinds.get(enc, 0) + 1
         self.bytes += len(body) + 6
+        if self.before is not None:
+            self.copy_frames[-1] += len(body) + 6
+            a = self.copied
+            if enc != COPY and x >= a[0] and y >= a[1] and x + w <= a[2] and y + h <= a[3]:
+                self.inside[-1] += len(body) + 6
         self.parts += 1
         self.changed.append((x, y, w, h))
         for ty in range(y - y % TILE, y + h, TILE):
@@ -277,6 +305,9 @@ class Session:
         except socket.timeout:
             return False
         check(m is not None, "the server closed the connection")
+        return self.handle(m)
+
+    def handle(self, m):
         channel, kind, body = m
         if channel == CONTROL:
             if kind == PING:
@@ -300,7 +331,7 @@ class Session:
         elif kind == DONE:
             frame, parts = struct.unpack("<II", body)
             check(frame == s.frame and parts == s.parts, "DONE does not match its frame")
-            s.last, s.frame = frame, None
+            s.last, s.frame, s.before = frame, None, None
             if self.ack:
                 self.acknowledge(n)
         return True
@@ -388,6 +419,24 @@ def administrator(port, password):
     print("frd-check: five wrong passwords pause sign-in for everybody")
 
 
+THREE = [(-800, 0, 800, 600, False), (0, 0, 800, 600, True), (900, 0, 800, 600, False)]
+
+
+def new_layout(c, old, session):
+    """Waits for the answer to a monitor list sent during a session; frames
+    of the old layout that were on their way are still drawn."""
+    while True:
+        m = c.recv(60)
+        check(m is not None, "closed while waiting for the new layout")
+        if m[0] == CONTROL and m[1] == SCREENS:
+            layout_id, screens = parse_screens(m[2])
+            break
+        session.ack = False
+        session.handle(m)
+    check(layout_id == (old + 1) % 256, f"layout {layout_id} after {old}")
+    return layout_id, screens
+
+
 def run(log, port, switch, prefix, first):
     if first:
         wait_log(log, re.escape(first.encode()))
@@ -421,7 +470,7 @@ def run(log, port, switch, prefix, first):
 
     # The primary monitor in the middle, one on its left, and one on the
     # right after a gap of 100 pixels, which the server must close.
-    c.send(CONTROL, MONITORS, monitors([(-800, 0, 800, 600, False), (0, 0, 800, 600, True), (900, 0, 800, 600, False)]))
+    c.send(CONTROL, MONITORS, monitors(THREE))
     layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
     check(
         screens == [(1, 800, 0, 800, 600), (0, 0, 0, 800, 600), (2, 1600, 0, 800, 600)],
@@ -504,6 +553,24 @@ def run(log, port, switch, prefix, first):
     check(after[1] > 50000 and after[0] < before[0] // 2, f"the window did not move to the third screen: {before} -> {after}")
     print("frd-check: the Welcome window was dragged from the first screen to the third")
 
+    # Now across the third screen, where every step can be a copy.
+    s.pointer(2, 310, 205, 1)
+    s.quiet(0.5)
+    for i in range(1, 25):
+        s.pointer(2, 310 + 6 * i, 205 + 8 * i, 1)
+        s.quiet(0.15)
+    s.pointer(2, 454, 397, 0)
+    s.quiet(4)
+    copies = [b for x in s.screens for b in x.copy_frames]
+    check(len(copies) >= 20, f"only {len(copies)} frames with a copy part while dragging")
+    # A copy must leave next to nothing to send inside the moved window;
+    # its shadow and what it uncovers still travel as tiles.
+    inside = sorted(b for x in s.screens for b in x.inside)
+    typical, within = sorted(copies)[len(copies) // 2], inside[len(inside) // 2]
+    check(within < 2000, f"{within} bytes of tiles inside a copied window in a typical frame")
+    check(typical < 40000, f"a frame with a copy typically takes {typical} bytes")
+    print(f"frd-check: {len(copies)} moves arrived as copies, typically {typical} bytes a frame, {within} inside the window")
+
     for n, x in enumerate(s.screens):
         x.save(f"{prefix}-{n}.ppm")
     kinds = {k: sum(x.kinds.get(k, 0) for x in s.screens) for k in (RAW, FILL, PALETTE, COMPRESSED)}
@@ -516,17 +583,14 @@ def run(log, port, switch, prefix, first):
     # Two other monitors, as when the client's window moves.
     s.quiet(1)
     c.send(CONTROL, MONITORS, monitors([(0, 0, 1024, 768, True), (1024, 0, 640, 480, False)]))
-    old = layout_id
-    while True:
-        m = c.recv(60)
-        check(m is not None, "closed while waiting for the new layout")
-        if m[0] == CONTROL and m[1] == PING:
-            c.send(CONTROL, PONG, m[2])
-        if m[0] == CONTROL and m[1] == SCREENS:
-            layout_id, screens = parse_screens(m[2])
-            break
-        # Frames of the old layout may still be finishing; they need no answer.
-    check(layout_id == (old + 1) % 256, f"layout {layout_id} after {old}")
+    layout_id, screens = new_layout(c, layout_id, s)
+    built = [zlib.adler32(bytes(x.pixels)) for x in s.screens]
+    # Before the old screens went, the server logged what it believes this
+    # client showed: the parts, copies included, must have built the same.
+    for n, mine in enumerate(built):
+        theirs = int(wait_log(log, rb"remoted: test: screen %d sent as ([0-9a-f]{8})" % n, 20).group(1), 16)
+        check(mine == theirs, f"screen {n} here is not what the server sent ({mine:08x}, {theirs:08x})")
+    print("frd-check: the pictures built from the parts are the ones the server sent")
     check(screens == [(0, 0, 0, 1024, 768), (1, 1024, 0, 640, 480)], f"unexpected screens {screens}")
     s = Session(c, layout_id, screens)
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the two new screens whole")

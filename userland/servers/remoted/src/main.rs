@@ -77,7 +77,7 @@ const GRID: usize = 128;
 const WORDS: usize = GRID * GRID / 64;
 const TILE_AREA: usize = TILE as usize * TILE as usize;
 /// The optional features this server has.
-const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED;
+const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED | feature::COPY;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -139,6 +139,46 @@ struct Sending {
     started: bool,
     /// The screen's first frame of a layout: every tile travels.
     whole: bool,
+    /// A move the display server reported, not yet looked at.
+    moved: Option<Moved>,
+}
+
+/// The display server said that a rectangle will show what the screen had
+/// at `from`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Moved {
+    to: (u16, u16, u16, u16),
+    from: (u16, u16),
+}
+
+/// The moves reported for a screen since its last frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    None,
+    One(Moved),
+    /// Several that do not make one move: sent as changed tiles.
+    Mixed,
+}
+
+impl Moves {
+    fn add(&mut self, m: Moved) {
+        *self = match *self {
+            Moves::None => Moves::One(m),
+            // The same rectangle moved again: one move from where it was
+            // at first.
+            Moves::One(a) if (a.to.0, a.to.1) == m.from && (a.to.2, a.to.3) == (m.to.2, m.to.3) => {
+                Moves::One(Moved { to: m.to, from: a.from })
+            }
+            _ => Moves::Mixed,
+        };
+    }
+
+    fn take(&mut self) -> Option<Moved> {
+        match core::mem::replace(self, Moves::None) {
+            Moves::One(m) if (m.to.0, m.to.1) != m.from => Some(m),
+            _ => None,
+        }
+    }
 }
 
 struct Session {
@@ -169,6 +209,8 @@ struct Session {
     pending: Option<([Monitor; MAX_MONITORS], usize)>,
     /// Per screen: the tiles that changed and were not sent yet.
     dirty: [Tiles; MAX_OUTPUTS],
+    /// Per screen: what moved since its last frame.
+    moves: [Moves; MAX_OUTPUTS],
     /// The tiles of the frame being sent that still have to leave.
     job: Tiles,
     sending: Option<Sending>,
@@ -219,6 +261,7 @@ impl Session {
             layout_id: 0,
             pending: None,
             dirty: [Tiles::new(); MAX_OUTPUTS],
+            moves: [Moves::None; MAX_OUTPUTS],
             job: Tiles::new(),
             sending: None,
             sent: [0; MAX_OUTPUTS],
@@ -252,6 +295,7 @@ impl Session {
             d.clear();
         }
         self.job.clear();
+        self.moves = [Moves::None; MAX_OUTPUTS];
         self.sending = None;
         self.sent = [0; MAX_OUTPUTS];
         self.acked = [0; MAX_OUTPUTS];
@@ -590,6 +634,13 @@ impl Server {
     /// tells the client.
     fn layout(&mut self, s: &mut Session, monitors: &[Monitor]) -> Result<(), &'static str> {
         let made = layout::make(monitors, MAX_OUTPUTS).map_err(|_| "unusable monitors")?;
+        if self.accounts.has_test_account() {
+            // For the boot tests: their client compares these with the
+            // pictures it built from the parts.
+            for i in 0..self.screens.count() {
+                println!("remoted: test: screen {i} sent as {:08x}", self.screens.shadow_sum(i));
+            }
+        }
         if let Err(e) = self.screens.set(&made) {
             println!("remoted: {}: the display server refused the screens: error {e}", s.peer);
             return Err("screens refused");
@@ -598,6 +649,7 @@ impl Server {
         s.layout = Some(made);
         s.sending = None;
         s.job.clear();
+        s.moves = [Moves::None; MAX_OUTPUTS];
         for d in s.dirty.iter_mut() {
             d.clear();
         }
@@ -715,9 +767,13 @@ impl Server {
             s.all_dirty(&self.screens);
         }
         while let Some(d) = self.screens.next_dirty() {
-            let i = d.output as usize;
-            if i < self.screens.count() {
-                s.dirty[i].mark(d.x as i32, d.y as i32, d.w as i32, d.h as i32);
+            let i = d.output() as usize;
+            if i >= self.screens.count() {
+                continue;
+            }
+            match d.from() {
+                Some(from) => s.moves[i].add(Moved { to: (d.x, d.y, d.w, d.h), from }),
+                None => s.dirty[i].mark(d.x as i32, d.y as i32, d.w as i32, d.h as i32),
             }
         }
         loop {
@@ -731,6 +787,33 @@ impl Server {
             let n = z.screen as u8;
             if s.pic_space().len() < PIC_MESSAGE {
                 return;
+            }
+            // A reported move goes first, as one copy part, when at least
+            // half of it is right: the tiles that follow repair the rest
+            // (what another window covers, the edges), compared with what
+            // the client shows after the copy.
+            if let Some(m) = z.moved.take() {
+                let to = (m.to.0 as i32, m.to.1 as i32, m.to.2 as i32, m.to.3 as i32);
+                let from = (m.from.0 as i32, m.from.1 as i32);
+                let right = self.screens.moved_right(z.screen, to, from);
+                if right * 2 >= to.2 as usize * to.3 as usize {
+                    let layout_id = s.layout_id;
+                    if let Ok(k) = screen::write_frame(s.pic_space(), n, layout_id, z.frame) {
+                        s.pic_len += k;
+                    }
+                    z.started = true;
+                    let mut data = [0u8; 4];
+                    data[..2].copy_from_slice(&m.from.0.to_le_bytes());
+                    data[2..].copy_from_slice(&m.from.1.to_le_bytes());
+                    let space = s.pic_space();
+                    if let Ok(head) = screen::write_part_start(space, n, encoding::COPY, m.to, 4) {
+                        space[head..head + 4].copy_from_slice(&data);
+                        s.pic_len += head + 4;
+                        z.parts += 1;
+                        self.screens.shadow_move(z.screen, to, from);
+                    }
+                }
+                s.sending = Some(z);
             }
             let Some((tx, ty)) = s.job.take() else {
                 // Everything of the frame is queued; a frame in which no
@@ -752,8 +835,7 @@ impl Server {
                 continue;
             }
             let (w, h) = ((sw - x).min(TILE as i32), (sh - y).min(TILE as i32));
-            let rect = (x as u16, y as u16, w as u16, h as u16);
-            let count = w as usize * h as usize;
+            let full = w as usize * h as usize;
             // SAFETY: single-threaded, and `pictures` is not re-entered:
             // the only references to the scratch buffers.
             let (tile, bytes, packed) = unsafe {
@@ -763,10 +845,11 @@ impl Server {
                     &mut *core::ptr::addr_of_mut!(TILE_PACKED),
                 )
             };
-            let (tile, bytes) = (&mut tile[..count], &mut bytes[..count * 4]);
             // The tile as it is now, taken once: the display server may
-            // be drawing it. Tiles the client already shows are skipped.
-            let mut same = !z.whole;
+            // be drawing it. Only the smallest rectangle around the
+            // pixels that differ from what the client shows is sent;
+            // tiles the client already shows are skipped.
+            let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
             for r in 0..h {
                 let src = self.screens.row(z.screen, x, y + r, w);
                 let row = &mut tile[r as usize * w as usize..][..w as usize];
@@ -774,14 +857,34 @@ impl Server {
                     *d = p & 0x00ff_ffff;
                 }
                 let shadow = self.screens.shadow(z.screen, x, y + r, w);
-                same = same && shadow == row;
-                if shadow.len() == row.len() {
+                if shadow.len() != row.len() {
+                    continue;
+                }
+                if let Some(a) = shadow.iter().zip(row.iter()).position(|(s, n)| s != n) {
+                    let b = shadow.iter().zip(row.iter()).rposition(|(s, n)| s != n).unwrap_or(a);
+                    (x0, x1) = (x0.min(a as i32), x1.max(b as i32 + 1));
+                    (y0, y1) = (y0.min(r), r + 1);
                     shadow.copy_from_slice(row);
                 }
             }
-            if same {
+            if z.whole {
+                (x0, y0, x1, y1) = (0, 0, w, h);
+            }
+            if x0 >= x1 || y0 >= y1 {
                 continue;
             }
+            let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+            if bw * bh < full {
+                // Rows move towards the start, so none is overwritten
+                // before it is read.
+                for r in 0..bh {
+                    let at = (y0 as usize + r) * w as usize + x0 as usize;
+                    tile.copy_within(at..at + bw, r * bw);
+                }
+            }
+            let rect = ((x + x0) as u16, (y + y0) as u16, bw as u16, bh as u16);
+            let count = bw * bh;
+            let (tile, bytes) = (&mut tile[..count], &mut bytes[..count * 4]);
             // The smallest form the client reads: one colour, a palette
             // with runs, the screen's DEFLATE stream, or the pixels.
             let mut kind = encoding::RAW;
@@ -863,8 +966,16 @@ impl Server {
             let frame = s.sent[i].wrapping_add(1);
             s.job = s.dirty[i];
             s.dirty[i].clear();
-            s.sending =
-                Some(Sending { screen: i, frame, parts: 0, started: false, whole: s.whole[i] });
+            let moved =
+                s.moves[i].take().filter(|_| !s.whole[i] && s.features & feature::COPY != 0);
+            s.sending = Some(Sending {
+                screen: i,
+                frame,
+                parts: 0,
+                started: false,
+                whole: s.whole[i],
+                moved,
+            });
             s.turn = (i + 1) % count;
             return true;
         }

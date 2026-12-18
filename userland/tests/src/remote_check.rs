@@ -133,7 +133,10 @@ fn main() -> i32 {
             area = [(W * H) as u64; 3];
         }
         while let Some(d) = ring().pop() {
-            if let Some(a) = area.get_mut(d.output as usize) {
+            if d.from().is_some() {
+                continue;
+            }
+            if let Some(a) = area.get_mut(d.output() as usize) {
                 *a += d.w as u64 * d.h as u64;
             }
         }
@@ -158,7 +161,7 @@ fn main() -> i32 {
     let mut hit = false;
     while let Some(d) = ring().pop() {
         let (x, y) = (d.x as i32, d.y as i32);
-        hit |= d.output == 2
+        hit |= d.output() == 2
             && (x..x + d.w as i32 + 1).contains(&400)
             && (y..y + d.h as i32 + 1).contains(&300);
     }

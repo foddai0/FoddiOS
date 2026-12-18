@@ -103,6 +103,29 @@ impl Output {
         }
     }
 
+    /// For a remote screen: says that the part of `to` (desktop
+    /// coordinates) on this screen is about to show what the screen had
+    /// (`dx`, `dy`) before it, so the remote desktop server can send a
+    /// copy. Small areas are not worth a hint.
+    pub fn moved(&self, to: Rect, dx: i32, dy: i32) {
+        if self.damage == 0 {
+            return;
+        }
+        let screen = Rect::new(0, 0, self.rect.w, self.rect.h);
+        let to = Rect::new(to.x - self.rect.x, to.y - self.rect.y, to.w, to.h).intersect(&screen);
+        let from = Rect::new(to.x - dx, to.y - dy, to.w, to.h).intersect(&screen);
+        if from.w < 32 || from.h < 32 {
+            return;
+        }
+        // SAFETY: as in `push`.
+        let ring = unsafe { &mut *(self.damage as *mut remote::Damage) };
+        ring.push(remote::Dirty::moved(
+            self.index as u32,
+            ((from.x + dx) as u16, (from.y + dy) as u16, from.w as u16, from.h as u16),
+            (from.x as u16, from.y as u16),
+        ));
+    }
+
     /// Tells the GPU driver that `local` changed.
     pub fn push(&self, local: Rect) {
         if let Some(g) = self.gpu {

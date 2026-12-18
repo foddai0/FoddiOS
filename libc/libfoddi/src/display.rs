@@ -22,7 +22,10 @@ pub const SURFACE_CREATE: u64 = 3;
 /// UTF-8 bytes.
 pub const SURFACE_TITLE: u64 = 4;
 /// Show the rectangle `data[1..5]` (x, y, w, h, surface coordinates) of
-/// surface `data[0]`.
+/// surface `data[0]`. `data[5]`, if not 0, is `dx << 32 | dy`: the
+/// program scrolled the rectangle, whose content moved that far (only a
+/// hint, which lets a remote desktop send a copy; the surface holds the
+/// new picture as always).
 pub const SURFACE_PRESENT: u64 = 5;
 /// Show (`data[1]` = 1, also raises and focuses) or hide (0) a surface.
 pub const SURFACE_SHOW: u64 = 6;
@@ -470,6 +473,19 @@ impl Display {
             .map(|_| ())
     }
 
+    /// The same, saying that the program scrolled the rectangle: what it
+    /// showed moved by (`dx`, `dy`) and the rest is new. The surface must
+    /// hold the whole new picture; the hint only helps remote screens.
+    pub fn present_scrolled(
+        &self,
+        s: &Surface,
+        (x, y, w, h): (i32, i32, i32, i32),
+        (dx, dy): (i32, i32),
+    ) -> Result<(), i64> {
+        let data = [s.id as u64, x as u64, y as u64, w as u64, h as u64, pack(dx, dy)];
+        self.call(SURFACE_PRESENT, &data).map(|_| ())
+    }
+
     pub fn present_all(&self, s: &Surface) -> Result<(), i64> {
         self.present(s, 0, 0, s.width, s.height)
     }
@@ -763,22 +779,45 @@ pub mod remote {
     /// Rectangles the ring holds.
     pub const RING_SIZE: usize = 254;
 
+    /// Set in [`Dirty::output`]: the entry is a move, not a change.
+    const MOVED: u32 = 1 << 31;
+
     /// A changed rectangle of remote screen `output` (its number in the
-    /// committed list), in that screen's own coordinates.
+    /// committed list), in that screen's own coordinates. Or a move: the
+    /// display server is about to draw in the rectangle what the same
+    /// screen showed at `from` (a window was moved, a program scrolled).
+    /// A move is a hint: the changed rectangles that follow it cover the
+    /// same pixels, and the reader checks the pixels before relying on it.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
     #[repr(C)]
     pub struct Dirty {
-        pub output: u32,
+        output: u32,
         pub x: u16,
         pub y: u16,
         pub w: u16,
         pub h: u16,
-        _reserved: u32,
+        from_x: u16,
+        from_y: u16,
     }
 
     impl Dirty {
         pub const fn new(output: u32, x: u16, y: u16, w: u16, h: u16) -> Dirty {
-            Dirty { output, x, y, w, h, _reserved: 0 }
+            Dirty { output, x, y, w, h, from_x: 0, from_y: 0 }
+        }
+
+        /// The rectangle will show what was at (`from_x`, `from_y`).
+        pub const fn moved(output: u32, rect: (u16, u16, u16, u16), from: (u16, u16)) -> Dirty {
+            let (x, y, w, h) = rect;
+            Dirty { output: output | MOVED, x, y, w, h, from_x: from.0, from_y: from.1 }
+        }
+
+        pub const fn output(&self) -> u32 {
+            self.output & !MOVED
+        }
+
+        /// For a move: where the content was.
+        pub const fn from(&self) -> Option<(u16, u16)> {
+            if self.output & MOVED != 0 { Some((self.from_x, self.from_y)) } else { None }
         }
     }
 

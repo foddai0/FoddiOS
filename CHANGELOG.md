@@ -9,6 +9,13 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop copies (ADR-0063, day 6): a window that is
+  dragged, or moved by its program, and content a program says it
+  scrolled (the browser does) reach the client as one copy instruction
+  when the display server reports the move and the pixels agree; of a
+  changed tile only the rectangle that differs travels. In the boot test
+  a dragged window's content costs no bytes; its shadow over the
+  wallpaper still does (about 24 KB a frame, 39 KB without copies).
 - FoddiOS Remote Desktop codec, first layers (ADR-0063, day 5): only
   tiles that changed travel, as one colour, a small palette with run
   lengths, or our own DEFLATE stream per screen; in the boot test the

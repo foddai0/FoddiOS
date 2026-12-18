@@ -136,7 +136,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 2 | `DISPLAY_EVENTS` | `cap` = notification (`SEND`), `data[0]` bits | – |
 | 3 | `SURFACE_CREATE` | `cap` = pixels, `data[0]` w,h, `data[1]` x,y (`i32::MIN` = let the server place a window), `data[2]` layer \| flags | `data[0]` surface id (hidden) |
 | 4 | `SURFACE_TITLE` | `data[0]` id, `data[1]` length ≤ 32, `data[2..6]` UTF-8 | – |
-| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates | – once on screen |
+| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates; `data[5]` 0, or `dx << 32 \| dy` when the program scrolled the rectangle's content that far (a hint for remote screens) | – once on screen |
 | 6 | `SURFACE_SHOW` | `data[0]` id, `data[1]` 1 show / 0 hide | – |
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
@@ -238,8 +238,13 @@ scanout buffer, pointer included, and notes every rectangle it changed in
 the **damage ring** (`libfoddi::display::remote::Damage`): `head: u32`
 (next slot the display server writes), `tail: u32` (next slot the reader
 takes), `lost: u32`, 4 reserved bytes, then 254 entries of 16 bytes:
-`output: u32` (the screen's number), `x, y, w, h: u16` in that screen's
-own coordinates, 4 reserved bytes. When the ring is full the display
+`output: u32` (the screen's number in bits 0–30), `x, y, w, h: u16` in
+that screen's own coordinates, `from_x, from_y: u16`. With bit 31 of
+`output` set the entry is a **move**: the rectangle is about to show what
+the same screen had at (`from_x`, `from_y`), because a window was moved
+or a program presented scrolled content. A move is only a hint for
+sending a copy: the changed rectangles that follow cover the same pixels,
+and the reader checks the pixels before relying on it. When the ring is full the display
 server sets `lost` instead of waiting, and the reader then treats every
 screen as changed.
 

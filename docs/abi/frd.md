@@ -207,12 +207,24 @@ A part is `encoding: u8`, 3 reserved bytes, `x, y, w, h: u16`, then data:
 | 5 | lossy | 4 | reserved (ADR-0063, codec layer 4) |
 
 Parts with `w` or `h` of 0, or reaching outside the screen, end the
-connection. Raw, palette and compressed parts are at most 64 × 64 pixels
-(a **tile**; tiles start at multiples of 64); fill and copy parts may be
-of any size. The server chooses per tile a form the client announced; the
+connection. Raw, palette and compressed parts lie inside one **tile** (tiles are
+64 × 64 pixels and start at multiples of 64), so they are at most that
+large; fill and copy parts may be of any size. The server chooses per tile a form the client announced; the
 choice is not part of the protocol. A server sends a tile only if it
-differs from what the client shows, except in a screen's first frame of
-a layout, which carries every tile.
+differs from what the client shows, and then only the smallest rectangle
+around the pixels that differ, except in a screen's first frame of a
+layout, which carries every tile whole.
+
+Copy parts come before every other part of their frame, and all of them
+take their pixels from the screen as it was before the frame, so a client
+keeps that picture until the frame is complete. The server sends a copy
+only where the display server reported a move (a window dragged or moved
+by its program, content a program says it scrolled): it compares the reported rectangle with its own record
+of what the client shows at the place the content came from, sends the
+copy when at least half of the pixels agree, and repairs the rest with
+ordinary tiles in the same frame. It never looks for where content might
+have come from. This server sends at most one copy per frame; a first
+frame of a layout has none.
 
 ## Clipboard channel (3)
 
@@ -243,6 +255,7 @@ plainest form meanwhile.
 | Remembering a server's key at first contact | trust | the practice of SSH clients since the 1990s (RFC 4251 section 4.1 describes it, 2006) |
 | Key positions as USB HID usages | input | USB HID Usage Tables (USB-IF, 1.0 in 1996), free to implement |
 | Changed rectangles reported by the window system; comparing a tile with the sender's own copy of what the receiver shows, at the same position | frames | ordinary engineering; rectangle updates are in the RFB protocol document (Richardson, Wood, "The RFB Protocol", ORL/AT&T, 1998) |
+| Sending, of a changed tile, only the smallest rectangle around the pixels that differ from the sender's record at the same position | parts | ordinary engineering; RFB 1998 sends updates as rectangles of any size |
 | Fill of one colour, raw pixels | parts | RFB 1998 (Raw, RRE, Hextile) |
 | Small palettes with run lengths on 64 × 64 tiles | parts | RFB's ZRLE and Tight encodings (about 2000–2003; exact publication dates to be recorded here before the codec ships) |
 | LZ77 with Huffman coding in the DEFLATE format, one stream per screen; repeats found inside the compressor's own byte stream with the chained hash table over three-byte sequences that RFC 1951 section 4 describes (greedy, no lazy matching). This is the general-purpose compressor's internal search over its last 32 KiB of output; it is not a search of the screen for moved content and not a store of tiles referred to by hash (see the row below); this draft's server writes blocks with the fixed codes only | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream whose pieces each end with an empty stored block, as in the PPP Deflate Protocol (RFC 1979, 1996) and later RFB's Zlib and ZRLE encodings; taking a piece back when it does not get smaller is our own engineering |

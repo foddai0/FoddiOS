@@ -706,6 +706,17 @@ impl Server {
         (order, n)
     }
 
+    /// Tells remote screens that `to` is about to show what was (`dx`,
+    /// `dy`) before it. Call it before composing the area.
+    fn moved(&self, to: Rect, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        for o in self.outputs.iter().flatten() {
+            o.moved(to, dx, dy);
+        }
+    }
+
     /// Recomposes `r` (desktop coordinates) on every screen it touches
     /// and shows it.
     fn compose(&mut self, r: Rect) {
@@ -1127,6 +1138,9 @@ impl Server {
                 .clamp(b.y + MENU_BAR_SPACE + TITLE_HEIGHT, b.bottom() - TASKBAR_SPACE - 8);
             self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
             let after = self.surfaces[i].unwrap().footprint();
+            // The frame without its shadow, which changes with what is
+            // under it.
+            self.moved(self.surfaces[i].unwrap().frame(), x - s.rect.x, y - s.rect.y);
             self.compose(before.union(&after));
             return;
         }
@@ -1525,6 +1539,13 @@ impl Server {
                     [msg.data[1], msg.data[2], msg.data[3], msg.data[4]].map(|v| v as i32);
                 if s.visible {
                     let r = Rect::new(s.rect.x + x, s.rect.y + y, w, h).intersect(&s.rect);
+                    // Scrolled content: what stays in the rectangle
+                    // after the move can be a copy on remote screens.
+                    let (dx, dy) = unpack(msg.data[5]);
+                    if dx.abs() < r.w && dy.abs() < r.h {
+                        let kept = r.intersect(&Rect::new(r.x + dx, r.y + dy, r.w, r.h));
+                        self.moved(kept, dx, dy);
+                    }
                     self.compose(r);
                 }
             }
@@ -1540,6 +1561,8 @@ impl Server {
                 s.rect = Rect::new(x, y, s.rect.w, s.rect.h);
                 let (after, visible) = (s.footprint(), s.visible);
                 if visible {
+                    let frame = self.surfaces[i].unwrap().frame();
+                    self.moved(frame, after.x - before.x, after.y - before.y);
                     self.compose(before.union(&after));
                 }
             }
