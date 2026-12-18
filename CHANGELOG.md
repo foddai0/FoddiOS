@@ -39,6 +39,15 @@ release moves it under its version when `develop` is merged into `main`.
   controllers; it reads the boot registers and logs the chip (for example
   GA104, Ampere) without touching the screen. Register definitions are
   generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
+
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
+### Added
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
@@ -372,6 +381,12 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- The README shows FoddiOS 1.0.0 in English with its default Maestrale dark
+  look, links an English demo video (`docs/media/`), and describes the AI
+  assistant without tying it to one provider (Claude models through the
+  user's API key today, local models in development).
+- Milestone M25 aims at Chromium and open-source Electron sample apps; the
+  official Claude Desktop app is no longer the benchmark (ADR-0013 update).
 - FoddiOS no longer restarts into an update by itself at night: it waits
   for the user to restart from Settings > Updates, unless the new switch
   is on (ADR-0051).

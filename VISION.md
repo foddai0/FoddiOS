@@ -27,7 +27,7 @@ sees in Settings. The assistant is part of the system's design, not an app runni
 | **A system that protects you** | Security Center: open ports, suspicious files, attacks, vulnerabilities from official feeds; a map of the home network with risky devices flagged | building (A4–A5) |
 | **A system that works for you** | Claude acts on files, apps and windows when asked; later memory of what you worked on, voice, app automation, mail and calendar | today (agent), next (A6–A11) |
 | **A home server in the same box** | NAS shares, mirrored disks, backups to any cloud, virtual machines and containers, all managed from one panel and by Claude | building (S, V tracks) |
-| **The programs you already use** | Windows programs run unmodified through `winrun`, up to the official Claude Desktop for Windows | building (M18–M25) |
+| **The programs you already use** | Windows programs run unmodified through `winrun`, up to Chromium and Electron apps | building (M18–M25) |
 | **Your choice of model** | Claude through the official API with the user's own key; local models for private or offline work | today (Claude), next (local models) |
 
 ## Principles for AI in the operating system
