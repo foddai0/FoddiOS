@@ -1,0 +1,8 @@
+id taskmgr
+name.en Task Manager
+name.it Gestione attività
+icon CPU
+color 8b5cf6
+service system
+order 70
+pinned no

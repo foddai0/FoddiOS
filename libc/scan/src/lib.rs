@@ -16,6 +16,7 @@
 
 #![no_std]
 
+pub mod exposure;
 pub mod kev;
 pub mod nvd;
 pub mod score;

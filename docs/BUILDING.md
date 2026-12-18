@@ -8,11 +8,12 @@ Linux (or WSL2 on Windows) with:
 - `make`, `curl`, `clang`, `lld`, `llvm`, `nasm`, `mtools`, `xorriso` (to build Limine and the ISO)
 - `gcc-mingw-w64-x86-64-win32` and `g++-mingw-w64-x86-64-win32` (MinGW-w64, to build the Windows test programs)
 - `qemu-system-x86_64` and `ovmf` (to run and test), `openssl` (its test server, for the AES-GCM TLS test)
+- `flex`, `bison`, `bc`, `libelf-dev`, `libssl-dev`, `cpio` (to build the small Linux kernel the virtual machine test runs as a guest; `tools/mklinux-guest.sh` downloads its source from the Ubuntu archive once and caches it in `~/.cache/foddios`)
 
 On Ubuntu/Debian:
 
 ```sh
-sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gdisk dosfstools smbclient libnfs-utils
+sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gdisk dosfstools smbclient libnfs-utils flex bison bc libelf-dev libssl-dev cpio
 curl https://sh.rustup.rs -sSf | sh
 ```
 

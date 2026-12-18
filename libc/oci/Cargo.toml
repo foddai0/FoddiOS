@@ -1,0 +1,11 @@
+[package]
+name = "foddi-oci"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS container images: OCI references, digests, manifests, configurations, registry tokens and layers"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }
+foddi-image = { path = "../image" }
+foddi-json = { path = "../json" }

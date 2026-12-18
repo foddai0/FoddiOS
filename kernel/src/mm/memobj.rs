@@ -102,6 +102,31 @@ impl MemoryObject {
         obj
     }
 
+    /// Copies the first `len` bytes of an object of RAM (not device
+    /// memory) into a new vector; `None` when it is device memory, shorter
+    /// than `len`, or the kernel heap is out of memory.
+    pub fn read_all(&self, len: u64) -> Option<Vec<u8>> {
+        if !self.owned || len > self.size() {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len as usize).ok()?;
+        let mut left = len as usize;
+        for &f in &self.frames {
+            if left == 0 {
+                break;
+            }
+            let n = left.min(PAGE_SIZE as usize);
+            // SAFETY: `f` is a frame of RAM owned by this object; the direct
+            // map covers all RAM, and we only read `n <= PAGE_SIZE` bytes.
+            let page =
+                unsafe { core::slice::from_raw_parts(super::phys_to_virt(f) as *const u8, n) };
+            out.extend_from_slice(page);
+            left -= n;
+        }
+        Some(out)
+    }
+
     pub fn size(&self) -> u64 {
         self.frames.len() as u64 * PAGE_SIZE
     }

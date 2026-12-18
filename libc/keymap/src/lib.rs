@@ -224,7 +224,8 @@ pub fn translate(layout: Layout, u: u8, m: u8) -> Option<u32> {
     }
     match u {
         usage::ENTER | usage::KEYPAD_ENTER => return Some(code::ENTER),
-        usage::ESCAPE => return Some(code::ESCAPE),
+        // Ctrl+Escape opens the Start menu (the display server's shortcut).
+        usage::ESCAPE => return Some(code::ESCAPE | if ctrl { code::CTRL } else { 0 }),
         usage::BACKSPACE => return Some(code::BACKSPACE),
         usage::TAB => return Some(code::TAB | if shift { code::SHIFT } else { 0 }),
         _ => {}
@@ -379,6 +380,8 @@ mod tests {
         assert_eq!(it(usage::A + 2, mods::CTRL), Some('c' as u32 | code::CTRL));
         assert_eq!(it(usage::A + 2, mods::CTRL | mods::SHIFT), Some('c' as u32 | code::CTRL));
         assert_eq!(it(usage::SPACE, mods::CTRL), Some(' ' as u32 | code::CTRL));
+        assert_eq!(it(usage::ESCAPE, mods::CTRL), Some(code::ESCAPE | code::CTRL));
+        assert_eq!(it(usage::ESCAPE, 0), Some(code::ESCAPE));
         assert_eq!(us(usage::A + 21, mods::CTRL), Some('v' as u32 | code::CTRL));
     }
 
