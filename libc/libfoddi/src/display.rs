@@ -39,7 +39,7 @@ pub const SURFACE_RESIZE: u64 = 9;
 /// `data[2]` = `w << 32 | h` (surface coordinates), corner radius
 /// `data[3]`. A width of 0 turns it off. The surface draws its own
 /// translucent tint over that area.
-pub const SURFACE_GLASS: u64 = 10;
+pub const SURFACE_GLASS: u64 = 11;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
