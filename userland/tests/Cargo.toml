@@ -65,6 +65,7 @@ path = "src/llm_check.rs"
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }
 foddi-llm = { path = "../../libc/llm" }
+foddi-crypto = { path = "../../libc/crypto" }
 
 [[bin]]
 name = "leak"

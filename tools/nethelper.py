@@ -25,6 +25,11 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- On 8443, local model downloads (ADR-0055): /models/NAME redirects to
+  /lfs/NAME, which serves build/llm/NAME with range requests. The first
+  full request for a file stops half way, so the download must resume;
+  /lfs/broken.gguf is tiny-llama-f32.gguf with one byte changed, which
+  FoddiOS must refuse.
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
@@ -73,6 +78,27 @@ def dns_server():
 
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
+LLM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "llm")
+LLM_STARTED = set()
+LLM_LOCK = threading.Lock()
+
+
+def llm_file(name):
+    """The bytes of a test model, or None."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.gguf", name):
+        return None
+    broken = name == "broken.gguf"
+    path = os.path.join(LLM_DIR, "tiny-llama-f32.gguf" if broken else name)
+    try:
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+    except OSError:
+        return None
+    if broken:
+        data[len(data) // 2] ^= 0x5a
+    return bytes(data)
+
+
 BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
@@ -232,7 +258,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
+    def model_download(self):
+        name = self.path.rsplit("/", 1)[1]
+        if self.path.startswith("/models/"):
+            self.send_response(302)
+            self.send_header("Location", "/lfs/" + name)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        data = llm_file(name)
+        if data is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        start = int(m.group(1)) if m else 0
+        with LLM_LOCK:
+            first = name not in LLM_STARTED and start == 0
+            LLM_STARTED.add(name)
+        self.send_response(206 if m else 200)
+        if m:
+            self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data) - start))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        body = data[start:]
+        # The first full download of a file breaks off half way.
+        self.wfile.write(body[:len(body) // 2] if first and name != "broken.gguf" else body)
+        self.wfile.flush()
+        self.close_connection = True
+
     def do_GET(self):
+        if self.path.startswith("/models/") or self.path.startswith("/lfs/"):
+            self.model_download()
+            return
         if self.path == "/web/form.html":
             self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
                                              ("Set-Cookie", "altro=1; Path=/elsewhere")])

@@ -10,12 +10,19 @@
 //! conversation starts with the same tokens (the usual case in a chat,
 //! where each turn repeats the earlier ones), only the new tokens are read.
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV).
+//! It also downloads models the user picks from the catalog
+//! (`download.rs`): over HTTPS, resumable, kept only when the SHA-256
+//! matches.
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (client
+//! badge).
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod download;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -38,7 +45,7 @@ const VFS: Handle = 0;
 const ENDPOINT: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const CLIENTS_BASE: u64 = 0x2000_0000;
-const MODELS_DIR: &str = "FoddiOS/models";
+pub(crate) const MODELS_DIR: &str = "FoddiOS/models";
 /// The longest context kept (tokens); less if the model was trained with
 /// less.
 const MAX_CTX: usize = 4096;
@@ -76,6 +83,7 @@ struct Llmd {
     disk: Option<Mount>,
     loaded: Option<Loaded>,
     answer: Option<Answer>,
+    download: Option<download::Download>,
 }
 
 fn model_path(name: &str) -> Option<String> {
@@ -314,7 +322,7 @@ impl Llmd {
 }
 
 fn main() -> i32 {
-    let mut d = Llmd { disk: None, loaded: None, answer: None };
+    let mut d = Llmd { disk: None, loaded: None, answer: None, download: None };
     let mut clients = Clients::new(CLIENTS_BASE);
     println!("llmd: ready, models in {MODELS_DIR}");
     let mut msg = Message::new(0);
@@ -351,6 +359,77 @@ fn main() -> i32 {
                 LLM_NEXT => d.next(buf),
                 LLM_STOP => {
                     d.answer = None;
+                    Ok(Message::new(0))
+                }
+                LLM_DOWNLOAD => {
+                    let len = (msg.data[0] as usize).min(buf.len());
+                    let text = core::str::from_utf8(&buf[..len]).map_err(|_| EINVAL)?;
+                    let mut lines = text.lines();
+                    let (Some(url), Some(sha), Some(size), Some(name)) =
+                        (lines.next(), lines.next(), lines.next(), lines.next())
+                    else {
+                        return Err(EINVAL);
+                    };
+                    let size: u64 = size.trim().parse().map_err(|_| EINVAL)?;
+                    let name = String::from(name.trim());
+                    model_path(&name).ok_or(EINVAL)?;
+                    let (url, sha) = (String::from(url), String::from(sha));
+                    // One download at a time: the old one ends first (it
+                    // holds the TLS buffers).
+                    if let Some(old) = d.download.take() {
+                        old.cancel(d.disk()?);
+                    }
+                    let job = download::Download::start(d.disk()?, &url, &sha, size, &name)?;
+                    d.download = Some(job);
+                    Ok(Message::new(0))
+                }
+                LLM_DOWNLOAD_NEXT => {
+                    let mut r = Message::new(0);
+                    let Some(mut job) = d.download.take() else {
+                        r.data[2] = DOWNLOAD_NONE;
+                        return Ok(r);
+                    };
+                    let outcome = job.step(d.disk()?, SLICE_MS);
+                    let (code, err) = outcome.code();
+                    r.data[..4].copy_from_slice(&[job.received, job.size, code, err]);
+                    if outcome == download::Outcome::Running {
+                        d.download = Some(job);
+                    } else {
+                        job.cancel(d.disk()?);
+                    }
+                    Ok(r)
+                }
+                LLM_DOWNLOAD_CANCEL => {
+                    if let Some(job) = d.download.take() {
+                        println!(
+                            "llmd: download of {} stopped at {} bytes",
+                            job.name, job.received
+                        );
+                        job.cancel(d.disk()?);
+                    }
+                    Ok(Message::new(0))
+                }
+                LLM_DELETE => {
+                    let len = (msg.data[0] as usize).min(buf.len());
+                    let name = String::from(core::str::from_utf8(&buf[..len]).map_err(|_| EINVAL)?);
+                    let path = model_path(&name).ok_or(EINVAL)?;
+                    if d.loaded.as_ref().is_some_and(|l| l.name == name) {
+                        d.answer = None;
+                        d.loaded = None;
+                    }
+                    if d.download.as_ref().is_some_and(|j| j.name == name)
+                        && let Some(job) = d.download.take()
+                    {
+                        job.cancel(d.disk()?);
+                    }
+                    let disk = d.disk()?;
+                    let part = alloc::format!("{path}.part");
+                    let a = disk.remove(&path);
+                    let b = disk.remove(&part);
+                    if a.is_err() && b.is_err() {
+                        return Err(ENOENT);
+                    }
+                    println!("llmd: deleted {name}");
                     Ok(Message::new(0))
                 }
                 LLM_STATUS => {

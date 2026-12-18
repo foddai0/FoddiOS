@@ -17,7 +17,8 @@ release moves it under its version when `develop` is merged into `main`.
 - `llmd`, the local model service (ADR-0055): loads GGUF models from
   `FoddiOS/models` and writes answers in short slices, reusing the cache of
   earlier turns (`libfoddi::llm`); a heap for programs that use `alloc`
-  (`libfoddi::heap`).
+  (`libfoddi::heap`). llmd also downloads models over HTTPS, resumes broken
+  downloads and keeps a file only when its size and SHA-256 match.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

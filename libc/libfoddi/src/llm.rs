@@ -40,6 +40,31 @@ pub const LLM_STOP: u64 = 6;
 /// length (0: no model loaded).
 pub const LLM_STATUS: u64 = 7;
 
+/// Downloads a model into `FoddiOS/models`: the buffer holds the lines
+/// `https-address`, `sha256-hex`, `size in bytes` and `file name`
+/// (`data[0]` = length). A download already stopped half way continues
+/// where it stopped. `EINVAL`: a bad address, hash or name.
+pub const LLM_DOWNLOAD: u64 = 8;
+/// Downloads for a fraction of a second. Reply: `data[0]` bytes so far,
+/// `data[1]` the size, `data[2]` the outcome (`DOWNLOAD_*`), `data[3]` the
+/// error code of a failure.
+pub const LLM_DOWNLOAD_NEXT: u64 = 9;
+/// Stops the download, keeping its bytes for a later resume.
+pub const LLM_DOWNLOAD_CANCEL: u64 = 10;
+/// Deletes the model whose file name is in the buffer (`data[0]` =
+/// length), with what is left of an unfinished download of it.
+pub const LLM_DELETE: u64 = 11;
+
+pub const DOWNLOAD_RUNNING: u64 = 0;
+/// Saved, with the size and SHA-256 the catalog gave.
+pub const DOWNLOAD_DONE: u64 = 1;
+/// The file differed from the catalog's SHA-256 or size; it was deleted.
+pub const DOWNLOAD_REFUSED: u64 = 2;
+/// The network or the disk failed; the download can be resumed.
+pub const DOWNLOAD_FAILED: u64 = 3;
+/// No download in progress.
+pub const DOWNLOAD_NONE: u64 = 4;
+
 /// Size of the shared buffer.
 pub const BUF_SIZE: usize = 64 * 1024;
 
@@ -171,13 +196,26 @@ impl LocalModels {
         msg.data[0] = n as u64;
         self.call(&mut msg)?;
         let d = msg.data;
-        Ok(ModelInfo { layers: d[0], dim: d[1], vocab: d[2], ctx: d[3], load_ms: d[4], params_m: d[5] })
+        Ok(ModelInfo {
+            layers: d[0],
+            dim: d[1],
+            vocab: d[2],
+            ctx: d[3],
+            load_ms: d[4],
+            params_m: d[5],
+        })
     }
 
     /// Starts an answer to the conversation already written into the
     /// buffer with [`put_record`] (`len` bytes). Returns the prompt tokens
     /// and how many of them were cached.
-    pub fn chat(&mut self, len: usize, temperature_milli: u64, max_tokens: u64, seed: u64) -> Result<(u64, u64), i64> {
+    pub fn chat(
+        &mut self,
+        len: usize,
+        temperature_milli: u64,
+        max_tokens: u64,
+        seed: u64,
+    ) -> Result<(u64, u64), i64> {
         let mut msg = Message::new(LLM_CHAT);
         msg.data[..4].copy_from_slice(&[len as u64, temperature_milli, max_tokens, seed]);
         self.call(&mut msg)?;
@@ -197,6 +235,53 @@ impl LocalModels {
             tokens: d[4],
             writing_ms: d[5],
         })
+    }
+
+    /// Starts (or resumes) a download.
+    pub fn download(&mut self, url: &str, sha256: &str, size: u64, name: &str) -> Result<(), i64> {
+        let mut at = 0;
+        for part in [url, "\n", sha256, "\n"] {
+            let b = part.as_bytes();
+            self.buf.get_mut(at..at + b.len()).ok_or(crate::syscall::EINVAL)?.copy_from_slice(b);
+            at += b.len();
+        }
+        let mut num = [0u8; 20];
+        let mut v = size;
+        let mut i = num.len();
+        loop {
+            i -= 1;
+            num[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        for b in [&num[i..], b"\n", name.as_bytes()] {
+            self.buf.get_mut(at..at + b.len()).ok_or(crate::syscall::EINVAL)?.copy_from_slice(b);
+            at += b.len();
+        }
+        let mut msg = Message::new(LLM_DOWNLOAD);
+        msg.data[0] = at as u64;
+        self.call(&mut msg)
+    }
+
+    /// The next slice of the download: (bytes so far, size, outcome, error).
+    pub fn download_next(&mut self) -> Result<(u64, u64, u64, i64), i64> {
+        let mut msg = Message::new(LLM_DOWNLOAD_NEXT);
+        self.call(&mut msg)?;
+        Ok((msg.data[0], msg.data[1], msg.data[2], msg.data[3] as i64))
+    }
+
+    pub fn download_cancel(&mut self) -> Result<(), i64> {
+        self.call(&mut Message::new(LLM_DOWNLOAD_CANCEL))
+    }
+
+    pub fn delete(&mut self, name: &str) -> Result<(), i64> {
+        let n = name.len().min(BUF_SIZE);
+        self.buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+        let mut msg = Message::new(LLM_DELETE);
+        msg.data[0] = n as u64;
+        self.call(&mut msg)
     }
 
     pub fn stop(&mut self) -> Result<(), i64> {

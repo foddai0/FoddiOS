@@ -7,7 +7,10 @@
 //!
 //! Then it asks `llmd` for an answer from the tiny Qwen 2 model in
 //! `FoddiOS/models` and checks the text and the reuse of the cache on a
-//! second turn.
+//! second turn. Last it downloads a model through llmd from the boot
+//! test's stand-in server (`tools/nethelper.py`): the first attempt
+//! breaks off half way and must resume with a range request, and a
+//! damaged copy must be refused by its SHA-256.
 //!
 //! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1).
 
@@ -18,6 +21,8 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write;
+use foddi_crypto::hash::{Hash, Sha256};
 use foddi_llm::gguf::Gguf;
 use foddi_llm::model::{Model, State};
 use foddi_llm::sample::argmax;
@@ -26,6 +31,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::llm::{self, LocalModels};
 use libfoddi::println;
+use libfoddi::syscall;
 
 libfoddi::entry!(main);
 libfoddi::heap!();
@@ -139,21 +145,19 @@ fn ask(m: &mut LocalModels, turns: &[(u8, &str)]) -> Result<(String, u64, u64), 
     }
 }
 
-fn service(disk: &mut Mount) -> bool {
+fn service(disk: &mut Mount) -> Option<LocalModels> {
     let name = "tiny-qwen2-k";
     let (Some(data), Some(expect)) = (
         read(disk, &alloc::format!("FoddiOS/llm-test/{name}.gguf")),
         read(disk, &alloc::format!("FoddiOS/llm-test/{name}.expect")),
     ) else {
-        return false;
+        return None;
     };
-    let Some(want) = expected_answer(&data, &String::from_utf8_lossy(&expect)) else {
-        return false;
-    };
+    let want = expected_answer(&data, &String::from_utf8_lossy(&expect))?;
     drop(data);
     let Ok(mut m) = LocalModels::connect(LLMD, LLMD_BUF) else {
         println!("llm-check: cannot reach llmd");
-        return false;
+        return None;
     };
     match m.models() {
         Ok((n, list)) => println!(
@@ -162,12 +166,12 @@ fn service(disk: &mut Mount) -> bool {
         ),
         Err(e) => {
             println!("llm-check: llmd list failed: error {e}");
-            return false;
+            return None;
         }
     }
     if let Err(e) = m.load(&alloc::format!("{name}.gguf")) {
         println!("llm-check: llmd cannot load {name}: error {e}");
-        return false;
+        return None;
     }
     match ask(&mut m, &[(llm::ROLE_USER, "ciao come stai")]) {
         Ok((text, _, tokens)) if text == want => {
@@ -182,24 +186,117 @@ fn service(disk: &mut Mount) -> bool {
             ) {
                 Ok((_, cached, _)) if cached > 0 => {
                     println!("llm-check: llmd reused {cached} cached tokens on the second turn");
-                    true
+                    Some(m)
                 }
                 Ok((_, cached, _)) => {
                     println!("llm-check: llmd reused {cached} cached tokens, expected more");
-                    false
+                    None
                 }
                 Err(e) => {
                     println!("llm-check: llmd second turn failed: error {e}");
-                    false
+                    None
                 }
             }
         }
         Ok((text, _, _)) => {
             println!("llm-check: llmd answered {text:?}, the reference {want:?}");
-            false
+            None
         }
         Err(e) => {
             println!("llm-check: llmd answer failed: error {e}");
+            None
+        }
+    }
+}
+
+/// Runs one download through llmd to its end: (outcome, received, size).
+fn fetch(
+    m: &mut LocalModels,
+    url: &str,
+    sha: &str,
+    size: u64,
+    name: &str,
+) -> Result<(u64, u64, u64), i64> {
+    // The network may still be coming up: try for a while.
+    let mut tries = 0;
+    while let Err(e) = m.download(url, sha, size, name) {
+        tries += 1;
+        if tries == 30 {
+            return Err(e);
+        }
+        syscall::sleep_ms(1000);
+    }
+    loop {
+        let (received, total, outcome, err) = m.download_next()?;
+        match outcome {
+            llm::DOWNLOAD_RUNNING => {}
+            llm::DOWNLOAD_FAILED => {
+                println!("llm-check: download stopped: error {err}");
+                return Ok((outcome, received, total));
+            }
+            _ => return Ok((outcome, received, total)),
+        }
+    }
+}
+
+fn downloads(disk: &mut Mount, m: &mut LocalModels) -> bool {
+    let name = "tiny-llama-f32.gguf";
+    let Some(data) = read(disk, &alloc::format!("FoddiOS/llm-test/{name}")) else { return false };
+    let mut digest = [0u8; 32];
+    Sha256::digest(&data, &mut digest);
+    let mut sha = String::new();
+    for b in digest {
+        let _ = write!(sha, "{b:02x}");
+    }
+    let size = data.len() as u64;
+    drop(data);
+    let url = "https://foddios.test:8443/models/tiny-llama-f32.gguf";
+    match fetch(m, url, &sha, size, name) {
+        Ok((llm::DOWNLOAD_FAILED, got, _)) if got > 0 && got < size => {
+            println!("llm-check: download broke off at {got} of {size} bytes");
+        }
+        r => {
+            println!("llm-check: first download ended as {r:?}, expected a break");
+            return false;
+        }
+    }
+    match fetch(m, url, &sha, size, name) {
+        Ok((llm::DOWNLOAD_DONE, got, _)) if got == size => {
+            println!("llm-check: download resumed and verified ({size} bytes)");
+        }
+        r => {
+            println!("llm-check: resumed download ended as {r:?}");
+            return false;
+        }
+    }
+    if let Err(e) = m.load(name) {
+        println!("llm-check: llmd cannot load the downloaded model: error {e}");
+        return false;
+    }
+    println!("llm-check: downloaded model loaded");
+    let bad = "https://foddios.test:8443/models/broken.gguf";
+    match fetch(m, bad, &sha, size, "broken.gguf") {
+        Ok((llm::DOWNLOAD_REFUSED, _, _)) => println!("llm-check: damaged download refused"),
+        r => {
+            println!("llm-check: damaged download ended as {r:?}, expected a refusal");
+            return false;
+        }
+    }
+    let before = m.models().map(|(n, _)| n);
+    if let Err(e) = m.delete(name) {
+        println!("llm-check: llmd cannot delete {name}: error {e}");
+        return false;
+    }
+    match (before, m.models()) {
+        (Ok(3), Ok((2, _))) => {
+            println!("llm-check: downloaded model deleted, 2 models left");
+            true
+        }
+        (b, a) => {
+            println!(
+                "llm-check: models before and after the delete: {b:?}, {:?}",
+                a.map(|(n, _)| n)
+            );
             false
         }
     }
@@ -232,7 +329,8 @@ fn main() -> i32 {
             }
         }
     }
-    if !service(&mut disk) {
+    let ok = service(&mut disk).is_some_and(|mut m| downloads(&mut disk, &mut m));
+    if !ok {
         failed += 1;
     }
     if failed == 0 {

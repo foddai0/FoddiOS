@@ -273,7 +273,9 @@ dependencies = [
 name = "llmd"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-llm",
+ "foddi-tls",
  "libfoddi",
 ]
 
@@ -426,6 +428,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-llm",
  "foddi-tls",
  "libfoddi",
