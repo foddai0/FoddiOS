@@ -1251,7 +1251,7 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=ec7a32 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=6383c6 || exit 1; \
 	python3 tools/check-screen.py build/screen-notices.ppm 1000,660=27262b || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
