@@ -129,6 +129,11 @@ fn main() -> i32 {
     let display_input =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
             .expect("init: mint");
+    // The remote desktop server lists remote screens and sends input
+    // (ADR-0063); until it exists the capability goes to its test.
+    let display_remote =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_REMOTE)
+            .expect("init: mint");
     let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
         .expect("init: mint");
     let display_shell =
@@ -532,6 +537,14 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Checks the display server's remote screens (only when the test
+        // disk asks for it).
+        Service::new(
+            "remote-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(display_remote, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
@@ -762,7 +775,9 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
-        if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+        if text_mode
+            && matches!(s.name, "fs-check" | "disk-check" | "remote-check" | "winrun" | "net-check")
+        {
             continue;
         }
         // The health test watches one leaking program: the Windows test

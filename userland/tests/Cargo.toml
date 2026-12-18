@@ -64,3 +64,7 @@ foddi-tls = { path = "../../libc/tls" }
 [[bin]]
 name = "leak"
 path = "src/leak.rs"
+
+[[bin]]
+name = "remote-check"
+path = "src/remote_check.rs"

@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Remote screens in the display server (ADR-0063, day 1): screens that
+  exist only in memory for a remote desktop session, a shared list of
+  changed rectangles and absolute pointer input; first draft of the
+  FoddiOS Remote Desktop protocol in `docs/abi/frd.md`.
 - Plan for a remote desktop with several screens (ADR-0063, roadmap
   milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
   client for Windows and for FoddiOS, so a FoddiOS machine without a
