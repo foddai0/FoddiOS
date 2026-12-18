@@ -70,6 +70,11 @@ const TILE_W: i32 = (W - PAD - TILES_X - 24) / 3;
 const TILE_H: i32 = (220 - 12) / 2;
 const HOURLY: Rect = Rect { x: PAD, y: HEADER_H + 244, w: W - 2 * PAD, h: 190 };
 const DAILY: Rect = Rect { x: PAD, y: HEADER_H + 446, w: W - 2 * PAD, h: 130 };
+/// The hour-by-hour list under the 10-day row (the page scrolls to it).
+const LIST_Y: i32 = DAILY.y + DAILY.h + 12;
+const LIST_HEAD: i32 = 40;
+const LIST_DAY: i32 = 34;
+const LIST_ROW: i32 = 40;
 const HOURS_SHOWN: usize = 24;
 const HOURS_MAX: usize = 48;
 
@@ -377,10 +382,30 @@ fn centered(c: &mut Canvas, f: &Font, cx: i32, y: i32, text: &str, col: Color) {
 pub fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
     match app.page {
-        Page::Forecast => draw_forecast(c, f, app),
+        Page::Forecast => draw_scrolled(c, app),
         Page::Map => draw_map(c, f, app),
     }
     draw_header(c, f, app);
+}
+
+/// The part of the forecast page under the header, and a scroll bar when
+/// the page is taller than the window.
+fn draw_scrolled(c: &mut Canvas, app: &App) {
+    let h = page_height(app);
+    if app.page_image.len() < (W * h) as usize {
+        return;
+    }
+    let scroll = app.page_scroll.clamp(0, h - H);
+    for y in HEADER_H..H {
+        let row = ((y + scroll) * W) as usize;
+        c.put_row(0, y, &app.page_image[row..row + W as usize]);
+    }
+    if h > H {
+        let view = H - HEADER_H;
+        let len = (view * view / (h - HEADER_H)).max(30);
+        let top = HEADER_H + (view - len) * scroll / (h - H);
+        c.fill_round_rect(Rect::new(W - 7, top + 2, 4, len - 4), 2, color::control_border());
+    }
 }
 
 fn draw_header(c: &mut Canvas, f: &Fonts, app: &App) {
@@ -498,8 +523,11 @@ fn draw_message(c: &mut Canvas, f: &Fonts, glyph: icon::Icon, title: &str, body:
 }
 
 fn draw_attribution(c: &mut Canvas, f: &Fonts, app: &App) {
+    draw_attribution_at(c, f, app, H - 10);
+}
+
+fn draw_attribution_at(c: &mut Canvas, f: &Fonts, app: &App, y: i32) {
     let lang = app.lang;
-    let y = H - 10;
     f.regular14.draw(c, PAD, y, tr(lang, "weather.attribution"), color::muted());
     if app.updated > 0
         && let Some(fc) = &app.forecast
@@ -662,7 +690,93 @@ fn draw_forecast(c: &mut Canvas, f: &Fonts, app: &App) {
 
     draw_hourly(c, f, app, fc);
     draw_daily(c, f, app, fc);
-    draw_attribution(c, f, app);
+    let bottom = draw_hour_list(c, f, app, fc);
+    draw_attribution_at(c, f, app, bottom + 30);
+}
+
+/// The height of the forecast page: the window, or more with a forecast
+/// (the hour-by-hour list).
+pub fn page_height(app: &App) -> i32 {
+    match &app.forecast {
+        Some(fc) if app.place.is_some() => list_bottom(fc) + 40,
+        _ => H,
+    }
+}
+
+/// Where the hour-by-hour list ends.
+fn list_bottom(fc: &crate::api::Forecast) -> i32 {
+    let mut y = LIST_Y + LIST_HEAD;
+    let mut day = None;
+    for h in upcoming(fc) {
+        let d = (h.time + fc.utc_offset).div_euclid(86_400);
+        if day != Some(d) {
+            day = Some(d);
+            y += LIST_DAY;
+        }
+        y += LIST_ROW;
+    }
+    y + 8
+}
+
+/// The forecast page into its own image (the window shows part of it).
+pub fn draw_page(c: &mut Canvas, f: &Fonts, app: &App) {
+    c.fill_rect(Rect::new(0, 0, W, page_height(app)), color::canvas());
+    draw_forecast(c, f, app);
+}
+
+/// Hour by hour, simpler than the strip: the hour, the sky, the
+/// temperature, rain and wind on one line, with a heading for each day.
+/// Returns where it ends.
+fn draw_hour_list(c: &mut Canvas, f: &Fonts, app: &App, fc: &crate::api::Forecast) -> i32 {
+    let lang = app.lang;
+    let units = app.units;
+    let bottom = list_bottom(fc);
+    let p = Rect::new(PAD, LIST_Y, W - 2 * PAD, bottom - LIST_Y);
+    ui::panel(c, p);
+    f.medium14.draw(c, p.x + 16, p.y + 26, tr(lang, "weather.hour_by_hour"), color::muted());
+    let rain = Color::hex(0x38bdf8);
+    let today = (crate::now() + fc.utc_offset).div_euclid(86_400);
+    let mut y = p.y + LIST_HEAD;
+    let mut day = None;
+    for h in upcoming(fc) {
+        let d = (h.time + fc.utc_offset).div_euclid(86_400);
+        if day != Some(d) {
+            day = Some(d);
+            let name = match d - today {
+                0 => String::from(tr(lang, "weather.today")),
+                1 => String::from(tr(lang, "weather.tomorrow")),
+                _ => String::from(tr_dyn(lang, weekday_key(h.time, fc.utc_offset))),
+            };
+            let date = local(h.time, fc.utc_offset);
+            let s = format!("{name} {}", date.day);
+            c.fill_rect(Rect::new(p.x + 8, y + 2, p.w - 16, LIST_DAY - 4), color::nav_fill());
+            f.medium14.draw_centered_v(c, p.x + 16, y + 2, LIST_DAY - 4, &s, color::foreground());
+            y += LIST_DAY;
+        }
+        let mid = y + LIST_ROW / 2;
+        let text_y = mid + 5;
+        f.medium14.draw(c, p.x + 16, text_y, &hhmm(h.time, fc.utc_offset), color::foreground());
+        icon::draw(c, wmo::icon(h.code, h.day), p.x + 84, mid - 11, 22, wmo::tint(h.code, h.day));
+        f.regular14.draw(c, p.x + 120, text_y, tr(lang, wmo::description(h.code)), color::muted());
+        let t = temp(h.temp);
+        f.medium16.draw(c, p.x + 440 - f.medium16.width(&t), text_y + 1, &t, color::foreground());
+        // Rain: the chance, and the amount when there is some.
+        let wet = !h.rain_chance.is_nan() && h.rain_chance >= 30.0;
+        let col = if wet { rain } else { color::muted() };
+        icon::draw(c, icons::UMBRELLA, p.x + 490, mid - 8, 16, col);
+        let mut s = format!("{}%", int(h.rain_chance));
+        if h.precipitation > 0.0 {
+            s.push_str(&format!(" · {}", precipitation(h.precipitation, units, lang)));
+        }
+        f.regular14.draw(c, p.x + 514, text_y, &s, col);
+        // Wind: an arrow along the wind, the speed and where it comes from.
+        wind_arrow(c, p.x + 700, mid, 8, h.wind_dir, color::primary());
+        let s = format!("{} {}", speed(h.wind, units), compass(lang, h.wind_dir));
+        f.regular14.draw(c, p.x + 716, text_y, &s, color::muted());
+        y += LIST_ROW;
+        c.fill_rect(Rect::new(p.x + 16, y - 1, p.w - 32, 1), color::separator());
+    }
+    bottom
 }
 
 /// The hours from now on.
@@ -1229,10 +1343,20 @@ pub fn handle(app: &mut App, f: &Fonts, e: &Event) -> Effect {
             app.probe = None;
             return Effect::Busy(Action::Grid);
         }
-        if app.page == Page::Forecast && HOURLY.contains(e.x, e.y) {
-            let max = HOURS_MAX - HOURS_SHOWN;
-            app.hour_scroll = (app.hour_scroll as i32 + steps * 3).clamp(0, max as i32) as usize;
-            return Effect::Redraw;
+        if app.page == Page::Forecast && e.y >= HEADER_H {
+            if HOURLY.contains(e.x, e.y + app.page_scroll) {
+                let max = HOURS_MAX - HOURS_SHOWN;
+                app.hour_scroll =
+                    (app.hour_scroll as i32 + steps * 3).clamp(0, max as i32) as usize;
+                return Effect::Redraw;
+            }
+            let max = page_height(app) - H;
+            let to = (app.page_scroll + steps * 60).clamp(0, max.max(0));
+            if to != app.page_scroll {
+                app.page_scroll = to;
+                println!("weather: page scrolled to {to}");
+                return Effect::Redraw;
+            }
         }
         return Effect::None;
     }
