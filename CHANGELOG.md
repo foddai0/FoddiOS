@@ -310,6 +310,9 @@ release moves it under its version when `develop` is merged into `main`.
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
+  when they are complete, so a failed initramfs build is redone by the next
+  `make` instead of leaving a guest that panics.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"
