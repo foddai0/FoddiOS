@@ -58,23 +58,26 @@ exports! {
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, InflateRect, IntersectRect,
     InvalidateRect, IsChild, IsDialogMessageA, IsDialogMessageW, IsIconic, IsProcessDPIAware,
     IsRectEmpty, IsWindow, IsWindowEnabled, IsWindowUnicode, IsWindowVisible, IsZoomed,
-    KillTimer, LoadCursorA, LoadCursorW, LoadIconA, LoadIconW, MapWindowPoints, MessageBeep,
+    KillTimer, MapWindowPoints, MessageBeep,
     MessageBoxA, MessageBoxExA, MessageBoxExW, MessageBoxW, MoveWindow, MsgWaitForMultipleObjects,
     MsgWaitForMultipleObjectsEx, OffsetRect, PeekMessageA, PeekMessageW, PostMessageA,
     PostMessageW, PostQuitMessage, PostThreadMessageA, PostThreadMessageW, PtInRect,
     RedrawWindow, RegisterClassA, RegisterClassExA, RegisterClassExW, RegisterClassW,
     ReleaseCapture, ReleaseDC, RemovePropA, RemovePropW, ScreenToClient, SendMessageA,
     SendMessageW, SendNotifyMessageA, SendNotifyMessageW, SetActiveWindow, SetCapture,
-    SetClassLongPtrA, SetClassLongPtrW, SetCursor, SetFocus, SetForegroundWindow,
+    SetClassLongPtrA, SetClassLongPtrW, SetFocus, SetForegroundWindow,
     SetProcessDPIAware, SetProcessDpiAwarenessContext, SetPropA, SetPropW, SetRect,
     SetRectEmpty, SetTimer, SetWindowLongA, SetWindowLongPtrA, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, SetWindowTextA, SetWindowTextW, ShowCursor, ShowWindow,
+    SetWindowLongW, SetWindowPos, SetWindowTextA, SetWindowTextW, ShowWindow,
     SystemParametersInfoA, SystemParametersInfoW, TranslateMessage, UnionRect,
     UnregisterClassA, UnregisterClassW, UpdateWindow, ValidateRect, WaitMessage, wsprintfA,
     wsprintfW, wvsprintfA, wvsprintfW,
 }
 
 type BOOL = i32;
+
+const WM_GETICON: u32 = 0x007f;
+const WM_SETICON: u32 = 0x0080;
 const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
@@ -988,6 +991,9 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
         }
         wm::MOUSEACTIVATE => 1, // MA_ACTIVATE
         wm::NCHITTEST => 1,     // HTCLIENT
+        wm::SETCURSOR => super::iconapi::def_set_cursor(h, wparam, lparam),
+        WM_SETICON => crate::icons::set_window_icon(h, wparam, lparam) as i64,
+        WM_GETICON => crate::icons::window_icon(h, wparam) as i64,
         wm::SETFONT => {
             if let Some(w) = user::window(h) {
                 w.font = wparam;
@@ -1565,33 +1571,6 @@ extern "win64" fn GetCursorPos(p: u64) -> BOOL {
 
 extern "win64" fn GetDoubleClickTime() -> u32 {
     500
-}
-
-/// Cursors and icons are not drawn yet: handles that name them.
-const CURSOR_BASE: u64 = 0x0007_0000;
-
-extern "win64" fn LoadCursorA(_instance: u64, name: u64) -> u64 {
-    CURSOR_BASE + (name & 0xffff)
-}
-
-extern "win64" fn LoadCursorW(instance: u64, name: u64) -> u64 {
-    LoadCursorA(instance, name)
-}
-
-extern "win64" fn LoadIconA(_instance: u64, name: u64) -> u64 {
-    CURSOR_BASE + 0x8000 + (name & 0x7fff)
-}
-
-extern "win64" fn LoadIconW(instance: u64, name: u64) -> u64 {
-    LoadIconA(instance, name)
-}
-
-extern "win64" fn SetCursor(_cursor: u64) -> u64 {
-    CURSOR_BASE + 32512 // IDC_ARROW
-}
-
-extern "win64" fn ShowCursor(show: BOOL) -> i32 {
-    if show != 0 { 0 } else { -1 }
 }
 
 extern "win64" fn MessageBeep(_kind: u32) -> BOOL {

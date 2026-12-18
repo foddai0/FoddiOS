@@ -114,6 +114,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-accounts"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-claude"
 version = "0.1.0"
 dependencies = [
@@ -297,6 +301,7 @@ dependencies = [
 name = "nfsd"
 version = "0.1.0"
 dependencies = [
+ "foddi-accounts",
  "foddi-locale",
  "libfoddi",
 ]
@@ -378,8 +383,19 @@ dependencies = [
 name = "smbd"
 version = "0.1.0"
 dependencies = [
+ "foddi-accounts",
  "foddi-crypto",
  "foddi-smb",
+ "libfoddi",
+]
+
+[[package]]
+name = "srvcon"
+version = "0.1.0"
+dependencies = [
+ "foddi-accounts",
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 
@@ -473,6 +489,7 @@ dependencies = [
 name = "webadmin"
 version = "0.1.0"
 dependencies = [
+ "foddi-accounts",
  "foddi-crypto",
  "foddi-http",
  "foddi-locale",
@@ -502,6 +519,7 @@ name = "winrun"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-image",
  "foddi-locale",
  "foddi-pe",
  "libfoddi",

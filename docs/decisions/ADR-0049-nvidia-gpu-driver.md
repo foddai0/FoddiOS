@@ -120,7 +120,7 @@ FoddiOS booted from a USB stick on a PC with a Turing or later card. On
 Valerio's PC that means choosing the USB stick in the boot menu. The live
 system is meant not to write to the internal disks, but today it can mount a
 FAT32 volume it finds (ADR-0018) and run automatic optimization (ADR-0031).
-For the hardware tests the ISO's boot menu has a third entry, "FoddiOS:
+For the hardware tests the ISO's boot menu has an entry, "FoddiOS:
 hardware test (internal disks are read only)", which boots with
 `readonlydisks`: devmgr puts the disk multiplexer in front of every disk
 controller (SATA, NVMe, RAID, virtio), even a single one, and it refuses

@@ -241,7 +241,12 @@ fn main() -> i32 {
         println!("nfsd: no network address, not starting");
         return 0;
     };
-    let disk = Mount::connect(VFS, "disk", FS_BUF).ok();
+    let mut disk = Mount::connect(VFS, "disk", FS_BUF).ok();
+    // Off until the user turns on sharing (ADR-0051).
+    if !disk.as_mut().is_some_and(libfoddi::sharing::enabled) {
+        println!("nfsd: off (sharing is off in Settings > System)");
+        return 0;
+    }
     let (Ok(pm), Ok(nfs_l)) = (net.tcp_listen(111), net.tcp_listen(nfs::NFS_PORT as u16)) else {
         println!("nfsd: cannot listen on ports 111 and 2049");
         return 1;
