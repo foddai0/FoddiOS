@@ -505,12 +505,12 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
 
 # Task Manager and power (no disk, so the first-boot setup runs; on a
 # processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
-# Start menu and the Task Manager from it (last row), select the welcome
+# Start menu and the Task Manager from it (its row moves up when an app is added below it), select the welcome
 # app by typing its first letter and end it with Delete, then choose
 # "Shut down" in the Start menu: the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  move:-2000,-2000 move:600,628 press release until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  move:-2000,-2000 move:600,588 press release until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
@@ -544,7 +544,7 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # cancel in the confirmation dialog; last, the Volumes & RAID page. The
 # window opens at 148,112 (after Settings and Files); the failing-disk
 # notification is closed first, as it covers the buttons.
-DISKS_SCRIPT = move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,668 press release until:disks:_ready wait:1 \
+DISKS_SCRIPT = move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,628 press release until:disks:_ready wait:1 \
   move:-2000,-2000 move:1242,604 press release wait:1 move:-2000,-2000 move:224,242 press release until:disks:_page_Disks wait:0.5 \
   move:-2000,-2000 move:876,680 press release until:disks:_defragmented_disk_1 wait:0.5 dump:build/screen-disks-$$fw.ppm \
   move:-2000,-2000 move:708,350 press release until:disks:_selected_disk_2 wait:0.5 dump:build/screen-disks-2-$$fw.ppm \
