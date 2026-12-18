@@ -147,6 +147,7 @@ name = "foddi-backup"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-smb",
 ]
 
 [[package]]
@@ -501,6 +502,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-smb",
  "foddi-tls",
  "libfoddi",
 ]

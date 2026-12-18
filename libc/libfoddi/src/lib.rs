@@ -10,8 +10,8 @@
 /// of the repository, checked by `make lint`).
 pub const VERSION: &str = "1.0.0";
 
-pub mod backup;
 pub mod apps;
+pub mod backup;
 pub mod claude;
 pub mod device;
 pub mod display;

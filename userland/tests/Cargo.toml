@@ -64,6 +64,7 @@ path = "src/vm_check.rs"
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }
+foddi-smb = { path = "../../libc/smb" }
 
 [[bin]]
 name = "leak"

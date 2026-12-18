@@ -136,3 +136,36 @@ impl Http for Https {
         Ok(Response { status: r.status, body: buf[..r.body_len].to_vec() })
     }
 }
+
+/// A TCP connection for an SMB destination (port 445 unless the address
+/// names another). Closed when dropped.
+pub struct SmbLink {
+    tcp: Tcp,
+}
+
+impl SmbLink {
+    pub fn connect(host: &str, port: u16) -> Result<SmbLink, Error> {
+        let dns = test_mode().then_some((Ipv4::new(10, 0, 2, 2), 5353));
+        let n = net().map_err(|e| io("no network", e))?;
+        let ip = match Ipv4::parse(host) {
+            Some(ip) => ip,
+            None => n.resolve(host, dns).map_err(|e| io("cannot find the server", e))?,
+        };
+        let socket = n.tcp_connect(ip, port).map_err(|e| io("cannot connect", e))?;
+        Ok(SmbLink { tcp: Tcp { socket } })
+    }
+}
+
+impl foddi_backup::smb::Link for SmbLink {
+    fn send(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.tcp.send(data).map_err(|e| io("SMB connection", e))
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        match self.tcp.recv(buf) {
+            Ok(0) => Err(Error::Io(String::from("SMB: the server closed the connection"))),
+            Ok(n) => Ok(n),
+            Err(e) => Err(io("SMB connection", e)),
+        }
+    }
+}
