@@ -173,7 +173,21 @@ pub fn mount(name: &str) -> Result<&'static mut Mount, u32> {
         return Ok(&mut p.mounts[i].1);
     }
     let at = FS_BUFFER + p.mounts.len() as u64 * MOUNT_BUFFER_STRIDE;
-    let m = Mount::connect(crate::VFS, name, at).map_err(|_| werr::PATH_NOT_FOUND)?;
+    // A filesystem server serves a fixed number of clients at once
+    // (`fs::MAX_CLIENTS`); when they are all taken, wait a while for one
+    // to go rather than fail, as happens when many programs start at
+    // the same moment.
+    let mut tries = 0;
+    let m = loop {
+        match Mount::connect(crate::VFS, name, at) {
+            Ok(m) => break m,
+            Err(e) if e != ENOENT && tries < 200 => {
+                tries += 1;
+                libfoddi::syscall::sleep_ms(50);
+            }
+            Err(_) => return Err(werr::PATH_NOT_FOUND),
+        }
+    };
     p.mounts.push((name.into(), m));
     Ok(&mut p.mounts.last_mut().unwrap().1)
 }
