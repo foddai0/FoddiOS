@@ -16,7 +16,7 @@ FoddiOS looks for it in this order:
 
 1. `/system/foddios/server` on the installed system (the boot partition),
    to point one machine somewhere else;
-2. `/boot/update-server`, built into the image. By default (ADR-0073) it is
+2. `/boot/update-server`, built into the image. By default (ADR-0077) it is
    `https://github.com/foddai0/foddios/releases/latest/download`, the
    newest GitHub Release; `make UPDATE_URL=...` builds another one in, and
    `make UPDATE_URL=` none. Every update carries it, so it can be changed

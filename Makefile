@@ -74,7 +74,7 @@ SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine
 BUNDLED_APPS := $(patsubst apps/%/app.txt,%,$(wildcard apps/*/app.txt))
 app_version = $(shell sed -n 's/^version //p' apps/$(1)/app.txt)
 
-# The update server built into the image (ADR-0018, ADR-0073): by default
+# The update server built into the image (ADR-0018, ADR-0077): by default
 # the newest GitHub Release of the project; empty: none (installed systems
 # then check only if /system/foddios/server names one).
 UPDATE_URL ?= https://github.com/foddai0/foddios/releases/latest/download
