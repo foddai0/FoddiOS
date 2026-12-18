@@ -8,7 +8,7 @@ Every program is in the initrd, which is the system image: a fix to the browser 
 ## Decision
 As Windows and macOS do, FoddiOS has two kinds of software:
 
-- **The system**: kernel, drivers, servers, the shell (desktop, taskbar, lock screen), Settings, Files, the installer, Welcome, About, Task Manager, Disk Manager and the Claude app (it is tied to `claude-d`, Ctrl+Space and Settings). It is one image with one version and updates as a whole into the A/B slots (ADR-0018, ADR-0051). Its programs stay in `userland/`.
+- **The system**: kernel, drivers, servers, the shell (desktop, taskbar, lock screen), Settings, Files, the installer, Welcome, About, Task Manager, Disk Manager and the Claude app (it is tied to `claude-d`, Ctrl+Space and Settings). It is one image with one version and updates as a whole into the A/B slots (ADR-0018, ADR-0077). Its programs stay in `userland/`.
 - **Bundled apps**: Browser now; Calendar, Mail, Terminal and later apps as they come. They come preinstalled in the system image, but each has its own id, version and package and updates on its own, without a system update. Their code moves to a top-level `apps/` folder, one folder per app with an `app.txt` (id, name, version), depending only on the public app libraries (`libfoddi`, `foddi-gfx`, `foddi-locale` and the other `libc/` crates).
 
 ### Packages and updates

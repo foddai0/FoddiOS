@@ -1,6 +1,7 @@
-# ADR-0051: The update channel on GitHub Releases
+# ADR-0077: The update channel on GitHub Releases
 
 - Status: accepted (2026-12-17). Valerio wants an installed FoddiOS, for example on his server, to keep updating itself from a fixed internet address, never by reinstalling the ISO. Updates the "Channel" part of ADR-0018.
+- Formerly numbered ADR-0051; renumbered because ADR-0051 is the remote administration decision.
 
 ## Context
 ADR-0018 gave FoddiOS signed updates into two system slots, fetched from `<base>/manifest`, and left the base address empty unless the image was built with `make UPDATE_URL=...`, because the repository was private and GitHub release downloads needed a token. The repository is now public (ADR-0030) and its releases carry the ISO (ADR-0050). An image built without an address never looks for updates, and the updater followed no HTTP redirects, which every GitHub download goes through.

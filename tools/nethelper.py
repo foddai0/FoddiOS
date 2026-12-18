@@ -522,7 +522,7 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        # GitHub Releases' layout (ADR-0051): /releases/latest/download/<file>
+        # GitHub Releases' layout (ADR-0077): /releases/latest/download/<file>
         # redirects (relative) to the newest release, which redirects
         # (absolute, with a long signed query) to the file's storage.
         path = self.path
