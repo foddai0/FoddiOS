@@ -219,6 +219,11 @@ pub fn match_face(height: i32, weight: u32, fixed: bool) -> usize {
     best.1
 }
 
+/// The weight and pitch of bundled face `i`, and how many there are.
+pub fn face_style(i: usize) -> Option<(u32, bool)> {
+    FACES.get(i).map(|f| (f.1, f.2))
+}
+
 /// Width of `text` in pixels in face `f`.
 pub fn text_width(f: usize, text: &str) -> i32 {
     face(f).width(text)

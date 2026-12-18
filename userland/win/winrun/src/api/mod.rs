@@ -18,6 +18,7 @@ pub mod fileapi;
 pub mod fileinfo;
 pub mod filemap;
 pub mod folders;
+pub mod fonts;
 pub mod gdi32;
 pub mod iconapi;
 pub mod kernel32;
@@ -69,7 +70,7 @@ pub static DLLS: &[Dll] = &[
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
     Dll { name: "user32.dll", lookup: user32_lookup },
-    Dll { name: "gdi32.dll", lookup: gdi32::lookup },
+    Dll { name: "gdi32.dll", lookup: gdi32_lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
     Dll { name: "shell32.dll", lookup: shell32_lookup },
@@ -91,6 +92,11 @@ fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
 /// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).
 fn ole32_lookup(name: &[u8]) -> Option<usize> {
     ole32::lookup(name).or_else(|| com::lookup(name))
+}
+
+/// GDI32.dll: drawing, and fonts in their own module.
+fn gdi32_lookup(name: &[u8]) -> Option<usize> {
+    gdi32::lookup(name).or_else(|| fonts::lookup(name))
 }
 
 /// USER32.dll: windows, their placement, icons and cursors.
