@@ -560,18 +560,29 @@ impl Mount {
         pack_name(name, &mut msg)?;
         ipc::call(vfs, &mut msg)?;
         check(&msg)?;
-        Mount::attach(msg.cap as Handle, buf_addr)
+        let server = msg.cap as Handle;
+        Mount::attach(server, buf_addr).inspect_err(|_| {
+            let _ = ipc::cap_close(server);
+        })
     }
 
     /// Connects to a filesystem server directly (a capability with a
     /// badge of its own), with a buffer mapped at `buf_addr`.
     pub fn attach(server: Handle, buf_addr: u64) -> Result<Mount, i64> {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
-        ipc::mem_map(mem, buf_addr)?;
+        if let Err(e) = ipc::mem_map(mem, buf_addr) {
+            let _ = ipc::cap_close(mem);
+            return Err(e);
+        }
         let mut msg = Message::new(FS_ATTACH);
         msg.cap = mem as u64;
-        ipc::call(server, &mut msg)?;
-        check(&msg)?;
+        // A server that serves as many clients as it can refuses: undo the
+        // mapping so the caller may try again later at the same address.
+        if let Err(e) = ipc::call(server, &mut msg).and_then(|_| check(&msg)) {
+            let _ = ipc::mem_unmap(buf_addr);
+            let _ = ipc::cap_close(mem);
+            return Err(e);
+        }
         // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes,
         // and nothing else in this process uses that range.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };

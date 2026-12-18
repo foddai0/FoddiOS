@@ -1,11 +1,12 @@
 //! The protocol of `securityd`, the Security Center's service (A4,
 //! ADR-0035). init gives it an endpoint to receive on; `claude-d` calls it
-//! with badge [`BADGE_CLAUDE`]. A reply's label is 0 or a negative error
-//! code.
+//! with badge [`BADGE_CLAUDE`], the Security page of Settings with
+//! [`BADGE_SETTINGS`]. A reply's label is 0 or a negative error code.
 
 use crate::ipc::{self, Handle, Message};
 
 pub const BADGE_CLAUDE: u64 = 1;
+pub const BADGE_SETTINGS: u64 = 2;
 
 /// Gives securityd a memory object (`cap`, at least [`REPORT_SIZE`] bytes)
 /// to write reports into, one per badge.
@@ -13,6 +14,10 @@ pub const SECURITY_ATTACH: u64 = 1;
 /// Writes the security report (English text, for Claude) into the attached
 /// buffer. Reply: `data[0]` its length.
 pub const SECURITY_REPORT: u64 = 2;
+
+/// The counts of what was found, for the score (`foddi_scan::score`).
+/// Reply: `data[0..3]` the packed `Summary`. Needs no buffer.
+pub const SECURITY_SUMMARY: u64 = 3;
 
 /// Size of a report buffer.
 pub const REPORT_SIZE: usize = 8 * 1024;
@@ -41,4 +46,12 @@ pub fn report(securityd: Handle) -> Result<usize, i64> {
     ipc::call(securityd, &mut msg)?;
     check(&msg)?;
     Ok((msg.data[0] as usize).min(REPORT_SIZE))
+}
+
+/// Asks for the packed counts of what was found.
+pub fn summary(securityd: Handle) -> Result<[u64; 3], i64> {
+    let mut msg = Message::new(SECURITY_SUMMARY);
+    ipc::call(securityd, &mut msg)?;
+    check(&msg)?;
+    Ok([msg.data[0], msg.data[1], msg.data[2]])
 }

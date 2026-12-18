@@ -22,18 +22,18 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe build/win/sysinfo.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
-DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-deps test-host test-boot test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32 -lole32 -luserenv -luuid
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -97,6 +97,24 @@ build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixt
 	mkdir -p build/win
 	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
+
+# Common controls: toolbar, status bar, tooltips, progress bar, trackbar,
+# up-down, image lists (one from a bitmap resource) and subclassing.
+COMCTL_DIR := userland/win/fixtures/mingw/comctl
+build/win/comctl.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && x86_64-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Common controls, part 2: list views, tree view, tab control.
+build/win/views.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Window positions, states, z order, monitors, DPI and DWM.
+build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -ldwmapi -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -130,6 +148,17 @@ build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixt
 
 build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
+
+# COM: comserver.dll, an in-process server that registers itself, and
+# com.exe, which uses it through the COM runtime.
+COM_DIR := userland/win/fixtures/mingw/com
+build/win/comserver.dll: $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def -o $@ -loleaut32 -ladvapi32 -luuid
+
+build/win/com.exe: $(COM_DIR)/com.c $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(COM_DIR)/com.c -o $@ -lole32 -loleaut32 -luuid
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -261,6 +290,10 @@ FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wa
 # click on Claude's title bar then maximizes the chat.
 # The Network page's connection card opens the Connection page (IPv4 and
 # IPv6 in detail) before the ping switch is used.
+# On the Connection page the test switches IPv4 to Manual (the fields are
+# filled from the DHCP lease), types the address again and saves with
+# Enter; Settings then pings the gateway. The address stays manual on the
+# disk, so the second boot starts without DHCP.
 # Window positions: Claude at 314,84, Settings at 210,44 (content from 210,82).
 CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-connect-$$fw.ppm \
   x y z ret until:claude:_key_not_accepted wait:0.3 backspace backspace backspace \
@@ -275,6 +308,9 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   dump:build/screen-settings-network-$$fw.ppm \
   move:-2000,-2000 move:773,200 press release until:settings:_page_connection wait:0.5 \
   dump:build/screen-settings-connection-$$fw.ppm \
+  move:-2000,-2000 move:1016,185 press release wait:0.5 \
+  backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace 1 0 dot 0 dot 2 dot 1 5 slash 2 4 ret until:settings:_gateway_10.0.2.2_answered wait:0.5 \
+  dump:build/screen-settings-manual-$$fw.ppm \
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
@@ -495,8 +531,27 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+# The whole suite, one part after the other. The parts only read what
+# test-deps builds, so tools/docker-gate.sh can run them side by side, each
+# in its own container (its own copy of build/ and its own network ports).
+test: test-deps
+	@$(MAKE) --no-print-directory test-host
+	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-r710
+	@$(MAKE) --no-print-directory test-readonly
+	@echo "==> all boot tests passed"
+
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+
+# The host-side unit tests of the libc crates.
+test-host:
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
+
+# The boot tests, with each firmware in TEST_FW (default: bios uefi).
+test-boot: test-deps
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
@@ -553,6 +608,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
+	      "settings: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
+	      "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "settings: gateway 10.0.2.2 answered in" \
 	      "winrun: running hello.exe" "hello.exe: Hello from a Windows program!" "hello.exe: Unicode text: perché così, città" \
 	      "hello.exe: Command line: hello.exe" "hello.exe: Relocated table: red, green, blue" "hello.exe: Heap sum: 500500" \
 	      "hello.exe: VirtualAlloc: 1 MiB ok" "hello.exe: GetProcAddress: ok" "hello.exe: Missing DLL reported: error 126" \
@@ -652,8 +709,50 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
 	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
 	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
-	      "winrun: locales.exe exited with code 59" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: locales.exe exited with code 59" \
+	      "sysinfo.exe: time zone W. Europe Standard Time, bias -60" "sysinfo.exe: UTC and local time conversions work" \
+	      "sysinfo.exe: strftime: 2026-12-17 14:05:09 Thu Dec 351 50 50" \
+	      "sysinfo.exe: asctime: Thu Dec 17 14:05:09 2026" "sysinfo.exe: C runtime time functions work" \
+	      "sysinfo.exe: processors, caches and memory agree" "sysinfo.exe: host name foddios, Windows in C:\\Windows" \
+	      "sysinfo.exe: known folders work, documents in <profile>\\Documents" \
+	      "sysinfo.exe: All time, system and folder checks passed" "winrun: sysinfo.exe exited with code 60" \
+	      "com.exe: the counter from comserver.dll counts 42, its name is Counter (7 characters)" \
+	      "com.exe: COM objects from a DLL server, the program and the global interface table work" \
+	      "com.exe: CLSID {F0DD1000-0001-4F0D-8D10-000000000001}" "com.exe: 3.5 as text: 3.5 in English, 3,5 in Italian" \
+	      "com.exe: array 1..8, sum 150, element 5 still 50, type 3" "com.exe: BSTR, VARIANT and SAFEARRAY work" \
+	      "com.exe: All COM checks passed" "winrun: com.exe exited with code 61" \
+	      "comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl.exe: All common control checks passed" "winrun: comctl.exe exited with code 62" \
+	      "views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views.exe: sorted by lParam and by text through the callback" \
+	      "views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views.exe: tab 1 picked by mouse after a veto" \
+	      "views.exe: All list and tree checks passed" "winrun: views.exe exited with code 63" \
+	      "winpos.exe: size kept within 200x150 and 640x480 by WM_GETMINMAXINFO" \
+	      "winpos.exe: WM_WINDOWPOSCHANGING moved the window to x 77, WM_MOVE at the client corner" \
+	      "winpos.exe: minimized and restored, normal rectangle kept" \
+	      "winpos.exe: maximized within the work area and the tracking size, minimized, restored twice" \
+	      "winpos.exe: SetWindowPlacement moved the window to 30,80" \
+	      "winpos.exe: child order A B C, then C after A" \
+	      "winpos.exe: top-level order: HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST, HWND_BOTTOM" \
+	      "winpos.exe: two children moved together by DeferWindowPos" \
+	      "winpos.exe: the child under a point found" \
+	      "winpos.exe: one monitor, its work area matches SPI_GETWORKAREA" \
+	      "winpos.exe: 96 DPI, per-monitor aware v2" \
+	      "winpos.exe: DWM composition on, frame bounds match the window rectangle" \
+	      "winpos.exe: All window position checks passed" "winrun: winpos.exe exited with code 64" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -695,7 +794,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
@@ -716,6 +815,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineè@'.encode() in d or 'fineè@'.encode('cp1252') in d else 1)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/keyboard | grep -qx it || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
@@ -851,10 +951,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
@@ -867,7 +967,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
@@ -886,7 +989,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
-	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" || exit 1; \
+	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=3f2b20 || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
@@ -949,12 +1054,6 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
-	@$(MAKE) --no-print-directory test-install
-	@$(MAKE) --no-print-directory test-install-disks
-	@$(MAKE) --no-print-directory test-nics
-	@$(MAKE) --no-print-directory test-r710
-	@$(MAKE) --no-print-directory test-readonly
-	@echo "==> all boot tests passed"
 
 # The hardware test session (`readonlydisks`, ADR-0049): a live boot with a
 # SATA disk kept writable at the QEMU level; FoddiOS reads it, refuses the
