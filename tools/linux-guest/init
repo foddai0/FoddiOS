@@ -6,6 +6,9 @@ mkdir -p /proc /sys /dev /tmp /mnt
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+# Late kernel messages (the TSC clocksource switch, for one) would land in
+# the middle of the shell's prompt and commands, which the test reads.
+dmesg -n 1
 echo "FoddiOS test guest: Linux $(uname -r) is up"
 export PS1='linux# ' HOME=/ PATH=/bin
 exec setsid cttyhack sh

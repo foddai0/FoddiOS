@@ -306,6 +306,8 @@ release moves it under its version when `develop` is merged into `main`.
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The Linux VM test no longer fails when a late kernel message lands in the guest's
+  prompt: the guest's init keeps kernel messages off the console.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"
