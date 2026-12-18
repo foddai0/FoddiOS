@@ -24,6 +24,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-backup",
  "foddi-locale",
+ "foddi-tls",
  "libfoddi",
 ]
 

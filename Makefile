@@ -629,7 +629,8 @@ test-host:
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 test-boot: test-deps
-	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
+	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
@@ -1064,8 +1065,10 @@ test-boot: test-deps
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
+	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  QEMU_DISK=build/disk-net-$$fw.img \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
@@ -1079,7 +1082,10 @@ test-boot: test-deps
 	      "net-check: https-tls12-rsa: TLS 1.2 handshake ok, certificate valid for www.foddios.test" "net-check: https-tls12-rsa: HTTP 200 with" \
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
-	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
+	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
+	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
+	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
+	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
 	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \

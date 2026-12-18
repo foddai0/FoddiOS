@@ -90,7 +90,10 @@ release moves it under its version when `develop` is merged into `main`.
   sensors, with processor speed, temperatures (Intel and AMD), interrupts,
   system calls, transfer rates and up time; new `sys_perf` system call and
   I/O counters in the block drivers, netd and the display server.
-- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
+  HTTPS; checked in the network boot test against stand-in servers, not yet
+  tried against the real services.
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can

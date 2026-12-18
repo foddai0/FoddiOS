@@ -7,6 +7,12 @@
 //! forgets the plan and removes its folders. The passphrase is random,
 //! made at run time.
 //!
+//! In the network boot test the disk holds `backup-net-test` (credentials
+//! made for that run by the Makefile, also given to the stand-in servers
+//! of `tools/nethelper.py`). Then the plan has a WebDAV primary and an S3
+//! replica instead, and the second snapshot is restored from the S3
+//! replica alone.
+//!
 //! Capabilities: 0 = vfs, 1 = backupd.
 
 #![no_std]
@@ -108,7 +114,52 @@ fn fail(what: &str) -> i32 {
     1
 }
 
+/// The credentials of the network test: `h` is 48 hex digits.
+struct NetCreds<'a> {
+    user: &'a str,
+    pass: &'a str,
+    key: Buf<24>,
+    secret: &'a str,
+}
+
+fn net_creds(h: &str) -> Option<NetCreds<'_>> {
+    if h.len() != 48 || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = Buf::<24>::new();
+    let _ = write!(key, "FT{}", &h[24..40]);
+    key.b[..key.n].make_ascii_uppercase();
+    Some(NetCreds { user: &h[..8], pass: &h[8..24], key, secret: &h[8..48] })
+}
+
 fn main() -> i32 {
+    if let Ok(mut disk) = Mount::connect(VFS, "disk", 0x1000_0000) {
+        let mut raw = [0u8; 64];
+        let n = match disk.open("backup-net-test") {
+            Ok(f) => {
+                let n = disk.read(&f, 0, &mut raw).unwrap_or(0);
+                disk.close(f);
+                n
+            }
+            Err(_) => 0,
+        };
+        if n > 0 {
+            let h = core::str::from_utf8(&raw[..n]).unwrap_or("").trim();
+            let Some(c) = net_creds(h) else { return fail("bad backup-net-test") };
+            let code = run_net(&mut disk, &c);
+            let _ = bk::call(BACKUPD, bk::BK_FORGET);
+            for dir in ["BackupTest", "BackupRestore"] {
+                if remove_all(&mut disk, dir).is_err() {
+                    return fail("cleaning up");
+                }
+            }
+            if code == 0 {
+                println!("backup-check: done");
+            }
+            return code;
+        }
+        disk.detach();
+    }
     // The USB disk shows up a few seconds after boot.
     let mut usb = None;
     for _ in 0..40 {
@@ -260,6 +311,107 @@ fn run(disk: &mut Mount) -> i32 {
     if bk::call(BACKUPD, bk::BK_FORGET).is_err() {
         return fail("forgetting the plan");
     }
+    0
+}
+
+/// The network test: a WebDAV primary and an S3 replica.
+fn run_net(disk: &mut Mount, c: &NetCreds) -> i32 {
+    if let Ok(f) = disk.create("BackupTest", true) {
+        disk.close(f);
+    }
+    if !(write_file(disk, "BackupTest/a.txt", b"first version")
+        && write_big(disk, "BackupTest/big.bin"))
+    {
+        return fail("cannot write the test files");
+    }
+    let Ok(mut text) = TextBuf::new(0x2000_0000) else { return fail("no text buffer") };
+    let mut raw = [0u8; 12];
+    syscall::random(&mut raw);
+    let mut pass = Buf::<32>::new();
+    for b in raw {
+        let _ = write!(pass, "{b:02x}");
+    }
+    // The stand-in servers live for the whole test run (BIOS, then UEFI):
+    // each boot uses folders of its own.
+    let mut tag_raw = [0u8; 4];
+    syscall::random(&mut tag_raw);
+    let mut tag = Buf::<16>::new();
+    for b in tag_raw {
+        let _ = write!(tag, "{b:02x}");
+    }
+    let mut req = Buf::<1024>::new();
+    let _ = write!(
+        req,
+        "{}\nname Net\nsource /disk/BackupTest\nschedule manual\n\
+         destination webdav https://foddios.test:8453/dav/My%20Backups/{} user={}\n\
+         destination s3 https://foddios.test:8454/foddios-test/pc-{} region=eu-test-1 key={}\n\
+         secret 1 {}\nsecret 2 {}\n",
+        pass.as_str(),
+        tag.as_str(),
+        c.user,
+        tag.as_str(),
+        c.key.as_str(),
+        c.pass,
+        c.secret
+    );
+    let reply = match text.call(BACKUPD, bk::BK_SETUP, req.as_str()) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("backup-check: network setup refused: error {e}");
+            return 1;
+        }
+    };
+    let code_len = text.text(&reply).len();
+    text.clear();
+    println!("backup-check: WebDAV and S3 set up, recovery code of {code_len} characters");
+    let Ok(r1) = text.call(BACKUPD, bk::BK_RUN, "") else { return fail("first network run") };
+    println!(
+        "backup-check: network run: {} files, {} bytes, WebDAV {}, S3 {}",
+        r1.data[1],
+        r1.data[2],
+        bk::outcome(r1.data[5], 0),
+        bk::outcome(r1.data[5], 1)
+    );
+    if r1.data[1] != 2 || r1.data[5] != (bk::OUT_WRITTEN | bk::OUT_MIRRORED << 2) {
+        return fail("network run results");
+    }
+    if !write_file(disk, "BackupTest/a.txt", b"second version") {
+        return fail("cannot change a file");
+    }
+    if text.call(BACKUPD, bk::BK_RUN, "").is_err() {
+        return fail("second network run");
+    }
+    // The S3 replica alone holds both snapshots.
+    let mut req = Buf::<1024>::new();
+    let _ = write!(
+        req,
+        "{}\nname Replica\nsource /disk/BackupTest\nschedule manual\n\
+         destination s3 https://foddios.test:8454/foddios-test/pc-{} region=eu-test-1 key={}\nsecret 1 {}\n",
+        pass.as_str(),
+        tag.as_str(),
+        c.key.as_str(),
+        c.secret
+    );
+    match text.call(BACKUPD, bk::BK_SETUP, req.as_str()) {
+        Ok(r) if text.text(&r).is_empty() => {}
+        _ => return fail("joining the S3 replica"),
+    }
+    text.clear();
+    let Ok(s) = text.call(BACKUPD, bk::BK_SNAPSHOTS, "") else { return fail("snapshots on S3") };
+    let n = text.text(&s).lines().count();
+    println!("backup-check: {n} snapshots on the S3 replica");
+    if n != 2 {
+        return fail("snapshot count on S3");
+    }
+    if text.call(BACKUPD, bk::BK_RESTORE, "0\nBackupTest\n/disk/BackupRestore\n").is_err() {
+        return fail("restore from S3");
+    }
+    if !same_text(disk, "BackupRestore/BackupTest/a.txt", b"first version")
+        || !same_big(disk, "BackupRestore/BackupTest/big.bin")
+    {
+        return fail("files restored from S3 differ");
+    }
+    println!("backup-check: first snapshot restored from S3, files match");
     0
 }
 

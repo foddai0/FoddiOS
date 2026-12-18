@@ -195,6 +195,8 @@ fn main() -> i32 {
     let securityd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // Backups to WebDAV and S3 destinations (ADR-0058).
+    let backupd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -514,8 +516,12 @@ fn main() -> i32 {
         // Backups to the destinations the user picks (ADR-0058).
         Service::new(
             "backupd",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::only(backupd_ep, rights::RECV)],
-            [0; 4],
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(backupd_ep, rights::RECV),
+                Grant::all(backupd_net),
+            ],
+            [u64::from(net_test), 0, 0, 0],
             true,
         ),
         Service::new(

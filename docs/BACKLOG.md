@@ -135,3 +135,4 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 
 ## S7: Settings > Backup (from the legal review of step 2)
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
+- Settings > Backup network form (WebDAV, S3): say before saving that the password or secret key is stored unencrypted on this disk (FoddiOS has no disk encryption yet) and removed by Forget; recommend an app password (Nextcloud) or a key limited to one bucket (S3, B2, MEGA S4).

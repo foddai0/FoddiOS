@@ -11,8 +11,9 @@ use crate::repo::{BackupOptions, KeyCache, Repository};
 use crate::retention::{Policy, select, year_month};
 use crate::store::{MemStore, Store};
 use crate::tree::{Entry, EntryKind, Sink, Source, Tree};
+use crate::webdav;
 use crate::*;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -676,4 +677,362 @@ fn plans() {
     assert!(!Schedule::Daily(2, 30).due(Some(now), now + 3600, rome));
     assert!(Schedule::Daily(2, 30).due(Some(now), now + 3 * 3600, rome));
     assert!(!Schedule::Manual.due(None, now, 0));
+}
+
+// ------------------------------------------------------------ WebDAV
+
+/// A WebDAV server in memory that answers like Nextcloud: `d:` prefixes,
+/// hrefs as full URLs for some entries, 405 on MKCOL of an existing
+/// collection, 409 on a PUT whose parent is missing, Basic auth.
+#[derive(Default)]
+struct FakeDav {
+    files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
+    auth: String,
+    requests: Vec<String>,
+    no_ranges: bool,
+}
+
+impl FakeDav {
+    fn new(auth: &str) -> Self {
+        let mut d = FakeDav { auth: String::from(auth), ..Default::default() };
+        d.dirs.insert(String::from("/"));
+        d.dirs.insert(String::from("/dav/"));
+        d
+    }
+    fn parent_ok(&self, path: &str) -> bool {
+        let p = path.trim_end_matches('/');
+        let parent = &p[..=p.rfind('/').unwrap()];
+        self.dirs.contains(parent)
+    }
+}
+
+fn reply(status: u16, body: &[u8]) -> Result<webdav::Response, Error> {
+    Ok(webdav::Response { status, body: body.to_vec() })
+}
+
+impl webdav::Http for FakeDav {
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<webdav::Response, Error> {
+        self.requests.push(format!("{method} {path}"));
+        let h = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| *v);
+        if h("Authorization") != Some(self.auth.as_str()) {
+            return reply(401, b"");
+        }
+        let path = webdav::percent_decode(path).unwrap();
+        match method {
+            "MKCOL" => {
+                if self.dirs.contains(&path) {
+                    reply(405, b"")
+                } else if !self.parent_ok(&path) {
+                    reply(409, b"")
+                } else {
+                    self.dirs.insert(path);
+                    reply(201, b"")
+                }
+            }
+            "PUT" => {
+                if !self.parent_ok(&path) {
+                    return reply(409, b"");
+                }
+                self.files.insert(path, body.to_vec());
+                reply(201, b"")
+            }
+            "MOVE" => {
+                let dest = h("Destination").unwrap();
+                let dest =
+                    webdav::percent_decode(dest.strip_prefix("https://dav.test").unwrap()).unwrap();
+                let Some(data) = self.files.remove(&path) else { return reply(404, b"") };
+                self.files.insert(dest, data);
+                reply(201, b"")
+            }
+            "GET" => {
+                let Some(f) = self.files.get(&path) else { return reply(404, b"") };
+                match h("Range").filter(|_| !self.no_ranges) {
+                    Some(r) => {
+                        let (a, b) = r.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+                        let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                        reply(206, &f[a..(b + 1).min(f.len())])
+                    }
+                    None => reply(200, &f.clone()),
+                }
+            }
+            "DELETE" => {
+                if self.files.remove(&path).is_some() {
+                    reply(204, b"")
+                } else {
+                    reply(404, b"")
+                }
+            }
+            "PROPFIND" => {
+                assert_eq!(h("Depth"), Some("1"));
+                if !self.dirs.contains(&path) {
+                    return reply(404, b"");
+                }
+                let enc = |p: &str| p.replace(' ', "%20");
+                let mut x = String::from(
+                    "<?xml version=\"1.0\"?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">",
+                );
+                let mut entry = |href: String, dir: bool| {
+                    let rt = if dir {
+                        "<d:resourcetype><d:collection/></d:resourcetype>"
+                    } else {
+                        "<d:resourcetype/>"
+                    };
+                    x.push_str(&format!("<d:response><d:href>{href}</d:href><d:propstat><d:prop>{rt}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"));
+                };
+                entry(enc(&path), true);
+                for d in &self.dirs {
+                    if d.len() > path.len()
+                        && d.starts_with(&path)
+                        && !d[path.len()..].trim_end_matches('/').contains('/')
+                    {
+                        entry(format!("https://dav.test{}", enc(d)), true);
+                    }
+                }
+                for f in self.files.keys() {
+                    if f.starts_with(&path) && !f[path.len()..].contains('/') {
+                        entry(enc(f), false);
+                    }
+                }
+                x.push_str("</d:multistatus>");
+                reply(207, x.as_bytes())
+            }
+            _ => reply(405, b""),
+        }
+    }
+}
+
+#[test]
+fn webdav_helpers() {
+    assert_eq!(webdav::base64(b"user:pass"), "dXNlcjpwYXNz");
+    assert_eq!(webdav::base64(b"a"), "YQ==");
+    assert_eq!(webdav::base64(b"ab"), "YWI=");
+    assert_eq!(webdav::split_url("https://h:8443/a/b").unwrap(), ("https://h:8443", "/a/b"));
+    assert_eq!(webdav::split_url("https://h").unwrap(), ("https://h", "/"));
+    assert!(webdav::split_url("http://h/a").is_err());
+    let xml = "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/a/</D:href>\
+        <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+        <D:response><D:href>/a/x&amp;y</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response></D:multistatus>";
+    assert_eq!(
+        webdav::parse_multistatus(xml).unwrap(),
+        [(String::from("/a/"), true), (String::from("/a/x&y"), false)]
+    );
+}
+
+#[test]
+fn webdav_store_holds_a_repository() {
+    use crate::webdav::WebDav;
+    let mut rng = TestRng(20);
+    // A password made for the test run, never written down.
+    let mut raw = [0u8; 12];
+    rng.fill(&mut raw);
+    let dav_pass = hex(&sha256(&raw))[..16].to_string();
+    let auth = format!("Basic {}", webdav::base64(format!("user:{dav_pass}").as_bytes()));
+    let mut dav =
+        WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/My Backups", "user", &dav_pass)
+            .unwrap();
+    // The base folder itself does not exist yet: MKCOL makes it.
+    let (_, code) =
+        Repository::init(&mut dav, "correct horse", ITER, SMALL, PACK, &mut rng).unwrap();
+    assert_eq!(code.len(), 30);
+    let mut fs = sample();
+    let mut repo = Repository::open(&mut dav, "correct horse").unwrap();
+    let (id, _) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
+    let mut out = MemFs::default();
+    repo.restore(&id, "", &mut out, "/r").unwrap();
+    let mut want = files_under(&fs, "/");
+    want.remove("disk/FoddiOS/backup/credentials");
+    assert_eq!(files_under(&out, "/r/"), want);
+    assert!(repo.check(true).unwrap().problems.is_empty());
+    drop(repo);
+
+    // Nothing is left under a temporary name; objects sit in folders.
+    let server = dav.http();
+    assert!(server.files.keys().all(|k| !k.contains(".tmp-")), "{:?}", server.files.keys());
+    assert!(server.files.keys().any(|k| k.starts_with("/dav/My Backups/data/")));
+    assert!(server.files.contains_key("/dav/My Backups/config"));
+
+    // Without range support the store still reads parts of packs.
+    server.no_ranges = true;
+    let mut repo = Repository::open(&mut dav, "correct horse").unwrap();
+    let mut out = MemFs::default();
+    repo.restore(&id, "disk/readme.txt", &mut out, "/s").unwrap();
+    drop(repo);
+
+    // A replica on WebDAV is a full copy of a local one.
+    let mut local = MemStore::default();
+    replicate(&mut dav, &mut local).unwrap();
+    let mut names = dav.list("").unwrap();
+    names.sort();
+    assert_eq!(names, local.objects.keys().cloned().collect::<Vec<_>>());
+    dav.delete("config").unwrap();
+    dav.delete("config").unwrap();
+    assert!(matches!(dav.get("config"), Err(Error::NotFound(_))));
+
+    // A wrong password is a clear error, not "not found".
+    let mut bad =
+        WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/", "user", "nope").unwrap();
+    assert!(matches!(bad.get("config"), Err(Error::Io(_))));
+}
+
+// ------------------------------------------------------------ S3
+
+/// An S3 bucket in memory: path-style requests, ListObjectsV2 pages of
+/// three keys, and a check of the signature's shape and access key.
+struct FakeS3 {
+    objects: BTreeMap<String, Vec<u8>>,
+    key_id: String,
+}
+
+impl crate::http::Http for FakeS3 {
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<crate::http::Response, Error> {
+        let h = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| *v);
+        let auth = h("Authorization").unwrap();
+        let date = h("x-amz-date").unwrap();
+        assert_eq!(date.len(), 16);
+        let cred = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{}/eu-test-1/s3/aws4_request, ",
+            self.key_id,
+            &date[..8]
+        );
+        if !auth.starts_with(&cred) {
+            return reply(403, b"<Error><Code>InvalidAccessKeyId</Code></Error>");
+        }
+        assert_eq!(h("x-amz-content-sha256").unwrap(), crate::s3::sha256_hex(body));
+        let (p, query) = path.split_once('?').unwrap_or((path, ""));
+        let key = webdav::percent_decode(p.strip_prefix("/backups/").unwrap()).unwrap();
+        match method {
+            "PUT" => {
+                self.objects.insert(key, body.to_vec());
+                reply(200, b"")
+            }
+            "GET" if key.is_empty() => {
+                let q: BTreeMap<String, String> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.to_string(), webdav::percent_decode(v).unwrap()))
+                    .collect();
+                assert_eq!(q["list-type"], "2");
+                let prefix = &q["prefix"];
+                let after = q.get("continuation-token").cloned().unwrap_or_default();
+                let keys: Vec<&String> = self
+                    .objects
+                    .keys()
+                    .filter(|k| k.starts_with(prefix.as_str()) && **k > after)
+                    .collect();
+                let page = &keys[..keys.len().min(3)];
+                let mut x = String::from("<?xml version=\"1.0\"?><ListBucketResult>");
+                for k in page {
+                    x.push_str(&format!("<Contents><Key>{k}</Key><Size>1</Size></Contents>"));
+                }
+                if keys.len() > 3 {
+                    x.push_str(&format!(
+                        "<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>",
+                        page[2]
+                    ));
+                } else {
+                    x.push_str("<IsTruncated>false</IsTruncated>");
+                }
+                x.push_str("</ListBucketResult>");
+                reply(200, x.as_bytes())
+            }
+            "GET" => {
+                let Some(f) = self.objects.get(&key) else {
+                    return reply(404, b"<Error><Code>NoSuchKey</Code></Error>");
+                };
+                match h("Range") {
+                    Some(r) => {
+                        let (a, b) = r.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+                        let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                        reply(206, &f[a..(b + 1).min(f.len())])
+                    }
+                    None => reply(200, &f.clone()),
+                }
+            }
+            "DELETE" => {
+                self.objects.remove(&key);
+                reply(204, b"")
+            }
+            _ => reply(405, b""),
+        }
+    }
+}
+
+fn s3_now() -> u64 {
+    1_797_000_000
+}
+
+#[test]
+fn s3_store_holds_a_repository() {
+    use crate::s3::S3;
+    let mut rng = TestRng(21);
+    // Credentials made for the test run, never written down.
+    let mut raw = [0u8; 20];
+    rng.fill(&mut raw);
+    let key_id = hex(&sha256(&raw))[..20].to_uppercase();
+    rng.fill(&mut raw);
+    let secret = hex(&sha256(&raw));
+    let server = FakeS3 { objects: BTreeMap::new(), key_id: key_id.clone() };
+    let mut s3 = S3::new(
+        server,
+        "https://s3.example.test/backups/FoddiOS/pc",
+        "eu-test-1",
+        &key_id,
+        &secret,
+        s3_now,
+    )
+    .unwrap();
+    Repository::init(&mut s3, "correct horse", ITER, SMALL, PACK, &mut rng).unwrap();
+    let mut fs = sample();
+    let mut repo = Repository::open(&mut s3, "correct horse").unwrap();
+    let (id, _) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
+    let mut out = MemFs::default();
+    repo.restore(&id, "", &mut out, "/r").unwrap();
+    let mut want = files_under(&fs, "/");
+    want.remove("disk/FoddiOS/backup/credentials");
+    assert_eq!(files_under(&out, "/r/"), want);
+    assert!(repo.check(true).unwrap().problems.is_empty());
+    drop(repo);
+    // Every key sits under the prefix; listing spans several pages.
+    assert!(s3.http().objects.keys().all(|k| k.starts_with("FoddiOS/pc/")));
+    let mut local = MemStore::default();
+    replicate(&mut s3, &mut local).unwrap();
+    let mut names = s3.list("").unwrap();
+    names.sort();
+    assert!(names.len() > 3);
+    assert_eq!(names, local.objects.keys().cloned().collect::<Vec<_>>());
+    assert!(matches!(s3.get("nothing"), Err(Error::NotFound(_))));
+
+    // A wrong access key is a clear error.
+    let mut bad = S3::new(
+        FakeS3 { objects: BTreeMap::new(), key_id },
+        "https://s3.example.test/backups",
+        "eu-test-1",
+        "OTHER",
+        &secret,
+        s3_now,
+    )
+    .unwrap();
+    assert!(matches!(bad.get("config"), Err(Error::Io(e)) if e.contains("InvalidAccessKeyId")));
+
+    // Addresses and dates.
+    assert_eq!(crate::s3::split_url("https://h:9000/bkp/a/b/").unwrap(), ("h:9000", "bkp", "a/b"));
+    assert!(crate::s3::split_url("https://h/Bad_Bucket").is_err());
+    assert!(crate::s3::split_url("http://h/bucket").is_err());
+    assert_eq!(crate::s3::amz_date(0), "19700101T000000Z");
+    assert_eq!(crate::s3::amz_date(951_782_400 + 86_399), "20000229T235959Z");
+    assert_eq!(crate::s3::uri_encode("a b/c~", false), "a%20b/c~");
+    assert_eq!(crate::s3::uri_encode("a/b", true), "a%2Fb");
 }

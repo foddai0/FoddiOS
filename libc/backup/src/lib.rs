@@ -34,14 +34,17 @@ pub mod blob;
 pub mod check;
 pub mod chunker;
 pub mod codec;
+pub mod http;
 pub mod keys;
 pub mod plan;
 pub mod prune;
 pub mod replicate;
 pub mod repo;
 pub mod retention;
+pub mod s3;
 pub mod store;
 pub mod tree;
+pub mod webdav;
 
 #[cfg(test)]
 mod tests;

@@ -144,7 +144,7 @@ are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
 group of companies. Other names are trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
-Amazon S3) are trademarks of their owners; FoddiOS is not affiliated with or
+Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
 endorsed by them and uses them only to name the services it can connect to.
 
 ## Disclaimer
