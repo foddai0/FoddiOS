@@ -103,11 +103,9 @@ fn main() -> i32 {
     // The saved theme and mode, for every program from now on.
     let look = profile::load_appearance(&mut disk);
     foddi_gfx::theme::set(look);
-    if look != foddi_gfx::theme::Appearance::DEFAULT {
-        match display.set_appearance(look.code()) {
-            Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
-            Err(e) => println!("shell: cannot set the appearance: error {e}"),
-        }
+    match display.set_appearance(look.code()) {
+        Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
+        Err(e) => println!("shell: cannot set the appearance: error {e}"),
     }
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
