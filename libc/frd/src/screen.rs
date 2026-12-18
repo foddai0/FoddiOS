@@ -59,10 +59,9 @@ impl Part<'_> {
         if self.x as u32 + self.w as u32 > sw as u32 || self.y as u32 + self.h as u32 > sh as u32 {
             return Err(Error::Invalid);
         }
-        let tile = self.w <= TILE
-            && self.h <= TILE
-            && self.x.is_multiple_of(TILE)
-            && self.y.is_multiple_of(TILE);
+        // Inside one tile of the grid.
+        let tile = self.x / TILE == (self.x + self.w - 1) / TILE
+            && self.y / TILE == (self.y + self.h - 1) / TILE;
         let pixels = self.w as usize * self.h as usize;
         match self.encoding {
             encoding::RAW if tile && self.data.len() == pixels * 4 => Ok(()),
@@ -258,7 +257,12 @@ mod tests {
             part(encoding::RAW, 768, 576, 32, 24, &raw[..32 * 24 * 4]).check(800, 600),
             Ok(())
         );
-        // Not on the tile grid, too large, wrong size of data, empty.
+        // A rectangle inside a tile.
+        assert_eq!(
+            part(encoding::RAW, 70, 5, 20, 30, &raw[..20 * 30 * 4]).check(800, 600),
+            Ok(())
+        );
+        // Across tiles, too large, wrong size of data, empty.
         assert!(part(encoding::RAW, 10, 0, 64, 64, &raw[..]).check(800, 600).is_err());
         assert!(part(encoding::RAW, 0, 0, 65, 1, &raw[..65 * 4]).check(800, 600).is_err());
         assert!(part(encoding::RAW, 0, 0, 64, 64, &raw[..100]).check(800, 600).is_err());

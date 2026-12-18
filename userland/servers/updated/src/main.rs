@@ -164,6 +164,7 @@ fn fetch(
         random: syscall::random,
         roots: server.roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     // SAFETY: one thread and one connection at a time.
     let (bufs, stream, chunk) = unsafe {

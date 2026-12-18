@@ -231,6 +231,14 @@ writes a whole-screen Adler-32 checksum (RFC 1950) of its record to the
 log, which the test client compares with its own pictures. It is not on
 the wire and is never used to find, compare or refer to content.
 
+## Clients in this repository
+
+`clients/core` (`foddi-frd-client`) is the client side of this document
+without a window system: connection, trust, sign-in, pictures and input.
+`clients/headless` (`frd-headless`) is a client built on it that saves
+the screens to files; the boot tests use it, and `tools/frd-check.py`
+remains a second, independent client written from this document alone.
+
 ## Clipboard channel (3)
 
 | Kind | Name | Cap | Body |

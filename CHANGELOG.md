@@ -9,6 +9,21 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
+  and cross-built, not yet tried on a Windows computer): `clients/windows`
+  builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
+  resizable window with a form for the computer, the user and the
+  password, a question about the server's fingerprint the first time
+  and a warning when it changes, then the FoddiOS desktop as large as
+  the window, with keyboard (key positions, AltGr), mouse and wheel;
+  English and Italian.
+- FoddiOS Remote Desktop client core (ADR-0063, day 7): `clients/core`
+  (`foddi-frd-client`: the connection with trust by fingerprint,
+  sign-in, monitors, the screens' pictures built from frames, input; no
+  window system, `no_std` with `alloc`) and `clients/headless`
+  (`frd-headless`, a client without a window that saves the screens),
+  which the server boot test runs with three monitors. The TLS client
+  can trust a server by its certificate's fingerprint (`Config::pin`).
 - FoddiOS Remote Desktop copies (ADR-0063, day 6): a window that is
   dragged, or moved by its program, and content a program says it
   scrolled (the browser does) reach the client as one copy instruction

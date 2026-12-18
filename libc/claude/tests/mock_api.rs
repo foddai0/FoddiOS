@@ -37,8 +37,14 @@ static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
 fn connect(bufs: &mut Buffers) -> Client<'_, Tcp> {
     let tcp = TcpStream::connect("127.0.0.1:8445").unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    let cfg =
-        Config { host: "foddios.test", now, random, roots: TEST_ROOT, alpn: Some(b"http/1.1") };
+    let cfg = Config {
+        host: "foddios.test",
+        now,
+        random,
+        roots: TEST_ROOT,
+        alpn: Some(b"http/1.1"),
+        pin: None,
+    };
     Client::connect(Tcp(tcp), bufs, &cfg).expect("handshake")
 }
 

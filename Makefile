@@ -24,8 +24,10 @@ ifndef FODDIOS_TEST_PASSWORD
 FODDIOS_TEST_PASSWORD := $(shell head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 endif
 export FODDIOS_TEST_PASSWORD
+FRD_HEADLESS := build/host-target/release/frd-headless
+export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/frd
+HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/frd clients/core clients/headless clients/windows
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -40,7 +42,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
 
 all: iso
 
@@ -566,7 +568,20 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS) $(FRD_HEADLESS)
+
+# The remote desktop client without a window, which the server boot test
+# runs on the host (clients/headless).
+$(FRD_HEADLESS): force-headless
+	cd clients/headless && cargo build --release --quiet --target-dir ../../build/host-target
+
+force-headless:
+
+# FoddiOS Remote for Windows (clients/windows), cross-built with MinGW-w64.
+remote-client:
+	cd clients/windows && cargo build --release --target x86_64-pc-windows-gnu --target-dir ../../build/host-target
+	cp build/host-target/x86_64-pc-windows-gnu/release/foddios-remote.exe build/foddios-remote.exe
+	@echo "==> build/foddios-remote.exe"
 
 # The host-side unit tests of the libc crates.
 test-host:
@@ -1342,6 +1357,7 @@ lint: $(TEST_KEYS)
 	@for c in $(HOST_CRATES); do \
 	  (cd $$c && cargo fmt --check && cargo clippy --release --all-targets --target-dir ../../build/host-target -- -D warnings) || exit 1; \
 	done
+	cd clients/windows && cargo clippy --release --target x86_64-pc-windows-gnu --target-dir ../../build/host-target -- -D warnings
 
 clean:
 	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done

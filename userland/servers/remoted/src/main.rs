@@ -549,6 +549,18 @@ impl Server {
             (_, Control::Bye { reason, text }) => {
                 let text = clean(text, &mut name_buf);
                 println!("remoted: {}: the client left (reason {reason}) {text}", s.peer);
+                if self.accounts.has_test_account() && s.phase == Phase::Active {
+                    // For the boot tests, as in `layout`. Parts not yet
+                    // sent are in the record but not at the client.
+                    if s.sending.is_none() && s.pic_pos == s.pic_len {
+                        for i in 0..self.screens.count() {
+                            let sum = self.screens.shadow_sum(i);
+                            println!("remoted: test: screen {i} ended as {sum:08x}");
+                        }
+                    } else {
+                        println!("remoted: test: a frame was on its way");
+                    }
+                }
                 Ok(false)
             }
             (Phase::Hello, Control::Hello { version, features, name }) => {

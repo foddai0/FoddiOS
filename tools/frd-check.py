@@ -26,7 +26,10 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   the third, and across the third: the moves arrive as copy parts with
   few bytes, and the pictures built from them equal the ones the server
   sends whole afterwards;
-- a new monitor list during the session gives a new layout.
+- a new monitor list during the session gives a new layout;
+- the headless client (`clients/headless`, named by the environment
+  variable FRD_HEADLESS) receives three screens equal to the server's
+  record and refuses a server with another fingerprint.
 
 The screens are saved as `<out-prefix>-<n>.ppm`.
 
@@ -39,6 +42,7 @@ import socket
 import ssl
 import struct
 import sys
+import subprocess
 import time
 import zlib
 
@@ -437,6 +441,52 @@ def new_layout(c, old, session):
     return layout_id, screens
 
 
+def check_headless(log, port, program, password, fingerprint, prefix):
+    """Runs the headless client (another implementation of the client side,
+    built on the shared client core) with three monitors and compares its
+    pictures with the server's record of what it sent."""
+    for attempt in range(3):
+        with open(log, "rb") as f:
+            start = len(f.read())
+        r = subprocess.run(
+            [program, f"127.0.0.1:{port}", fingerprint, "test", f"{prefix}-headless"],
+            env={**os.environ, "FRD_PASSWORD": password.decode()},
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        sys.stdout.write(r.stdout)
+        check(r.returncode == 0, f"the headless client failed: {r.stderr.strip()}")
+        mine = [int(x, 16) for x in re.findall(r"screen \d+ 800x600 adler32 ([0-9a-f]{8})", r.stdout)]
+        check(len(mine) == 3, "the headless client did not print three screens")
+        end = time.time() + 20
+        while True:
+            with open(log, "rb") as f:
+                tail = f.read()[start:]
+            theirs = [int(x, 16) for x in re.findall(rb"remoted: test: screen \d ended as ([0-9a-f]{8})", tail)]
+            if len(theirs) == 3 or b"remoted: test: a frame was on its way" in tail:
+                break
+            check(time.time() < end, "the server did not log the screens it sent to the headless client")
+            time.sleep(0.5)
+        if len(theirs) == 3:
+            check(mine == theirs, f"the headless client's screens are not the server's: {mine} {theirs}")
+            print("frd-check: the headless client's three screens equal the server's, pixel for pixel")
+            # A wrong fingerprint must stop it before sign-in.
+            r = subprocess.run(
+                [program, f"127.0.0.1:{port}", "00" * 32, "test", f"{prefix}-headless"],
+                env={**os.environ, "FRD_PASSWORD": password.decode()},
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            check(r.returncode != 0 and "fingerprint" in r.stderr, "the headless client accepted another fingerprint")
+            print("frd-check: the headless client refuses a server with another fingerprint")
+            return
+        # The server was sending a frame when the client left: once more.
+        time.sleep(2)
+    raise Failed("the headless client never left between frames")
+
+
 def run(log, port, switch, prefix, first):
     if first:
         wait_log(log, re.escape(first.encode()))
@@ -597,6 +647,10 @@ def run(log, port, switch, prefix, first):
     print("frd-check: new layout with two screens received whole")
 
     leave(c)
+
+    headless = os.environ.get("FRD_HEADLESS")
+    if headless:
+        check_headless(log, port, headless, password, fingerprint, prefix)
 
     admin = os.environ.get("FODDIOS_TEST_PASSWORD")
     if admin:
