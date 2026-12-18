@@ -8,6 +8,9 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Changed
+- The README no longer shows the Settings home page, which is being redesigned.
+
 ## [1.0.0] — 2026-12-18
 
 The first public release, with a ready-to-boot ISO on GitHub Releases
