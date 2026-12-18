@@ -115,10 +115,10 @@ fn memory_size(asked: u64, default: u64) -> u64 {
 }
 
 /// The guest's screen, mapped at `FB_AT` here: `vmmd`'s object (capability
-/// 4) or a new one.
-fn make_screen() -> Result<Handle, &'static str> {
-    if ipc::mem_map(SCREEN, FB_AT).is_ok() {
-        return Ok(SCREEN);
+/// 4, already mapped by `main`) or a new one.
+fn make_screen(given: Option<Handle>) -> Result<Handle, &'static str> {
+    if let Some(h) = given {
+        return Ok(h);
     }
     let fb_obj = ipc::mem_create(FB_SIZE).map_err(|_| "no memory for the screen")?;
     ipc::mem_map(fb_obj, FB_AT).map_err(|_| "cannot map the screen")?;
@@ -148,9 +148,15 @@ const PROMPT: &[u8] = b"linux# ";
 fn main() -> i32 {
     let args = libfoddi::start_args();
     let id = args[0].clamp(1, 255);
+    // The optional capabilities first, while handles 3 and 4 can only be
+    // what the parent passed: the objects made below take free handles.
+    let _ = folder();
+    let screen = ipc::mem_map(SCREEN, FB_AT).is_ok().then_some(SCREEN);
     let result = match args[1] {
-        m if m & 0xff == 1 => run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2]),
-        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3]),
+        m if m & 0xff == 1 => {
+            run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2], screen)
+        }
+        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3], screen),
     };
     match result {
         Ok(()) => 0,
@@ -421,13 +427,19 @@ fn nic_function() -> pci::Function {
     }
 }
 
-fn run_test_guest(id: u64, ram_size: u64, switch: u64, targets: u64) -> Result<(), &'static str> {
+fn run_test_guest(
+    id: u64,
+    ram_size: u64,
+    switch: u64,
+    targets: u64,
+    screen: Option<Handle>,
+) -> Result<(), &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, ram_size)?;
     let entry = load_test_kernel(&mut mem)?;
     guest::identity_map(&mut mem);
     // The test guest draws its progress on the screen (rdx: its address).
-    let fb_obj = make_screen()?;
+    let fb_obj = make_screen(screen)?;
     vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
     guest::map_screen(&mut mem, FB_GPA);
 
@@ -525,7 +537,12 @@ fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
     done
 }
 
-fn run_linux(id: u64, ram_size: u64, switch: u64) -> Result<(), &'static str> {
+fn run_linux(
+    id: u64,
+    ram_size: u64,
+    switch: u64,
+    given_screen: Option<Handle>,
+) -> Result<(), &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, ram_size)?;
     let mut files = Mount::connect(VFS, "disk", FS_BUF_AT).map_err(|_| "no /disk")?;
@@ -568,7 +585,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64) -> Result<(), &'static str> {
         Err(_) => None,
     };
 
-    let fb_obj = make_screen()?;
+    let fb_obj = make_screen(given_screen)?;
 
     let wake = ipc::notify_create().map_err(|_| "no notification")?;
     let nic = make_nic(id, wake, 256, switch);
