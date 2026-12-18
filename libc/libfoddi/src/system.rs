@@ -147,6 +147,15 @@ pub fn restart(control: Handle) -> i64 {
     syscall2(POWER, control as u64, 1)
 }
 
+/// Makes a press of the machine's power button set `bits` on
+/// `notification` (system call 57). Only the last binding is kept. Returns
+/// whether the machine has a power button the kernel can see (an ACPI
+/// fixed power button); `Err` for a missing right.
+pub fn power_button(control: Handle, notification: Handle, bits: u64) -> Result<bool, i64> {
+    let r = syscall3(POWER_BUTTON, control as u64, notification as u64, bits);
+    if r < 0 { Err(r) } else { Ok(r == 1) }
+}
+
 /// Size of the kernel's log ring: older bytes are gone.
 pub const LOG_RING_SIZE: u64 = 64 * 1024;
 

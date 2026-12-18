@@ -15,11 +15,13 @@
 //!
 //! ```text
 //! auto=1
-//! server=pool.ntp.org
+//! server=time.cloudflare.com
 //! zone=Europe/Rome
 //! ```
 //!
-//! Without the file: automatic, `pool.ntp.org`, Europe/Rome. Settings
+//! Without the file: automatic, `time.cloudflare.com` (with
+//! `time.google.com` when it does not answer), Europe/Rome (ADR-0046).
+//! Settings
 //! reads the status and changes these through `libfoddi::timesvc`; each
 //! change is saved.
 //!
@@ -53,9 +55,14 @@ const NET_BUF: u64 = 0x1100_0000;
 
 const CONF_DIR: &str = "FoddiOS";
 const CONF: &str = "FoddiOS/time.conf";
-/// A placeholder until FoddiOS has an NTP Pool vendor zone (ADR-0045,
-/// BACKLOG LEG4).
-const DEFAULT_SERVER: &str = "pool.ntp.org";
+/// The default time server, and the one asked when it does not answer
+/// (ADR-0046): public services that need no registration. Only the
+/// default falls back; a server the user picked is asked alone.
+const DEFAULT_SERVER: &str = "time.cloudflare.com";
+const FALLBACK_SERVER: &str = "time.google.com";
+/// The old default (ADR-0045): the NTP Pool asks systems not to use it
+/// as their default, so a saved `server=pool.ntp.org` means the default.
+const OLD_DEFAULT: &str = "pool.ntp.org";
 
 /// Timer bit of the endpoint's notification.
 const TICK: u64 = 1;
@@ -104,7 +111,7 @@ impl Config {
         for line in text.lines() {
             match line.trim().split_once('=') {
                 Some(("auto", v)) => c.auto = v.trim() != "0",
-                Some(("server", v)) if valid_server(v.trim()) => {
+                Some(("server", v)) if valid_server(v.trim()) && v.trim() != OLD_DEFAULT => {
                     c.server = Text::new();
                     let _ = c.server.write_str(v.trim());
                 }
@@ -217,12 +224,26 @@ impl Timed {
         self.net.as_mut()
     }
 
-    /// One attempt with the configured server.
+    /// One attempt with the configured server; the default falls back to
+    /// `FALLBACK_SERVER` when it gives no time.
     fn sync(&mut self) -> Outcome {
         let mut server = [0u8; SERVER_MAX];
         let len = self.config.server.as_str().len();
         server[..len].copy_from_slice(self.config.server.as_str().as_bytes());
         let name = core::str::from_utf8(&server[..len]).unwrap_or(DEFAULT_SERVER);
+        let outcome = self.sync_with(name);
+        if name == DEFAULT_SERVER && matches!(outcome, Outcome::Failed | Outcome::Kissed) {
+            println!("timed: trying {FALLBACK_SERVER}");
+            return match self.sync_with(FALLBACK_SERVER) {
+                Outcome::Synced => Outcome::Synced,
+                _ => outcome,
+            };
+        }
+        outcome
+    }
+
+    /// One attempt with the server `name` (`host` or `host:port`).
+    fn sync_with(&mut self, name: &str) -> Outcome {
         let (host, port) = split_server(name);
         let Some(net) = self.net() else { return Outcome::NoNetwork };
         let addrs = match net.resolve_all(host, None) {

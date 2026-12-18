@@ -20,4 +20,4 @@ The Task Manager showed one processor meter, one memory meter and the process li
 ## Consequences
 - Every block driver must answer `BLK_STATS`; a new driver that does not shows "Not reported" for its transfer counters.
 - In virtual machines (QEMU's default CPU, VirtualBox) speed and temperatures show "Not reported"; on Valerio's PC and on the Dell R710 (Westmere: DTS and package sensor) they show real numbers.
-- System call 60, netd label 22, storaged label 40, display label 29 and BLK label 9 are taken.
+- System call 60, netd label 23, storaged label 40, display label 29 and BLK label 9 are taken.

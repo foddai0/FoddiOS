@@ -8,11 +8,10 @@ setup.name.placeholder = Il tuo nome
 setup.continue = Continua
 footer.version = FoddiOS {}
 
-app.welcome = Benvenuto
-app.about = Informazioni su FoddiOS
-app.files = File
 app.terminal = Terminale
 menu.soon = in arrivo
+menu.search = Cerca: {}
+menu.no_results = Nessuna app trovata
 
 welcome.hello = Ciao, {}!
 welcome.text = Questo è il tuo desktop. Apri le app dalla barra delle applicazioni in basso o dal menu Start (il pulsante F), trascina le finestre dalla barra del titolo e chiudile con la X in alto a destra.
@@ -27,7 +26,6 @@ about.language = Lingua
 about.trademarks = FoddiOS è un progetto indipendente, non affiliato né approvato da Anthropic o Microsoft. Claude è un marchio di Anthropic, PBC. Windows è un marchio di Microsoft.
 about.ok = OK
 
-app.settings = Impostazioni
 
 settings.account = Account locale
 settings.nav.system = Sistema
@@ -255,7 +253,6 @@ winrun.path_not_found = La cartella {} non esiste.
 winrun.replace_file = {} esiste già. Vuoi sostituirlo?
 
 # App Claude
-app.claude = Claude
 claude.connect.title = Collega Claude
 claude.connect.subtitle = Usa Claude in tutto FoddiOS con la tua chiave API di Anthropic
 claude.connect.intro = FoddiOS parla con Claude tramite l'API di Anthropic. Ti serve una chiave API del tuo account Anthropic: la inserisci una volta sola.
@@ -374,7 +371,12 @@ settings.updates.checked = Ultimo controllo alle {}
 settings.updates.check = Controlla ora
 settings.updates.restart = Riavvia ora
 settings.updates.how = Come funzionano gli aggiornamenti
-settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e il computer si riavvia per usarli di notte, tra le 3 e le 5. Se la nuova versione non parte, FoddiOS torna a quella precedente.
+settings.updates.auto = Riavvio automatico di notte
+settings.updates.auto.desc = Per i server: si riavvia con l'aggiornamento pronto tra le 3 e le 5
+settings.updates.apps = App incluse
+settings.updates.app_system = {}, con il sistema
+settings.updates.app_updated = {}, aggiornata da sola
+settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e FoddiOS non si riavvia da solo, a meno che tu non attivi Riavvio automatico di notte: riavvia quando ti è comodo. Se la nuova versione non parte, FoddiOS torna a quella precedente. Anche le app incluse, come il browser, si aggiornano da sole, firmate e verificate allo stesso modo. FoddiOS controlla gli aggiornamenti su github.com all'avvio e ogni sei ore; GitHub vede il tuo indirizzo internet.
 installer.disk.choose = Disco {}: clic o tasti freccia per sceglierne un altro
 # Pannello web di amministrazione (webadmin)
 web.title = FoddiOS Server
@@ -606,7 +608,6 @@ menu.restart = Riavvia
 menu.shutdown = Arresta
 
 # Browser (ADR-0023)
-app.browser = Browser
 browser.address = Cerca o scrivi un indirizzo
 browser.loading = Caricamento di {}…
 browser.images = Caricamento delle immagini ({})…
@@ -687,6 +688,7 @@ settings.fw.scope.anyone = Chiunque
 settings.fw.recent = Bloccati di recente
 settings.fw.recent.none = Non è stato ancora bloccato nulla.
 
+# Disk Manager (ADR-0031)
 # Disk Manager (ADR-0048)
 app.disks = Gestione dischi
 disks.nav.overview = Panoramica
@@ -804,7 +806,7 @@ time.syncing = Sincronizzazione...
 time.auto = Imposta l'ora automaticamente
 time.auto.desc = Dai server dell'ora su internet (NTP), ogni ora; il server vede il tuo indirizzo IP
 time.server = Server dell'ora
-time.server.desc = Da dove arriva l'ora esatta
+time.server.desc = Da dove arriva l'ora esatta (predefinito: Cloudflare, oppure Google se non risponde)
 time.server.off = Attiva l'ora automatica per scegliere un server
 time.zone = Fuso orario
 day.full.0 = domenica
@@ -911,6 +913,8 @@ settings.security.not_scanned = La prima scansione completa del disco parte un m
 settings.security.no_network = Attiva il rilevamento in Rete e Internet > Dispositivi per controllare anche la rete di casa.
 settings.security.ask_claude = Chiedi a Claude "com'è la mia sicurezza?" per un consiglio su ogni problema.
 settings.security.disclaimer = Un'indicazione di massima dai controlli di FoddiOS, non una garanzia che questo computer o la tua rete siano sicuri.
+settings.security.listening = Servizi in ascolto: {}
+settings.security.reachable = raggiungibili da altri dispositivi: {}
 settings.security.list = Cosa è stato trovato
 settings.security.clean = Nessun problema trovato dai controlli eseguiti.
 settings.security.known = File dannosi conosciuti

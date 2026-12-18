@@ -159,10 +159,15 @@ pub const NET_SET_DISCOVERY: u64 = 20;
 /// datagram left from. Reply: `data[0]` length of the answer, copied to
 /// the start of the buffer (`ETIMEDOUT` without one).
 pub const UDP_EXCHANGE: u64 = 21;
+/// netd: the TCP ports this computer listens on (A4 step 3), written to
+/// the buffer as two-byte little-endian ports, each once. Reply:
+/// `data[0]` how many. Whether the firewall lets anyone reach them is in
+/// its rules (`FW_RULES`).
+pub const NET_LISTENING: u64 = 22;
 /// netd: traffic on the network card since boot (ADR-0068). Reply:
 /// `data[0]` bytes received, `data[1]` bytes sent, `data[2]` frames
 /// received, `data[3]` frames sent, `data[4]` 1 when an address is set.
-pub const NET_COUNTERS: u64 = 22;
+pub const NET_COUNTERS: u64 = 23;
 /// Largest datagram of a `UDP_EXCHANGE`.
 pub const UDP_EXCHANGE_MAX: usize = 512;
 /// Length of the `NET_STATUS` record.
@@ -893,6 +898,17 @@ impl Net {
         call(self.server, &mut msg)?;
         let n = (msg.data[0] as usize).min(self.buf.len() / 16);
         Ok((n, msg.data[1] == 1, &self.buf[..n * 16]))
+    }
+
+    /// The TCP ports this computer listens on, written into `out`; how many.
+    pub fn listening(&mut self, out: &mut [u16]) -> Result<usize, i64> {
+        let mut msg = Message::new(NET_LISTENING);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(self.buf.len() / 2).min(out.len());
+        for (i, p) in out.iter_mut().take(n).enumerate() {
+            *p = u16::from_le_bytes([self.buf[2 * i], self.buf[2 * i + 1]]);
+        }
+        Ok(n)
     }
 
     /// Allows or stops network discovery (administrators only).

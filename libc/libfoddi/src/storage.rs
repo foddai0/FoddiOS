@@ -118,8 +118,8 @@ pub fn rights_of(badge: u64) -> u8 {
 /// The right a request needs.
 pub fn right_needed(label: u64) -> u8 {
     match label {
-        STG_NEW_TABLE | STG_CREATE | STG_DELETE | STG_FORMAT | STG_MIRROR
-        | STG_MIRROR_DETACH | STG_MIRROR_REPAIR | STG_EJECT => RIGHT_MANAGE,
+        STG_NEW_TABLE | STG_CREATE | STG_DELETE | STG_FORMAT | STG_MIRROR | STG_MIRROR_DETACH
+        | STG_MIRROR_REPAIR | STG_EJECT => RIGHT_MANAGE,
         STG_TRIM | STG_DEFRAG => RIGHT_MAINTAIN,
         _ => RIGHT_VIEW,
     }

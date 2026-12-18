@@ -17,6 +17,51 @@ release moves it under its version when `develop` is merged into `main`.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
+  `https://github.com/foddai0/foddios/releases/latest/download` by default,
+  and the updater follows HTTPS redirects.
+- Bundled apps that update on their own (ADR-0052): the browser lives in
+  `apps/browser` with its own version (1.0.0) and package; installed
+  systems install newer apps from the release without a system update, the
+  shell starts the newest copy, and Settings > Updates lists the apps. New
+  system call `proc_spawn_image` (56).
+- The app registry (ADR-0054): every app has an `app.txt` (names in
+  English and Italian, icon, colour, service, order, pinned); the Start
+  menu and the taskbar are built from them, and apps can keep their own
+  string catalogs. The Start menu searches as you type, and Ctrl+Escape
+  opens it from anywhere. Boot tests open apps with `app:<id>`.
+- Settings > Updates: "Restart by itself at night", for servers (off by
+  default).
+
+- The power button (ADR-0071): pressing it, or an "ACPI shutdown" from a
+  hypervisor, shuts FoddiOS down like Start > Shut down; machines with
+  hardware-reduced ACPI can power off through the sleep control register
+  (not yet tried on such a machine).
+- Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
+  a Linux kernel directly (64-bit boot protocol) and emulates a 16550
+  serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
+  clock, a PCI bus, a virtio disk backed by an image file, a virtio
+  network card on the virtual switch, both with interrupts, and an
+  800x600 framebuffer. The boot test starts a small Linux with BusyBox in
+  a VM: it reaches its shell, reads and writes its disk, gets an address
+  by DHCP, pings the gateway and draws its console on the screen.
+- Internal and NAT virtual switches (V4, ADR-0015): besides the external
+  switch, a virtual machine can join an internal network with FoddiOS
+  only (192.168.138.0/24) or the NAT network (192.168.137.0/24), where
+  FoddiOS gives addresses by DHCP and carries the machines' TCP, UDP and
+  ping traffic out from its own address. The boot tests ping between
+  machines and FoddiOS on every switch, and the Linux guest reaches a
+  server on the host through the NAT switch.
+- Security watch: a `security-watch` agent for Claude Code
+  (`.claude/agents/security-watch.md`) reads public vulnerability sources
+  twice a week, maps them to FoddiOS components and audits the matching
+  code; public reports in `docs/security/reports/`, serious findings in
+  private advisories (ADR-0074).
+- Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
+  references, digests, image indexes, manifests and configurations, registry
+  token challenges, and applies tar layers with whiteouts onto a file tree,
+  refusing paths that would leave it.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
@@ -109,6 +154,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Security Center: the TCP ports this computer listens on, the service
+  behind each (web panel, file sharing) and whether the firewall lets other
+  devices reach it, in Claude's security report and on the Security page.
 - Settings > Security: a score from 0 to 100 and the Security Center's
   findings (malicious and disguised files, port scans, risks and known
   vulnerabilities on the home network, ports open to anyone), each with
@@ -299,6 +347,11 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0051).
+- The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
+- The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
 - The frame allocator keeps memory below 4 GiB for DMA buffers on machines

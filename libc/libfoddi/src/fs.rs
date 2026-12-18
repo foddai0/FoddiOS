@@ -284,7 +284,8 @@ impl Identity {
     /// the serial number (20 bytes, zero padded to 24); `data[4]`: the
     /// firmware revision (8 bytes).
     pub fn encode(&self, msg: &mut Message) {
-        msg.data[0] = self.media.code() | (self.features & 0xff_ffff) << 8 | (self.rpm as u64) << 32;
+        msg.data[0] =
+            self.media.code() | (self.features & 0xff_ffff) << 8 | (self.rpm as u64) << 32;
         let mut serial = [0u8; 24];
         serial[..20].copy_from_slice(&self.serial);
         for (i, w) in msg.data[1..4].iter_mut().enumerate() {
