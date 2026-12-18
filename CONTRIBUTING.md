@@ -56,7 +56,8 @@ pull request. If the branch changes afterwards (a merge of `main`, a fix), run i
 
 Building needs the packages listed in `docs/BUILDING.md` (QEMU, OVMF, xorriso, mtools, clang,
 lld, nasm, the MinGW cross compilers for the Windows test programs). A full run takes about
-35–45 minutes.
+35–45 minutes. On Windows, or anywhere with only Docker, run `tools/docker-gate.sh` instead
+(docs/LOCAL-GATE.md).
 
 `tools/pre-push` (install with `ln -s ../../tools/pre-push .git/hooks/pre-push`) runs
 `make lint` before every push.
