@@ -23,7 +23,7 @@ success or a negative error code.
 | 6 | `CLAUDE_NEXT` | – | `data[0]` piece kind, `data[1]` text length in the buffer or stop code |
 | 7 | `CLAUDE_CONFIRM` | `data[0]` = 1 to allow the pending action, 0 to refuse it | – (`EINVAL` when nothing is pending) |
 | 8 | `CLAUDE_SET_FULL_CONTROL` | `data[0]` = 1 on, 0 off | – (`EPERM` except from Settings' badge 2) |
-| 9 | `CLAUDE_OPTIMIZE` | disk report in the buffer, `data[0]` length | – (an optimization session, ADR-0031; `EAGAIN` while another client's answer streams) |
+| 9 | `CLAUDE_OPTIMIZE` | disk report in the buffer, `data[0]` length | – (an optimization session, ADR-0048; `EAGAIN` while another client's answer streams) |
 | 10 | `CLAUDE_TOOL_RESULT` | result text in the buffer, `data[0]` length, `data[1]` = 1 for an error | – (answers the last `PIECE_TOOL`; the next `NEXT` goes on) |
 
 | 11 | `CLAUDE_USAGE` | – | the usage ledger as text in the buffer (`data[0]` bytes, format of `foddi_agents::usage`); `data[1]`, `data[2]` the daily and monthly caps of the system's own AI work in nano-dollars (0: none); `data[3]` 0 while that work may go on, 1 stopped by the daily cap, 2 by the monthly one; `data[4]` today, `data[5]` the first day of the month (days since 1970, local time) |

@@ -34,7 +34,7 @@ pub const CLAUDE_CONFIRM: u64 = 7;
 /// client with badge 2; others get `EPERM`).
 pub const CLAUDE_SET_FULL_CONTROL: u64 = 8;
 
-/// Starts an optimization session (ADR-0031): the report is in the
+/// Starts an optimization session (ADR-0048): the report is in the
 /// buffer (`data[0]` length). Claude gets the disk maintenance tools,
 /// whose calls come back as [`PIECE_TOOL`] for the client to run.
 /// `EAGAIN` while another client's answer streams.
@@ -239,7 +239,7 @@ impl Claude {
         call(self.server, &mut msg)
     }
 
-    /// Starts an optimization session with `report` (ADR-0031).
+    /// Starts an optimization session with `report` (ADR-0048).
     pub fn optimize(&mut self, report: &str) -> Result<(), i64> {
         let r = report.as_bytes();
         if r.is_empty() || r.len() > self.buf.len() {

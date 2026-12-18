@@ -1,4 +1,4 @@
-//! `optimd`: automatic disk optimization (ADR-0031).
+//! `optimd`: automatic disk optimization (ADR-0048).
 //!
 //! On its schedule (every day at 3:00 by default, see
 //! `libfoddi::optimize::Rules`) or when Settings asks, it writes a report

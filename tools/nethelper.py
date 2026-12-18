@@ -316,7 +316,7 @@ APP_STEPS = [
 ]
 
 
-# An optimization session (ADR-0031): optimd sends its disk report with the
+# An optimization session (ADR-0048): optimd sends its disk report with the
 # maintenance tools. The stand-in analyses and trims the system volume,
 # asks to defragment it (optimd must refuse: it is on a TRIM-capable
 # disk) and records a finding.
