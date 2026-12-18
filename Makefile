@@ -406,7 +406,7 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
 
 # USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
 # keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
@@ -731,11 +731,12 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 723,762=14b8a6 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
+	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
-	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
+	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
+	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
@@ -936,9 +937,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
-	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
-	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
-	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
+	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
+	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \

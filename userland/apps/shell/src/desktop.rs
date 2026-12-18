@@ -31,7 +31,7 @@ use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
 use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
+use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
 use libfoddi::fs::Mount;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
@@ -332,6 +332,12 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no health card: error {e}"))
             .ok();
         desk.check_health(d);
+        // The power button shuts down like Start > Shut down (ADR-0053).
+        match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
+            Ok(true) => println!("shell: the power button shuts down the computer"),
+            Ok(false) => println!("shell: this computer has no power button the system can see"),
+            Err(e) => println!("shell: cannot watch the power button: error {e}"),
+        }
         desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
@@ -1163,13 +1169,16 @@ impl<'a> Desktop<'a> {
                 let e = libfoddi::system::restart(crate::SYSTEM);
                 println!("shell: cannot restart: error {e}");
             }
-            Target::ShutDown => {
-                self.set_menu(d, false);
-                println!("shell: shutting down the computer");
-                let e = libfoddi::system::power_off(crate::SYSTEM);
-                println!("shell: cannot shut down: error {e}");
-            }
+            Target::ShutDown => self.shut_down(d),
         }
+    }
+
+    /// Start > Shut down and the power button.
+    fn shut_down(&mut self, d: &Display) {
+        self.set_menu(d, false);
+        println!("shell: shutting down the computer");
+        let e = libfoddi::system::power_off(crate::SYSTEM);
+        println!("shell: cannot shut down: error {e}");
     }
 
     fn event(&mut self, d: &mut Display, e: Event) {
@@ -1340,6 +1349,10 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
+            }
+            if bits & POWER_BUTTON != 0 {
+                println!("shell: power button pressed");
+                self.shut_down(d);
             }
             for slot in 0..MAX_RUNNING {
                 if bits & (1 << (APP_EXIT_SHIFT + slot as u32)) != 0 {

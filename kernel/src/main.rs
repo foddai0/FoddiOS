@@ -207,6 +207,11 @@ extern "C" fn kmain() -> ! {
         )),
         None => log::warn(format_args!("ACPI power: no FADT, power off is not available")),
     }
+    if power::init_button() {
+        log::ok(format_args!("ACPI power button: ready"));
+    } else {
+        log::warn(format_args!("ACPI power button: none (no fixed power button in the FADT)"));
+    }
     if has_flag("reboottest") {
         power::reboot();
     }

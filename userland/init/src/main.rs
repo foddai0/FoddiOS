@@ -135,6 +135,8 @@ fn main() -> i32 {
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
             .expect("init: mint");
     let events = ipc::notify_create().expect("init: notification");
+    // The power button shuts down until the desktop takes it over.
+    bind_power_button(events);
     // Storage: devmgr -> block driver <- fat <- vfs <- clients.
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -800,6 +802,11 @@ fn main() -> i32 {
 
     loop {
         let Ok(bits) = ipc::notify_wait(events) else { return 1 };
+        if bits & POWER_BUTTON != 0 {
+            println!("init: power button pressed, shutting down");
+            let e = system::power_off(SYSTEM);
+            println!("init: cannot shut down: error {e}");
+        }
         for (i, s) in services.iter_mut().enumerate() {
             if bits & (1 << i) == 0 {
                 continue;
@@ -813,6 +820,11 @@ fn main() -> i32 {
                 continue;
             }
             println!("init: {} (pid {pid}) exited with code {code}", s.name);
+            if s.name == "shell" {
+                // The shell had the power button; take it back until the
+                // new shell binds it again.
+                bind_power_button(events);
+            }
             if libfoddi::syscall::uptime_ms().saturating_sub(s.started) >= STABLE_MS {
                 s.restarts = 0;
             }
@@ -825,6 +837,17 @@ fn main() -> i32 {
                 println!("init: restarted {} (pid {})", s.name, process::pid(s.process.unwrap()));
             }
         }
+    }
+}
+
+/// Notification bit of a power button press (the services use the low
+/// bits; bit 63 would read as an error from `notify_wait`).
+const POWER_BUTTON: u64 = 1 << 62;
+
+/// Makes the power button signal init (ADR-0053).
+fn bind_power_button(events: Handle) {
+    if let Err(e) = system::power_button(SYSTEM, events, POWER_BUTTON) {
+        println!("init: cannot watch the power button: error {e}");
     }
 }
 

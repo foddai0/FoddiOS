@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- The power button (ADR-0053): pressing it, or an "ACPI shutdown" from a
+  hypervisor, shuts FoddiOS down like Start > Shut down; machines with
+  hardware-reduced ACPI can power off through the sleep control register
+  (not yet tried on such a machine).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
