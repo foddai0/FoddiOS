@@ -15,7 +15,8 @@
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
 //! notification card, passed on to Settings, 11 = the health monitor
-//! (passed on to Settings), 12 = the time service `timed` (SEND and
+//! (passed on to Settings), 12 = the optimization service `optimd`
+//! (passed on to Settings), 13 = the time service `timed` (SEND and
 //! GRANT, passed on to Settings). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
@@ -87,6 +88,8 @@ pub const TIMER_DISKS: u64 = 1 << 3;
 pub const TIMER_HEALTH: u64 = 1 << 4;
 /// The next frame of a moving wallpaper.
 pub const TIMER_WALL: u64 = 1 << 5;
+/// The kernel signals it when the power button is pressed.
+pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 
@@ -105,11 +108,9 @@ fn main() -> i32 {
     // The saved theme and mode, for every program from now on.
     let look = profile::load_appearance(&mut disk);
     foddi_gfx::theme::set(look);
-    if look != foddi_gfx::theme::Appearance::DEFAULT {
-        match display.set_appearance(look.code()) {
-            Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
-            Err(e) => println!("shell: cannot set the appearance: error {e}"),
-        }
+    match display.set_appearance(look.code()) {
+        Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
+        Err(e) => println!("shell: cannot set the appearance: error {e}"),
     }
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {

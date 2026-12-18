@@ -43,7 +43,7 @@ are not empty. `CREATE` aligns the start to 1 MiB. `DELETE` and `FORMAT`
 unmount the partition's volume first. Every FAT32 volume on another disk is
 mounted at start and after each change.
 
-Rights (ADR-0031): each badge has view, maintain and manage rights
+Rights (ADR-0048): each badge has view, maintain and manage rights
 (`storage::rights_of`). Requests 4–7, 9–11 and 20 need manage, 17 and 19
 need maintain; the optimization service's badge (`OPTIMIZE_BADGE`
 `0x0971`) has view and maintain only and gets `EPERM` for the others.

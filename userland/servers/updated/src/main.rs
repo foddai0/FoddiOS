@@ -167,8 +167,14 @@ struct Target {
 }
 
 impl Target {
-    /// Parses an absolute `https://` address.
-    fn parse(url: &str) -> Option<Target> {
+    const EMPTY: Target = Target {
+        host: Buf { bytes: [0; 128], len: 0 },
+        port: 443,
+        path: Buf { bytes: [0; 2048], len: 0 },
+    };
+
+    /// Becomes the absolute `https://` address `url`.
+    fn set_url(&mut self, url: &str) -> Option<()> {
         let rest = url.trim().strip_prefix("https://")?;
         let cut = rest.find(['/', '?']).unwrap_or(rest.len());
         let (authority, path) = rest.split_at(cut);
@@ -179,31 +185,33 @@ impl Target {
         if host.is_empty() || host.contains('@') {
             return None;
         }
-        let mut t = Target { host: Buf::default(), port, path: Buf::default() };
-        t.host.write_str(host).ok()?;
+        self.host.len = 0;
+        self.host.write_str(host).ok()?;
+        self.port = port;
+        self.path.len = 0;
         if !path.starts_with('/') {
-            t.path.write_str("/").ok()?;
+            self.path.write_str("/").ok()?;
         }
-        t.path.write_str(path).ok()?;
-        Some(t)
+        self.path.write_str(path).ok()
     }
 
-    /// The target of a redirect: an absolute `https://` address, or a path
+    /// Follows a redirect to an absolute `https://` address, or to a path
     /// on the same server. Plain `http://` is refused.
-    fn redirect(&self, location: &str) -> Option<Target> {
+    fn follow(&mut self, location: &str) -> Option<()> {
         let location = location.trim();
         if location.starts_with("https://") {
-            return Target::parse(location);
+            return self.set_url(location);
         }
         if !location.starts_with('/') || location.starts_with("//") {
             return None;
         }
-        let mut t = Target { host: Buf::default(), port: self.port, path: Buf::default() };
-        t.host.write_str(self.host.as_str()).ok()?;
-        t.path.write_str(location).ok()?;
-        Some(t)
+        self.path.len = 0;
+        self.path.write_str(location).ok()
     }
 }
+
+static mut TARGET: Target = Target::EMPTY;
+static mut MANIFEST_TEXT: Buf<2048> = Buf { bytes: [0; 2048], len: 0 };
 
 /// Redirects followed per request (GitHub's `releases/latest/download`
 /// takes two: to the newest release, then to the file's storage).
@@ -216,12 +224,17 @@ fn fetch(
     name: &str,
     mut sink: impl FnMut(&[u8]) -> Result<(), i64>,
 ) -> Result<u64, i64> {
-    let mut target = Target { host: Buf::default(), port: server.port, path: Buf::default() };
+    // SAFETY: one thread, and one request at a time (fetch is not
+    // reentrant). The 2 KiB target stays off the 64 KiB stack.
+    let target = unsafe { &mut *core::ptr::addr_of_mut!(TARGET) };
+    target.host.len = 0;
+    target.path.len = 0;
+    target.port = server.port;
     target.host.write_str(server.host.as_str()).map_err(|_| EINVAL)?;
     write!(target.path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
     let mut redirects = 0;
     loop {
-        if let Some(n) = get(server, &mut target, &mut sink)? {
+        if let Some(n) = get(server, target, &mut sink)? {
             return Ok(n);
         }
         redirects += 1;
@@ -265,21 +278,22 @@ fn get(
     let path = target.path.as_str();
     // The log names the file, not the (long, signed) query of a download.
     let shown = path.split('?').next().unwrap_or(path);
-    *stream = Streaming::start(&mut tls, "GET", host, path, &[], &[]).map_err(|e| {
+    stream.begin(&mut tls, "GET", host, path, &[], &[]).map_err(|e| {
         println!("updated: request for {shown} failed: {e}");
         EIO
     })?;
     if matches!(stream.status, 301 | 302 | 303 | 307 | 308) {
-        let next = stream.header("location").and_then(|l| target.redirect(l));
+        let mut from = Buf::<128>::default();
+        let _ = write!(from, "{host}{shown}");
         tls.close();
+        let next = stream.header("location").and_then(|l| target.follow(l));
         return match next {
-            Some(t) => {
-                println!("updated: {host}{shown} redirects to {}", t.host.as_str());
-                *target = t;
+            Some(()) => {
+                println!("updated: {} redirects to {}", from.as_str(), target.host.as_str());
                 Ok(None)
             }
             None => {
-                println!("updated: {host}{shown} gave an unusable redirect");
+                println!("updated: {} gave an unusable redirect", from.as_str());
                 Err(EIO)
             }
         };
@@ -429,7 +443,9 @@ fn check(
     keys: &[[u8; 32]],
     bundled: &mut [Option<apps::Bundled>; apps::MAX],
 ) -> Result<Outcome, i64> {
-    let mut text = Buf::<2048>::default();
+    // SAFETY: one thread; check is not reentrant. Kept off the stack.
+    let text = unsafe { &mut *core::ptr::addr_of_mut!(MANIFEST_TEXT) };
+    text.len = 0;
     fetch(server, "manifest", |data| {
         text.write_str(core::str::from_utf8(data).map_err(|_| EINVAL)?).map_err(|_| EINVAL)
     })?;

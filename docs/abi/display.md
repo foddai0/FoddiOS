@@ -43,12 +43,12 @@ notification after queueing.
 | 3 ButtonDown / 4 ButtonUp | Button on the surface (moves and the release follow the press even outside) | 0 left, 1 right, 2 middle | surface coordinates |
 | 5 Leave | The pointer left the surface | – | – |
 | 6 Close | The window's close button was clicked | – | – |
-| 7 Focus | Keyboard focus gained (1) or lost (0) | 1 / 0 | – |
+| 7 Focus | Keyboard focus gained (1) or lost (0); 2: the window was minimized by its caption button (it also loses the focus) | 1 / 0 / 2 | – |
 | 8 Dismissed | A popup was hidden by a click outside it | – | – |
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
-| 12 Resize | The user maximized, restored or resized (by its edges) a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
+| 12 Resize | The user maximized or restored a resizable window, or resized it by its edges: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 for maximize and restore, else the edges being dragged (1 left, 2 right, 4 top, 8 bottom) | new width, height |
 | 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
@@ -140,6 +140,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
+| 10 | `SURFACE_CURSOR` | `data[0]` id, `data[1]` pointer shape: 0 arrow, 1 text (I-beam), 2 wait, 3 cross, 4 hand, 5 resize left-right, 6 resize up-down, 7 resize top-left to bottom-right, 8 resize top-right to bottom-left, 9 move, 10 not allowed, 11 none (hidden); other values give the arrow | – (shown while the pointer is over the surface's content, and while a press on it holds the pointer) |
 | 11 | `SURFACE_GLASS` | `data[0]` id, `data[1]` x,y and `data[2]` w,h of a rounded rectangle in surface coordinates (w = 0: off; clipped to the surface), `data[3]` corner radius | – (alpha surfaces only: the server blurs what is below that shape before blending the surface, ADR-0070) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
@@ -163,7 +164,8 @@ the wrong badge), `ENOMEM` (no free slot).
 
 The server keeps the appearance every program draws with (ADR-0031): a
 code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
-mode in bits 8–15 (0 dark, 1 light) and the wallpaper in bits 20–23
+mode in bits 8–15 (0 dark, 1 light), bit 16 set when animations are off
+(ADR-0062), the wallpaper in bits 20–23
 (0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068) and the taskbar in bits 24–29
 (edge in 24–25: 0 bottom, 1 top, 2 left, 3 right; 26 floating; 27 round icons;
 28 round icons everywhere; 29 one-colour icons; ADR-0069), as `foddi_gfx::theme::Appearance`

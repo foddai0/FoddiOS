@@ -36,7 +36,8 @@ moves must not make the desktop slower to use, on any of these.
   once every 8 pixels each way, in 10-bit colour, and fills the pixels in
   between by bilinear interpolation, with an ordered dither down to 8 bits
   (no banding in the dark gradients). A 1920 x 1080 frame is about 33,000
-  samples and one interpolation per pixel: about 16 ms on a current
+  samples and one interpolation per pixel: about 16 ms (the `speed` test of `libc/gfx` on the development
+  machine) on a current
   desktop processor, in integer arithmetic only, with under 24 KiB of
   stack. Small pictures (the previews in Settings) use a finer grid.
 - **A bounded share of the processor.** The shell draws a frame, measures
@@ -74,5 +75,6 @@ moves must not make the desktop slower to use, on any of these.
 - The wallpaper still redraws while a maximized window hides it. Skipping
   that needs the display server to tell the shell what is visible; it is
   noted in `docs/BACKLOG.md`.
-- A setting to stop all motion (animations off) belongs to the design
-  system's motion setting (ADR-0062) and will pause the wallpapers too.
+- Turning animations off (ADR-0062, `animations=off`) stops the moving
+  wallpapers too: the shell draws no further frames on the desktop or the
+  lock screen.

@@ -295,31 +295,39 @@ impl Taskbar {
     }
 }
 
-/// A theme in a mode, with a wallpaper and the taskbar's arrangement.
+/// A theme in a mode, with a wallpaper, the taskbar's arrangement, and
+/// whether the interface animates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Appearance {
     pub theme: Theme,
     pub mode: Mode,
     pub wallpaper: Wallpaper,
+    /// False when the user turned animations off (Settings > Appearance):
+    /// every transition is then instant and the wallpaper stands still
+    /// (ADR-0062).
+    pub motion: bool,
     pub taskbar: Taskbar,
 }
 
 impl Appearance {
-    /// What FoddiOS looks like until the user picks something else.
+    /// What FoddiOS looks like until the user picks something else:
+    /// Maestrale blue in dark mode (Valerio, ADR-0062) with the aurora.
     pub const DEFAULT: Appearance = Appearance {
-        theme: Theme::Orange,
+        theme: Theme::Maestrale,
         mode: Mode::Dark,
         wallpaper: Wallpaper::Aurora,
+        motion: true,
         taskbar: Taskbar::DEFAULT,
     };
 
     /// The form the display protocol carries: theme in bits 0-7, mode in
-    /// bits 8-15, wallpaper in bits 20-23, taskbar in bits 24-29 (edge in
-    /// 24-25, floating 26, round icons 27, round icons everywhere 28,
-    /// one-colour icons 29).
+    /// bits 8-15, bit 16 set when animations are off, wallpaper in bits
+    /// 20-23, taskbar in bits 24-29 (edge in 24-25, floating 26, round
+    /// icons 27, round icons everywhere 28, one-colour icons 29).
     pub const fn code(self) -> u32 {
         self.theme as u32
             | (self.mode as u32) << 8
+            | (!self.motion as u32) << 16
             | (self.wallpaper as u32) << 20
             | self.taskbar.bits() << 24
     }
@@ -329,15 +337,51 @@ impl Appearance {
             theme: Theme::from_index(code & 0xff),
             mode: Mode::from_index(code >> 8 & 0xff),
             wallpaper: Wallpaper::from_index(code >> 20 & 0xf),
+            motion: code >> 16 & 1 == 0,
             taskbar: Taskbar::from_bits(code >> 24 & 0x3f),
         }
     }
 
+    /// The saved setting, as [`Appearance::parse`] reads it.
+    pub fn write(self, out: &mut [u8]) -> usize {
+        let t = self.taskbar;
+        let icons = match (t.round_icons, t.shape_everywhere) {
+            (false, _) => "square",
+            (true, false) => "round",
+            (true, true) => "round-everywhere",
+        };
+        let mut len = 0;
+        for part in [
+            "theme=",
+            self.theme.id(),
+            "\nmode=",
+            self.mode.id(),
+            "\nwallpaper=",
+            self.wallpaper.id(),
+            "\nanimations=",
+            if self.motion { "on" } else { "off" },
+            "\ntaskbar=",
+            t.edge.id(),
+            "\ntaskbar_style=",
+            if t.floating { "floating" } else { "docked" },
+            "\nicons=",
+            icons,
+            "\nicon_style=",
+            if t.minimal_icons { "minimal" } else { "colour" },
+            "\n",
+        ] {
+            let n = part.len().min(out.len() - len);
+            out[len..len + n].copy_from_slice(&part.as_bytes()[..n]);
+            len += n;
+        }
+        len
+    }
+
     /// Parses the saved setting: `theme=<id>`, `mode=<id>`,
-    /// `wallpaper=<id>`, `taskbar=<edge>`, `taskbar_style=docked|floating`,
+    /// `wallpaper=<id>`, `animations=on|off`, `taskbar=<edge>`,
+    /// `taskbar_style=docked|floating`,
     /// `icons=square|round|round-everywhere` and `icon_style=colour|minimal`
-    /// lines;
-    /// missing or unknown values keep the default.
+    /// lines; missing or unknown values keep the default.
     pub fn parse(text: &str) -> Appearance {
         let mut a = Appearance::DEFAULT;
         for line in text.lines() {
@@ -348,6 +392,7 @@ impl Appearance {
                 "wallpaper" => {
                     a.wallpaper = Wallpaper::from_id(v.trim()).unwrap_or(a.wallpaper);
                 }
+                "animations" => a.motion = v.trim() != "off",
                 "taskbar" => {
                     a.taskbar.edge = BarEdge::from_id(v.trim()).unwrap_or(a.taskbar.edge);
                 }
@@ -361,40 +406,6 @@ impl Appearance {
             }
         }
         a
-    }
-
-    /// Writes the saved setting (what [`Appearance::parse`] reads) into
-    /// `buf`; returns its length.
-    pub fn save(self, buf: &mut [u8; 160]) -> usize {
-        let t = self.taskbar;
-        let icons = match (t.round_icons, t.shape_everywhere) {
-            (false, _) => "square",
-            (true, false) => "round",
-            (true, true) => "round-everywhere",
-        };
-        let parts = [
-            "theme=",
-            self.theme.id(),
-            "\nmode=",
-            self.mode.id(),
-            "\nwallpaper=",
-            self.wallpaper.id(),
-            "\ntaskbar=",
-            t.edge.id(),
-            "\ntaskbar_style=",
-            if t.floating { "floating" } else { "docked" },
-            "\nicons=",
-            icons,
-            "\nicon_style=",
-            if t.minimal_icons { "minimal" } else { "colour" },
-            "\n",
-        ];
-        let mut len = 0;
-        for part in parts {
-            buf[len..len + part.len()].copy_from_slice(part.as_bytes());
-            len += part.len();
-        }
-        len
     }
 
     /// The semantic tokens of this appearance.
@@ -828,9 +839,17 @@ mod tests {
     }
 
     fn all() -> impl Iterator<Item = Appearance> {
-        Theme::ALL.into_iter().flat_map(|theme| {
-            [Mode::Dark, Mode::Light].map(|mode| Appearance { theme, mode, ..Appearance::DEFAULT })
-        })
+        Theme::ALL
+            .into_iter()
+            .flat_map(|theme| [Mode::Dark, Mode::Light].map(|mode| (theme, mode)))
+            .flat_map(|(theme, mode)| {
+                [true, false].map(|motion| Appearance {
+                    theme,
+                    mode,
+                    motion,
+                    ..Appearance::DEFAULT
+                })
+            })
     }
 
     /// Every pair of colours the widgets put together meets WCAG 2.1 AA:
@@ -891,6 +910,23 @@ mod tests {
         assert!(failures.is_empty(), "contrast failures:\n{}", failures.join("\n"));
     }
 
+    /// Chart series are told apart from the window and card backgrounds.
+    #[test]
+    fn series_contrast() {
+        for a in all() {
+            set(a);
+            let (n, _) = a.tokens();
+            for i in 0..crate::ui::color::SERIES {
+                let c = crate::ui::color::series(i);
+                for bg in [n.canvas, n.surface] {
+                    let r = contrast(c, bg);
+                    assert!(r >= 3.0, "{a:?} series {i}: {r:.2}");
+                }
+            }
+        }
+        set(Appearance::DEFAULT);
+    }
+
     #[test]
     fn codes_and_saved_text_round_trip() {
         for a in all() {
@@ -898,13 +934,9 @@ mod tests {
             for wallpaper in Wallpaper::ALL {
                 let a = Appearance { wallpaper, ..a };
                 assert_eq!(Appearance::from_code(a.code()), a);
-                let text = std::format!(
-                    "theme={}\nmode={}\nwallpaper={}\n",
-                    a.theme.id(),
-                    a.mode.id(),
-                    a.wallpaper.id()
-                );
-                assert_eq!(Appearance::parse(&text), a);
+                let mut buf = [0u8; 192];
+                let n = a.write(&mut buf);
+                assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
             }
         }
         // Every taskbar arrangement survives the code and the saved text.
@@ -914,13 +946,17 @@ mod tests {
                 continue; // not a setting: "everywhere" only means something for round icons
             }
             assert_eq!(Appearance::from_code(a.code()), a);
-            let mut buf = [0u8; 160];
-            let n = a.save(&mut buf);
+            let mut buf = [0u8; 192];
+            let n = a.write(&mut buf);
             assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
         }
         // A setting saved before wallpapers existed keeps the default one.
         assert_eq!(Appearance::parse("theme=violet\nmode=light\n").wallpaper, Wallpaper::Aurora);
         assert_eq!(Appearance::parse("junk"), Appearance::DEFAULT);
-        assert_eq!(Appearance::DEFAULT.code(), 0);
+        // Files saved before animations could be turned off.
+        let old = Appearance::parse("theme=orange\nmode=light\n");
+        assert_eq!((old.theme, old.mode, old.motion), (Theme::Orange, Mode::Light, true));
+        assert_eq!(Appearance::DEFAULT.theme, Theme::Maestrale);
+        assert_eq!(Appearance::DEFAULT.mode, Mode::Dark);
     }
 }

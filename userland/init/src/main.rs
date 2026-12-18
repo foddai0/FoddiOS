@@ -6,7 +6,8 @@
 //! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
 //! Start argument 3 carries flags in its top bits (63 crash test, 62
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
-//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
+//! the update test; 58 text mode; 54 the server console instead of the
+//! desktop). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -108,6 +109,9 @@ impl Service {
     }
 }
 
+/// Built by `make iso RELEASE=1` (ADR-0050): the image people download.
+const RELEASE: bool = option_env!("FODDIOS_RELEASE").is_some();
+
 fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
@@ -120,8 +124,12 @@ fn main() -> i32 {
     let vm_net_test = shifts >> 57 & 1 != 0;
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
-    let shifts = shifts & !(0x1ff << 55);
-    println!("init: starting system services");
+    // `server` on the command line: the server console (`srvcon`) takes
+    // the screen instead of the desktop shell.
+    let server_mode = shifts >> 54 & 1 != 0;
+    let vm_linux_test = shifts >> 53 & 1 != 0;
+    let shifts = shifts & !(0x7ff << 53);
+    println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
     // display server, told apart by badge.
@@ -135,6 +143,8 @@ fn main() -> i32 {
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
             .expect("init: mint");
     let events = ipc::notify_create().expect("init: notification");
+    // The power button shuts down until the desktop takes it over.
+    bind_power_button(events);
     // Storage: devmgr -> block driver <- fat <- vfs <- clients.
     let block_ep = ipc::endpoint_create().expect("init: endpoint");
     let initfs_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -216,7 +226,7 @@ fn main() -> i32 {
     // Settings gets its own badge: only it may turn on full control.
     let claude_settings =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
-    // The optimization service (ADR-0031): it may only look at disks and
+    // The optimization service (ADR-0048): it may only look at disks and
     // run maintenance (TRIM, defragmentation), never change them, so its
     // storaged capability carries the limited badge. Its own claude-d
     // badge keeps its optimization sessions apart from the apps'.
@@ -287,6 +297,18 @@ fn main() -> i32 {
     let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
     const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
     let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
+    const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
+    let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
+    const COM_EXE: &[u8] = b"/boot/com.exe";
+    let com_exe = text_object(COM_EXE, 0x5001_b000);
+    const COMCTL_EXE: &[u8] = b"/boot/comctl.exe";
+    let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
+    const VIEWS_EXE: &[u8] = b"/boot/views.exe";
+    let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
+    const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
+    let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
+    const ICONS_EXE: &[u8] = b"/boot/icons.exe";
+    let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -420,7 +442,7 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
-        // Daily disk optimization (ADR-0031), with or without Claude.
+        // Daily disk optimization (ADR-0048), with or without Claude.
         Service::new(
             "optimd",
             &[
@@ -522,6 +544,14 @@ fn main() -> i32 {
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
+            true,
+        ),
+        // The screen of a server without a desktop (in place of the
+        // shell with `server` on the command line).
+        Service::new(
+            "srvcon",
+            &[Grant::only(display_shell, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
@@ -721,6 +751,48 @@ fn main() -> i32 {
             [LOCALES_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Time zones, system information, the known folders.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
+            [SYSINFO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The COM runtime with an in-process server, BSTR, VARIANT, SAFEARRAY.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(com_exe, rights::READ)],
+            [COM_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls: toolbar, status bar, tooltips and others.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl_exe, rights::READ)],
+            [COMCTL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls, part 2: list views, tree view, tab control.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
+            [VIEWS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Window positions, states, z order, monitors, DPI and DWM.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
+            [WINPOS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Icons, cursors and bitmap images.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(icons_exe, rights::READ)],
+            [ICONS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -756,13 +828,27 @@ fn main() -> i32 {
         ),
     ];
     // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "shell";
+    let graphical = |name: &str| name == "display" || name == "shell" || name == "srvcon";
     for (i, s) in services.iter_mut().enumerate() {
         if width == 0 && graphical(s.name) {
             s.keep_alive = false;
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // A release image (ADR-0050) runs none of the boot checks: they
+        // write test files to the user's disk and reach test servers.
+        if RELEASE
+            && matches!(s.name, "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check")
+        {
+            continue;
+        }
+        // One of the two takes the screen; a server runs no Windows demos.
+        if (server_mode && matches!(s.name, "shell" | "winrun"))
+            || (!server_mode && s.name == "srvcon")
+        {
+            s.keep_alive = false;
             continue;
         }
         // The health test watches one leaking program: the Windows test
@@ -786,7 +872,29 @@ fn main() -> i32 {
         }
     }
     if vm_net_test {
-        start_test_vms(HYPERVISOR, vfs_ep, netd_ep);
+        // vm1 and vm2 on the external switch; vm3 and vm4 on the NAT
+        // switch, pinging the network above and each other; vm5 alone on
+        // the internal switch, which reaches neither.
+        const OUTSIDE: u64 = 0x0a00_0202; // 10.0.2.2
+        const NAT_VM3: u64 = 0xc0a8_8967; // 192.168.137.103
+        const NAT_VM4: u64 = 0xc0a8_8968; // 192.168.137.104
+        start_test_vms(
+            HYPERVISOR,
+            vfs_ep,
+            netd_ep,
+            &[
+                [1, 0, 0, 0],
+                [2, 0, 0, 0],
+                [3, 0, 2, OUTSIDE | NAT_VM4 << 32],
+                [4, 0, 2, OUTSIDE | NAT_VM3 << 32],
+                [5, 0, 1, OUTSIDE | NAT_VM3 << 32],
+            ],
+        );
+    }
+    if vm_linux_test {
+        // One Linux guest from /disk/vms/linux (V3), on the NAT switch
+        // (V4).
+        start_test_vms(HYPERVISOR, vfs_ep, netd_ep, &[[1, 1, 2, 0]]);
     }
     if text_mode {
         // Give the drivers time to find their devices and the network.
@@ -800,6 +908,11 @@ fn main() -> i32 {
 
     loop {
         let Ok(bits) = ipc::notify_wait(events) else { return 1 };
+        if bits & POWER_BUTTON != 0 {
+            println!("init: power button pressed, shutting down");
+            let e = system::power_off(SYSTEM);
+            println!("init: cannot shut down: error {e}");
+        }
         for (i, s) in services.iter_mut().enumerate() {
             if bits & (1 << i) == 0 {
                 continue;
@@ -813,6 +926,11 @@ fn main() -> i32 {
                 continue;
             }
             println!("init: {} (pid {pid}) exited with code {code}", s.name);
+            if s.name == "shell" {
+                // The shell had the power button; take it back until the
+                // new shell binds it again.
+                bind_power_button(events);
+            }
             if libfoddi::syscall::uptime_ms().saturating_sub(s.started) >= STABLE_MS {
                 s.restarts = 0;
             }
@@ -828,12 +946,26 @@ fn main() -> i32 {
     }
 }
 
+/// Notification bit of a power button press (the services use the low
+/// bits; bit 63 would read as an error from `notify_wait`).
+const POWER_BUTTON: u64 = 1 << 62;
+
+/// Makes the power button signal init (ADR-0071).
+fn bind_power_button(events: Handle) {
+    if let Err(e) = system::power_button(SYSTEM, events, POWER_BUTTON) {
+        println!("init: cannot watch the power button: error {e}");
+    }
+}
+
 /// A memory object holding `text`, for programs that take a path. It is
 /// mapped at `at` in init to fill it.
-/// Starts two virtual machines running the test guest, each with its own
-/// port on netd's virtual switch (ADR-0015).
-fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
-    for vm in 1..=2u64 {
+/// Starts a monitor for each of `vms`, with its start arguments: machine
+/// number, guest (0 the test guest, 1 Linux), switch (0 external, 1
+/// internal, 2 NAT) and the test guest's addresses to ping. Each machine
+/// gets its own port on netd's virtual switch (ADR-0015).
+fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle, vms: &[[u64; 4]]) {
+    for &args in vms {
+        let vm = args[0];
         let Ok(port) = ipc::cap_mint(netd, rights::SEND | rights::GRANT, 0x100 + vm) else {
             continue;
         };
@@ -842,7 +974,7 @@ fn start_test_vms(hypervisor: Handle, vfs: Handle, netd: Handle) {
             Grant::only(vfs, rights::SEND),
             Grant::only(port, rights::SEND),
         ];
-        match process::spawn("vmm", &grants, [vm, 0, 0, 0]) {
+        match process::spawn("vmm", &grants, args) {
             Ok(p) => println!("init: started vmm for vm{vm} (pid {})", process::pid(p)),
             Err(e) => println!("init: cannot start vmm: error {e}"),
         }

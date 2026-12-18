@@ -121,6 +121,8 @@ struct Surface {
     asked: Option<(Rect, u8)>,
     /// The smallest size the program answered with (its own minimum).
     min: (i32, i32),
+    /// The pointer picture over the content (`SURFACE_CURSOR`).
+    cursor: Cursor,
 }
 
 /// A button of the title bar.
@@ -929,7 +931,7 @@ impl Server {
             return;
         }
         s.asked = Some((r, edges));
-        self.send_to(i, EventKind::Resize, 0, r.w, r.h);
+        self.send_to(i, EventKind::Resize, u32::from(edges), r.w, r.h);
     }
 
     /// Where the window being resized should be for the pointer at (x, y):
@@ -970,11 +972,15 @@ impl Server {
         if let Some(z) = self.sizing {
             return edge_cursor(z.edges);
         }
-        if self.drag.is_some() || self.capture.is_some() {
+        if self.drag.is_some() {
             return Cursor::Arrow;
+        }
+        if let Some(i) = self.capture {
+            return self.surfaces[i].map_or(Cursor::Arrow, |s| s.cursor);
         }
         match self.hit(self.x, self.y) {
             Hit::Edge(_, e) => edge_cursor(e),
+            Hit::Content(i) => self.surfaces[i].map_or(Cursor::Arrow, |s| s.cursor),
             _ => Cursor::Arrow,
         }
     }
@@ -1167,6 +1173,9 @@ impl Server {
                                     "display: window '{}' minimized",
                                     self.surfaces[i].unwrap().title()
                                 );
+                                // Tell the program, which may keep a state
+                                // of its own (Windows programs do).
+                                self.send_to(i, EventKind::Focus, 2, 0, 0);
                                 self.show(i, false);
                             }
                             Caption::Maximize => self.toggle_maximize(i),
@@ -1327,6 +1336,7 @@ impl Server {
             want: None,
             asked: None,
             min: (0, 0),
+            cursor: Cursor::Arrow,
         });
         Ok(self.next_id as u64)
     }
@@ -1488,6 +1498,18 @@ impl Server {
             SURFACE_DESTROY => {
                 let i = surface(self)?;
                 self.destroy(i);
+            }
+            SURFACE_CURSOR => {
+                let i = surface(self)?;
+                let shape = Cursor::from_code(msg.data[1]);
+                let s = self.surfaces[i].as_mut().unwrap();
+                if s.cursor != shape {
+                    s.cursor = shape;
+                    println!("display: window '{}' pointer {}", s.title(), shape.name());
+                    let old = self.pointer_rect();
+                    self.cursor = self.cursor_now();
+                    self.flush(old.union(&self.pointer_rect()));
+                }
             }
             SURFACE_RESIZE => {
                 let mem = (msg.cap != ipc::NO_CAP).then_some(msg.cap as Handle);

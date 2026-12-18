@@ -32,7 +32,7 @@ use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
 use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_WALL};
+use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_WALL};
 use libfoddi::fs::Mount;
 
 /// Room for the name of the button under the pointer, next to the taskbar
@@ -429,6 +429,12 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no health card: error {e}"))
                 .ok();
         desk.check_health(d);
+        // The power button shuts down like Start > Shut down (ADR-0071).
+        match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
+            Ok(true) => println!("shell: the power button shuts down the computer"),
+            Ok(false) => println!("shell: this computer has no power button the system can see"),
+            Err(e) => println!("shell: cannot watch the power button: error {e}"),
+        }
         desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
@@ -568,7 +574,7 @@ impl<'a> Desktop<'a> {
     /// less on a slow computer.
     fn wall_frame(&mut self, d: &Display) {
         self.motion.fired();
-        if !foddi_gfx::theme::get().wallpaper.moves() {
+        if !wallpaper_moves() {
             return;
         }
         let start = syscall::uptime_ms();
@@ -1103,7 +1109,7 @@ impl<'a> Desktop<'a> {
         }
         cal.set_open(d, self.fonts, self.lang, open);
         if open {
-            let (y, m) = cal.month();
+            let (_, y, m) = cal.month();
             println!("shell: calendar open, {y}-{m:02}");
         }
         self.draw_bar(d);
@@ -1119,6 +1125,12 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::Dismissed) {
             cal.open = false;
             self.draw_bar(d);
+            return true;
+        }
+        if e.is(EventKind::Scroll) {
+            cal.scroll(d, f, lang, e.code as i32);
+            let (view, y, m) = cal.month();
+            println!("shell: calendar scrolled, {y}-{m:02} ({view:?})");
             return true;
         }
         let part = cal.part_at(f, lang, e.x, e.y);
@@ -1140,8 +1152,8 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 Some(p) => {
-                    let (y, m) = cal.month();
-                    println!("shell: calendar {p:?}, {y}-{m:02}");
+                    let (view, y, m) = cal.month();
+                    println!("shell: calendar {p:?}, {y}-{m:02} ({view:?})");
                 }
                 None => {}
             }
@@ -1471,13 +1483,16 @@ impl<'a> Desktop<'a> {
                 let e = libfoddi::system::restart(crate::SYSTEM);
                 println!("shell: cannot restart: error {e}");
             }
-            Target::ShutDown => {
-                self.set_menu(d, false);
-                println!("shell: shutting down the computer");
-                let e = libfoddi::system::power_off(crate::SYSTEM);
-                println!("shell: cannot shut down: error {e}");
-            }
+            Target::ShutDown => self.shut_down(d),
         }
+    }
+
+    /// Start > Shut down and the power button.
+    fn shut_down(&mut self, d: &Display) {
+        self.set_menu(d, false);
+        println!("shell: shutting down the computer");
+        let e = libfoddi::system::power_off(crate::SYSTEM);
+        println!("shell: cannot shut down: error {e}");
     }
 
     fn event(&mut self, d: &mut Display, e: Event) {
@@ -1660,6 +1675,10 @@ impl<'a> Desktop<'a> {
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
             }
+            if bits & POWER_BUTTON != 0 {
+                println!("shell: power button pressed");
+                self.shut_down(d);
+            }
             for slot in 0..MAX_RUNNING {
                 if bits & (1 << (APP_EXIT_SHIFT + slot as u32)) != 0 {
                     self.app_exited(d, slot);
@@ -1690,6 +1709,13 @@ fn hover_pill(c: &mut Canvas, r: Rect, state: State, radius: i32) {
     };
     let alpha = color::overlay_alpha() * weight / 10;
     c.fill_round_rect_alpha(r, radius, color::overlay(), alpha);
+}
+
+/// True while the wallpaper should be animated: it is one that moves and
+/// the user has not turned animations off (ADR-0062).
+fn wallpaper_moves() -> bool {
+    let look = foddi_gfx::theme::get();
+    look.motion && look.wallpaper.moves()
 }
 
 /// A moving wallpaper may use one part in this many of a processor: an
@@ -1732,7 +1758,7 @@ impl WallClock {
     /// Asks for the next frame in `ms`, when the wallpaper moves and no
     /// frame is on its way already.
     pub fn arm(&mut self, d: &Display, ms: u64) {
-        if self.armed || !foddi_gfx::theme::get().wallpaper.moves() {
+        if self.armed || !wallpaper_moves() {
             return;
         }
         self.armed = ipc::notify_after(d.notification, TIMER_WALL, ms).is_ok();

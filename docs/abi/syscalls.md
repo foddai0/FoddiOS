@@ -68,6 +68,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 54 | `time_zone` | – | the system's time zone id (0: not set, which programs show as Europe/Rome); the ids are the indices + 1 of `foddi_locale::time::ZONES` |
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 | 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
+| 57 | `power_button` | `system`, notification, bits | 1 if the machine has a power button the kernel armed (ACPI fixed power button), 0 if not; from then on each press sets `bits` on the notification (needs `SEND` on it and the system control capability). Only the last binding is kept (ADR-0071) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|

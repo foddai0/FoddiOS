@@ -2,16 +2,13 @@
 //! TREE_CONNECT and IOCTL.
 
 use crate::{Conn, Header, MAX_IO, MAX_TREES, Reply, Server, status};
+use foddi_accounts::Access;
 use foddi_crypto::aes::{self, Aes, Cmac};
 use foddi_crypto::hash::{Hash, Hmac, Sha256, Sha512};
 use foddi_smb::{le, ntlm, smb3, spnego, util};
 use libfoddi::println;
 use libfoddi::syscall::{random, time_now_ms};
 
-/// Where the web panel stores the NT hash of the administrator password.
-const SMB_FILE: &str = "FoddiOS/smb";
-/// The only user name accepted.
-const USER: &str = "admin";
 /// The server's NetBIOS name, also its NTLM domain.
 const NAME: &str = "FODDIOS";
 
@@ -55,6 +52,8 @@ pub struct Session {
     gcm: bool,
     sent: u64,
     logged_off: bool,
+    /// The user who signed in.
+    pub who: crate::shares::Who,
 }
 
 impl Session {
@@ -69,6 +68,7 @@ impl Session {
             gcm: false,
             sent: 0,
             logged_off: false,
+            who: crate::shares::Who { name: foddi_accounts::Name::EMPTY },
         }
     }
 
@@ -317,25 +317,6 @@ pub fn negotiate_response(server: &Server, dialect: u16, r: &mut Reply) {
     r.len = 64 + n;
 }
 
-/// Reads the administrator's NT hash from the disk.
-fn stored_hash(server: &mut Server) -> Option<[u8; 16]> {
-    let disk = server.shares.mount(0)?;
-    let f = disk.open(SMB_FILE).ok()?;
-    let mut buf = [0u8; 256];
-    let n = disk.read(&f, 0, &mut buf);
-    disk.close(f);
-    let text = core::str::from_utf8(&buf[..n.ok()?]).ok()?;
-    let hex = text.lines().find_map(|l| l.strip_prefix("nt="))?.trim();
-    if hex.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
-}
-
 /// Writes a SESSION_SETUP response carrying `token`.
 fn setup_reply(r: &mut Reply, st: u32, token: &[u8]) {
     let b = r.body();
@@ -415,6 +396,7 @@ fn start(c: &mut Conn, request: &[u8], blob: &[u8], r: &mut Reply) {
         gcm: false,
         sent: 0,
         logged_off: false,
+        who: crate::shares::Who { name: foddi_accounts::Name::EMPTY },
     };
     r.session_id = Some(id);
     if spnego {
@@ -461,12 +443,12 @@ fn authenticate(
     let (mut ub, mut db) = ([0u8; 128], [0u8; 128]);
     let user = util::utf16_decode(auth.user, &mut ub).unwrap_or("");
     let domain = util::utf16_decode(auth.domain, &mut db).unwrap_or("");
-    if !user.eq_ignore_ascii_case(USER) {
-        println!("smbd: sign-in refused for user '{user}'");
+    let Some(name) = foddi_accounts::Name::new(user) else {
+        println!("smbd: sign-in refused for a user name that cannot exist");
         return fail(c, r);
-    }
-    let Some(hash) = stored_hash(server) else {
-        println!("smbd: no password set yet (set one in the web panel)");
+    };
+    let Some(hash) = server.shares.nt_hash(user) else {
+        println!("smbd: sign-in refused for an unknown user (or one with no password yet)");
         return fail(c, r);
     };
     let Some(base) = ntlm::verify_v2(&hash, user, domain, &challenge, auth.nt_response) else {
@@ -475,6 +457,7 @@ fn authenticate(
     };
     let key = ntlm::exported_key(&base, flags, auth.encrypted_session_key);
     c.session.phase = Phase::Done;
+    c.session.who = crate::shares::Who { name };
     // The signing key: the session key itself for SMB 2, derived from it
     // for SMB 3.
     c.session.cmac = c.dialect >= 0x0300;
@@ -531,7 +514,7 @@ fn authenticate(
 }
 
 /// TREE_CONNECT: `\\server\Disk`, a volume or `\\server\IPC$`.
-pub fn tree_connect(server: &Server, c: &mut Conn, body: &[u8], r: &mut Reply) {
+pub fn tree_connect(server: &mut Server, c: &mut Conn, body: &[u8], r: &mut Reply) {
     if body.len() < 8 {
         return r.error(status::INVALID_PARAMETER);
     }
@@ -545,19 +528,26 @@ pub fn tree_connect(server: &Server, c: &mut Conn, body: &[u8], r: &mut Reply) {
     let Some(index) = index else {
         return r.error(status::BAD_NETWORK_NAME);
     };
+    server.shares.reload(false);
+    let access = if ipc { Access::Read } else { server.shares.access(&c.session.who, index) };
+    if access == Access::None {
+        println!("smbd: '{}' may not open share '{share}'", c.session.who.name.as_str());
+        return r.error(status::ACCESS_DENIED);
+    }
     let Some(slot) = c.trees.iter().position(|t| t.is_none()) else {
         return r.error(status::INSUFFICIENT_RESOURCES);
     };
     let id = (slot as u32) + 1 + (c.next_id as u32 & 0xff) * MAX_TREES as u32;
     c.next_id += 1;
-    c.trees[slot] = Some((id, index));
+    c.trees[slot] = Some((id, index, access == Access::Write));
     r.tree_id = Some(id);
     let b = r.body();
     b[..16].fill(0);
     le::put16(b, 0, 16);
     b[2] = if ipc { 2 } else { 1 };
-    // Full access for the administrator.
-    le::put32(b, 12, 0x001f_01ff);
+    // MaximalAccess: everything, or reading (FILE_GENERIC_READ and
+    // FILE_GENERIC_EXECUTE).
+    le::put32(b, 12, if access == Access::Write { 0x001f_01ff } else { 0x0012_00a9 });
     r.len = 16;
 }
 

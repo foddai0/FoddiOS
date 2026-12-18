@@ -7,7 +7,8 @@
 //! web administration panel's state), 3 = the update service's endpoint
 //! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
 //! 6 = netd endpoint (SEND, administrator badge, so it may change the
-//! firewall), 7 = the time service `timed` (SEND).
+//! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
+//! time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
@@ -89,7 +90,7 @@ const NAV_CLAUDE: usize = 7;
 const NAV_OPTIMIZE: usize = 8;
 const NAV_UPDATES: usize = 9;
 const NAV_ABOUT: usize = 10;
-/// The optimization service (`optimd`, ADR-0031).
+/// The optimization service (`optimd`, ADR-0048).
 const OPTIMIZE: libfoddi::ipc::Handle = 7;
 /// The display notification's bit for the timer that follows a run.
 const OPT_TICK: u64 = 1 << 5;
@@ -172,6 +173,11 @@ fn read_remote() -> Option<Remote> {
     }
     (!r.url.as_str().is_empty()).then_some(r)
 }
+
+/// Where the connection to the disk for the sharing switch keeps its
+/// buffer: its own range, because a mount's buffer stays mapped for as
+/// long as the program runs.
+const SHARING_BUF: u64 = 0x2200_0000;
 
 /// The netd endpoint and where the buffer shared with it is mapped.
 const NETD: libfoddi::ipc::Handle = 6;
@@ -291,6 +297,8 @@ enum Target {
     FullControl,
     /// The "answer pings" switch of the Network page.
     Ping,
+    /// The remote administration and sharing switch of the System page.
+    Sharing,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
     /// The connection card of the Network page (opens the Connection page).
@@ -460,6 +468,12 @@ struct Settings<'a> {
     syncing: bool,
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
+    /// The remote administration and sharing switch, and its state when
+    /// Settings started (the servers read it at boot: a change needs a
+    /// restart).
+    sharing: bool,
+    sharing_at_start: bool,
+    sharing_disk: Option<libfoddi::fs::Mount>,
     storage: storage::Page,
     optimizer: libfoddi::optimize::Optimizer,
     /// optimd's last answer; `None` when it did not answer.
@@ -597,6 +611,9 @@ impl Settings<'_> {
                     .map(Target::HomeRow)
             }
             Page::Section(NAV_SYSTEM) => {
+                if Self::row_rect(SYSTEM_ROWS.len()).contains(x, y) {
+                    return Some(Target::Sharing);
+                }
                 (0..SYSTEM_ROWS.len()).find(|&i| Self::row_rect(i).contains(x, y)).map(Target::Row)
             }
             Page::Displays => {
@@ -987,12 +1004,13 @@ impl Settings<'_> {
                 f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::muted());
             }
         }
-        // The web administration panel: its address and, until the
-        // password is set, the setup code it asks for.
+        // Remote administration and sharing (ADR-0051): the switch, and
+        // while the web panel runs its address and, until the password is
+        // set, the setup code it asks for.
         let r = Self::row_rect(SYSTEM_ROWS.len());
-        Self::card(c, r, State::Normal);
-        let ready = self.remote.is_some();
-        self.icon(c, r.x + 18, r.y + 16, icons::SERVER, ready);
+        Self::card(c, r, self.state(Target::Sharing));
+        let running = self.sharing && self.sharing == self.sharing_at_start;
+        self.icon(c, r.x + 18, r.y + 16, icons::SERVER, self.sharing);
         f.medium14.draw(
             c,
             r.x + 66,
@@ -1000,8 +1018,11 @@ impl Settings<'_> {
             tr(self.lang, "settings.remote"),
             color::foreground(),
         );
-        match &self.remote {
-            Some(remote) => {
+        let (tx, ty) = Self::toggle_at(r);
+        ui::toggle(c, tx, ty, self.sharing, self.state(Target::Sharing));
+        let right_edge = tx - 20;
+        match (&self.remote, running) {
+            (Some(remote), true) => {
                 let desc = tr(self.lang, "settings.remote.open");
                 f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
                 let mut code = [0u8; 64];
@@ -1015,14 +1036,20 @@ impl Settings<'_> {
                 };
                 let url = remote.url.as_str();
                 let w = f.medium14.width(url);
-                f.medium14.draw(c, r.right() - 20 - w, r.y + 28, url, color::nav_active_text());
+                f.medium14.draw(c, right_edge - w, r.y + 28, url, color::nav_active_text());
                 let w = f.regular14.width(right);
                 let tint = if accent { color::foreground() } else { color::muted() };
-                f.regular14.draw(c, r.right() - 20 - w, r.y + 48, right, tint);
+                f.regular14.draw(c, right_edge - w, r.y + 48, right, tint);
             }
-            None => {
-                let desc = tr(self.lang, "settings.remote.none");
-                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
+            _ => {
+                let key = if self.sharing != self.sharing_at_start {
+                    "settings.remote.restart"
+                } else if self.sharing {
+                    "settings.remote.none"
+                } else {
+                    "settings.remote.off"
+                };
+                f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, key), color::muted());
             }
         }
     }
@@ -2324,9 +2351,11 @@ impl Settings<'_> {
                 self.security.reload();
                 match self.security.summary {
                     Some(s) => println!(
-                        "settings: security: score {}, {} finding(s)",
+                        "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
                         foddi_scan::score::score(&s),
-                        s.findings()
+                        s.findings(),
+                        s.listening,
+                        s.exposed
                     ),
                     None => println!("settings: security: securityd not reachable"),
                 }
@@ -2483,6 +2512,23 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change full control: error {e}"),
                     }
                     self.claude_status = cl.status().ok();
+                }
+            }
+            Target::Sharing => {
+                let on = !self.sharing;
+                let result = match self.sharing_disk.as_mut() {
+                    Some(m) => libfoddi::sharing::set(m, on),
+                    None => Err(libfoddi::syscall::ENODEV),
+                };
+                match result {
+                    Ok(()) => {
+                        self.sharing = on;
+                        println!(
+                            "settings: remote administration and sharing {}",
+                            if on { "on" } else { "off" }
+                        );
+                    }
+                    Err(e) => println!("settings: cannot change sharing: error {e}"),
                 }
             }
             Target::Ping => {
@@ -2663,6 +2709,8 @@ fn main() -> i32 {
     ) else {
         return 1;
     };
+    let mut sharing_disk = libfoddi::fs::Mount::connect(VFS, "disk", SHARING_BUF).ok();
+    let sharing = sharing_disk.as_mut().is_some_and(libfoddi::sharing::enabled);
     let mut s = Settings {
         f: &f,
         lang,
@@ -2700,6 +2748,9 @@ fn main() -> i32 {
         update_apps: [None; 8],
         checking: false,
         remote: read_remote(),
+        sharing,
+        sharing_at_start: sharing,
+        sharing_disk,
         time: Some(libfoddi::timesvc::TimeService::new(TIME)),
         time_info: None,
         zone_scroll: 0,
