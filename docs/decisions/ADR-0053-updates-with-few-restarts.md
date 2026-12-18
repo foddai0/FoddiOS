@@ -1,6 +1,6 @@
 # ADR-0053: Updates with as few restarts as possible
 
-- Status: accepted (2026-12-17), to be implemented after M31. Valerio dislikes restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0077).
+- Status: accepted (2026-12-17); first part implemented 2026-12-18 (see "Implementation"). Valerio dislikes restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0077).
 
 ## Context
 A FoddiOS update is a whole system image (ADR-0018) that takes effect at the next boot of the other slot, and bundled apps already update on their own (ADR-0052). FoddiOS is a microkernel: drivers, the filesystem, the network stack, the display server and every service are ordinary processes that `init` starts and restarts when they exit (M8), and `proc_spawn_image` (ADR-0052) can start a program from an image that is not in the initrd. So most of an update can be applied by restarting processes, not the machine.
@@ -14,6 +14,14 @@ Every change in an update belongs to one of three classes, and Settings > Update
 
 ### How the class is found
 The release (`tools/release.py`) lists every member of the new image with its SHA-256 in the signed manifest (`member <name> <size> <sha256>`). `updated` compares them with the running image (`/boot/.initrd.tar`): the class of the update is the highest class of any changed member. A release whose only changes are apps and restartable services is applied live **and** written into the spare slot, which becomes the default at the next restart, whenever that happens; the trial-boot rules of ADR-0018 still guard it.
+
+### Implementation (2026-12-18)
+- **How the class is found, as built.** `updated` installs the new image into the spare slot as before, then compares its members with the running slot's image on the boot partition (`/foddios/<slot>/initrd.tar`): sizes first, SHA-256 when the sizes match (`userland/servers/updated/src/live.rs`). This needs no `member` lines in the manifest, so the manifest format is unchanged; the lines can still come later, to tell the class before the download.
+- **Apps** are the app registry's programs (ADR-0054, every `app.txt` with an icon) and the bundled apps. A changed app is copied to `/system/foddios/apps/<id>/<build>.elf` like a bundled app's own update (ADR-0052), and the shell starts the newest copy of any app. `/system/foddios/apps/live.txt` lists them, so the system that carries them removes the copies at its first start.
+- **Restartable services** are listed in `libfoddi::supervisor::RESTARTABLE`: `timed`, `healthd` and `securityd` for now. init has a supervisor endpoint; only `updated` holds a capability to it. `RESTART_SERVICE` ends the service, starts the new image with the same capabilities and arguments, and keeps it if it still runs half a second later; otherwise init starts the previous image again. A service restarted this way keeps its new image when it later crashes and is restarted.
+- **The version line** is information only: an update that changes nothing else is applied live too.
+- When everything changed is an app or a restartable service, the update is applied at once, Settings > Updates says "Updated to FoddiOS x without a restart", checks go on, and the night restart does not run for it. Otherwise the update waits in the spare slot as before ("restart to use it").
+- `make test-install`: the test release changes `about` and `timed`; the installed system applies both live (init restarts `timed` from the new image) and the next boot removes the copy of `about`.
 
 ### Later
 - Kernel live patching (replacing kernel functions in a running system) is a research idea, not planned: the kernel is small and changes rarely, and a wrong patch can corrupt the whole machine.

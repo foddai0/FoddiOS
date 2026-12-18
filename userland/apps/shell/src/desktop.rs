@@ -1489,13 +1489,12 @@ fn installed() -> Option<&'static mut Installed> {
     slot.as_mut().and_then(|s| s.as_mut())
 }
 
-/// Starts `program`: a bundled app from the copy `updated` installed when
-/// it is newer than the system's, otherwise (and if that fails) from the
-/// system.
+/// Starts app `program` from the copy `updated` installed when it is newer
+/// than the system's (a bundled app's own update, ADR-0052, or any app of
+/// a system update applied without a restart, ADR-0053), otherwise (and if
+/// that fails) from the system.
 fn spawn_app(program: &str, grants: &[Grant], args: [u64; 4]) -> Result<ipc::Handle, i64> {
-    if BUNDLED.contains(&program)
-        && let Some(i) = installed()
-    {
+    if let Some(i) = installed() {
         match libfoddi::apps::image(&mut i.system, program, i.build, IMAGE_BUF) {
             Ok((image, len, build)) => {
                 let started = process::spawn_image(program, image, len, grants, args);

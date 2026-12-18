@@ -67,7 +67,8 @@ impl State {
 }
 
 /// A status reply: `data[0]` state (low 8 bits; bit 8: restarts into
-/// updates by itself at night), `data[1]` running build, `data[2]`
+/// updates by itself at night; bit 9: the running version came as an
+/// update applied without a restart), `data[1]` running build, `data[2]`
 /// pending build (0: none), `data[3]` time of the last check (ms since
 /// 1970, 0: never), `data[4]` running version name, `data[5]` pending
 /// version name (8 bytes each, zero padded).
@@ -80,6 +81,8 @@ pub struct Status {
     /// Restarts into a waiting update by itself at night
     /// ([`UPDATE_AUTO_RESTART`]).
     pub auto_restart: bool,
+    /// The running version was applied without a restart (ADR-0053).
+    pub applied_live: bool,
     name: [u8; 8],
     pending_name: [u8; 8],
 }
@@ -104,6 +107,7 @@ impl Status {
             pending_build: 0,
             checked_ms: 0,
             auto_restart: false,
+            applied_live: false,
             name: name_bytes(name),
             pending_name: [0; 8],
         }
@@ -119,6 +123,12 @@ impl Status {
         name_str(&self.pending_name)
     }
 
+    /// The running version, after an update applied without a restart.
+    pub fn set_running(&mut self, build: u64, name: &str) {
+        self.build = build;
+        self.name = name_bytes(name);
+    }
+
     pub fn set_pending(&mut self, build: u64, name: &str) {
         self.pending_build = build;
         self.pending_name = name_bytes(name);
@@ -126,7 +136,7 @@ impl Status {
 
     pub fn encode(&self, msg: &mut Message) {
         msg.data = [
-            self.state.code() | (self.auto_restart as u64) << 8,
+            self.state.code() | (self.auto_restart as u64) << 8 | (self.applied_live as u64) << 9,
             self.build,
             self.pending_build,
             self.checked_ms,
@@ -139,6 +149,7 @@ impl Status {
         Status {
             state: State::from_code(msg.data[0] & 0xff),
             auto_restart: msg.data[0] & 1 << 8 != 0,
+            applied_live: msg.data[0] & 1 << 9 != 0,
             build: msg.data[1],
             pending_build: msg.data[2],
             checked_ms: msg.data[3],

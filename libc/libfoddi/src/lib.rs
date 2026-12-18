@@ -24,6 +24,7 @@ pub mod security;
 pub mod sharing;
 pub mod shell;
 pub mod storage;
+pub mod supervisor;
 pub mod syscall;
 pub mod system;
 pub mod timesvc;

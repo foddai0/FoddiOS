@@ -364,6 +364,7 @@ settings.updates.live = Gli aggiornamenti partono dopo l'installazione di FoddiO
 settings.updates.no_server = Nessun server di aggiornamento impostato
 settings.updates.not_checked = In attesa della rete per cercare aggiornamenti
 settings.updates.up_to_date = Il sistema è aggiornato
+settings.updates.applied_live = Aggiornato a FoddiOS {} senza riavviare
 settings.updates.pending = FoddiOS {} è pronto: riavvia per usarlo
 settings.updates.failed = L'ultima ricerca di aggiornamenti non è riuscita
 settings.updates.running = FoddiOS {}
@@ -376,7 +377,7 @@ settings.updates.auto.desc = Per i server: si riavvia con l'aggiornamento pronto
 settings.updates.apps = App incluse
 settings.updates.app_system = {}, con il sistema
 settings.updates.app_updated = {}, aggiornata da sola
-settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e FoddiOS non si riavvia da solo, a meno che tu non attivi Riavvio automatico di notte: riavvia quando ti è comodo. Se la nuova versione non parte, FoddiOS torna a quella precedente. Anche le app incluse, come il browser, si aggiornano da sole, firmate e verificate allo stesso modo. FoddiOS controlla gli aggiornamenti su github.com all'avvio e ogni sei ore; GitHub vede il tuo indirizzo internet.
+settings.updates.how.text = Gli aggiornamenti sono firmati dal progetto FoddiOS e verificati prima dell'installazione. Si scaricano in background in una copia di riserva del sistema e FoddiOS non si riavvia da solo, a meno che tu non attivi Riavvio automatico di notte: riavvia quando ti è comodo. Se la nuova versione non parte, FoddiOS torna a quella precedente. Gli aggiornamenti che cambiano solo app e alcuni servizi di sistema si applicano subito, senza riavvio; il riavvio serve solo per modifiche più profonde, come il kernel. Anche le app incluse, come il browser, si aggiornano da sole, firmate e verificate allo stesso modo. FoddiOS controlla gli aggiornamenti su github.com all'avvio e ogni sei ore; GitHub vede il tuo indirizzo internet.
 installer.disk.choose = Disco {}: clic o tasti freccia per sceglierne un altro
 # Pannello web di amministrazione (webadmin)
 web.title = FoddiOS Server

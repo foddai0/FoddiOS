@@ -24,7 +24,8 @@
 //! waiting update (`libfoddi::update`).
 //!
 //! Capabilities: 0 = vfs (SEND), 1 = netd (client badge), 2 = power,
-//! 3 = its endpoint (RECV).
+//! 3 = its endpoint (RECV), 4 = init's supervisor endpoint (SEND), to
+//! restart services from an update (ADR-0053).
 //! Start arguments: 0 = the running slot (1 A, 2 B; 0 live: nothing to
 //! do), 1 = 1 under the boot tests (`updatetest` on the kernel command
 //! line: the test server and the test key, short delays).
@@ -51,6 +52,7 @@ use libfoddi::update::{
 use libfoddi::{println, system};
 
 mod apps;
+mod live;
 
 libfoddi::entry!(main);
 
@@ -58,6 +60,7 @@ const VFS: Handle = 0;
 const NETD: Handle = 1;
 const POWER: Handle = 2;
 const ENDPOINT: Handle = 3;
+const SUPERVISOR: Handle = 4;
 
 const SYS_BUF: u64 = 0x1000_0000;
 const BOOT_BUF: u64 = 0x1100_0000;
@@ -431,6 +434,9 @@ enum Outcome {
     UpToDate,
     /// Installed into the other slot; restart to use it.
     Installed(Version),
+    /// Installed into the other slot and already applied: the changes
+    /// needed no restart (ADR-0053).
+    AppliedLive(Version),
 }
 
 /// One check: manifest, then (when newer) download and install.
@@ -527,7 +533,34 @@ fn check(
         m.version.build,
         target.letter()
     );
-    Ok(Outcome::Installed(m.version))
+    // What can change now, without a restart (ADR-0053)?
+    let mut names = [""; apps::MAX];
+    let mut n = 0;
+    for b in bundled.iter().flatten() {
+        names[n] = b.id.as_str();
+        n += 1;
+    }
+    let plan = match live::compare(sys, running, target, &names[..n]) {
+        Ok(plan) => plan,
+        Err(e) => {
+            println!("updated: cannot compare the new system with this one: error {e}");
+            return Ok(Outcome::Installed(m.version));
+        }
+    };
+    live::report(&plan);
+    if !plan.live() {
+        return Ok(Outcome::Installed(m.version));
+    }
+    match live::apply(sys, &plan, target, &m.version, SUPERVISOR) {
+        Ok(()) => {
+            println!("updated: {} {} applied without a restart", m.version.name(), m.version.build);
+            Ok(Outcome::AppliedLive(m.version))
+        }
+        Err(_) => {
+            println!("updated: some changes wait for the next restart");
+            Ok(Outcome::Installed(m.version))
+        }
+    }
 }
 
 /// True once DHCP has given an address.
@@ -575,6 +608,19 @@ impl Updater {
             Ok(Outcome::UpToDate) => {
                 self.status.state = UpdateState::UpToDate;
                 self.next_check = Some(now + self.delays.1);
+            }
+            Ok(Outcome::AppliedLive(v)) => {
+                // Running the new version now; checks go on as usual.
+                self.current = v;
+                self.status.state = UpdateState::UpToDate;
+                self.status.set_running(v.build, v.name());
+                self.status.applied_live = true;
+                self.next_check = Some(now + self.delays.1);
+                if self.test {
+                    // The boot test goes on with the new slot.
+                    println!("updated: restarting into the update");
+                    system::restart(POWER);
+                }
             }
             Ok(Outcome::Installed(v)) => {
                 self.status.state = UpdateState::Pending;
@@ -772,6 +818,7 @@ fn installed(
     }
     let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
     let next_check = server.as_ref().map(|_| 0);
+    live::tidy(&mut sys, current.build);
     let bundled = apps::load(boot, Some(&mut sys), current.build);
     status.auto_restart =
         read_text::<16>(&mut sys, RESTART_PATH).is_ok_and(|b| b.as_str().trim() == "night");
