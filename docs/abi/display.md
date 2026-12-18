@@ -140,7 +140,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
-| 10 | `SURFACE_GLASS` | `data[0]` id, `data[1]` x,y and `data[2]` w,h of a rounded rectangle in surface coordinates (w = 0: off), `data[3]` corner radius | – (alpha surfaces only: the server blurs what is below that shape before blending the surface, ADR-0065) |
+| 10 | `SURFACE_GLASS` | `data[0]` id, `data[1]` x,y and `data[2]` w,h of a rounded rectangle in surface coordinates (w = 0: off; clipped to the surface), `data[3]` corner radius | – (alpha surfaces only: the server blurs what is below that shape before blending the surface, ADR-0065) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |

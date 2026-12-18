@@ -17,8 +17,8 @@ release moves it under its version when `develop` is merged into `main`.
   menu, the calendar and the cards follow the bar.
 - Frosted glass (ADR-0065): the taskbar, the Start menu, the calendar and
   the cards blur what is behind them. Programs ask the display server for
-  it with `SURFACE_GLASS`; the blur (`foddi_gfx::frost`) costs the same
-  whatever its radius.
+  it with `SURFACE_GLASS`; the blur (`foddi_gfx::frost`) reads and writes
+  each pixel once, so its cost grows only with the area.
 - Wallpapers that move and follow the theme (ADR-0063): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >

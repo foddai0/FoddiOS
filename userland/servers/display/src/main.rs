@@ -1469,7 +1469,18 @@ impl Server {
                 let radius = (msg.data[3] as i32).clamp(0, 4096);
                 let s = self.surfaces[i].as_mut().unwrap();
                 let before = s.glass;
-                s.glass = (w > 0 && h > 0 && s.alpha).then_some((Rect::new(x, y, w, h), radius));
+                // Clip to the surface: a program gets glass under itself only,
+                // and no later sum of coordinates can overflow.
+                const FAR: i32 = 16384;
+                let own = Rect::new(0, 0, s.rect.w, s.rect.h);
+                let pane = Rect::new(
+                    x.clamp(-FAR, FAR),
+                    y.clamp(-FAR, FAR),
+                    w.clamp(0, FAR),
+                    h.clamp(0, FAR),
+                )
+                .intersect(&own);
+                s.glass = (!pane.is_empty() && s.alpha).then_some((pane, radius));
                 if s.visible && s.glass != before {
                     self.compose_surface(i);
                 }
