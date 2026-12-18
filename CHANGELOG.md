@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Changed
+- Programs get a 128 KiB stack instead of 64 KiB: Settings, with the
+  wallpaper preview, the usage page and the repair history, ran out of the
+  old one and was killed when it opened.
 - The README no longer shows the Settings home page, which is being redesigned.
 
 ## [1.0.0] — 2026-12-18
