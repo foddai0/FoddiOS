@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 
+mod admin;
 mod auth;
 mod https;
 mod pages;
@@ -54,6 +55,27 @@ const MAX_FORM: usize = 4096;
 const IDLE_MS: u64 = 60_000;
 const SESSION_COOKIE: &str = "foddi_session";
 
+/// A mount the panel serves files from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Disk,
+    /// Volume `i` of `Server::vols`.
+    Vol(usize),
+}
+
+/// What a file request is about: the whole disk (`/files/`, for
+/// administrators) or a shared folder (`/shares/<name>/`).
+struct Target<'a> {
+    place: Place,
+    /// The folder the URLs start from, without slashes at either end
+    /// (empty for the whole disk).
+    prefix: &'a str,
+    /// The URL of the target's root, without the last slash.
+    base: &'a str,
+    /// Changes are allowed.
+    write: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
     /// Reading a request head.
@@ -81,6 +103,11 @@ struct Conn {
     lang: Lang,
     /// The current request carries a valid session.
     signed_in: bool,
+    /// The signed-in user and whether they are an administrator.
+    user: Option<usize>,
+    admin: bool,
+    /// Where an upload or download's `file` is.
+    place: Place,
     file: Option<FileInfo>,
     offset: u64,
     remaining: u64,
@@ -105,6 +132,9 @@ impl Conn {
             keep_alive: true,
             lang: Lang::English,
             signed_in: false,
+            user: None,
+            admin: false,
+            place: Place::Disk,
             file: None,
             offset: 0,
             remaining: 0,
@@ -142,6 +172,8 @@ struct Server {
     /// The HTTPS address.
     secure: [u8; 32],
     secure_len: usize,
+    /// Plain HTTP only redirects to HTTPS (`FoddiOS/panel`).
+    https_only: bool,
 }
 
 /// Where the panel tells the machine's own Settings how to reach it:
@@ -150,6 +182,8 @@ struct Server {
 const STATUS_FILE: &str = "FoddiOS/server";
 /// Networks allowed to mount the disk over NFS (read by nfsd).
 const NFS_FILE: &str = "FoddiOS/nfs";
+/// The panel's own settings (`https_only=1`).
+const PANEL_FILE: &str = "FoddiOS/panel";
 
 /// The fields of a request the handlers need, copied out of the input
 /// buffer.
@@ -370,6 +404,7 @@ impl Server {
                 url[..self.secure_len].copy_from_slice(&self.secure[..self.secure_len]);
                 (url, self.secure_len, f)
             }),
+            https_only: self.https_only,
         }
     }
 
@@ -406,13 +441,43 @@ impl Server {
         redirect(c, "/", "");
     }
 
+    /// The mount behind `place`.
+    fn mount(&mut self, place: Place) -> Option<&mut Mount> {
+        match place {
+            Place::Disk => self.disk.as_mut(),
+            Place::Vol(i) => self.vols.get(i).map(|v| &mut v.mount),
+        }
+    }
+
+    /// Where a share's `on` (`disk` or a volume label) is mounted now.
+    fn place_of(&mut self, on: &str) -> Option<Place> {
+        if on.eq_ignore_ascii_case("disk") {
+            return self.disk.is_some().then_some(Place::Disk);
+        }
+        self.vols.refresh(VFS, |_| {});
+        self.vols
+            .iter()
+            .find(|(_, v)| {
+                v.label().eq_ignore_ascii_case(on) || v.share_name().eq_ignore_ascii_case(on)
+            })
+            .map(|(i, _)| Place::Vol(i))
+    }
+
     /// Handles one complete request head (and its form body, if any).
     fn handle(&mut self, c: &mut Conn, r: &Req, body: &str) {
         let path = r.path();
-        let signed_in = self.auth.session_ok(r.token());
+        let user = self.auth.session_user(r.token());
+        let signed_in = user.is_some();
+        let admin = user.is_some_and(|u| self.auth.is_admin(u));
         c.signed_in = signed_in;
+        c.user = user;
+        c.admin = admin;
+        pages::set_nav_admin(admin);
         let head_only = r.method == Method::Head;
         let get = matches!(r.method, Method::Get | Method::Head);
+        if self.https_only && !c.tls && self.https.is_some() {
+            return self.send_to_https(c, r, get);
+        }
         // Forms must come from the panel's own pages.
         if matches!(r.method, Method::Post | Method::Put) && !r.same_origin {
             return page(c, 403, "", false, |o, l, s| {
@@ -425,23 +490,39 @@ impl Server {
                     page(c, 200, "", head_only, |o, l, _s| pages::setup(o, l, None));
                 } else if !signed_in {
                     page(c, 200, "", head_only, |o, l, _s| pages::login(o, l, None));
+                } else if !admin {
+                    redirect(c, "/shares/", "");
                 } else {
                     let status = self.status();
                     page(c, 200, "", head_only, |o, l, _s| pages::overview(o, l, &status));
                 }
             }
             ("/setup", Method::Post) => self.setup(c, body),
-            ("/sharing", Method::Post) if signed_in => self.sharing(c, body),
+            ("/sharing", Method::Post) if admin => self.sharing(c, body),
+            ("/security", Method::Post) if admin => self.security(c, body),
             ("/login", Method::Post) => self.login(c, body),
+            ("/password", Method::Post) if signed_in => admin::own_password(self, c, body),
             ("/logout", Method::Post) => {
                 self.auth.end_session(r.token());
                 let clear =
                     "Set-Cookie: foddi_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\n";
                 redirect(c, "/", clear);
             }
+            (p, _) if p == "/users" || p.starts_with("/users/") => {
+                if !admin {
+                    return self.refuse(c, signed_in, head_only);
+                }
+                admin::users(self, c, r, body);
+            }
+            (p, _) if p == "/manage" || p.starts_with("/manage/") => {
+                if !admin {
+                    return self.refuse(c, signed_in, head_only);
+                }
+                admin::shares(self, c, r, p.strip_prefix("/manage").unwrap_or(""), body);
+            }
             (p, _) if p == "/files" || p.starts_with("/files/") => {
-                if !signed_in {
-                    return redirect(c, "/", "");
+                if !admin {
+                    return self.refuse(c, signed_in, head_only);
                 }
                 let rel = p.strip_prefix("/files").unwrap_or("").trim_matches('/');
                 if !safe_path(rel) {
@@ -449,12 +530,139 @@ impl Server {
                         pages::message(o, l, "web.error.forbidden", "/files/", s)
                     });
                 }
-                self.files(c, r, rel, body);
+                let t = Target { place: Place::Disk, prefix: "", base: "/files", write: true };
+                self.files(c, r, &t, rel, body);
+            }
+            (p, _) if p == "/shares" || p.starts_with("/shares/") => {
+                let Some(user) = user else { return redirect(c, "/", "") };
+                let rest = p.strip_prefix("/shares").unwrap_or("").trim_start_matches('/');
+                let (name, rel) = rest.split_once('/').unwrap_or((rest, ""));
+                if name.is_empty() {
+                    let list = admin::share_list(self, user);
+                    return page(c, 200, "", head_only, |o, l, _s| pages::shares(o, l, &list));
+                }
+                self.share_files(c, r, user, name, rel.trim_matches('/'), body);
             }
             _ => page(c, 404, "", head_only, |o, l, s| {
                 pages::message(o, l, "web.error.not_found", "/", s)
             }),
         }
+    }
+
+    /// Sends a plain HTTP request to the same page over HTTPS. Forms
+    /// are refused: their content already crossed the network.
+    fn send_to_https(&mut self, c: &mut Conn, r: &Req, get: bool) {
+        if !get {
+            return page(c, 403, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.https_only", "/", s)
+            });
+        }
+        let mut h = [0u8; 1700];
+        let mut x = Out::new(&mut h);
+        x.str("Location: ");
+        x.bytes(&self.secure[..self.secure_len]);
+        x.url(r.path());
+        let q = r.query();
+        if !q.is_empty() && q.bytes().all(|b| b.is_ascii_graphic()) {
+            x.str("?");
+            x.str(q);
+        }
+        // No Strict-Transport-Security: with a self-signed certificate it
+        // would leave browsers no way past their warning.
+        x.str("\r\n");
+        let n = if x.overflow { 0 } else { x.len };
+        let mut copy = [0u8; 1700];
+        copy[..n].copy_from_slice(&h[..n]);
+        let extra = core::str::from_utf8(&copy[..n]).unwrap_or("");
+        finish(c, 301, "text/plain", 0, extra, false);
+    }
+
+    /// Turns "HTTPS only" on or off.
+    fn security(&mut self, c: &mut Conn, body: &str) {
+        let mut v = [0u8; 8];
+        let on = web::field(body, "https_only", &mut v) == Some("on") && self.https.is_some();
+        let Some(m) = self.disk.as_mut() else {
+            return page(c, 503, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.no_disk", "/", s)
+            });
+        };
+        let _ = m.create("FoddiOS", true).map(|f| m.close(f));
+        let saved = m.save(PANEL_FILE, if on { b"https_only=1\n" } else { b"https_only=0\n" });
+        self.https_only = on;
+        println!(
+            "webadmin: HTTPS only turned {} (saved: {})",
+            if on { "on" } else { "off" },
+            saved.is_ok()
+        );
+        // Over plain HTTP the next page is already the secure one.
+        if on && !c.tls {
+            let mut h = [0u8; 64];
+            let mut x = Out::new(&mut h);
+            x.str("Location: ");
+            x.bytes(&self.secure[..self.secure_len]);
+            x.str("/\r\n");
+            let n = x.len;
+            let extra = core::str::from_utf8(&h[..n]).unwrap_or("");
+            return finish(c, 303, "text/plain", 0, extra, false);
+        }
+        redirect(c, "/", "");
+    }
+
+    /// The answer to a page the user may not see.
+    fn refuse(&mut self, c: &mut Conn, signed_in: bool, head_only: bool) {
+        if !signed_in {
+            return redirect(c, "/", "");
+        }
+        page(c, 403, "", head_only, |o, l, s| {
+            pages::message(o, l, "web.error.forbidden", "/shares/", s)
+        })
+    }
+
+    /// `/shares/<name>/<rel>`: a shared folder, as far as the user's
+    /// access goes.
+    fn share_files(
+        &mut self,
+        c: &mut Conn,
+        r: &Req,
+        user: usize,
+        name: &str,
+        rel: &str,
+        body: &str,
+    ) {
+        let head_only = r.method == Method::Head;
+        let found = self.auth.accounts.find_share(name);
+        let access =
+            found.map_or(foddi_accounts::Access::None, |s| self.auth.accounts.access(user, s));
+        let (Some(i), true) = (found, access != foddi_accounts::Access::None) else {
+            // Shares a user may not use look the same as missing ones.
+            return page(c, 404, "", head_only, |o, l, s| {
+                pages::message(o, l, "web.error.not_found", "/shares/", s)
+            });
+        };
+        let share = *self.auth.accounts.share(i).unwrap();
+        if !safe_path(rel) && !rel.is_empty() {
+            return page(c, 403, "", head_only, |o, l, s| {
+                pages::message(o, l, "web.error.forbidden", "/shares/", s)
+            });
+        }
+        let Some(place) = self.place_of(share.on.as_str()) else {
+            return page(c, 503, "", head_only, |o, l, s| {
+                pages::message(o, l, "web.error.no_disk", "/shares/", s)
+            });
+        };
+        let mut base = [0u8; 48];
+        let mut b = Out::new(&mut base);
+        b.str("/shares/");
+        b.url(share.name.as_str());
+        let n = b.len;
+        let base = core::str::from_utf8(&base[..n]).unwrap_or("/shares");
+        let t = Target {
+            place,
+            prefix: share.path(),
+            base,
+            write: access == foddi_accounts::Access::Write,
+        };
+        self.files(c, r, &t, rel, body);
     }
 
     fn setup(&mut self, c: &mut Conn, body: &str) {
@@ -467,33 +675,33 @@ impl Server {
         let p2 = web::field(body, "password2", &mut b).unwrap_or("");
         let error = if !self.auth.setup_code_ok(code) {
             Some("web.setup.bad_code")
-        } else if p1 != p2 {
-            Some("web.setup.mismatch")
-        } else if p1.chars().count() < 8 {
-            Some("web.setup.short")
         } else {
-            None
+            password_error(p1, p2)
         };
         if let Some(e) = error {
             println!("webadmin: setup refused ({e})");
             return page(c, 400, "", false, |o, l, _s| pages::setup(o, l, Some(e)));
         }
-        let saved = self.auth.set_password(p1, self.disk.as_mut());
-        println!("webadmin: administrator password set (saved: {saved})");
+        let Some(user) = self.auth.create_admin(p1, self.disk.as_mut()) else {
+            return page(c, 500, "", false, |o, l, _s| pages::setup(o, l, Some("web.error.disk")));
+        };
+        println!("webadmin: administrator password set");
         self.publish();
-        self.sign_in(c);
+        self.sign_in(c, user);
     }
 
     fn login(&mut self, c: &mut Conn, body: &str) {
-        let mut a = [0u8; 256];
+        let (mut a, mut u) = ([0u8; 256], [0u8; 64]);
         let password = web::field(body, "password", &mut a).unwrap_or("");
-        match self.auth.login(password) {
-            Login::Ok => {
-                println!("webadmin: signed in");
-                self.sign_in(c);
+        let name = web::field(body, "user", &mut u).unwrap_or("");
+        match self.auth.login(name, password) {
+            Login::Ok(user) => {
+                let name = self.auth.accounts.user(user).map_or("", |u| u.name.as_str());
+                println!("webadmin: '{name}' signed in");
+                self.sign_in(c, user);
             }
             Login::Wrong => {
-                println!("webadmin: wrong password");
+                println!("webadmin: wrong user name or password");
                 page(c, 401, "", false, |o, l, _s| pages::login(o, l, Some("web.login.wrong")))
             }
             Login::Locked => {
@@ -502,33 +710,44 @@ impl Server {
         }
     }
 
-    fn sign_in(&mut self, c: &mut Conn) {
-        let token = self.auth.new_session();
+    fn sign_in(&mut self, c: &mut Conn, user: usize) {
+        let token = self.auth.new_session(user);
         let mut h = [0u8; 160];
         let mut x = Out::new(&mut h);
         x.str("Set-Cookie: ");
         x.str(SESSION_COOKIE);
         x.str("=");
         x.bytes(&token);
-        x.str("; Path=/; HttpOnly; SameSite=Strict\r\n");
+        x.str("; Path=/; HttpOnly; SameSite=Strict");
+        if c.tls {
+            x.str("; Secure");
+        }
+        x.str("\r\n");
         let n = x.len;
         let extra = core::str::from_utf8(&h[..n]).unwrap_or("");
         redirect(c, "/", extra);
     }
 
-    fn files(&mut self, c: &mut Conn, r: &Req, rel: &str, body: &str) {
+    fn files(&mut self, c: &mut Conn, r: &Req, t: &Target, rel: &str, body: &str) {
         let head_only = r.method == Method::Head;
-        let Some(disk) = self.disk.as_mut() else {
+        let mut full_buf = [0u8; 1400];
+        let full = join(t.prefix, rel, &mut full_buf);
+        let Some(disk) = self.mount(t.place) else {
             return page(c, 503, "", head_only, |o, l, s| {
                 pages::message(o, l, "web.error.no_disk", "/", s)
             });
         };
         let mut back = [0u8; 1100];
-        let back = parent_url(rel, &mut back);
+        let back = parent_url(t.base, rel, &mut back);
+        if !t.write && matches!(r.method, Method::Post | Method::Put) {
+            return page(c, 403, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.read_only", back, s)
+            });
+        }
         match r.method {
-            Method::Get | Method::Head => match disk.open(rel) {
+            Method::Get | Method::Head => match disk.open(full) {
                 Ok(f) if f.is_dir => {
-                    listing(c, disk, f, rel, head_only);
+                    listing(c, disk, f, t, rel, head_only);
                     disk.close(f);
                 }
                 Ok(f) => {
@@ -548,6 +767,7 @@ impl Server {
                         disk.close(f);
                     } else {
                         c.file = Some(f);
+                        c.place = t.place;
                         c.offset = 0;
                         c.remaining = f.size;
                         c.phase = Phase::Download;
@@ -567,26 +787,19 @@ impl Server {
                         if name.is_empty() || name.contains('/') || !safe_path(name) {
                             Err(-22)
                         } else {
-                            let mut full = [0u8; 1400];
-                            let mut p = Out::new(&mut full);
-                            if !rel.is_empty() {
-                                p.str(rel);
-                                p.str("/");
-                            }
-                            p.str(name);
-                            let n = p.len;
-                            let full = core::str::from_utf8(&full[..n]).unwrap_or("");
-                            let r = disk.create(full, true).map(|f| disk.close(f));
+                            let mut path = [0u8; 1600];
+                            let path = join(full, name, &mut path);
+                            let r = disk.create(path, true).map(|f| disk.close(f));
                             if r.is_ok() {
-                                println!("webadmin: created folder '{full}'");
+                                println!("webadmin: created folder '{path}'");
                             }
                             r
                         }
                     }
                     "delete" if !rel.is_empty() => {
-                        let r = disk.remove(rel);
+                        let r = disk.remove(full);
                         if r.is_ok() {
-                            println!("webadmin: deleted '{rel}'");
+                            println!("webadmin: deleted '{full}'");
                         }
                         r
                     }
@@ -597,7 +810,7 @@ impl Server {
                     Ok(()) if op == "delete" => redirect(c, back, ""),
                     Ok(()) => {
                         let mut here = [0u8; 1100];
-                        redirect(c, dir_url(rel, &mut here), "")
+                        redirect(c, dir_url(t.base, rel, &mut here), "")
                     }
                     Err(-22) => page(c, 400, "", false, |o, l, s| {
                         pages::message(o, l, "web.error.bad_name", back, s)
@@ -610,12 +823,12 @@ impl Server {
             Method::Put => {
                 if !r.upload_header || rel.is_empty() {
                     return page(c, 403, "", false, |o, l, s| {
-                        pages::message(o, l, "web.error.forbidden", "/files/", s)
+                        pages::message(o, l, "web.error.forbidden", back, s)
                     });
                 }
-                let file = match disk.create(rel, false) {
+                let file = match disk.create(full, false) {
                     Ok(f) => Ok(f),
-                    Err(EEXIST) => disk.open(rel).and_then(|mut f| {
+                    Err(EEXIST) => disk.open(full).and_then(|mut f| {
                         if f.is_dir {
                             disk.close(f);
                             return Err(EEXIST);
@@ -626,6 +839,7 @@ impl Server {
                 };
                 c.phase = Phase::Upload;
                 c.offset = 0;
+                c.place = t.place;
                 match file {
                     Ok(f) => {
                         c.file = Some(f);
@@ -636,10 +850,10 @@ impl Server {
                         c.failed = Some(fs_error(e));
                     }
                 }
-                println!("webadmin: receiving '{rel}' ({} bytes)", c.remaining);
+                println!("webadmin: receiving '{full}' ({} bytes)", c.remaining);
             }
             Method::Other => page(c, 405, "", false, |o, l, s| {
-                pages::message(o, l, "web.error.forbidden", "/files/", s)
+                pages::message(o, l, "web.error.forbidden", back, s)
             }),
         }
     }
@@ -649,7 +863,7 @@ impl Server {
     fn upload(&mut self, c: &mut Conn) {
         let n = (c.in_len as u64).min(c.remaining) as usize;
         if n > 0 {
-            if let (None, Some(mut f), Some(disk)) = (c.failed, c.file, self.disk.as_mut()) {
+            if let (None, Some(mut f), Some(disk)) = (c.failed, c.file, self.mount(c.place)) {
                 match disk.write_all(&mut f, c.offset, &c.inbuf[..n]) {
                     Ok(()) => c.file = Some(f),
                     Err(e) => c.failed = Some(fs_error(e)),
@@ -662,7 +876,7 @@ impl Server {
         if c.remaining > 0 {
             return;
         }
-        if let (Some(f), Some(disk)) = (c.file.take(), self.disk.as_mut()) {
+        if let (Some(f), Some(disk)) = (c.file.take(), self.mount(c.place)) {
             disk.close(f);
         }
         match c.failed {
@@ -674,14 +888,14 @@ impl Server {
             }
             Some(key) => {
                 println!("webadmin: upload failed ({key})");
-                page(c, 507, "", false, |o, l, s| pages::message(o, l, key, "/files/", s));
+                page(c, 507, "", false, |o, l, s| pages::message(o, l, key, "/", s));
             }
         }
     }
 
     /// Refills the output buffer of a download.
     fn download(&mut self, c: &mut Conn) {
-        let (Some(f), Some(disk)) = (c.file, self.disk.as_mut()) else {
+        let (Some(f), Some(disk)) = (c.file, self.mount(c.place)) else {
             c.phase = Phase::Close;
             return;
         };
@@ -827,45 +1041,83 @@ impl Server {
     }
 }
 
-/// `/files/<dir>/` for a folder path.
-fn dir_url<'a>(rel: &str, buf: &'a mut [u8]) -> &'a str {
+/// `<base>/<dir>/` for a folder path.
+fn dir_url<'a>(base: &str, rel: &str, buf: &'a mut [u8]) -> &'a str {
     let mut o = Out::new(buf);
-    o.str("/files/");
+    o.str(base);
+    o.str("/");
     if !rel.is_empty() {
         o.str(rel);
         o.str("/");
     }
     let n = o.len;
-    core::str::from_utf8(&buf[..n]).unwrap_or("/files/")
+    core::str::from_utf8(&buf[..n]).unwrap_or("/")
 }
 
 /// The URL of the folder that holds `rel`.
-fn parent_url<'a>(rel: &str, buf: &'a mut [u8]) -> &'a str {
+fn parent_url<'a>(base: &str, rel: &str, buf: &'a mut [u8]) -> &'a str {
     let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-    dir_url(if rel.is_empty() { "" } else { parent }, buf)
+    dir_url(base, if rel.is_empty() { "" } else { parent }, buf)
 }
 
-/// The listing page of folder `dir` at `rel`.
-fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: bool) {
+/// `a/b`, or whichever of the two is not empty.
+fn join<'a>(a: &str, b: &str, buf: &'a mut [u8]) -> &'a str {
+    let mut o = Out::new(buf);
+    o.str(a);
+    if !a.is_empty() && !b.is_empty() {
+        o.str("/");
+    }
+    o.str(b);
+    let n = if o.overflow { 0 } else { o.len };
+    core::str::from_utf8(&buf[..n]).unwrap_or("")
+}
+
+/// Checks a password and its repetition; the locale key of the problem.
+fn password_error(p1: &str, p2: &str) -> Option<&'static str> {
+    if p1 != p2 {
+        Some("web.setup.mismatch")
+    } else if p1.chars().count() < 8 {
+        Some("web.setup.short")
+    } else {
+        None
+    }
+}
+
+/// The listing page of folder `dir` at `rel` of target `t`.
+fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, t: &Target, rel: &str, head_only: bool) {
     use core::fmt::Write;
     let lang = c.lang;
+    let on_disk = t.prefix.is_empty();
     let mut o = body_out(c);
-    pages::start(&mut o, lang, Some(pages::Tab::Files));
+    pages::start(&mut o, lang, Some(if on_disk { pages::Tab::Files } else { pages::Tab::Shares }));
     o.str("<main><h1>");
-    let _ = write!(o, "<a href=\"/files/\">{}</a>", tr(lang, "web.nav.files"));
+    if on_disk {
+        let _ = write!(o, "<a href=\"/files/\">{}</a>", tr(lang, "web.nav.files"));
+    } else {
+        let _ = write!(o, "<a href=\"/shares/\">{}</a> / <a href=\"", tr(lang, "web.nav.shares"));
+        o.str(t.base);
+        o.str("/\">");
+        o.html(t.base.rsplit('/').next().unwrap_or(""));
+        o.str("</a>");
+    }
     let mut so_far = 0;
     for part in rel.split('/').filter(|p| !p.is_empty()) {
         so_far += part.len() + usize::from(so_far > 0);
-        o.str(" / <a href=\"/files/");
+        o.str(" / <a href=\"");
+        o.str(t.base);
+        o.str("/");
         o.url(&rel[..so_far]);
         o.str("/\">");
         o.html(part);
         o.str("</a>");
     }
     o.str("</h1><div class=\"card\">");
+    if !t.write {
+        let _ = write!(o, "<p class=\"muted\">{}</p>", tr(lang, "web.files.read_only"));
+    }
     if !rel.is_empty() {
         let mut up = [0u8; 1100];
-        let up = parent_url(rel, &mut up);
+        let up = parent_url(t.base, rel, &mut up);
         o.str("<p><a href=\"");
         o.url(up);
         let _ = write!(o, "\">↑ {}</a></p>", tr(lang, "web.files.up"));
@@ -888,7 +1140,7 @@ fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: 
             if e.is_dir != folders || name == "." || name == ".." {
                 continue;
             }
-            if rel.is_empty() && name.eq_ignore_ascii_case("FoddiOS") {
+            if on_disk && rel.is_empty() && name.eq_ignore_ascii_case("FoddiOS") {
                 continue;
             }
             // Keep room for the end of the page.
@@ -899,7 +1151,8 @@ fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: 
             shown += 1;
             let mut link = [0u8; 1400];
             let mut l = Out::new(&mut link);
-            l.str("/files/");
+            l.str(t.base);
+            l.str("/");
             if !rel.is_empty() {
                 l.url(rel);
                 l.str("/");
@@ -909,7 +1162,7 @@ fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: 
                 l.str("/");
             }
             let n = l.len;
-            let href = core::str::from_utf8(&link[..n]).unwrap_or("/files/");
+            let href = core::str::from_utf8(&link[..n]).unwrap_or("/");
             let _ = write!(o, "<tr><td>{}<a href=\"{href}\">", if e.is_dir { "📁 " } else { "" });
             o.html(name);
             o.str("</a></td><td class=\"num\">");
@@ -925,14 +1178,17 @@ fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: 
             if !e.is_dir {
                 let _ = write!(o, "<a href=\"{action}?download=1\">⬇</a> ");
             }
-            let _ = write!(
-                o,
-                "<form class=\"inline\" method=\"post\" action=\"{action}?op=delete\" \
-                 onsubmit=\"return confirm(this.dataset.q)\" data-q=\"{}\">\
-                 <button class=\"ghost small\">{}</button></form></td></tr>",
-                tr(lang, "web.files.delete.confirm"),
-                tr(lang, "web.files.delete")
-            );
+            if t.write {
+                let _ = write!(
+                    o,
+                    "<form class=\"inline\" method=\"post\" action=\"{action}?op=delete\" \
+                     onsubmit=\"return confirm(this.dataset.q)\" data-q=\"{}\">\
+                     <button class=\"ghost small\">{}</button></form>",
+                    tr(lang, "web.files.delete.confirm"),
+                    tr(lang, "web.files.delete")
+                );
+            }
+            o.str("</td></tr>");
         }
         if truncated {
             break;
@@ -945,22 +1201,27 @@ fn listing(c: &mut Conn, disk: &mut Mount, dir: FileInfo, rel: &str, head_only: 
     if truncated {
         let _ = write!(o, "<p class=\"muted\">{}</p>", tr(lang, "web.files.too_many"));
     }
-    let mut here = [0u8; 1100];
-    let here = dir_url(rel, &mut here);
-    o.str("<div class=\"row\"><form class=\"inline\" method=\"post\" action=\"");
-    o.url(here);
-    let _ = write!(
-        o,
-        "?op=mkdir\"><input name=\"name\" placeholder=\"{}\" required> \
-         <button class=\"ghost\">{}</button></form>\
-         <form id=\"up\" class=\"inline\"><input type=\"file\" id=\"pick\" multiple required> \
-         <button data-busy=\"{}\">{}</button></form></div></div></main>",
-        tr(lang, "web.files.new_folder"),
-        tr(lang, "web.files.create"),
-        tr(lang, "web.files.uploading"),
-        tr(lang, "web.files.upload")
-    );
-    o.str(pages::UPLOAD_SCRIPT);
+    if t.write {
+        let mut here = [0u8; 1100];
+        let here = dir_url(t.base, rel, &mut here);
+        o.str("<div class=\"row\"><form class=\"inline\" method=\"post\" action=\"");
+        o.url(here);
+        let _ = write!(
+            o,
+            "?op=mkdir\"><input name=\"name\" placeholder=\"{}\" required> \
+             <button class=\"ghost\">{}</button></form>\
+             <form id=\"up\" class=\"inline\"><input type=\"file\" id=\"pick\" multiple required> \
+             <button data-busy=\"{}\">{}</button></form></div>",
+            tr(lang, "web.files.new_folder"),
+            tr(lang, "web.files.create"),
+            tr(lang, "web.files.uploading"),
+            tr(lang, "web.files.upload")
+        );
+    }
+    o.str("</div></main>");
+    if t.write {
+        o.str(pages::UPLOAD_SCRIPT);
+    }
     pages::end(&mut o);
     let len = o.len.min(OUT_SIZE - HEAD_ROOM);
     finish(c, 200, "text/html; charset=utf-8", len, "", head_only);
@@ -1055,7 +1316,13 @@ fn main() -> i32 {
         https,
         secure: [0; 32],
         secure_len: 0,
+        https_only: false,
     };
+    server.https_only = server.disk.as_mut().is_some_and(|m| {
+        let mut buf = [0u8; 128];
+        let n = m.read_file(PANEL_FILE, &mut buf).unwrap_or(0);
+        core::str::from_utf8(&buf[..n]).is_ok_and(|t| t.lines().any(|l| l.trim() == "https_only=1"))
+    });
     {
         use core::fmt::Write;
         let mut text = foddi_locale::Text::<32>::new();
@@ -1143,7 +1410,7 @@ fn main() -> i32 {
                 alive = false;
             }
             if !alive {
-                if let (Some(f), Some(disk)) = (c.file.take(), server.disk.as_mut()) {
+                if let (Some(f), Some(disk)) = (c.file.take(), server.mount(c.place)) {
                     disk.close(f);
                 }
                 if let Some(t) = t {

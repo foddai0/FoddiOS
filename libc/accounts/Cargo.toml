@@ -1,0 +1,8 @@
+[package]
+name = "foddi-accounts"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS server accounts: users, groups and shared folders with their access, kept in one text file"
+publish = false
+
+[dependencies]

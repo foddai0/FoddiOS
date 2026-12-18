@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -219,6 +219,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/servertest.iso server
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
@@ -865,10 +866,12 @@ test-boot: test-deps
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
-	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set (saved: true)" \
+	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set" \
+	      "webadmin: 'anna' signed in" "webadmin: sharing 'Utenti/anna' on disk as 'Anna'" "webadmin: HTTPS only turned on (saved: true)" \
 	      "webadmin: upload done (300000 bytes)" "webadmin: deleted 'Dal web/dati.bin'" \
 	      "smbd: ready, share" "smbd: 'admin' signed in (SMB 2.0.2)" "smbd: 'admin' signed in (SMB 3.0.0, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted)" "smbd: 'admin' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: created 'Da Windows'" \
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
+	      "smbd: 'anna' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: 'anna' may not open share 'Disk'" "smbd: 'bruno' may not open share 'Anna'" \
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
 	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
 	      "nfsd: deleted 'linux.bin'" \
@@ -897,8 +900,15 @@ test-boot: test-deps
 	  mtype -i build/mirror-$$fw.img ::/mirror.txt | grep -qx "Copia su due dischi" || exit 1; \
 	  mtype -i build/mirror-$$fw.img ::/degraded.txt | grep -qx "Scritto con un disco solo" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img "::/Dal web/nota.txt" | grep -q "Caricato dal pannello web" || exit 1; \
-	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/admin | grep -q '^pbkdf2-sha256\$$50000\$$' || exit 1; \
-	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/smb | grep -q '^nt=[0-9a-f]\{32\}$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/accounts | grep -q '^user admin admin pbkdf2=pbkdf2-sha256\$$50000\$$[0-9a-f]\{32\}\$$[0-9a-f]\{64\} nt=[0-9a-f]\{32\} groups=$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/accounts | grep -q '^user bruno pbkdf2=.* groups=famiglia$$' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/accounts | grep -qx 'share Anna on=disk nfs=0 read= write=u:anna path=Utenti/anna' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/accounts | grep -qx 'share Foto on=disk nfs=1 read=g:famiglia write=u:anna path=Foto' || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/panel | grep -qx 'https_only=0' || exit 1; \
+	  if mdir -i build/disk-sata-$$fw.img ::/FoddiOS/smb >/dev/null 2>&1; then exit 1; fi; \
+	  mtype -i build/disk-sata-$$fw.img "::/Utenti/anna/diario.txt" | grep -qx "Il diario di Anna" || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img "::/Utenti/anna/lettera.txt" | grep -qx "Scritto da Anna via SMB" || exit 1; \
+	  if mdir -i build/disk-sata-$$fw.img "::/Foto/bruno.txt" >/dev/null 2>&1; then exit 1; fi; \
 	  mtype -i build/disk-sata-$$fw.img "::/Da Windows/leggimi.txt" | grep -q "Scritto via SMB" || exit 1; \
 	  ! mdir -i build/disk-sata-$$fw.img "::/Da Windows/copia.bin" >/dev/null 2>&1 || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img "::/Da Linux/leggimi.txt" | grep -q "Scritto via NFS" || exit 1; \
@@ -1052,6 +1062,12 @@ test-boot: test-deps
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
+	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
+	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
+	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" || exit 1; \
+	  if grep -q "init: started shell" build/test/servertest-$$fw.log; then echo "FAIL: the desktop started in server mode"; exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=ec7a32 || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \

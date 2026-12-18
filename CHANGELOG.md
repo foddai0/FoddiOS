@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Users, groups and shared folders (S6, ADR-0050): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it; a Linux kernel NFS mount reads and
+  writes them (S3 done).
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
 - Weekly research of Windows user feedback (ADR-0066): first report in
   `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
   answer, and backlog tier W (WF1-WF11).

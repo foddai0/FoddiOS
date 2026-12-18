@@ -718,6 +718,27 @@ impl Mount {
         result
     }
 
+    /// Reads the whole file at `path` into `out`, up to its size. Returns
+    /// the number of bytes read; a file larger than `out` is cut short.
+    pub fn read_file(&mut self, path: &str, out: &mut [u8]) -> Result<usize, i64> {
+        let file = self.open(path)?;
+        let want = (file.size as usize).min(out.len());
+        let mut n = 0;
+        let mut result = Ok(());
+        while n < want {
+            match self.read(&file, n as u64, &mut out[n..want]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.close(file);
+        result.map(|_| n)
+    }
+
     /// Reads from `offset` into `out`. Returns the number of bytes read.
     pub fn read(&mut self, file: &FileInfo, offset: u64, out: &mut [u8]) -> Result<usize, i64> {
         let len = out.len().min(self.buf.len());

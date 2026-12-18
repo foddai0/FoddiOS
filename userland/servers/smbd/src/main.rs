@@ -2,8 +2,10 @@
 //! so Windows, macOS and Linux computers can open the disk as a network
 //! share (`\\<address>\Disk`).
 //!
-//! Users sign in with NTLMv2 as `admin` and the password set in the web
-//! administration panel (which stores the NT hash in `FoddiOS/smb`).
+//! Users sign in with NTLMv2 with the user name and password they have in
+//! the web administration panel (`FoddiOS/accounts`, which also holds
+//! the NT hashes). Administrators may open every share; other users only
+//! the shared folders they were given, read only or read and write.
 //! Every response of a signed-in session is signed (HMAC-SHA256), and
 //! signed requests are checked. The system folder `FoddiOS` is not shared.
 //!
@@ -153,8 +155,8 @@ pub struct Conn {
     pub cipher: bool,
     pub gcm: bool,
     pub session: session::Session,
-    /// Trees: (id, share index or `shares::IPC`).
-    pub trees: [Option<(u32, u8)>; MAX_TREES],
+    /// Trees: (id, share index or `shares::IPC`, writable).
+    pub trees: [Option<(u32, u8, bool)>; MAX_TREES],
     pub opens: [Option<Open>; MAX_OPENS],
     pub next_id: u64,
     /// The answer waiting to be read from a named pipe.
@@ -319,7 +321,7 @@ impl Server {
             LOGOFF => {
                 for o in c.opens.iter_mut() {
                     if let Some(open) = o.take()
-                        && let Some(disk) = self.shares.mount(open.share)
+                        && let Some(mut disk) = self.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }
@@ -333,7 +335,7 @@ impl Server {
                 for o in c.opens.iter_mut() {
                     if o.is_some_and(|o| o.tree == h.tree_id)
                         && let Some(open) = o.take()
-                        && let Some(disk) = self.shares.mount(open.share)
+                        && let Some(mut disk) = self.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }
@@ -711,7 +713,7 @@ fn main() -> i32 {
             if !c.used {
                 for o in c.opens.iter_mut() {
                     if let Some(open) = o.take()
-                        && let Some(disk) = server.shares.mount(open.share)
+                        && let Some(mut disk) = server.shares.mount(open.share)
                     {
                         disk.close(open.file);
                     }
