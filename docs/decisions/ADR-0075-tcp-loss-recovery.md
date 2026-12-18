@@ -1,4 +1,4 @@
-# ADR-0070: TCP loss recovery in netd
+# ADR-0075: TCP loss recovery in netd
 
 - Status: accepted (2026-12-18; backlog item NET2, first step)
 
