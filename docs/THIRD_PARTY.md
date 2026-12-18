@@ -11,6 +11,7 @@ FoddiOS code is written from scratch. The following third-party components are u
 | Mozilla CA root list (packaged as `ca-certificates`) | 27 root certificates in `libc/tls/roots/roots.der`, selected and converted by `tools/mkroots.sh` | Public certificate data; the list comes from Mozilla's NSS `certdata.txt` (MPL-2.0) |
 | MinGW-w64 runtime, libgcc, libstdc++ | Linked into the Windows test programs in the image (`build/win/*.exe`, from `userland/win/fixtures/mingw`) | MinGW-w64 runtime: ZPL-2.1 and public domain, with some files under other permissive licences (its notice file, `assets/licenses/mingw-w64-runtime.txt`, goes into `NOTICES.txt`); libgcc and libstdc++: GPL-3.0 with the GCC Runtime Library Exception |
 | [Natural Earth](https://www.naturalearthdata.com) | World map of the Weather app (1:50m land, lakes, country borders, populated places), converted into `assets/maps/world-50m.fmap` by `tools/mapgen/gen_map.py` | Public domain (Natural Earth terms of use); credited as "Map: Natural Earth" on the map page |
+| [Cacophony](https://github.com/haskell-cryptography/cacophony) test vectors | One `Noise_XX_25519_ChaChaPoly_SHA256` vector, copied as hex strings into `libc/talk/src/test_vectors.rs`, used only by the host tests of `libc/talk/src/noise.rs` (test code only, not in the images) | Public domain (Unlicense) |
 
 ### Test guest built at build time (not stored in the repository or the images)
 
