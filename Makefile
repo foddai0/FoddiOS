@@ -327,8 +327,8 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
   $(WALLPAPER_SCRIPT)
 
 # Background (ADR-0063), from the Appearance page: open Background, pick
-# Glow (it stands still), then Aurora again and take two pictures three
-# frames apart (however long the machine takes for them): the aurora must
+# Glow (it stands still), then Aurora again and take two pictures a
+# frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
 WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
