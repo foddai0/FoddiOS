@@ -1,4 +1,4 @@
-//! Maintenance (ADR-0031): fragmentation analysis and defragmentation.
+//! Maintenance (ADR-0048): fragmentation analysis and defragmentation.
 //!
 //! Both walk the directory tree from the root. A file is fragmented when
 //! its clusters are not one run (each cluster followed by the next one).
