@@ -2,8 +2,9 @@
 //! each (blue, green, red, unused), given by the monitor in `rdx`. Every
 //! line the guest prints on its serial port is also drawn here, under an
 //! orange title band, so the Virtual machines app has something to show.
-//! The 5x7 letters are this project's own, drawn twice their size; lower
-//! case is shown as upper case.
+//! The 5x7 letters follow the common dot-matrix shapes of character LCDs,
+//! typed in by hand for this file, drawn twice their size; lower case is
+//! shown as upper case.
 
 use core::ptr::write_volatile;
 
