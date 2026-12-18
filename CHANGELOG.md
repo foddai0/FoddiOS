@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- TCP recovers from lost segments (ADR-0075): segments that arrive early are
+- TCP recovers from lost segments (ADR-0076): segments that arrive early are
   kept and joined, three duplicate acknowledgements resend at once, and the
   retransmission timeout follows the measured round-trip time; the network
   test moves 24 MB through a lossy link.
