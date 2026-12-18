@@ -18,7 +18,7 @@ FoddiOS code is written from scratch. The following third-party components are u
 |--------|----------|-------|
 | [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The Security Center's daily match against the home network's devices (ADR-0035) | CC0 / public domain |
 | [NVD CVE API 2.0](https://nvd.nist.gov/developers) | Keyword searches for the devices' makers and programs (ADR-0035) | NVD terms of use: "This product uses the NVD API but is not endorsed or certified by the NVD." Shown in the security report, Settings > Devices and the README; public rate limit, no key |
-| [Open-Meteo](https://open-meteo.com) forecast and geocoding APIs | The Weather app's forecasts, map layers and place search (ADR-0057) | Free for non-commercial use (fewer than 10,000 calls a day); data under CC BY 4.0, credited as "Weather data by Open-Meteo.com (CC BY 4.0)" next to the data |
+| [Open-Meteo](https://open-meteo.com) forecast and geocoding APIs | The Weather app's forecasts, map layers and place search (ADR-0057) | Free for non-commercial use (fewer than 10,000 calls a day); data under CC BY 4.0, credited with the licence address next to the data, with a note on the map that the values are interpolated; place search data from GeoNames (CC BY 4.0), credited under the search results. Organisations using the Weather app commercially need their own Open-Meteo plan |
 
 ## Notices in the images
 

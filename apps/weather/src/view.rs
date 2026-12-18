@@ -477,6 +477,13 @@ fn draw_dropdown(c: &mut Canvas, f: &Fonts, app: &App) {
         f.medium14.draw(c, r.x + 40, r.y + 21, &p.name, color::foreground());
         f.regular14.draw(c, r.x + 40, r.y + 39, &p.detail, color::muted());
     }
+    if !app.query.is_empty() {
+        // Search results are GeoNames data (CC BY 4.0), credited with them.
+        let a = tr(lang, "weather.attribution.places");
+        let ar = Rect::new(d.x, d.bottom() + 4, d.w.max(f.regular14.width(a) + 24), 24);
+        ui::menu_background(c, ar);
+        f.regular14.draw_centered_v(c, ar.x + 12, ar.y, ar.h, a, color::muted());
+    }
 }
 
 fn draw_message(c: &mut Canvas, f: &Fonts, glyph: icon::Icon, title: &str, body: &str) {
