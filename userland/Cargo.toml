@@ -16,6 +16,7 @@ members = [
     "apps/taskmgr",
     "apps/disks",
     "servers/optimd",
+    "apps/terminal",
     "apps/settings",
     "apps/files",
     "apps/installer",
