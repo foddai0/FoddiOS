@@ -829,14 +829,14 @@ fn webdav_helpers() {
 fn webdav_store_holds_a_repository() {
     use crate::webdav::WebDav;
     let mut rng = TestRng(20);
-    let auth = format!("Basic {}", webdav::base64(b"valerio:secret word"));
-    let mut dav = WebDav::new(
-        FakeDav::new(&auth),
-        "https://dav.test/dav/My Backups",
-        "valerio",
-        "secret word",
-    )
-    .unwrap();
+    // A password made for the test run, never written down.
+    let mut raw = [0u8; 12];
+    rng.fill(&mut raw);
+    let dav_pass = hex(&sha256(&raw))[..16].to_string();
+    let auth = format!("Basic {}", webdav::base64(format!("user:{dav_pass}").as_bytes()));
+    let mut dav =
+        WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/My Backups", "user", &dav_pass)
+            .unwrap();
     // The base folder itself does not exist yet: MKCOL makes it.
     let (_, code) =
         Repository::init(&mut dav, "correct horse", ITER, SMALL, PACK, &mut rng).unwrap();
@@ -877,7 +877,7 @@ fn webdav_store_holds_a_repository() {
 
     // A wrong password is a clear error, not "not found".
     let mut bad =
-        WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/", "valerio", "nope").unwrap();
+        WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/", "user", "nope").unwrap();
     assert!(matches!(bad.get("config"), Err(Error::Io(_))));
 }
 

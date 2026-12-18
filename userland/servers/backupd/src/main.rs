@@ -312,7 +312,7 @@ impl Backupd {
                     println!(
                         "backupd: destination {} ({}) cannot be reached: {:?}",
                         i + 1,
-                        d.address,
+                        address_of(d),
                         e
                     );
                     None
@@ -347,7 +347,7 @@ impl Backupd {
         })?;
         let first = &plan.destinations[0];
         let store = open_store(0, first, &secrets).map_err(|e| {
-            println!("backupd: destination 1 ({}): {:?}", first.address, e);
+            println!("backupd: destination 1 ({}): {:?}", address_of(first), e);
             errno(&e)
         })?;
         match Repository::init(store, pass, DEFAULT_ITERATIONS, CHUNKS, PACK, &mut KernelRng) {

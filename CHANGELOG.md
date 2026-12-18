@@ -21,8 +21,9 @@ release moves it under its version when `develop` is merged into `main`.
   with an optional second copy, see the recovery code, the destinations and
   the versions, back up now and restore a version.
 - Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
-  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO, over HTTPS, checked
-  in the network boot test against stand-in servers.
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
+  HTTPS; checked in the network boot test against stand-in servers, not yet
+  tried against the real services.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

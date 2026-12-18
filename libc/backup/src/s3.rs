@@ -2,7 +2,7 @@
 //! Wasabi, MinIO and others. Requests are signed with AWS Signature
 //! Version 4, as each provider documents for its S3 API. Buckets are
 //! addressed path-style (`https://endpoint/bucket/key`), which these
-//! providers accept.
+//! providers accept today (AWS has postponed its deprecation of it).
 
 pub use crate::http::{Http, Response};
 use crate::store::Store;
