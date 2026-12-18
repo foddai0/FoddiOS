@@ -191,7 +191,8 @@ pub enum EventKind {
     Leave = 5,
     /// The user clicked the window's close button.
     Close = 6,
-    /// The surface gained (`code` 1) or lost (0) the keyboard focus.
+    /// The surface gained (`code` 1) or lost (0) the keyboard focus, or
+    /// its window was minimized by its caption button (2).
     Focus = 7,
     /// A popup was hidden by a click outside it.
     Dismissed = 8,

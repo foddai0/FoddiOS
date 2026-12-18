@@ -881,7 +881,7 @@ impl Server {
             return;
         }
         s.asked = Some((r, edges));
-        self.send_to(i, EventKind::Resize, 0, r.w, r.h);
+        self.send_to(i, EventKind::Resize, u32::from(edges), r.w, r.h);
     }
 
     /// Where the window being resized should be for the pointer at (x, y):
@@ -1119,6 +1119,9 @@ impl Server {
                                     "display: window '{}' minimized",
                                     self.surfaces[i].unwrap().title()
                                 );
+                                // Tell the program, which may keep a state
+                                // of its own (Windows programs do).
+                                self.send_to(i, EventKind::Focus, 2, 0, 0);
                                 self.show(i, false);
                             }
                             Caption::Maximize => self.toggle_maximize(i),

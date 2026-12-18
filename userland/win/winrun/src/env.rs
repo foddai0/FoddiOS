@@ -67,7 +67,7 @@ pub fn defaults() -> Vec<(String, String)> {
         ("HOMEDRIVE", "C:".into()),
         ("HOMEPATH", alloc::format!("\\Users\\{user}")),
         ("LOCALAPPDATA", local.clone()),
-        ("NUMBER_OF_PROCESSORS", "1".into()),
+        ("NUMBER_OF_PROCESSORS", alloc::format!("{}", crate::api::sysinfo::processors())),
         ("OS", "Windows_NT".into()),
         ("Path", "C:\\Windows\\System32;C:\\Windows;Z:\\".into()),
         ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),
