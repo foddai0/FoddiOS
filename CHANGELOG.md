@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
+  references, digests, image indexes, manifests and configurations, registry
+  token challenges, and applies tar layers with whiteouts onto a file tree,
+  refusing paths that would leave it.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
