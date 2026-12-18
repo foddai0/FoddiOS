@@ -624,7 +624,12 @@ fn main() -> i32 {
         println!("smbd: no network address, not starting");
         return 0;
     };
-    let disk = Mount::connect(VFS, "disk", FS_BUF).ok();
+    let mut disk = Mount::connect(VFS, "disk", FS_BUF).ok();
+    // Off until the user turns on sharing (ADR-0051).
+    if !disk.as_mut().is_some_and(libfoddi::sharing::enabled) {
+        println!("smbd: off (sharing is off in Settings > System)");
+        return 0;
+    }
     let listener = match net.tcp_listen(PORT) {
         Ok(l) => l,
         Err(e) => {

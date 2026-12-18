@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
 - The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
   default look; a shared motion module (`foddi_gfx::anim`: durations,
   easing curves, timelines) that follows a new "animations" setting saved
@@ -224,6 +234,11 @@ release moves it under its version when `develop` is merged into `main`.
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
 - The update test could fail when the installed system restarted into the
   update within a second of printing its last expected line;
   `tools/qemu-test.sh` now accepts a system that ends by itself once every

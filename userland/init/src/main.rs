@@ -108,6 +108,9 @@ impl Service {
     }
 }
 
+/// Built by `make iso RELEASE=1` (ADR-0050): the image people download.
+const RELEASE: bool = option_env!("FODDIOS_RELEASE").is_some();
+
 fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
@@ -121,7 +124,7 @@ fn main() -> i32 {
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
     let shifts = shifts & !(0x1ff << 55);
-    println!("init: starting system services");
+    println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
     // display server, told apart by badge.
@@ -817,6 +820,13 @@ fn main() -> i32 {
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // A release image (ADR-0050) runs none of the boot checks: they
+        // write test files to the user's disk and reach test servers.
+        if RELEASE
+            && matches!(s.name, "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check")
+        {
             continue;
         }
         // The health test watches one leaking program: the Windows test
