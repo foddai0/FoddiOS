@@ -14,7 +14,8 @@
 //! Two kinds of guest:
 //! - mode 0, the test guest: an ELF64 kernel from `/boot/vm-guest`,
 //!   entered in 64-bit mode with the first GiB identity-mapped;
-//! - mode 1, Linux: direct boot (`linux.rs`) of `/disk/vms/linux/bzImage`
+//! - mode 1, Linux: direct boot (`linux.rs`) of `bzImage` in the guest's
+//!   folder (below),
 //!   with `initramfs.gz`, the kernel command line from `cmdline` if there
 //!   is one, the disk image `disk.img` if there is one, and `console.txt`
 //!   (lines typed on the serial console, one each time the shell shows
@@ -22,8 +23,13 @@
 //!   is saved as `screen.ppm` there.
 //!
 //! Capabilities: 0 = hypervisor, 1 = vfs (send), 2 = netd (send, its own
-//! badge). Start arguments: 0 = VM number (1-255, gives the MAC address
-//! 02:fd:00:00:00:NN and the name "vmNN"), 1 = mode.
+//! badge), 3 (optional) = a memory object holding the guest's folder on
+//! `/disk`, NUL-terminated (default `vms/linux`; `vmmd` passes
+//! `FoddiOS/vms/<name>`). Start arguments: 0 = VM number (1-255, gives the
+//! MAC address 02:fd:00:00:00:NN and the name "vmNN"), 1 = mode (low
+//! byte) and memory in MiB (bits 8-23, 0: 16 MiB for the test guest, 128
+//! MiB for Linux), 2 = switch (0 external, 1 internal, 2 NAT), 3 = the
+//! test guest's ping targets (two IPv4 addresses, low half first; 0: FoddiOS's own).
 
 #![no_std]
 #![no_main]
@@ -61,6 +67,48 @@ const FB_AT: u64 = 0x4000_0000;
 const STAGING: u64 = 0xa0_0000;
 const GUEST_PATH: &str = "vm-guest";
 const LINUX_DIR: &str = "vms/linux";
+const FOLDER: Handle = 3;
+const FOLDER_AT: u64 = 0x5000_0000;
+const FOLDER_MAX: usize = 128;
+/// Memory a guest may ask for, in MiB.
+const MAX_MEMORY_MIB: u64 = 4096;
+
+/// The guest's folder on `/disk`: from capability 3, or `LINUX_DIR`.
+fn folder() -> &'static str {
+    static mut PATH: [u8; FOLDER_MAX] = [0; FOLDER_MAX];
+    static mut LEN: usize = usize::MAX;
+    // SAFETY: vmm runs one thread; PATH and LEN are written once, here,
+    // before any reference to PATH is handed out.
+    unsafe {
+        let path = &mut *core::ptr::addr_of_mut!(PATH);
+        let len = &mut *core::ptr::addr_of_mut!(LEN);
+        if *len == usize::MAX {
+            *len = 0;
+            if ipc::mem_map(FOLDER, FOLDER_AT).is_ok() {
+                // SAFETY: mapped just above; a memory object is at least
+                // one page, longer than FOLDER_MAX.
+                let src = core::slice::from_raw_parts(FOLDER_AT as *const u8, FOLDER_MAX);
+                let n = src.iter().position(|&b| b == 0).unwrap_or(0);
+                if core::str::from_utf8(&src[..n]).is_ok() {
+                    path[..n].copy_from_slice(&src[..n]);
+                    *len = n;
+                }
+            }
+        }
+        match *len {
+            0 => LINUX_DIR,
+            n => core::str::from_utf8(&path[..n]).unwrap_or(LINUX_DIR),
+        }
+    }
+}
+
+/// The memory to give the guest: `asked` MiB, or `default` bytes.
+fn memory_size(asked: u64, default: u64) -> u64 {
+    match asked {
+        0 => default,
+        m => m.min(MAX_MEMORY_MIB) << 20,
+    }
+}
 
 /// The guest's screen: in guest memory above RAM, where a PCI graphics
 /// card's memory would be.
@@ -86,8 +134,8 @@ fn main() -> i32 {
     let args = libfoddi::start_args();
     let id = args[0].clamp(1, 255);
     let result = match args[1] {
-        1 => run_linux(id, args[2]),
-        _ => run_test_guest(id, args[2], args[3]),
+        m if m & 0xff == 1 => run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2]),
+        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3]),
     };
     match result {
         Ok(()) => 0,
@@ -358,10 +406,9 @@ fn nic_function() -> pci::Function {
     }
 }
 
-fn run_test_guest(id: u64, switch: u64, targets: u64) -> Result<(), &'static str> {
-    const RAM_SIZE: u64 = 16 << 20;
+fn run_test_guest(id: u64, ram_size: u64, switch: u64, targets: u64) -> Result<(), &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
-    let mut mem = make_ram(vm_h, RAM_SIZE)?;
+    let mut mem = make_ram(vm_h, ram_size)?;
     let entry = load_test_kernel(&mut mem)?;
     guest::identity_map(&mut mem);
 
@@ -377,10 +424,10 @@ fn run_test_guest(id: u64, switch: u64, targets: u64) -> Result<(), &'static str
     let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
     vm::vcpu_set_state(cpu, &long_mode_state(0x08, 0x10, 0x18, 0, 0))
         .map_err(|_| "bad CPU state")?;
-    println!("vm{id}: started, {} MiB, entry {entry:#x}", RAM_SIZE >> 20);
+    println!("vm{id}: started, {} MiB, entry {entry:#x}", ram_size >> 20);
 
     let mut run = Run { rip: entry, rflags: 2, ..Run::default() };
-    run.gprs[reg::RSP] = RAM_SIZE - 8;
+    run.gprs[reg::RSP] = ram_size - 8;
     run.gprs[reg::RDI] = first;
     run.gprs[reg::RSI] = second;
     let mut pci = pci::Pci::new();
@@ -426,16 +473,21 @@ fn load_test_kernel(mem: &mut Memory) -> Result<u64, &'static str> {
     Ok(entry)
 }
 
-/// Opens `name` in the Linux guest's folder.
-fn open_in(disk: &mut Mount, name: &str) -> Option<libfoddi::fs::FileInfo> {
-    let mut path = [0u8; 64];
-    let full = [LINUX_DIR.as_bytes(), b"/", name.as_bytes()];
+/// `name` in the guest's folder, written into `buf`.
+fn joined<'a>(buf: &'a mut [u8], name: &str) -> &'a str {
     let mut n = 0;
-    for part in full {
-        path[n..n + part.len()].copy_from_slice(part);
-        n += part.len();
+    for part in [folder().as_bytes(), b"/", name.as_bytes()] {
+        let k = part.len().min(buf.len() - n);
+        buf[n..n + k].copy_from_slice(&part[..k]);
+        n += k;
     }
-    disk.open(core::str::from_utf8(&path[..n]).ok()?).ok()
+    core::str::from_utf8(&buf[..n]).unwrap_or("")
+}
+
+/// Opens `name` in the guest's folder.
+fn open_in(disk: &mut Mount, name: &str) -> Option<libfoddi::fs::FileInfo> {
+    let mut buf = [0u8; FOLDER_MAX + 32];
+    disk.open(joined(&mut buf, name)).ok()
 }
 
 /// Reads a whole small file of the guest's folder into `out`.
@@ -453,12 +505,11 @@ fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
     done
 }
 
-fn run_linux(id: u64, switch: u64) -> Result<(), &'static str> {
-    const RAM_SIZE: u64 = 128 << 20;
+fn run_linux(id: u64, ram_size: u64, switch: u64) -> Result<(), &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
-    let mut mem = make_ram(vm_h, RAM_SIZE)?;
+    let mut mem = make_ram(vm_h, ram_size)?;
     let mut files = Mount::connect(VFS, "disk", FS_BUF_AT).map_err(|_| "no /disk")?;
-    let kernel = open_in(&mut files, "bzImage").ok_or("no vms/linux/bzImage on the disk")?;
+    let kernel = open_in(&mut files, "bzImage").ok_or("no bzImage in the guest's folder")?;
     let boot = linux::load_kernel(&mut files, &kernel, &mut mem)?;
     files.close(kernel);
     if let Some(initrd) = open_in(&mut files, "initramfs.gz") {
@@ -516,7 +567,7 @@ fn run_linux(id: u64, switch: u64) -> Result<(), &'static str> {
     let mut pci = pci::Pci::new();
     pci.slots[NET_SLOT] = Some(nic_function());
     if let Some(d) = disk.as_ref() {
-        println!("vm{id}: disk vms/linux/disk.img, {} sectors", d.sectors());
+        println!("vm{id}: disk {}/disk.img, {} sectors", folder(), d.sectors());
         pci.slots[BLK_SLOT] = Some(pci::Function {
             id: 0x1001_1af4, // transitional virtio-blk
             class: 0x0100_0000,
@@ -529,7 +580,7 @@ fn run_linux(id: u64, switch: u64) -> Result<(), &'static str> {
     }
     println!(
         "vm{id}: Linux, {} MiB, command line \"{}\"",
-        RAM_SIZE >> 20,
+        ram_size >> 20,
         core::str::from_utf8(&cmdline[..n]).unwrap_or("?")
     );
 
@@ -588,7 +639,8 @@ fn save_screen(id: u64, files: &mut Mount) {
     // guest no longer runs.
     let fb = unsafe { core::slice::from_raw_parts(FB_AT as *const u8, w * h * 4) };
     let lit = fb.chunks_exact(4).filter(|p| p[0] | p[1] | p[2] != 0).count();
-    let path = "vms/linux/screen.ppm";
+    let mut buf = [0u8; FOLDER_MAX + 16];
+    let path = joined(&mut buf, "screen.ppm");
     let mut file = match files.open(path) {
         Ok(f) => f,
         Err(_) => match files.create(path, false) {

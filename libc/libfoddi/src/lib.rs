@@ -27,6 +27,7 @@ pub mod system;
 pub mod timesvc;
 pub mod update;
 pub mod vm;
+pub mod vmsvc;
 pub mod volumes;
 pub mod winobj;
 

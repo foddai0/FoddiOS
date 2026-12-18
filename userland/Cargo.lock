@@ -458,6 +458,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmmd"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "webadmin"
 version = "0.1.0"
 dependencies = [

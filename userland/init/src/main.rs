@@ -121,7 +121,8 @@ fn main() -> i32 {
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
     let vm_linux_test = shifts >> 54 & 1 != 0;
-    let shifts = shifts & !(0x3ff << 54);
+    let vmmd_test = shifts >> 53 & 1 != 0;
+    let shifts = shifts & !(0x7ff << 53);
     println!("init: starting system services");
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -189,6 +190,9 @@ fn main() -> i32 {
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
+    // vmmd's endpoint: the Virtual machines app (through the shell) lists,
+    // creates, starts and stops machines.
+    let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -497,6 +501,20 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // The virtual machine manager (V5): one monitor per running
+        // machine, each with its own port on netd's switch.
+        Service::new(
+            "vmmd",
+            &[
+                // Passed on to the monitors.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
+                Grant::all(HYPERVISOR),
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                Grant::only(vmmd_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -529,6 +547,9 @@ fn main() -> i32 {
                 Grant::only(optimd_ep, rights::SEND | rights::GRANT),
                 // The time service, passed on to Settings.
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
+                // The virtual machine manager, passed on to the Virtual
+                // machines app.
+                Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
@@ -850,6 +871,12 @@ fn main() -> i32 {
                 [5, 0, 1, OUTSIDE | NAT_VM3 << 32],
             ],
         );
+    }
+    if vmmd_test {
+        match process::spawn("vms-check", &[Grant::only(vmmd_ep, rights::SEND)], [0; 4]) {
+            Ok(_) => println!("init: started vms-check"),
+            Err(e) => println!("init: cannot start vms-check: error {e}"),
+        }
     }
     if vm_linux_test {
         // One Linux guest from /disk/vms/linux (V3), on the NAT switch

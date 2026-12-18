@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vms-check vmm vm-guest updated timed vmmd eventd healthd securityd leak e1000 r8169 nvme megaraid browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -207,6 +207,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmlinuxtest.iso vmlinuxtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmmdtest.iso vmmdtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
@@ -1086,6 +1087,19 @@ test-boot: test-deps
 	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
+	  cp $(DISK) build/test/disk-vmmd-$$fw.img; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
+	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
+	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: ready, 1 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
+	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
+	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" || exit 1; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
+	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 
