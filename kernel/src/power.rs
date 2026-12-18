@@ -13,7 +13,7 @@
 //! enable register and routes the System Control Interrupt (SCI). A press
 //! sets PWRBTN_STS; the SCI handler clears it and signals the notification
 //! bound with `power_button` (system call 56), so the desktop can shut down
-//! in its usual way (ADR-0053). Only one notification is bound: the last
+//! in its usual way (ADR-0068). Only one notification is bound: the last
 //! caller wins (init binds at boot, the shell when its desktop starts).
 
 use crate::acpi::{Fadt, Register};

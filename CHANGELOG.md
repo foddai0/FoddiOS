@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- The power button (ADR-0053): pressing it, or an "ACPI shutdown" from a
+- The power button (ADR-0068): pressing it, or an "ACPI shutdown" from a
   hypervisor, shuts FoddiOS down like Start > Shut down; machines with
   hardware-reduced ACPI can power off through the sleep control register
   (not yet tried on such a machine).
