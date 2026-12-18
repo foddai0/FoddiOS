@@ -29,6 +29,9 @@ release moves it under its version when `develop` is merged into `main`.
   button (a second click confirms) that forgets the plan with its saved
   passphrase and secrets (the backups themselves stay where they are);
   the Claude API key and the web panel key are left out of the backups.
+- Backups to SMB shared folders (S7 step 4): a NAS, a Windows PC or another
+  FoddiOS, over SMB 3 with signing and, when the server agrees, encryption;
+  checked in the network boot test against FoddiOS's own SMB server.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

@@ -37,17 +37,19 @@ const FIELD_H: i32 = 34;
 const FULL_W: i32 = CONTENT_W - 40;
 const HALF_W: i32 = (FULL_W - 16) / 2;
 
-/// Where the folder, WebDAV server or S3 bucket is.
+/// Where the folder, WebDAV server, S3 bucket or SMB share is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Folder,
     WebDav,
     S3,
+    Smb,
 }
-const KINDS: [(Kind, &str); 3] = [
+const KINDS: [(Kind, &str); 4] = [
     (Kind::Folder, "backup.kind.folder"),
     (Kind::WebDav, "backup.kind.webdav"),
     (Kind::S3, "backup.kind.s3"),
+    (Kind::Smb, "backup.kind.smb"),
 ];
 
 fn kind_button(i: usize) -> Rect {
@@ -99,11 +101,21 @@ const S3_FORM: [Field; 6] = [
     fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
 ];
 
+const SMB_FORM: [Field; 6] = [
+    fld(F_DEST, 0, 0, "backup.smb.url", "backup.smb.url.hint"),
+    fld(F_USER, 1, 1, "backup.webdav.user", "backup.smb.user.hint"),
+    fld(F_SECRET, 1, 2, "backup.webdav.password", "backup.smb.password.hint"),
+    fld(F_REGION, 2, 1, "backup.smb.domain", "backup.smb.domain.hint"),
+    fld(F_COPY, 2, 2, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+
 fn form(kind: Kind) -> &'static [Field] {
     match kind {
         Kind::Folder => &FOLDER_FORM,
         Kind::WebDav => &WEBDAV_FORM,
         Kind::S3 => &S3_FORM,
+        Kind::Smb => &SMB_FORM,
     }
 }
 
@@ -359,8 +371,14 @@ impl Settings<'_> {
                 y += 24;
             }
             // What the user must know before choosing a passphrase.
-            let notice =
-                tr(l, if b.kind == Kind::Folder { "backup.notice" } else { "backup.notice.net" });
+            let notice = tr(
+                l,
+                match b.kind {
+                    Kind::Folder => "backup.notice",
+                    Kind::Smb => "backup.notice.smb",
+                    _ => "backup.notice.net",
+                },
+            );
             f.regular14.draw_wrapped(c, r.x + 4, y, r.w - 8, 18, notice, color::muted());
             return;
         }
@@ -569,6 +587,15 @@ impl Settings<'_> {
                     // logged outside the secrets file.
                     && !dest[8..].split('/').next().unwrap_or("").contains('@')
             }
+            // smb://host/share, a folder inside it optional.
+            Kind::Smb => {
+                dest.strip_prefix("smb://").is_some_and(|rest| {
+                    let host = rest.split('/').next().unwrap_or("");
+                    !host.is_empty()
+                        && !host.contains('@')
+                        && rest.split('/').nth(1).is_some_and(|share| !share.is_empty())
+                }) && !dest.contains(char::is_whitespace)
+            }
         };
         if !dest_ok || (!copy.is_empty() && !folder_ok(copy)) {
             b.note = Some((
@@ -599,7 +626,6 @@ impl Settings<'_> {
             }
         }
         let _ = writeln!(req, "schedule daily 02:30");
-        let region = if region.is_empty() { "us-east-1" } else { region };
         match kind {
             Kind::Folder => {
                 let _ = writeln!(req, "destination folder {dest}");
@@ -608,10 +634,18 @@ impl Settings<'_> {
                 let _ = writeln!(req, "destination webdav {dest} user={user}\nsecret 1 {secret}");
             }
             Kind::S3 => {
+                let region = if region.is_empty() { "us-east-1" } else { region };
                 let _ = writeln!(
                     req,
                     "destination s3 {dest} region={region} key={user}\nsecret 1 {secret}"
                 );
+            }
+            Kind::Smb => {
+                let _ = write!(req, "destination smb {dest} user={user}");
+                if !region.is_empty() {
+                    let _ = write!(req, " domain={region}");
+                }
+                let _ = writeln!(req, "\nsecret 1 {secret}");
             }
         }
         if !copy.is_empty() {

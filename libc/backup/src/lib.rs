@@ -42,10 +42,13 @@ pub mod replicate;
 pub mod repo;
 pub mod retention;
 pub mod s3;
+pub mod smb;
 pub mod store;
 pub mod tree;
 pub mod webdav;
 
+#[cfg(test)]
+mod smb_tests;
 #[cfg(test)]
 mod tests;
 
