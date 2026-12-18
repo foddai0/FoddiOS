@@ -294,6 +294,35 @@ pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
     c.fill_circle(cx, r.y + rad, d / 2, knob);
 }
 
+/// An app icon's tile (ADR-0064): `fill` as a soft top-to-bottom gradient
+/// (a little lighter at the top, a little deeper at the bottom) with a
+/// faint light rim at the top, so the tile reads as a lit surface rather
+/// than a flat block of colour. The glyph goes on top.
+pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
+    let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let white = Color::hex(0xffffff);
+    let black = Color::hex(0x000000);
+    let area = r.intersect(&c.clip());
+    for y in area.y..area.bottom() {
+        // 0 at the top, 255 at the bottom.
+        let t = ((y - r.y) * 255 / (r.h - 1).max(1)) as u32;
+        let row = if t < 128 {
+            white.over(fill, (128 - t) * 40 / 128)
+        } else {
+            black.over(fill, (t - 128) * 34 / 128)
+        };
+        for x in area.x..area.right() {
+            let cov = crate::round_rect_coverage(&r, radius, x, y);
+            if cov > 0 {
+                c.blend(x, y, row, cov);
+            }
+        }
+    }
+    // The rim: one pixel of light just inside the top edge.
+    let rim = Rect::new(r.x + radius / 2, r.y, r.w - radius, 1);
+    c.fill_rect_alpha(rim.intersect(&area), white, 38);
+}
+
 /// The moment of a moving wallpaper shown where it stands still (small
 /// pictures in Settings, screens drawn once).
 pub const WALLPAPER_STILL_MS: u64 = 20_000;

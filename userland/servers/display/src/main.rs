@@ -521,9 +521,13 @@ impl Server {
     /// frames are redrawn here, the programs redraw their surfaces.
     fn set_appearance(&mut self, code: u32) {
         let a = Appearance::from_code(code);
+        let moved = Appearance::from_code(self.appearance).taskbar.insets() != a.taskbar.insets();
         self.appearance = a.code();
         theme::set(a);
         println!("display: appearance {} {}", a.theme.id(), a.mode.id());
+        if moved {
+            self.refit_maximized();
+        }
         for i in 0..MAX_OUTPUTS {
             if let Some(o) = self.outputs[i] {
                 self.compose(o.rect);
@@ -752,9 +756,35 @@ impl Server {
         let o =
             self.outputs().find(|o| o.rect.contains(cx, cy)).or(self.outputs().find(|o| o.primary));
         let Some(o) = o else { return s.rect };
-        let bar = if o.primary { TASKBAR_HEIGHT } else { 0 };
+        // The taskbar's edge of the main screen stays free (ADR-0064).
+        let (top, bottom, left, right) = if o.primary {
+            Appearance::from_code(self.appearance).taskbar.insets()
+        } else {
+            (0, 0, 0, 0)
+        };
         let r = o.rect;
-        Rect::new(r.x + 1, r.y + TITLE_HEIGHT, r.w - 2, r.h - TITLE_HEIGHT - bar - 1)
+        Rect::new(
+            r.x + 1 + left,
+            r.y + top + TITLE_HEIGHT,
+            r.w - 2 - left - right,
+            r.h - TITLE_HEIGHT - top - bottom - 1,
+        )
+    }
+
+    /// The taskbar moved: maximized windows follow the space it leaves.
+    fn refit_maximized(&mut self) {
+        for i in 0..MAX_SURFACES {
+            let Some(s) = self.surfaces[i] else { continue };
+            if s.restore.is_none() || !s.resizable {
+                continue;
+            }
+            let target = self.maximized_rect(&s);
+            if target == s.rect || target.w <= 0 || target.h <= 0 {
+                continue;
+            }
+            self.surfaces[i].as_mut().unwrap().target = Some(target);
+            self.send_to(i, EventKind::Resize, 0, target.w, target.h);
+        }
     }
 
     /// Asks the program of a resizable window to fill the screen, or to go
@@ -1234,13 +1264,16 @@ impl Server {
             let k = self.placed % 6;
             self.placed += 1;
             let p = self.primary();
+            // Keep clear of the taskbar wherever it is (ADR-0064); at the
+            // bottom that is the space windows always left free.
+            let (top, bottom, left, right) =
+                Appearance::from_code(self.appearance).taskbar.insets();
+            let top = MENU_BAR_SPACE.max(top) + TITLE_HEIGHT + 12;
+            let bottom = if bottom > 0 { TASKBAR_SPACE.max(bottom) } else { 16 };
             x = p.x + (p.w - w) / 2 - 150 + k * 36;
             y = p.y + (p.h - TASKBAR_SPACE - h) / 2 - 20 + k * 30;
-            x = x.clamp(p.x + 16, (p.right() - w - 16).max(p.x + 16));
-            y = y.clamp(
-                p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12,
-                (p.bottom() - TASKBAR_SPACE - 8 - h).max(p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12),
-            );
+            x = x.clamp(p.x + left + 16, (p.right() - right - w - 16).max(p.x + left + 16));
+            y = y.clamp(p.y + top, (p.bottom() - bottom - 8 - h).max(p.y + top));
         }
         self.next_id += 1;
         self.surfaces[slot] = Some(Surface {

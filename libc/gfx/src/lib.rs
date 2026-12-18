@@ -158,6 +158,30 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Makes a rounded rectangle fully transparent on an alpha canvas (or
+    /// black on an opaque one), with anti-aliased corners: what was there
+    /// keeps the part of its opacity the shape does not cover.
+    pub fn clear_round_rect(&mut self, r: Rect, radius: i32) {
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let area = r.intersect(&self.clip);
+        for y in area.y..area.bottom() {
+            let row = y as usize * self.stride;
+            for x in area.x..area.right() {
+                let cov = round_rect_coverage(&r, radius, x, y);
+                if cov == 0 {
+                    continue;
+                }
+                let p = &mut self.pixels[row + x as usize];
+                if self.argb {
+                    let a = (*p >> 24) * (255 - cov) / 255;
+                    *p = if a == 0 { 0 } else { (a << 24) | (*p & 0x00ff_ffff) };
+                } else {
+                    *p = Color(0).over(Color(*p), cov).0;
+                }
+            }
+        }
+    }
+
     /// Makes the clip area fully transparent (or black on an opaque canvas).
     pub fn clear(&mut self) {
         let r = self.clip;

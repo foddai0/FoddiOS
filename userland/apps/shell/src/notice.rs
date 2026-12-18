@@ -38,8 +38,22 @@ pub enum Click {
 }
 
 impl Notice {
+    /// Where the card's surface goes: at the bottom right of the screen
+    /// at `origin` sized `w` x `h`, leaving `space` (bottom, right) free
+    /// for the taskbar.
+    fn origin(origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) -> (i32, i32) {
+        let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
+        (origin.0 + w - space.1 - sw, origin.1 + h - space.0 - sh + MARGIN / 2)
+    }
+
+    /// Moves the card after the taskbar or the screen changed.
+    pub fn place(&self, d: &Display, origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) {
+        let (x, y) = Self::origin(origin, w, h, space);
+        let _ = d.move_to(&self.surface, x, y);
+    }
+
     /// Creates the (hidden) card at the bottom right of the screen at
-    /// `origin` sized `w` x `h`, `above` pixels over its bottom edge, and
+    /// `origin` sized `w` x `h`, leaving `space` free for the taskbar, and
     /// asks `storaged` to signal `bits` on the display notification.
     pub fn new(
         d: &mut Display,
@@ -47,12 +61,11 @@ impl Notice {
         origin: (i32, i32),
         w: i32,
         h: i32,
-        above: i32,
+        space: (i32, i32),
         bits: u64,
     ) -> Result<Notice, i64> {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
-        let x = origin.0 + w - sw;
-        let y = origin.1 + h - above - sh + MARGIN / 2;
+        let (x, y) = Self::origin(origin, w, h, space);
         let surface = d.create(sw, sh, x, y, LAYER_TOP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
         if let Err(e) = storage.watch(d.notification, bits, libfoddi::storage::WATCH_DESKTOP) {

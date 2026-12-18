@@ -268,6 +268,8 @@ enum Page {
     TimeZones,
     /// Appearance > Background: the wallpapers (ADR-0063).
     Background,
+    /// Appearance > Taskbar: its place, style and icons (ADR-0064).
+    Taskbar,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -334,6 +336,15 @@ enum Target {
     BackgroundRow,
     /// Background: a wallpaper.
     Wallpaper(usize),
+    /// Appearance: the row that opens the Taskbar page.
+    TaskbarRow,
+    /// Taskbar: an edge of the screen, docked or floating, coloured or
+    /// one-colour icons, square or round icons, and round icons everywhere.
+    BarEdge(usize),
+    BarStyle(usize),
+    IconStyle(usize),
+    IconShape(usize),
+    ShapeEverywhere,
     /// Date & time: "Sync now", the automatic switch, a server, the
     /// time zone row, and a zone of the list.
     SyncNow,
@@ -545,7 +556,7 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
-            Page::Background => NAV_APPEARANCE,
+            Page::Background | Page::Taskbar => NAV_APPEARANCE,
             _ => NAV_SYSTEM,
         }
     }
@@ -702,6 +713,7 @@ impl Settings<'_> {
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Background => self.background_target(x, y),
+            Page::Taskbar => self.taskbar_target(x, y),
             Page::Section(NAV_UPDATES) => {
                 if self.update_action().is_some() && UPDATE_BUTTON.contains(x, y) {
                     Some(Target::UpdateButton)
@@ -773,6 +785,7 @@ impl Settings<'_> {
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
             Page::Background => self.draw_background(c),
+            Page::Taskbar => self.draw_taskbar(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
@@ -796,7 +809,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
-            Page::Background => NAV_APPEARANCE,
+            Page::Background | Page::Taskbar => NAV_APPEARANCE,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -2210,6 +2223,7 @@ impl Settings<'_> {
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
             Page::Background => "background",
+            Page::Taskbar => "taskbar",
             Page::Section(NAV_TIME) => {
                 self.load_time();
                 "time"
@@ -2399,7 +2413,15 @@ impl Settings<'_> {
             }
             Target::ZoneRow => self.open(Page::TimeZones),
             Target::BackgroundRow => self.open(Page::Background),
-            Target::Mode(_) | Target::Theme(_) | Target::Wallpaper(_) => {
+            Target::TaskbarRow => self.open(Page::Taskbar),
+            Target::Mode(_)
+            | Target::Theme(_)
+            | Target::Wallpaper(_)
+            | Target::BarEdge(_)
+            | Target::BarStyle(_)
+            | Target::IconStyle(_)
+            | Target::IconShape(_)
+            | Target::ShapeEverywhere => {
                 if let Some(a) = appearance::chosen(t) {
                     self.set_appearance(d, a);
                 }
