@@ -6,3 +6,6 @@ extern crate alloc;
 pub mod chess;
 pub mod draughts;
 pub mod fixed;
+pub mod r3d;
+pub mod race;
+pub mod scene;
