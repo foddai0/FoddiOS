@@ -19,6 +19,12 @@ pub const SECURITY_REPORT: u64 = 2;
 /// Reply: `data[0..3]` the packed `Summary`. Needs no buffer.
 pub const SECURITY_SUMMARY: u64 = 3;
 
+/// Puts a file back from the quarantine (Settings' badge only, ADR-0061):
+/// its stored name is in the attached buffer, `data[0]` its length. Known
+/// malicious files are refused (`EPERM`); `EEXIST` when a file is back at
+/// the original path already.
+pub const SECURITY_RESTORE: u64 = 4;
+
 /// Size of a report buffer.
 pub const REPORT_SIZE: usize = 8 * 1024;
 
@@ -54,4 +60,14 @@ pub fn summary(securityd: Handle) -> Result<[u64; 3], i64> {
     ipc::call(securityd, &mut msg)?;
     check(&msg)?;
     Ok([msg.data[0], msg.data[1], msg.data[2]])
+}
+
+/// Asks securityd to put `stored` back, through the attached buffer `buf`.
+pub fn restore(securityd: Handle, buf: &mut [u8], stored: &str) -> Result<(), i64> {
+    let n = stored.len().min(buf.len());
+    buf[..n].copy_from_slice(&stored.as_bytes()[..n]);
+    let mut msg = Message::new(SECURITY_RESTORE);
+    msg.data[0] = n as u64;
+    ipc::call(securityd, &mut msg)?;
+    check(&msg)
 }

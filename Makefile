@@ -1158,7 +1158,7 @@ test-boot: test-deps
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto diagnose=on" \
+	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
@@ -1201,15 +1201,18 @@ test-boot: test-deps
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
-	  cp $(DISK) build/disk-health-$$fw.img; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
+	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
+	  printf 'suspicious-file=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
 	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:0.5 \
-	      move:-2000,-2000 move:918,640 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
+	      move:-2000,-2000 move:918,650 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
 	      move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
+	      move:-2000,-2000 move:905,282 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
 	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
@@ -1217,16 +1220,21 @@ test-boot: test-deps
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
 	      "settings: page health" "settings: health rule memory-growth=auto" \
-	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask diagnose=off" \
-	      "settings: health diagnosis on" "settings: history: 1 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask diagnose=on" \
+	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto diagnose=off" \
+	      "settings: health diagnosis on" "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe' (a program or script with a document's extension" "moved to the quarantine as '" \
+	      "securityd: history: suspicious-file action logged" "settings: history: 2 action(s)" \
+	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 3 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto diagnose=on" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
 	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	asked	-	restore	Downloads/fattura.pdf.exe	" || { echo "FAIL: no undo in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || { echo "FAIL: the file was not put back"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-devices-$$fw.ppm 600,600=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
-	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 650,345=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \

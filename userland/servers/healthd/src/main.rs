@@ -63,6 +63,8 @@ const MIB: u64 = 1 << 20;
 const MAX_PROPOSALS: usize = 4;
 /// Incidents waiting for Claude's diagnosis at once.
 const MAX_DIAGNOSES: usize = 4;
+/// The families whose fixes securityd logs through `HEALTH_LOG`.
+const SECURITY_FAMILIES: [&str; 2] = ["suspicious-file", "malicious-file"];
 /// Desktop programs followed for idle memory.
 const MAX_APPS: usize = 16;
 
@@ -356,6 +358,12 @@ impl State {
         let when = (t.year as u32, t.month, t.day, t.hour, t.minute);
         let _ = history::write_line(&mut out, when, family, how, None, action, detail);
         let n = out.len;
+        self.append_history(&line[..n], family);
+    }
+
+    /// Appends one history line, keeping the file small.
+    fn append_history(&mut self, line: &[u8], family: &str) {
+        let n = line.len();
         let Some(disk) = self.disk.as_mut() else { return };
         let saved = (|| {
             let mut f = match disk.open(history::PATH) {
@@ -374,7 +382,7 @@ impl State {
                 disk.write_all(&mut f, 0, keep)?;
                 at = keep.len() as u64;
             }
-            let r = disk.write_all(&mut f, at, &line[..n]);
+            let r = disk.write_all(&mut f, at, line);
             disk.close(f);
             r
         })();
@@ -580,10 +588,40 @@ impl State {
                 self.signal();
             }
             HEALTH_RULES => {
-                for (w, m) in reply.data.iter_mut().zip(self.rules.modes) {
+                let mut modes = [0u64; RULE_WORDS];
+                for (w, m) in modes.iter_mut().zip(self.rules.modes) {
                     *w = mode_code(m);
                 }
-                reply.data[DIAGNOSE] = u64::from(self.rules.diagnose);
+                modes[DIAGNOSE] = u64::from(self.rules.diagnose);
+                pack_rules(&modes, &mut reply.data);
+            }
+            HEALTH_LOG => {
+                if badge != BADGE_SECURITY {
+                    return Err(EPERM);
+                }
+                let buf = self
+                    .clients
+                    .iter()
+                    .flatten()
+                    .find(|c| c.0 == badge)
+                    .map(|c| &c.1[..])
+                    .ok_or(ENOENT)?;
+                let mut line = [0u8; 512];
+                let n = (msg.data[0] as usize).min(buf.len()).min(line.len());
+                line[..n].copy_from_slice(&buf[..n]);
+                let text = core::str::from_utf8(&line[..n]).map_err(|_| EINVAL)?;
+                // One whole line from one of securityd's families.
+                let entry = text
+                    .strip_suffix('\n')
+                    .filter(|t| !t.contains('\n'))
+                    .and_then(history::Entry::parse)
+                    .filter(|e| SECURITY_FAMILIES.contains(&e.family))
+                    .ok_or(EINVAL)?;
+                let family = entry.family;
+                let mut fam = [0u8; 32];
+                let fl = family.len().min(32);
+                fam[..fl].copy_from_slice(&family.as_bytes()[..fl]);
+                self.append_history(&line[..n], core::str::from_utf8(&fam[..fl]).unwrap_or("?"));
             }
             HEALTH_WATCH_DIAGNOSIS if msg.cap != NO_CAP => {
                 if badge != BADGE_CLAUDE {
@@ -642,8 +680,9 @@ impl State {
                     return Err(EPERM);
                 }
                 let mut rules = self.rules;
-                rules.diagnose = msg.data[DIAGNOSE] == 1;
-                for (m, &w) in rules.modes.iter_mut().zip(&msg.data) {
+                rules.diagnose = msg.data[1] & 1 == 1;
+                let codes = (0..RULE_WORDS - 1).map(|i| msg.data[0] >> (2 * i) & 3);
+                for (m, w) in rules.modes.iter_mut().zip(codes) {
                     *m = match w {
                         0 => Mode::Off,
                         2 => Mode::Auto,

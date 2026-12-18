@@ -224,6 +224,10 @@ fn main() -> i32 {
     let health_settings =
         ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SETTINGS)
             .expect("init: mint");
+    // securityd logs its fixes in the history (ADR-0061).
+    let health_security =
+        ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SECURITY)
+            .expect("init: mint");
     // The Security Center (A4): claude-d asks it for reports.
     let securityd_ep = ipc::endpoint_create().expect("init: endpoint");
     let security_claude =
@@ -496,6 +500,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(securityd_ep, rights::RECV),
                 Grant::all(securityd_net),
+                Grant::only(health_security, rights::SEND),
             ],
             [0; 4],
             true,

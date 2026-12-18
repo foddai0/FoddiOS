@@ -19,23 +19,27 @@ use libfoddi::syscall::ENOENT;
 pub const HEALTH: Handle = 5;
 
 /// The families shown, as in `foddi_health::FAMILIES`.
-pub const FAMILIES: [(&str, &str); 5] = [
+pub const FAMILIES: [(&str, &str); 6] = [
     ("memory-growth", "settings.health.memory_growth"),
     ("cpu-hog", "settings.health.cpu_hog"),
     ("low-memory", "settings.health.low_memory"),
     ("low-disk", "settings.health.low_disk"),
     ("idle-memory", "settings.health.idle_memory"),
+    ("suspicious-file", "settings.health.suspicious_file"),
 ];
+
+/// Families that are only in the history (no rule of their own).
+const HISTORY_ONLY: [(&str, &str); 1] = [("malicious-file", "settings.history.malicious_file")];
 
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
 const RULES_Y: i32 = 200;
-const RULE_H: i32 = 52;
+const RULE_H: i32 = 48;
 const SEG_W: i32 = 252;
 
 pub struct Page {
     pub status: Option<Status>,
     /// 0 off, 1 ask, 2 auto per family.
-    pub modes: Option<[u64; 6]>,
+    pub modes: Option<[u64; health::RULE_WORDS]>,
     /// The tail of `FoddiOS/actions.log`, read when History opens.
     history: [u8; HISTORY_BYTES],
     history_len: usize,
@@ -78,7 +82,7 @@ pub fn rule_rect(i: usize) -> Rect {
 
 /// The row of the diagnosis switch, below the rules.
 pub fn diagnose_rect() -> Rect {
-    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 108)
+    Rect::new(CONTENT_X, RULES_Y + 44 + FAMILIES.len() as i32 * RULE_H, CONTENT_W, 84)
 }
 
 pub fn seg_rect(i: usize) -> Rect {
@@ -160,12 +164,16 @@ impl Settings<'_> {
         for (i, (_, key)) in FAMILIES.iter().enumerate() {
             let r = rule_rect(i);
             Self::card(c, r, State::Normal);
-            // A family whose repair can lose work says so under its name.
-            let note =
-                (FAMILIES[i].0 == "idle-memory").then(|| tr(l, "settings.health.idle_memory.note"));
+            // A family whose repair can lose work, or whose Ask does not
+            // ask, says so under its name.
+            let note = match FAMILIES[i].0 {
+                "idle-memory" => Some(tr(l, "settings.health.idle_memory.note")),
+                "suspicious-file" => Some(tr(l, "settings.health.suspicious_file.note")),
+                _ => None,
+            };
             if let Some(note) = note {
-                f.medium14.draw(c, r.x + 20, r.y + 18, tr(l, key), color::foreground());
-                f.regular14.draw(c, r.x + 20, r.y + 36, note, color::muted());
+                f.medium14.draw(c, r.x + 20, r.y + 16, tr(l, key), color::foreground());
+                f.regular14.draw(c, r.x + 20, r.y + 33, note, color::muted());
             } else {
                 f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::foreground());
             }
@@ -279,14 +287,17 @@ impl Settings<'_> {
             color::muted(),
         );
         let mut any = false;
+        let mut can_undo = false;
         for (i, e) in history::newest_first(text).take(HISTORY_SHOWN).enumerate() {
             any = true;
             let y = r.y + 44 + i as i32 * HISTORY_ROW_H;
             let family = FAMILIES
                 .iter()
+                .chain(&HISTORY_ONLY)
                 .find(|(name, _)| *name == e.family)
                 .map_or(e.family, |(_, key)| tr(l, key));
             let how = match e.how {
+                _ if e.action == "restore" => tr(l, "settings.history.by_you"),
                 history::How::Auto => tr(l, "settings.history.auto"),
                 history::How::Asked => tr(l, "settings.history.asked"),
             };
@@ -295,15 +306,116 @@ impl Settings<'_> {
             f.medium14.draw(c, r.x + 20, y + 20, head.as_str(), color::foreground());
             let key = match e.action {
                 "end" => "settings.history.end",
+                "quarantine" if e.undo.is_some() => "settings.history.quarantine",
+                "quarantine" => "settings.history.quarantine_known",
+                "restore" => "settings.history.restore",
                 _ => "settings.history.other",
             };
+            match undo_state(text, &e) {
+                Undo::Can => {
+                    can_undo = true;
+                    let t = Target::HistoryUndo(i);
+                    let label = tr(l, "settings.history.undo");
+                    ui::button(
+                        c,
+                        &f.medium14,
+                        undo_rect(self, i),
+                        label,
+                        ButtonKind::Secondary,
+                        self.state(t),
+                    );
+                }
+                Undo::Done => {
+                    let done = tr(l, "settings.history.undone");
+                    let w = f.regular14.width(done);
+                    f.regular14.draw(c, r.right() - 20 - w, y + 30, done, color::muted());
+                }
+                Undo::None => {}
+            }
             let mut buf = [0u8; 128];
             let what = tr_fmt(l, key, e.subject, &mut buf);
             f.regular14.draw(c, r.x + 20, y + 40, what, color::muted());
+        }
+        if can_undo {
+            let hint = tr(l, "settings.history.undo_hint");
+            f.regular14.draw(c, r.x + 20, r.bottom() - 16, hint, color::muted());
         }
         if !any {
             let none = tr(l, "settings.history.none");
             f.regular14.draw(c, r.x + 20, r.y + 70, none, color::muted());
         }
+    }
+}
+
+/// Whether a history line can still be undone.
+enum Undo {
+    None,
+    Can,
+    Done,
+}
+
+/// The quarantined file of an undoable line (`restore:<stored>`).
+fn restorable<'a>(e: &history::Entry<'a>) -> Option<&'a str> {
+    e.undo.and_then(|u| u.strip_prefix("restore:"))
+}
+
+fn undo_state(text: &str, e: &history::Entry) -> Undo {
+    let Some(stored) = restorable(e) else { return Undo::None };
+    // Putting a file back is logged with its stored name as the detail.
+    if history::newest_first(text).any(|r| r.action == "restore" && r.detail == stored) {
+        Undo::Done
+    } else {
+        Undo::Can
+    }
+}
+
+/// The Undo button of the `i`-th row shown.
+fn undo_rect(s: &Settings, i: usize) -> Rect {
+    let w = ui::button_width(&s.f.medium14, tr(s.lang, "settings.history.undo"));
+    let y = 80 + 44 + i as i32 * HISTORY_ROW_H;
+    Rect::new(CONTENT_X + CONTENT_W - 20 - w, y + 9, w, 34)
+}
+
+/// The security buffer Settings hands to securityd for restore requests.
+const SECURITY_BUF: u64 = 0x2400_0000;
+static mut SECURITY_ATTACHED: Option<&'static mut [u8]> = None;
+
+impl Settings<'_> {
+    pub fn history_target(&self, x: i32, y: i32) -> Option<Target> {
+        let text = self.health.history_text();
+        history::newest_first(text)
+            .take(HISTORY_SHOWN)
+            .enumerate()
+            .find(|(i, e)| {
+                matches!(undo_state(text, e), Undo::Can) && undo_rect(self, *i).contains(x, y)
+            })
+            .map(|(i, _)| Target::HistoryUndo(i))
+    }
+
+    /// Undoes the `i`-th row shown: puts its file back from the quarantine.
+    pub fn history_undo(&mut self, i: usize) {
+        let text = self.health.history_text();
+        let Some(stored) = history::newest_first(text).nth(i).as_ref().and_then(restorable) else {
+            return;
+        };
+        let mut name = [0u8; 200];
+        let n = stored.len().min(name.len());
+        name[..n].copy_from_slice(&stored.as_bytes()[..n]);
+        let stored = core::str::from_utf8(&name[..n]).unwrap_or("");
+        // SAFETY: one thread; SECURITY_ATTACHED is only touched here.
+        let slot = unsafe { &mut *core::ptr::addr_of_mut!(SECURITY_ATTACHED) };
+        if slot.is_none() {
+            *slot = libfoddi::security::attach(crate::security::SECURITY, SECURITY_BUF).ok();
+        }
+        let r = match slot.as_mut() {
+            Some(buf) => libfoddi::security::restore(crate::security::SECURITY, buf, stored),
+            None => Err(ENOENT),
+        };
+        match r {
+            Ok(()) => println!("settings: history: undo {stored}: put back"),
+            Err(e) => println!("settings: history: cannot undo {stored}: error {e}"),
+        }
+        self.load_history();
+        println!("settings: history: {} action(s)", self.health.history_count());
     }
 }

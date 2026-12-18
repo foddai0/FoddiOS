@@ -159,6 +159,9 @@ Release (`docs/RELEASING.md`).
 - Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
   minutes while it holds 128 MiB or more is proposed for ending (or ended,
   under the Automatic rule).
+- Disguised downloads moved to the quarantine under the new
+  `suspicious-file` rule (ADR-0061), with Undo in Settings > System > Health >
+  History; every quarantine is logged in the history.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Task Manager Performance view (ADR-0072): live animated charts of the
   processor (per core), memory, each disk, the network, graphics and the
