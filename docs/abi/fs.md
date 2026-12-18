@@ -41,7 +41,7 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 | 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
 | 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 64 slots) |
-| 13 `TRIM` | – | `data[0]` sectors of free space passed to the disk's `TRIM` (ADR-0031); `EINVAL` when the disk cannot trim |
+| 13 `TRIM` | – | `data[0]` sectors of free space passed to the disk's `TRIM` (ADR-0048); `EINVAL` when the disk cannot trim |
 | 14 `FRAGMENTATION` | – | `data[0]` files, `data[1]` files in more than one piece, `data[2]` pieces, `data[3]` clusters in files, `data[4]` clusters of fragmented files, `data[5]` runs of free clusters (`fs::Fragmentation`) |
 | 15 `DEFRAG` | `data[0]` files to move at most | `data[0]` files moved, `data[1]` fragmented files left, `data[2]` files that found no free run large enough |
 | 16 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |

@@ -290,7 +290,7 @@ impl Server {
                 self.refresh();
                 let trimmed = dir.trim_matches('/');
                 let (top, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
-                let mut rb = [0u8; 16];
+                let mut rb = [0u8; PATH_MAX];
                 let mut sb = [0u8; PATH_MAX];
                 let sub = match self.fs.export_root(top, &mut rb) {
                     Some("") => rest,
@@ -334,8 +334,8 @@ impl Server {
             5 => {
                 self.refresh();
                 self.fs.exports(|name| {
-                    let mut path = [0u8; 20];
-                    let n = name.len().min(19);
+                    let mut path = [0u8; 40];
+                    let n = name.len().min(39);
                     path[0] = b'/';
                     path[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
                     w.bool(true);

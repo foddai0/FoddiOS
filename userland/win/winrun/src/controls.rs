@@ -193,7 +193,15 @@ pub(crate) fn register_builtin(name: &str, f: u64, extra: usize, style: u32) {
         instance: 0,
         icon: 0,
         icon_small: 0,
-        cursor: 0,
+        // The arrow, and the I-beam over edit controls, as in Windows.
+        cursor: crate::icons::load(
+            0,
+            &crate::resources::Id::Num(if name == "Edit" { 32513 } else { 32512 }),
+            true,
+            crate::icons::ICON_SIZE,
+            crate::icons::ICON_SIZE,
+            true,
+        ),
         background: 0,
         menu_name: 0,
         unicode: true,

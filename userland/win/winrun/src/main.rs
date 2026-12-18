@@ -31,6 +31,7 @@ mod controls;
 mod env;
 mod files;
 mod gdi;
+mod icons;
 mod input;
 mod layout;
 mod lists;
