@@ -41,8 +41,13 @@ fn main() {
     println!("prompt: {} tokens: {ids:?}", ids.len());
     let mut state = State::new(&model, (ids.len() + max).max(64)).expect("memory");
     let t = Instant::now();
-    for &id in &ids {
-        assert!(model.forward(&mut state, id));
+    for (i, &id) in ids.iter().enumerate() {
+        let ok = if i + 1 == ids.len() {
+            model.forward(&mut state, id)
+        } else {
+            model.feed(&mut state, id)
+        };
+        assert!(ok);
     }
     let prompt_ms = t.elapsed().as_millis();
     let t = Instant::now();

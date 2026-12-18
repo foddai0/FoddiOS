@@ -184,6 +184,7 @@ pub fn sin_cos64(x: f64) -> (f64, f64) {
 }
 
 /// IEEE 754 half precision to f32 (integer operations only).
+#[inline]
 pub fn f16_to_f32(h: u16) -> f32 {
     let sign = ((h as u32) & 0x8000) << 16;
     let exp = ((h >> 10) & 0x1f) as u32;

@@ -54,8 +54,15 @@ fn check(name: &str) {
                 let p = tok.encode(&unhex(prompt), true, true);
                 assert_eq!(p, ids(want_prompt), "{name}: prompt tokens");
                 state.reset();
-                for &t in &p {
-                    assert!(model.forward(&mut state, t));
+                // The prompt without scores but for its last token, as
+                // llmd reads it.
+                for (i, &t) in p.iter().enumerate() {
+                    let ok = if i + 1 == p.len() {
+                        model.forward(&mut state, t)
+                    } else {
+                        model.feed(&mut state, t)
+                    };
+                    assert!(ok);
                 }
                 let logits_line = expect.lines().find(|l| l.starts_with("logits ")).unwrap();
                 for pair in logits_line[7..].split(' ') {

@@ -13,6 +13,8 @@ extern crate alloc;
 
 pub mod chat;
 pub mod gguf;
+#[cfg(target_arch = "x86_64")]
+pub mod kernels;
 pub mod math;
 pub mod model;
 pub mod quant;
