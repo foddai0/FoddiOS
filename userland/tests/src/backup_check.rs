@@ -118,20 +118,49 @@ fn main() -> i32 {
         }
         syscall::sleep_ms(500);
     }
-    let Some(usb) = usb else {
+    // Only the stick of the USB test (it holds usb.txt) is used: other
+    // tests plug in disks that are not FAT32 or must stay as they are.
+    let Some(mut usb) = usb else {
         println!("backup-check: no USB disk, skipped");
         return 0;
     };
+    let marked = match usb.open("usb.txt") {
+        Ok(f) => {
+            usb.close(f);
+            true
+        }
+        Err(_) => false,
+    };
     usb.detach();
+    if !marked {
+        println!("backup-check: not the test stick, skipped");
+        return 0;
+    }
     let Ok(mut disk) = Mount::connect(VFS, "disk", 0x1000_0000) else { return fail("no disk") };
+    let code = run(&mut disk);
+    // Leave the disk as it was, also after a failure: the desktop test that
+    // follows counts its folders.
+    let _ = bk::call(BACKUPD, bk::BK_FORGET);
+    for dir in ["BackupTest", "BackupRestore", "BackupRestore2", "FoddiOS-Replica"] {
+        if remove_all(&mut disk, dir).is_err() {
+            return fail("cleaning up");
+        }
+    }
+    if code == 0 {
+        println!("backup-check: done");
+    }
+    code
+}
+
+fn run(disk: &mut Mount) -> i32 {
     for dir in ["BackupTest", "BackupTest/sub"] {
         if let Ok(f) = disk.create(dir, true) {
             disk.close(f);
         }
     }
-    if !(write_file(&mut disk, "BackupTest/a.txt", b"first version")
-        && write_file(&mut disk, "BackupTest/empty.txt", b"")
-        && write_big(&mut disk, "BackupTest/sub/big.bin"))
+    if !(write_file(disk, "BackupTest/a.txt", b"first version")
+        && write_file(disk, "BackupTest/empty.txt", b"")
+        && write_big(disk, "BackupTest/sub/big.bin"))
     {
         return fail("cannot write the test files");
     }
@@ -183,7 +212,7 @@ fn main() -> i32 {
     }
 
     // A new size: the file is read again even if its time did not change.
-    if !write_file(&mut disk, "BackupTest/a.txt", b"second version") {
+    if !write_file(disk, "BackupTest/a.txt", b"second version") {
         return fail("cannot change a file");
     }
     let Ok(r2) = text.call(BACKUPD, bk::BK_RUN, "") else { return fail("second run") };
@@ -202,9 +231,9 @@ fn main() -> i32 {
     if text.call(BACKUPD, bk::BK_RESTORE, "0\nBackupTest\n/disk/BackupRestore\n").is_err() {
         return fail("restore of the first snapshot");
     }
-    if !same_text(&mut disk, "BackupRestore/BackupTest/a.txt", b"first version")
-        || !same_text(&mut disk, "BackupRestore/BackupTest/empty.txt", b"")
-        || !same_big(&mut disk, "BackupRestore/BackupTest/sub/big.bin")
+    if !same_text(disk, "BackupRestore/BackupTest/a.txt", b"first version")
+        || !same_text(disk, "BackupRestore/BackupTest/empty.txt", b"")
+        || !same_big(disk, "BackupRestore/BackupTest/sub/big.bin")
     {
         return fail("restored files differ");
     }
@@ -223,28 +252,21 @@ fn main() -> i32 {
     if text.call(BACKUPD, bk::BK_RESTORE, "1\nBackupTest/a.txt\n/disk/BackupRestore2\n").is_err() {
         return fail("restore from the replica");
     }
-    if !same_text(&mut disk, "BackupRestore2/a.txt", b"second version") {
+    if !same_text(disk, "BackupRestore2/a.txt", b"second version") {
         return fail("file restored from the replica differs");
     }
     println!("backup-check: restored from the replica alone");
 
-    // Leave the disk as it was: the desktop test that follows counts its
-    // folders.
     if bk::call(BACKUPD, bk::BK_FORGET).is_err() {
         return fail("forgetting the plan");
     }
-    for dir in ["BackupTest", "BackupRestore", "BackupRestore2", "FoddiOS-Replica"] {
-        if remove_all(&mut disk, dir).is_err() {
-            return fail("cleaning up");
-        }
-    }
-    println!("backup-check: done");
     0
 }
 
 /// Removes a folder and everything in it.
+/// A folder that is not there is fine.
 fn remove_all(m: &mut Mount, path: &str) -> Result<(), i64> {
-    let dir = m.open(path)?;
+    let Ok(dir) = m.open(path) else { return Ok(()) };
     if dir.is_dir {
         loop {
             // Always the first entry: each one is removed before the next.
