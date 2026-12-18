@@ -14,6 +14,9 @@ release moves it under its version when `develop` is merged into `main`.
   repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
   and recovery code), backup, restore, retention and prune, checks, and
   replication across several destinations with failover.
+- `backupd`, the backup service (S7 step 2): plans with a schedule and
+  retention, backups to folders on a USB disk or another volume with a
+  replica, restore of a snapshot, a folder or one file.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

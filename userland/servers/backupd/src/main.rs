@@ -1,0 +1,482 @@
+//! `backupd`: backups of the user's files to the destinations they pick,
+//! with replicas (ADR-0058). The repository format, backup, restore,
+//! retention and replication are in `foddi-backup`; this service keeps the
+//! plan, runs it on its schedule and when asked, and reaches the
+//! destinations.
+//!
+//! Its own files are in `FoddiOS/backup/` on the data disk, which is never
+//! backed up:
+//!
+//! ```text
+//! plan         the plan (foddi_backup::plan)
+//! passphrase   unlocks the repository for scheduled runs
+//! state        last=<unix ms> result=<code> snapshots=<n> outcomes=<word>
+//! ```
+//!
+//! Destinations reached so far: folders on FoddiOS volumes (a USB disk, a
+//! second disk). The network kinds come in later steps; until then a plan
+//! lists them as unreachable.
+//!
+//! Protocol: `libfoddi::backup`. Capabilities: 0 = vfs (SEND), 1 = its
+//! endpoint (RECV).
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod heap;
+mod vfs;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt::Write;
+use foddi_backup::chunker::Params;
+use foddi_backup::keys::DEFAULT_ITERATIONS;
+use foddi_backup::plan::{DestKind, DestOutcome, Plan};
+use foddi_backup::repo::{BackupOptions, Repository};
+use foddi_backup::store::Store;
+use foddi_backup::{Error, Rng};
+use libfoddi::backup::*;
+use libfoddi::fs::Mount;
+use libfoddi::ipc::{self, Handle, Message};
+use libfoddi::println;
+use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT, ENOSYS};
+use vfs::{Files, FolderStore};
+
+libfoddi::entry!(main);
+
+const VFS: Handle = 0;
+const ENDPOINT: Handle = 1;
+
+const DISK_BUF: u64 = 0x1000_0000;
+/// Where a request's text object is mapped while it is served.
+const TEXT_MAP: u64 = 0x1100_0000;
+/// Mount windows of the destinations (16 MiB each) and of the files.
+const STORE_BASE: u64 = 0x2000_0000;
+const STORE_SPAN: u64 = 0x100_0000;
+const FILES_BASE: u64 = 0x3000_0000;
+
+const DIR: &str = "FoddiOS/backup";
+const PLAN: &str = "FoddiOS/backup/plan";
+const PASSPHRASE: &str = "FoddiOS/backup/passphrase";
+const STATE: &str = "FoddiOS/backup/state";
+
+/// The schedule is looked at once a minute.
+const TICK_MS: u64 = 60_000;
+/// Chunk and pack sizes of new repositories: smaller than the format's
+/// defaults, so a run fits in the memory of small machines.
+const CHUNKS: Params = Params { min: 256 << 10, avg: 1 << 20, max: 4 << 20 };
+const PACK: u32 = 8 << 20;
+const HOST: &str = "FoddiOS";
+
+struct KernelRng;
+impl Rng for KernelRng {
+    fn fill(&mut self, out: &mut [u8]) {
+        syscall::random(out);
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct State {
+    last_ms: u64,
+    result: i64,
+    snapshots: u64,
+    outcomes: u64,
+}
+
+struct Backupd {
+    disk: Option<Mount>,
+    plan: Option<Plan>,
+    passphrase: Option<String>,
+    state: State,
+}
+
+fn errno(e: &Error) -> i64 {
+    match e {
+        Error::NotFound(_) => ENOENT,
+        Error::WrongKey => EACCES,
+        Error::Unsupported(_) => EINVAL,
+        _ => EIO,
+    }
+}
+
+fn read_text(m: &mut Mount, path: &str) -> Option<String> {
+    let f = m.open(path).ok()?;
+    let mut buf = alloc::vec![0u8; f.size.min(64 * 1024) as usize];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    buf.truncate(n);
+    String::from_utf8(buf).ok()
+}
+
+impl Backupd {
+    fn load(&mut self) {
+        let Some(m) = self.disk.as_mut() else {
+            println!("backupd: no disk, nothing to do");
+            return;
+        };
+        if let Some(text) = read_text(m, PLAN) {
+            match Plan::parse(&text) {
+                Ok(p) => self.plan = Some(p),
+                Err(e) => println!("backupd: plan line {}: {}", e.line, e.what),
+            }
+        }
+        self.passphrase = read_text(m, PASSPHRASE).map(|s| s.trim_end_matches('\n').to_string());
+        if let Some(text) = read_text(m, STATE) {
+            for item in text.split_whitespace() {
+                match item.split_once('=') {
+                    Some(("last", v)) => self.state.last_ms = v.parse().unwrap_or(0),
+                    Some(("result", v)) => self.state.result = v.parse().unwrap_or(0),
+                    Some(("snapshots", v)) => self.state.snapshots = v.parse().unwrap_or(0),
+                    Some(("outcomes", v)) => self.state.outcomes = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn save(&mut self, path: &str, text: &str) -> Result<(), i64> {
+        let m = self.disk.as_mut().ok_or(ENOENT)?;
+        for dir in ["FoddiOS", DIR] {
+            if let Ok(f) = m.create(dir, true) {
+                m.close(f);
+            }
+        }
+        m.save(path, text.as_bytes())
+    }
+
+    fn save_state(&mut self) {
+        let s = self.state;
+        let text = format!(
+            "last={} result={} snapshots={} outcomes={}\n",
+            s.last_ms, s.result, s.snapshots, s.outcomes
+        );
+        if let Err(e) = self.save(STATE, &text) {
+            println!("backupd: cannot save the state: error {e}");
+        }
+    }
+
+    /// Connects to every destination of the plan that can be reached now.
+    fn stores(plan: &Plan) -> Vec<Option<FolderStore>> {
+        plan.destinations
+            .iter()
+            .enumerate()
+            .map(|(i, d)| match d.kind {
+                DestKind::Folder => {
+                    match FolderStore::open(VFS, STORE_BASE + i as u64 * STORE_SPAN, &d.address) {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            println!(
+                                "backupd: destination {} ({}) cannot be reached: {:?}",
+                                i + 1,
+                                d.address,
+                                e
+                            );
+                            None
+                        }
+                    }
+                }
+                k => {
+                    println!("backupd: destination {} ({}) is not supported yet", i + 1, k.name());
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn setup(&mut self, text: &str, out: &mut String) -> Result<(), i64> {
+        let (pass, plan_text) = text.split_once('\n').ok_or(EINVAL)?;
+        if pass.len() < 8 {
+            return Err(EINVAL);
+        }
+        let plan = Plan::parse(plan_text).map_err(|e| {
+            println!("backupd: plan line {}: {}", e.line, e.what);
+            EINVAL
+        })?;
+        let first = &plan.destinations[0];
+        if first.kind != DestKind::Folder {
+            return Err(ENOSYS);
+        }
+        let store = FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
+        match Repository::init(store, pass, DEFAULT_ITERATIONS, CHUNKS, PACK, &mut KernelRng) {
+            Ok((_, code)) => {
+                println!("backupd: new backup made in {}", first.address);
+                out.push_str(&code);
+            }
+            Err(Error::Exists) => {
+                let store =
+                    FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
+                Repository::open(store, pass).map_err(|e| errno(&e))?;
+                println!("backupd: joined the backup in {}", first.address);
+            }
+            Err(e) => return Err(errno(&e)),
+        }
+        self.save(PLAN, &plan.to_text())?;
+        self.save(PASSPHRASE, pass)?;
+        println!("backupd: plan '{}' with {} destination(s)", plan.name, plan.destinations.len());
+        self.plan = Some(plan);
+        self.passphrase = Some(pass.to_string());
+        self.state = State::default();
+        self.save_state();
+        Ok(())
+    }
+
+    fn run(&mut self, reply: &mut Message) -> Result<(), i64> {
+        let (Some(plan), Some(pass)) = (self.plan.clone(), self.passphrase.clone()) else {
+            return Err(ENOENT);
+        };
+        let mut stores = Self::stores(&plan);
+        let mut refs: Vec<Option<&mut dyn Store>> =
+            stores.iter_mut().map(|s| s.as_mut().map(|x| x as &mut dyn Store)).collect();
+        let paths: Vec<&str> = plan.sources.iter().map(String::as_str).collect();
+        let exclude: Vec<&str> = plan.exclude.iter().map(String::as_str).collect();
+        let opts = BackupOptions {
+            paths: &paths,
+            exclude: &exclude,
+            host: HOST,
+            time: syscall::time_now_ms() / 1000,
+        };
+        let mut files = Files::new(VFS, FILES_BASE);
+        let result = foddi_backup::plan::run(
+            &mut refs,
+            &pass,
+            &mut files,
+            &opts,
+            &plan.keep,
+            &mut KernelRng,
+        );
+        files.finish();
+        drop(files);
+        self.state.last_ms = syscall::time_now_ms();
+        let r = match result {
+            Ok(rep) => {
+                let mut word = 0u64;
+                for (i, o) in rep.outcomes.iter().enumerate().take(32) {
+                    let code = match o {
+                        DestOutcome::Unreachable => OUT_UNREACHABLE,
+                        DestOutcome::Written => OUT_WRITTEN,
+                        DestOutcome::Mirrored { .. } => OUT_MIRRORED,
+                        DestOutcome::Failed(e) => {
+                            println!("backupd: destination {}: {:?}", i + 1, e);
+                            OUT_FAILED
+                        }
+                    };
+                    word |= code << (2 * i);
+                }
+                drop(refs);
+                let snapshots = stores
+                    .iter_mut()
+                    .zip(&rep.outcomes)
+                    .find(|(_, o)| **o == DestOutcome::Written)
+                    .and_then(|(s, _)| s.as_mut())
+                    .map(|s| s.list("snapshots/").map(|l| l.len()).unwrap_or(0))
+                    .unwrap_or(0);
+                let s = &rep.stats;
+                println!(
+                    "backupd: backup done: {} files, {} bytes, {} new, {} left out, {} snapshot(s), {} freed",
+                    s.files, s.bytes, s.added, s.errors, snapshots, rep.prune.bytes_freed
+                );
+                for p in &s.skipped {
+                    println!("backupd: left out {p}");
+                }
+                reply.data[1..6].copy_from_slice(&[s.files, s.bytes, s.added, s.errors, word]);
+                self.state.snapshots = snapshots as u64;
+                self.state.outcomes = word;
+                Ok(())
+            }
+            Err(e) => {
+                println!("backupd: backup failed: {:?}", e);
+                Err(errno(&e))
+            }
+        };
+        self.state.result = r.err().unwrap_or(0);
+        self.save_state();
+        r
+    }
+
+    /// A repository on the first destination that can be reached.
+    fn open_any(&mut self) -> Result<Repository<FolderStore>, i64> {
+        let (Some(plan), Some(pass)) = (self.plan.as_ref(), self.passphrase.as_ref()) else {
+            return Err(ENOENT);
+        };
+        let mut last = ENOENT;
+        for s in Self::stores(plan).into_iter().flatten() {
+            match Repository::open(s, pass) {
+                Ok(r) => return Ok(r),
+                Err(e) => last = errno(&e),
+            }
+        }
+        Err(last)
+    }
+
+    fn snapshots(&mut self, out: &mut String) -> Result<(), i64> {
+        let mut repo = self.open_any()?;
+        for (_, s) in repo.snapshots().map_err(|e| errno(&e))? {
+            let _ = writeln!(
+                out,
+                "{} {} {} {}",
+                s.time * 1000,
+                s.stats.files,
+                s.stats.bytes,
+                s.stats.errors
+            );
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, text: &str, reply: &mut Message) -> Result<(), i64> {
+        let mut lines = text.split('\n');
+        let index: usize = lines.next().and_then(|l| l.trim().parse().ok()).ok_or(EINVAL)?;
+        let path = lines.next().ok_or(EINVAL)?.trim();
+        let target = lines.next().ok_or(EINVAL)?.trim();
+        if vfs::split(target).is_none() {
+            return Err(EINVAL);
+        }
+        let mut repo = self.open_any()?;
+        let snaps = repo.snapshots().map_err(|e| errno(&e))?;
+        let (id, _) = snaps.get(index).ok_or(ENOENT)?;
+        let mut files = Files::new(VFS, FILES_BASE);
+        let r = repo.restore(id, path, &mut files, target);
+        files.finish();
+        match r {
+            Ok(st) => {
+                println!(
+                    "backupd: restored {} files, {} bytes into {}",
+                    st.files, st.bytes, target
+                );
+                reply.data[1] = st.files;
+                reply.data[2] = st.bytes;
+                Ok(())
+            }
+            Err(e) => {
+                println!("backupd: restore failed: {:?}", e);
+                Err(errno(&e))
+            }
+        }
+    }
+
+    fn status(&self, reply: &mut Message) {
+        let s = self.state;
+        let state = if self.plan.is_some() && self.passphrase.is_some() {
+            STATE_READY
+        } else {
+            STATE_NO_PLAN
+        };
+        let n = self.plan.as_ref().map_or(0, |p| p.destinations.len() as u64);
+        reply.data = [state, s.snapshots, s.last_ms, s.result as u64, n, s.outcomes];
+    }
+
+    fn due(&self) -> bool {
+        let Some(plan) = self.plan.as_ref() else { return false };
+        if self.passphrase.is_none() {
+            return false;
+        }
+        let now = syscall::time_now_ms() / 1000;
+        // Before the clock is set from the network it may be years off.
+        if now < 1_700_000_000 {
+            return false;
+        }
+        let zone = foddi_locale::time::Zone::from_id(syscall::time_zone());
+        let offset = zone.offset_at(now as i64);
+        let last = (self.state.last_ms != 0).then_some(self.state.last_ms / 1000);
+        plan.schedule.due(last, now, offset)
+    }
+
+    fn request(&mut self, msg: &Message, text: &mut [u8], reply: &mut Message) -> Result<(), i64> {
+        let n = (msg.data[0] as usize).min(text.len());
+        let input = core::str::from_utf8(&text[..n]).map_err(|_| EINVAL)?.to_string();
+        let mut out = String::new();
+        match msg.label {
+            BK_STATUS => {}
+            BK_SETUP => self.setup(&input, &mut out)?,
+            BK_RUN => self.run(reply)?,
+            BK_SNAPSHOTS => self.snapshots(&mut out)?,
+            BK_RESTORE => self.restore(&input, reply)?,
+            BK_FORGET => {
+                self.plan = None;
+                self.passphrase = None;
+                if let Some(m) = self.disk.as_mut() {
+                    let _ = m.remove(PLAN);
+                    let _ = m.remove(PASSPHRASE);
+                }
+                println!("backupd: plan forgotten");
+            }
+            _ => return Err(EINVAL),
+        }
+        let len = out.len().min(text.len());
+        text[..len].copy_from_slice(&out.as_bytes()[..len]);
+        reply.data[0] = len as u64;
+        Ok(())
+    }
+}
+
+fn main() -> i32 {
+    let mut b = Backupd {
+        disk: Mount::connect(VFS, "disk", DISK_BUF).ok(),
+        plan: None,
+        passphrase: None,
+        state: State::default(),
+    };
+    b.load();
+    match &b.plan {
+        Some(p) => println!(
+            "backupd: ready, plan '{}' with {} destination(s)",
+            p.name,
+            p.destinations.len()
+        ),
+        None => println!("backupd: ready, no plan"),
+    }
+    let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
+    let Ok(timer) = timer else {
+        println!("backupd: cannot set up the timer");
+        return 1;
+    };
+    let _ = ipc::notify_after(timer, 1, TICK_MS);
+    let mut msg = Message::new(0);
+    loop {
+        let Ok(token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+        if msg.label == ipc::NOTIFICATION {
+            if b.due() {
+                println!("backupd: scheduled run");
+                let mut r = Message::new(0);
+                let _ = b.run(&mut r);
+            }
+            let _ = ipc::notify_after(timer, 1, TICK_MS);
+            continue;
+        }
+        let mut reply = Message::new(0);
+        let mut empty = [0u8; 0];
+        let mapped = msg.cap != ipc::NO_CAP && ipc::mem_map(msg.cap as Handle, TEXT_MAP).is_ok();
+        let text: &mut [u8] = if mapped {
+            // SAFETY: the caller's object (PAGE bytes, see libfoddi::backup)
+            // is mapped at TEXT_MAP until the reply; nothing else uses it.
+            unsafe { core::slice::from_raw_parts_mut(TEXT_MAP as *mut u8, PAGE) }
+        } else {
+            &mut empty
+        };
+        let r = b.request(&msg, text, &mut reply);
+        if mapped {
+            let _ = ipc::mem_unmap(TEXT_MAP);
+        }
+        if msg.cap != ipc::NO_CAP {
+            let _ = ipc::cap_close(msg.cap as Handle);
+        }
+        if let Err(e) = r {
+            reply = Message::new(e as u64);
+        }
+        b.status_into(&msg, &mut reply);
+        let _ = ipc::reply(token, &reply);
+    }
+}
+
+impl Backupd {
+    /// A status request's reply carries the status; other replies keep
+    /// their own words.
+    fn status_into(&self, msg: &Message, reply: &mut Message) {
+        if msg.label == BK_STATUS && reply.label == 0 {
+            self.status(reply);
+        }
+    }
+}
