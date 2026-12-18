@@ -43,10 +43,13 @@ moves must not make the desktop slower to use, on any of these.
   how long drawing it and composing the screen took, and waits at least
   eight times as long before the next one, and never less than 125 ms. A
   moving wallpaper therefore takes at most about an eighth of one
-  processor however slow the computer is: on fast hardware it runs at up
-  to 8 frames per second, under emulation at about one. The motion is slow
-  (the waves take minutes to come round), so low frame rates still look
-  smooth.
+  processor: on fast hardware it runs at up to 8 frames per second. Where
+  a frame takes more than 50 ms (an old computer, or an emulated one, as
+  in the boot tests) the wait is forty times the frame instead: each frame
+  holds up the display server for that long, so there the wallpaper moves
+  once every few seconds and leaves the machine to the user. The motion is
+  slow (the waves take minutes to come round), so low frame rates still
+  look smooth.
 - **Time is the time since boot**, so the lock screen and the desktop
   continue each other's motion, and a picture drawn once (the previews)
   uses a fixed moment.
@@ -66,7 +69,7 @@ moves must not make the desktop slower to use, on any of these.
 - The default desktop now moves. Screenshots taken by the tests no longer
   have fixed wallpaper pixels: `tools/check-screen.py` gained `X,Y!=RRGGBB`
   and `moved=OTHER`, and the desktop test checks that two pictures taken
-  three seconds apart differ and that Glow and Aurora can be chosen.
+  three frames apart differ and that Glow and Aurora can be chosen.
 - The wallpaper still redraws while a maximized window hides it. Skipping
   that needs the display server to tell the shell what is visible; it is
   noted in `docs/BACKLOG.md`.

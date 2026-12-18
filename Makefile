@@ -321,12 +321,13 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
 
 # Background (ADR-0063), from the Appearance page: open Background, pick
 # Glow (it stands still), then Aurora again and take two pictures three
-# seconds apart: the aurora must have moved between them.
+# frames apart (however long the machine takes for them): the aurora must
+# have moved between them.
 WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
   dump:build/screen-wallpaper-glow-$$fw.ppm \
   move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
-  dump:build/screen-wallpaper-aurora-$$fw.ppm wait:3 dump:build/screen-wallpaper-later-$$fw.ppm
+  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -551,7 +552,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
