@@ -5,7 +5,11 @@
 //! floats, SSE2 assembly, the heap, files read through vfs). Without the
 //! folder (every real system) it does nothing.
 //!
-//! Capabilities: 0 = the vfs endpoint.
+//! Then it asks `llmd` for an answer from the tiny Qwen 2 model in
+//! `FoddiOS/models` and checks the text and the reuse of the cache on a
+//! second turn.
+//!
+//! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1).
 
 #![no_std]
 #![no_main]
@@ -20,12 +24,15 @@ use foddi_llm::sample::argmax;
 use foddi_llm::tokenizer::Tokenizer;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
+use libfoddi::llm::{self, LocalModels};
 use libfoddi::println;
 
 libfoddi::entry!(main);
 libfoddi::heap!();
 
 const VFS: Handle = 0;
+const LLMD: Handle = 1;
+const LLMD_BUF: u64 = 0x3000_0000;
 const MODELS: [&str; 3] = ["tiny-llama-f32", "tiny-llama-mixed", "tiny-qwen2-k"];
 
 fn read(disk: &mut Mount, path: &str) -> Option<Vec<u8>> {
@@ -99,6 +106,105 @@ fn check(name: &str, data: &[u8], expect: &str) -> Result<(usize, u64), String> 
     Ok((texts, ms))
 }
 
+/// The reference's greedy answer as text, up to the first token that ends
+/// the turn.
+fn expected_answer(data: &[u8], expect: &str) -> Option<String> {
+    let file = Gguf::parse(data).ok()?;
+    let tok = Tokenizer::load(&file).ok()?;
+    let format = foddi_llm::chat::Format::detect(file.get_str("tokenizer.chat_template"));
+    let stops = format.stop_tokens(&tok);
+    let line = expect.lines().find(|l| l.starts_with("generate "))?;
+    let want = ids(line.split_once(" | ")?.1);
+    let end = want.iter().position(|t| stops.contains(t)).unwrap_or(want.len());
+    Some(tok.decode(&want[..end]))
+}
+
+/// One answer from llmd, greedily, at most 12 tokens.
+fn ask(m: &mut LocalModels, turns: &[(u8, &str)]) -> Result<(String, u64, u64), i64> {
+    let mut at = 0;
+    for (role, text) in turns {
+        at = llm::put_record(m.buffer(), at, *role, text).ok_or(-22i64)?;
+    }
+    let (_, cached) = m.chat(at, 0, 12, 1)?;
+    let mut text = String::new();
+    loop {
+        let p = m.next()?;
+        text.push_str(core::str::from_utf8(&m.buffer()[..p.text_len]).unwrap_or("?"));
+        if p.finished() {
+            return Ok((text, cached, p.tokens));
+        }
+        if p.state == llm::STATE_IDLE {
+            return Err(-5);
+        }
+    }
+}
+
+fn service(disk: &mut Mount) -> bool {
+    let name = "tiny-qwen2-k";
+    let (Some(data), Some(expect)) = (
+        read(disk, &alloc::format!("FoddiOS/llm-test/{name}.gguf")),
+        read(disk, &alloc::format!("FoddiOS/llm-test/{name}.expect")),
+    ) else {
+        return false;
+    };
+    let Some(want) = expected_answer(&data, &String::from_utf8_lossy(&expect)) else {
+        return false;
+    };
+    drop(data);
+    let Ok(mut m) = LocalModels::connect(LLMD, LLMD_BUF) else {
+        println!("llm-check: cannot reach llmd");
+        return false;
+    };
+    match m.models() {
+        Ok((n, list)) => println!(
+            "llm-check: llmd lists {n} models: {}",
+            list.replace('\n', " ").replace('\t', ":")
+        ),
+        Err(e) => {
+            println!("llm-check: llmd list failed: error {e}");
+            return false;
+        }
+    }
+    if let Err(e) = m.load(&alloc::format!("{name}.gguf")) {
+        println!("llm-check: llmd cannot load {name}: error {e}");
+        return false;
+    }
+    match ask(&mut m, &[(llm::ROLE_USER, "ciao come stai")]) {
+        Ok((text, _, tokens)) if text == want => {
+            println!("llm-check: llmd answered as the reference ({tokens} tokens)");
+            match ask(
+                &mut m,
+                &[
+                    (llm::ROLE_USER, "ciao come stai"),
+                    (llm::ROLE_ASSISTANT, &text),
+                    (llm::ROLE_USER, "grazie"),
+                ],
+            ) {
+                Ok((_, cached, _)) if cached > 0 => {
+                    println!("llm-check: llmd reused {cached} cached tokens on the second turn");
+                    true
+                }
+                Ok((_, cached, _)) => {
+                    println!("llm-check: llmd reused {cached} cached tokens, expected more");
+                    false
+                }
+                Err(e) => {
+                    println!("llm-check: llmd second turn failed: error {e}");
+                    false
+                }
+            }
+        }
+        Ok((text, _, _)) => {
+            println!("llm-check: llmd answered {text:?}, the reference {want:?}");
+            false
+        }
+        Err(e) => {
+            println!("llm-check: llmd answer failed: error {e}");
+            false
+        }
+    }
+}
+
 fn main() -> i32 {
     let Ok(mut disk) = Mount::connect(VFS, "disk", 0x2000_0000) else { return 0 };
     if disk.open("FoddiOS/llm-test").is_err() {
@@ -125,6 +231,9 @@ fn main() -> i32 {
                 failed += 1;
             }
         }
+    }
+    if !service(&mut disk) {
+        failed += 1;
     }
     if failed == 0 {
         println!("llm-check: done");

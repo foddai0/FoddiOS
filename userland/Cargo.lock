@@ -270,6 +270,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "llmd"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+ "libfoddi",
+]
+
+[[package]]
 name = "megaraid"
 version = "0.1.0"
 dependencies = [

@@ -17,6 +17,7 @@ pub mod fs;
 pub mod health;
 pub mod heap;
 pub mod ipc;
+pub mod llm;
 pub mod net;
 pub mod optimize;
 pub mod process;

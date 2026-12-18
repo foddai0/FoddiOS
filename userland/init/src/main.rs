@@ -188,6 +188,11 @@ fn main() -> i32 {
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
+    // llmd's endpoint (local models, ADR-0055): the engine check uses
+    // badge 1, the shell passes badge 2 on to the Models app.
+    let llmd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND, 1).expect("init: mint");
+    let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -486,6 +491,13 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Local language models (ADR-0055).
+        Service::new(
+            "llmd",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(llmd_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -520,6 +532,8 @@ fn main() -> i32 {
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
+                // Local models, passed on to the Models app.
+                Grant::all(llmd_apps),
             ],
             [slot, 0, 0, 0],
             true,
@@ -536,7 +550,12 @@ fn main() -> i32 {
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Checks the local model engine on the tiny test models, when the
         // disk has them (only tests put them there; ADR-0055).
-        Service::new("llm-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        Service::new(
+            "llm-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check)],
+            [0; 4],
+            false,
+        ),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.
