@@ -24,7 +24,10 @@ release moves it under its version when `develop` is merged into `main`.
   opens it from anywhere. Boot tests open apps with `app:<id>`.
 - Settings > Updates: "Restart by itself at night", for servers (off by
   default).
-
+- Calculator app (standard and scientific, memory, history, degrees, radians
+  and grads) and Weather app with Open-Meteo data (place search, saved places,
+  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  cloud and pressure layers), on a new math library (ADR-0057, M34).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

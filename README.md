@@ -85,6 +85,10 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+The Weather app sends only the places you search for, save or click on the
+map to Open-Meteo.com, as coordinates rounded to about a kilometre; it never
+looks up where you are. Open-Meteo sees your internet address and, by its own
+policy, keeps request logs for up to 90 days.
 
 ## Security
 

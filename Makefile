@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -438,6 +438,28 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
+# Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
+# app to the stand-in service of tools/nethelper.py. The Calculator (window
+# content at 326,80) adds 12 + 30 from the keyboard, switches to Scientific
+# and works out 2^10 - sqrt(9) (1.021 in Italian). Weather (content at
+# 72,80) looks up "cagliari", opens the first place, saves it with the
+# star, opens the map, switches to the temperature layer, clicks a point
+# and asks for the forecast there; the host then checks the saved place in
+# FoddiOS/weather.conf.
+APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
+  1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
+  move:-2000,-2000 move:540,110 press release until:calculator:_mode_Scientific wait:0.5 \
+  2 shift-6 1 0 minus 9 shift-2 ret until:calculator:_result_1.021 wait:0.5 dump:build/screen-calculator-$$fw.ppm \
+  app:weather until:weather:_ready wait:1 \
+  move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
+  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
+  move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
+  move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
+  move:-2000,-2000 move:636,450 press release until:weather:_point_at wait:1 dump:build/screen-weather-point-$$fw.ppm \
+  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1
+
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
@@ -738,6 +760,17 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  cp $(DISK) build/disk-apps-$$fw.img; \
+	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
+	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
+	      "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
+	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
+	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-map-$$fw.ppm has=ec7a32 || exit 1; \
+	  mtype -i build/disk-apps-$$fw.img ::/FoddiOS/weather.conf | grep -q '^place=Cagliari|Sardegna, Italia|39.23|9.12' || { echo "weather.conf: no saved place"; exit 1; }; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \

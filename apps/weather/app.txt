@@ -1,0 +1,9 @@
+id weather
+version 1.0.0
+name.en Weather
+name.it Meteo
+icon CLOUD_SUN
+color 0891b2
+service netfiles
+order 64
+pinned no

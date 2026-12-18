@@ -32,6 +32,7 @@
 | V3 | VM | **Virtual machine monitor** | Serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | A Linux guest boots to a shell | In progress | 10–15 days |
 | V4 | VM | **Virtual switch** | External (bridge, one IP per VM from the real network), internal and NAT switches in `netd` | Two guests and FoddiOS each have their own IP and ping each other | In progress | 7–10 days |
 | M31 | Core | **Bundled apps updated on their own** | Bundled apps (Browser, Calendar, Mail, Terminal) in the top-level `apps/` folder with their own id, version and signed package; `updated` installs newer apps on the boot partition and the shell starts the newest copy (ADR-0052) | An installed system updates the browser from the test server without a system update | In progress | 4–6 days |
+| M34 | Desktop | **Weather and Calculator** | Calculator app (standard and scientific, memory, history, degrees/radians/grads) on our own math library; Weather app on Open-Meteo's open data (no key): place search, saved places, current conditions, 48 hours and 10 days, and a world map from Natural Earth with wind particles, temperature, rain, cloud and pressure layers over 48 hours (ADR-0057) | In the boot test the calculator computes a standard and a scientific expression, and the weather app finds a place, saves it, shows its forecast and the temperature map, and opens the forecast of a point clicked on the map | In progress | 4–6 days |
 
 ## To do (in planned order)
 
