@@ -14,6 +14,10 @@ pub const UPDATE_CHECK: u64 = 2;
 /// Restarts into an installed update. Refused (`EINVAL`) when none waits;
 /// otherwise there is no reply.
 pub const UPDATE_RESTART: u64 = 3;
+/// Signals `data[0]` (bits) on the notification passed as the message's
+/// capability whenever the state changes (the shell's notification
+/// centre). One watcher; a new one replaces the old.
+pub const UPDATE_WATCH: u64 = 4;
 /// Restarts into a waiting update by itself at night, 03:00-04:59 local
 /// time (`data[0]` 1), or only when the user asks (0, the default). For
 /// servers without anyone at the screen. Reply: the status.
@@ -173,6 +177,19 @@ impl Updates {
 
     pub fn check(&self) -> Result<Status, i64> {
         self.call(UPDATE_CHECK)
+    }
+
+    /// Signals `bits` on `notification` when the update state changes.
+    pub fn watch(&self, notification: Handle, bits: u64) -> Result<(), i64> {
+        let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+        let mut msg = Message::new(UPDATE_WATCH);
+        msg.cap = send as u64;
+        msg.data[0] = bits;
+        let result = ipc::call(self.ep, &mut msg).and_then(|_| {
+            if (msg.label as i64) < 0 { Err(msg.label as i64) } else { Ok(()) }
+        });
+        let _ = ipc::cap_close(send);
+        result
     }
 
     /// Turns restarting into updates at night on or off.

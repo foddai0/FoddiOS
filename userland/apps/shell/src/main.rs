@@ -11,10 +11,10 @@
 //! and GRANT, passed on to the installer), 7 = system control (power off
 //! and restart from the Start menu; passed on to the Task Manager and the
 //! installer), 8 = the update service's endpoint (SEND and GRANT, passed on
-//! to Settings and About), 9 = netd's endpoint without a badge (SEND and
+//! to Settings and About; the notification centre watches it), 9 = netd's endpoint without a badge (SEND and
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
-//! notification card, passed on to Settings, 11 = the health monitor
+//! notification centre, passed on to Settings, 11 = the health monitor
 //! (passed on to Settings), 12 = the optimization service `optimd`
 //! (passed on to Settings), 13 = the time service `timed` (SEND and
 //! GRANT, passed on to Settings). Start argument 0: the system slot (0
@@ -33,7 +33,7 @@ mod calendar;
 mod desktop;
 mod health_card;
 mod lock;
-mod notice;
+mod notify;
 mod profile;
 mod setup;
 
@@ -86,6 +86,8 @@ pub const TIMER_CLOCK: u64 = 1 << 2;
 pub const TIMER_DISKS: u64 = 1 << 3;
 /// healthd signals it when its repair proposals change.
 pub const TIMER_HEALTH: u64 = 1 << 4;
+/// updated signals it when the update state changes.
+pub const TIMER_UPDATES: u64 = 1 << 5;
 /// The kernel signals it when the power button is pressed.
 pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.

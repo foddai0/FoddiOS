@@ -177,6 +177,10 @@ Release (`docs/RELEASING.md`).
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Notifications: new notices show as a card above the taskbar and stay in
+  a list behind the new bell icon (dot for unseen ones, "Clear all"); a
+  failed check for updates and an update ready to install are notified,
+  as disk alerts already were (ADR-0065).
 - Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
   (Windows with Docker Desktop too), with the parts of `make test` side
   by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
@@ -310,6 +314,8 @@ Release (`docs/RELEASING.md`).
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The Linux VM test no longer fails when a late kernel message lands in the guest's
+  prompt: the guest's init keeps kernel messages off the console.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"

@@ -99,7 +99,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D5 | Display server crash recovery; `ipc_call` timeouts; desktop log saved for the next boot (from `docs/AUDIT-2026-12.md` in PR #33) | Killing the display server in a test brings the desktop back | M | todo |
 | D6 | Browser next steps (PR #35): images (PNG, JPEG, GIF), gzip, forms and cookies, loading in a thread, floats/flexbox; JavaScript later as its own milestone | A local test page with an image, a form and a cookie renders and submits | L | todo |
 | D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |
-| D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | todo |
+| D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | done (branch `d8-notifications`: card, list and bell; update and disk notices; network and volume icons not yet) |
 | D9 | Date and time: clock set automatically from internet time servers (SNTP over IPv4/IPv6), time zones with daylight saving, Settings > Date & time (automatic on/off, server, zone, sync now), calendar flyout from the taskbar clock (asked by Valerio on 2026-12-17, ADR-0045) | The boot test syncs with a stand-in time server 300 s ahead, opens the calendar from the clock, opens Settings from it and changes the zone to London | S | done (ADR-0045) |
 
 ## Tier 3 — drivers and real hardware

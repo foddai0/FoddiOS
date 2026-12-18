@@ -12,7 +12,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   (ADR-0018): files from build/updates/ under /stable/, also reached
   through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
-  refuse before it tries again.
+  refuse before it tries again; the sixth (the second check asked by hand in the
+  last boot) gets HTTP 503.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -551,6 +552,14 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
             update_requests["manifest"] += 1
             if update_requests["manifest"] == 1:
                 data = data.replace(b"size ", b"size 1", 1)
+            elif update_requests["manifest"] == 6:
+                # The check asked by the user in the last boot of the
+                # update test: the server is down for a moment, so the
+                # shell shows a notification (backlog D8).
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
