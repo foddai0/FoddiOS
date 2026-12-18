@@ -886,3 +886,6 @@ vms.state.failed = Stopped with an error
 vms.busy = Stop the machine to change its settings.
 vms.linux_files = Put bzImage, initramfs.gz and disk.img in FoddiOS/vms/{} on the disk.
 vms.failed_note = The machine stopped with an error. The system log says why (for example, a computer without AMD-V cannot run virtual machines).
+vms.show = Show screen
+vms.no_screen = Start the machine to see its screen.
+vms.screen_title = {}: screen

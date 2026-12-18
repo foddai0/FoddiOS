@@ -5,6 +5,9 @@
 //! Start and Stop buttons. "New machine" creates a machine with a free
 //! name and the defaults (test guest, NAT, 64 MiB). Settings change at
 //! once and are saved by `vmmd`; a running machine's settings are locked.
+//! "Show screen" opens a second window with the machine's screen, redrawn
+//! ten times a second while it is open; closing it leaves the machine
+//! running.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 =
 //! `vmmd` (SEND). Start arguments: as for the welcome app (language in
@@ -36,6 +39,11 @@ const LIST_W: i32 = 220;
 const ROW: i32 = 48;
 const LABEL_W: i32 = 150;
 const TICK: u64 = 2;
+/// Redraws the screen window.
+const SCREEN_TICK: u64 = 4;
+const SCREEN_MS: u64 = 100;
+/// Where a machine's screen is mapped while its window is open.
+const SCREEN_AT: u64 = 0x40_0000_0000;
 /// The memory sizes offered, in MiB.
 const MEMORY: [u32; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const NEW_MEMORY: u32 = 64;
@@ -51,6 +59,35 @@ enum Hit {
     Autostart,
     Start,
     Stop,
+    Show,
+}
+
+/// The open screen window: the machine's name, its screen object (mapped
+/// at `SCREEN_AT`) and the window.
+struct ScreenWindow {
+    name: [u8; NAME_MAX],
+    name_len: usize,
+    obj: Handle,
+    win: Surface,
+}
+
+impl ScreenWindow {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("")
+    }
+
+    /// Copies the machine's screen into the window.
+    fn draw(&mut self) {
+        let n = (SCREEN_WIDTH * SCREEN_HEIGHT) as usize;
+        // SAFETY: the screen object (SCREEN_BYTES, more than n pixels) is
+        // mapped read-only at SCREEN_AT while this window exists; the
+        // monitor may write it meanwhile, which only changes pixel values.
+        let src = unsafe { core::slice::from_raw_parts(SCREEN_AT as *const u32, n) };
+        let dst = self.win.pixels();
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = *s & 0x00ff_ffff;
+        }
+    }
 }
 
 struct App<'a> {
@@ -65,6 +102,14 @@ struct App<'a> {
     /// A message under the settings (key into the catalog).
     note: Option<&'static str>,
     service: bool,
+    screen: Option<ScreenWindow>,
+}
+
+fn close_screen(d: &Display, s: ScreenWindow) {
+    println!("vms: closed the screen of '{}'", s.name());
+    let _ = d.destroy(s.win);
+    let _ = ipc::mem_unmap(SCREEN_AT);
+    let _ = ipc::cap_close(s.obj);
 }
 
 /// The right-hand side.
@@ -104,16 +149,15 @@ impl App<'_> {
         Rect::new(c.x, c.y + (c.h - ui::TOGGLE_H) / 2, ui::TOGGLE_W, ui::TOGGLE_H)
     }
 
-    fn power_buttons(&self) -> [Rect; 2] {
+    fn power_buttons(&self) -> [Rect; 3] {
         let d = detail();
-        let start = tr(self.lang, "vms.start");
-        let stop = tr(self.lang, "vms.stop");
-        let (ws, wt) =
-            (ui::button_width(&self.f.medium14, start), ui::button_width(&self.f.medium14, stop));
+        let width = |key| ui::button_width(&self.f.medium14, tr(self.lang, key));
+        let (ws, wt, wv) = (width("vms.start"), width("vms.stop"), width("vms.show"));
         let y = d.bottom() - size::CONTROL_HEIGHT;
         [
             Rect::new(d.x, y, ws, size::CONTROL_HEIGHT),
             Rect::new(d.x + ws + 12, y, wt, size::CONTROL_HEIGHT),
+            Rect::new(d.right() - wv, y, wv, size::CONTROL_HEIGHT),
         ]
     }
 
@@ -142,13 +186,14 @@ impl App<'_> {
             }
         }
         let [less, more] = self.memory_buttons();
-        let [start, stop] = self.power_buttons();
+        let [start, stop, show] = self.power_buttons();
         [
             (less, Hit::Less),
             (more, Hit::More),
             (self.autostart_toggle(), Hit::Autostart),
             (start, Hit::Start),
             (stop, Hit::Stop),
+            (show, Hit::Show),
         ]
         .into_iter()
         .find(|(r, _)| r.contains(x, y))
@@ -233,8 +278,48 @@ impl App<'_> {
         self.refresh();
     }
 
-    fn act(&mut self, hit: Hit) {
+    /// Opens the selected machine's screen in a window (or brings the open
+    /// one to it).
+    fn show_screen(&mut self, d: &mut Display) {
+        let Some(m) = self.current() else { return };
+        if let Some(s) = self.screen.take() {
+            close_screen(d, s);
+        }
+        let obj = match self.vms.screen(self.selected) {
+            Ok(h) => h,
+            Err(_) => {
+                self.note = Some("vms.no_screen");
+                return;
+            }
+        };
+        if ipc::mem_map_with(obj, SCREEN_AT, ipc::MAP_READ_ONLY).is_err() {
+            let _ = ipc::cap_close(obj);
+            return;
+        }
+        let mut buf = [0u8; 96];
+        let title = tr_fmt(self.lang, "vms.screen_title", m.name(), &mut buf);
+        let flags = LAYER_NORMAL | FLAG_DECORATED;
+        let Ok(win) = d.create(SCREEN_WIDTH, SCREEN_HEIGHT, PLACE_AUTO, PLACE_AUTO, flags, title)
+        else {
+            let _ = ipc::mem_unmap(SCREEN_AT);
+            let _ = ipc::cap_close(obj);
+            return;
+        };
+        let mut s = ScreenWindow { name: [0; NAME_MAX], name_len: 0, obj, win };
+        s.name[..m.name().len()].copy_from_slice(m.name().as_bytes());
+        s.name_len = m.name().len();
+        s.draw();
+        let _ = d.present_all(&s.win);
+        let _ = d.show(&s.win, true);
+        let _ = ipc::notify_after(d.notification, SCREEN_TICK, SCREEN_MS);
+        println!("vms: showing the screen of '{}'", s.name());
+        self.note = None;
+        self.screen = Some(s);
+    }
+
+    fn act(&mut self, hit: Hit, d: &mut Display) {
         match hit {
+            Hit::Show => self.show_screen(d),
             Hit::New => self.create(),
             Hit::Row(i) => {
                 self.selected = i;
@@ -420,9 +505,17 @@ impl App<'_> {
         if let Some(text) = note {
             f.regular14.draw_wrapped(&mut c, d.x, note_y, d.w, 20, text, color::muted());
         }
-        let [start, stop] = self.power_buttons();
+        let [start, stop, show] = self.power_buttons();
         let start_look = self.look(Hit::Start, !running);
         let stop_look = self.look(Hit::Stop, running);
+        ui::button(
+            &mut c,
+            &f.medium14,
+            show,
+            tr(lang, "vms.show"),
+            ButtonKind::Secondary,
+            self.look(Hit::Show, true),
+        );
         ui::button(
             &mut c,
             &f.medium14,
@@ -463,6 +556,7 @@ fn main() -> i32 {
         pressed: None,
         note: None,
         service: false,
+        screen: None,
     };
     app.refresh();
     app.draw(&mut win);
@@ -475,6 +569,14 @@ fn main() -> i32 {
         let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
         while let Some(e) = d.next_event() {
+            if app.screen.as_ref().is_some_and(|s| s.win.id == e.surface) {
+                if e.is(EventKind::Close)
+                    && let Some(s) = app.screen.take()
+                {
+                    close_screen(&d, s);
+                }
+                continue;
+            }
             if e.is(EventKind::Close) {
                 println!("vms: closed");
                 return 0;
@@ -494,7 +596,7 @@ fn main() -> i32 {
                 dirty = true;
             } else if e.is(EventKind::ButtonUp) && e.code == 0 {
                 if let Some(h) = over.filter(|h| app.pressed == Some(*h)) {
-                    app.act(h);
+                    app.act(h, &mut d);
                 }
                 app.pressed = None;
                 dirty = true;
@@ -505,6 +607,13 @@ fn main() -> i32 {
             let before = app.list;
             app.refresh();
             dirty |= before != app.list;
+        }
+        if bits & SCREEN_TICK != 0
+            && let Some(s) = app.screen.as_mut()
+        {
+            s.draw();
+            let _ = d.present_all(&s.win);
+            let _ = ipc::notify_after(d.notification, SCREEN_TICK, SCREEN_MS);
         }
         if dirty {
             app.draw(&mut win);

@@ -14,7 +14,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs one monitor per running machine and starts the machines marked
   "start with FoddiOS" at boot. The Virtual machines app (English and
   Italian) lists the machines, creates new ones, changes their guest,
-  network switch, memory and start option, and starts and stops them.
+  network switch, memory and start option, starts and stops them, and
+  shows a machine's screen in a window.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

@@ -3,8 +3,9 @@
 //!
 //! The monitor loads this ELF at 2 MiB and enters `_start` in 64-bit mode
 //! with the first GiB identity-mapped, `rdi` and `rsi` holding IPv4
-//! addresses to ping besides the gateway (0 for none). The guest:
-//! 1. prints on the serial port (16550 at 0x3f8);
+//! addresses to ping besides the gateway (0 for none), and `rdx` the
+//! address of its 800x600 screen (0 for none). The guest:
+//! 1. prints on the serial port (16550 at 0x3f8) and on the screen;
 //! 2. finds the virtio network card on PCI (configuration mechanism 1) and
 //!    drives it through the legacy virtio interface, polling its queues;
 //! 3. asks for an address with DHCP, pings the gateway and those
@@ -21,6 +22,8 @@ use core::arch::asm;
 use core::fmt::{self, Write};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
+
+mod screen;
 
 // ------------------------------------------------------------------ ports
 
@@ -78,6 +81,7 @@ impl Write for Serial {
         for b in s.bytes() {
             while inb(0x3fd) & 0x20 == 0 {}
             outb(0x3f8, b);
+            screen::put(b);
         }
         Ok(())
     }
@@ -481,7 +485,8 @@ const SECOND: u64 = 2_000_000_000;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text._start")]
-pub extern "C" fn _start(first: u64, second: u64) -> ! {
+pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
+    screen::init(fb);
     println!("guest: hello, looking for a network card");
     let Some(nic) = Nic::find() else {
         println!("guest: no virtio network card");

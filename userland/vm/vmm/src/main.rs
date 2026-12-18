@@ -70,8 +70,12 @@ const LINUX_DIR: &str = "vms/linux";
 const FOLDER: Handle = 3;
 const FOLDER_AT: u64 = 0x5000_0000;
 const FOLDER_MAX: usize = 128;
-/// Memory a guest may ask for, in MiB.
-const MAX_MEMORY_MIB: u64 = 4096;
+/// Memory a guest may ask for, in MiB: its RAM must end below the
+/// screen at `FB_GPA`.
+const MAX_MEMORY_MIB: u64 = 3072;
+/// Optional: the screen's memory object, from `vmmd`, which shows it in
+/// the Virtual machines app. Without it the monitor makes its own.
+const SCREEN: Handle = 4;
 
 /// The guest's folder on `/disk`: from capability 3, or `LINUX_DIR`.
 fn folder() -> &'static str {
@@ -108,6 +112,17 @@ fn memory_size(asked: u64, default: u64) -> u64 {
         0 => default,
         m => m.min(MAX_MEMORY_MIB) << 20,
     }
+}
+
+/// The guest's screen, mapped at `FB_AT` here: `vmmd`'s object (capability
+/// 4) or a new one.
+fn make_screen() -> Result<Handle, &'static str> {
+    if ipc::mem_map(SCREEN, FB_AT).is_ok() {
+        return Ok(SCREEN);
+    }
+    let fb_obj = ipc::mem_create(FB_SIZE).map_err(|_| "no memory for the screen")?;
+    ipc::mem_map(fb_obj, FB_AT).map_err(|_| "cannot map the screen")?;
+    Ok(fb_obj)
 }
 
 /// The guest's screen: in guest memory above RAM, where a PCI graphics
@@ -411,6 +426,10 @@ fn run_test_guest(id: u64, ram_size: u64, switch: u64, targets: u64) -> Result<(
     let mut mem = make_ram(vm_h, ram_size)?;
     let entry = load_test_kernel(&mut mem)?;
     guest::identity_map(&mut mem);
+    // The test guest draws its progress on the screen (rdx: its address).
+    let fb_obj = make_screen()?;
+    vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
+    guest::map_screen(&mut mem, FB_GPA);
 
     let wake = ipc::notify_create().map_err(|_| "no notification")?;
     let mut nic = make_nic(id, wake, 16, switch);
@@ -430,6 +449,7 @@ fn run_test_guest(id: u64, ram_size: u64, switch: u64, targets: u64) -> Result<(
     run.gprs[reg::RSP] = ram_size - 8;
     run.gprs[reg::RDI] = first;
     run.gprs[reg::RSI] = second;
+    run.gprs[reg::RDX] = FB_GPA;
     let mut pci = pci::Pci::new();
     pci.slots[NET_SLOT] = Some(nic_function());
     nic.deliver(&mut mem);
@@ -548,8 +568,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64) -> Result<(), &'static str> {
         Err(_) => None,
     };
 
-    let fb_obj = ipc::mem_create(FB_SIZE).map_err(|_| "no memory for the screen")?;
-    ipc::mem_map(fb_obj, FB_AT).map_err(|_| "cannot map the screen")?;
+    let fb_obj = make_screen()?;
 
     let wake = ipc::notify_create().map_err(|_| "no notification")?;
     let nic = make_nic(id, wake, 256, switch);

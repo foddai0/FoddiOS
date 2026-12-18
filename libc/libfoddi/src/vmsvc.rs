@@ -29,6 +29,19 @@ pub const VM_STOP: u64 = 5;
 /// Request: [`Info`] with the new settings, its name naming the machine.
 /// Refused (`EBUSY`) while the machine runs.
 pub const VM_SET: u64 = 6;
+/// Request `data[0]`: index. Reply `cap`: the machine's screen, a memory
+/// object (`READ` only) of [`SCREEN_WIDTH`] x [`SCREEN_HEIGHT`] pixels, 32
+/// bits each (blue, green, red, unused), rows [`SCREEN_WIDTH`] pixels
+/// apart. It stays after the machine ends, showing its last picture, until
+/// the machine starts again with a new one. `ENOENT` if the machine has not
+/// run since FoddiOS started.
+pub const VM_SCREEN: u64 = 7;
+
+/// The size of a machine's screen.
+pub const SCREEN_WIDTH: i32 = 800;
+pub const SCREEN_HEIGHT: i32 = 600;
+/// The size of its memory object.
+pub const SCREEN_BYTES: u64 = 2 << 20;
 
 /// Longest machine name.
 pub const NAME_MAX: usize = 32;
@@ -36,7 +49,7 @@ pub const NAME_MAX: usize = 32;
 pub const MAX_MACHINES: usize = 16;
 /// Memory a machine may have, in MiB.
 pub const MIN_MEMORY_MIB: u32 = 16;
-pub const MAX_MEMORY_MIB: u32 = 4096;
+pub const MAX_MEMORY_MIB: u32 = 3072;
 
 /// What runs in the machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -250,5 +263,17 @@ impl Vms {
         let mut msg = Message::new(VM_STOP);
         msg.data[0] = index as u64;
         self.call(&mut msg)
+    }
+
+    /// The machine's screen (see [`VM_SCREEN`]): a new handle each time,
+    /// which the caller closes when done.
+    pub fn screen(&self, index: usize) -> Result<Handle, i64> {
+        let mut msg = Message::new(VM_SCREEN);
+        msg.data[0] = index as u64;
+        self.call(&mut msg)?;
+        if msg.cap == ipc::NO_CAP {
+            return Err(crate::syscall::ENOENT);
+        }
+        Ok(msg.cap as Handle)
     }
 }

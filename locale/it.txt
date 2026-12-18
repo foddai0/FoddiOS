@@ -886,3 +886,6 @@ vms.state.failed = Fermata per un errore
 vms.busy = Arresta la macchina per cambiarne le impostazioni.
 vms.linux_files = Metti bzImage, initramfs.gz e disk.img in FoddiOS/vms/{} sul disco.
 vms.failed_note = La macchina si è fermata per un errore. Il registro di sistema dice perché (per esempio, un computer senza AMD-V non può eseguire macchine virtuali).
+vms.show = Mostra schermo
+vms.no_screen = Avvia la macchina per vederne lo schermo.
+vms.screen_title = {}: schermo

@@ -251,14 +251,18 @@ run-uefi: iso $(DISK)
 # bar, close it with the X at the right of its title bar, minimize the
 # welcome window with its own button (at 605,185), bring it back from the
 # taskbar and hide it again from there.
-# The Virtual machines app (V5), opened through the Start menu's search: a new
-# machine, moved to the internal switch, given 128 MiB and set to start with
-# FoddiOS; the second boot (PERSIST_SCRIPT's run) finds it so.
-VMS_SCRIPT = app:vms until:vms:_ready wait:1 move:-2000,-2000 move:826,214 press release until:vms:_created wait:1 \
-  move:-2000,-2000 move:758,377 press release until:internal_switch,_64 wait:0.5 \
-  move:-2000,-2000 move:776,429 press release until:128_MiB,_autostart_off wait:0.5 \
-  move:-2000,-2000 move:640,482 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
-  move:-2000,-2000 move:898,150 press release until:vms:_closed wait:1
+# The Virtual machines app (V5), on the VM manager test's second boot
+# (vmmdtest, with hardware virtualization), opened through the Start
+# menu's search: a new machine, moved to the internal switch, given 128 MiB
+# and set to start with FoddiOS; then the screen of 'Test VM', which
+# started with FoddiOS and printed its progress on it.
+VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
+  move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
+  move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
+  move:-2000,-2000 move:604,452 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
+  move:-2000,-2000 move:300,290 press release wait:1 \
+  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -269,7 +273,7 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:605,185 press release until:Benvenuto'_minimized wait:0.5 \
   move:-2000,-2000 move:552,776 press release until:Benvenuto'_shown wait:0.5 \
   move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
-  $(VMS_SCRIPT) $(FILES_SCRIPT)
+  $(FILES_SCRIPT)
 
 # Files (part of the desktop test): open it from the taskbar, make a folder
 # and name it "Progetti", go in with a double click, make "nota.txt", go
@@ -614,7 +618,7 @@ test-boot: test-deps
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
-	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "vms: ready, 0 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" "vms: closed" "timed: time server 10.0.2.2:10123" \
+	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
@@ -853,7 +857,7 @@ test-boot: test-deps
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
-	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" "vmmd: machine 'Macchina 1': test guest, internal switch, 128 MiB, starts with FoddiOS" "vmmd: started 'Macchina 1' as vm32" \
+	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
@@ -1159,13 +1163,21 @@ test-boot: test-deps
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
 	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: ready, 1 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
 	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
-	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" || exit 1; \
+	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
+	    "vms: ready, 1 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
+	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" \
+	    "vms: showing the screen of 'Test VM'" || exit 1; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
 	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
+	    | grep -q "guest=test switch=internal memory=128 autostart=1" \
+	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 

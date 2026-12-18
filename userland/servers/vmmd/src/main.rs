@@ -22,6 +22,9 @@
 //! it has MAC address `02:fd:00:00:00:<N>` and netd badge `0x100 + N`, so
 //! it never meets the boot tests' machines (1 to 31).
 //!
+//! Each start gets a new screen (a memory object, `vmsvc::VM_SCREEN`),
+//! which the app shows in a window.
+//!
 //! Capabilities: 0 = vfs (SEND and GRANT, passed on to the monitors),
 //! 1 = hypervisor, 2 = netd's endpoint (SEND and GRANT, to mint a port
 //! badge per machine), 3 = its endpoint (RECV).
@@ -35,7 +38,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
-use libfoddi::syscall::{EBUSY, EEXIST, EINVAL, ENOSPC};
+use libfoddi::syscall::{EBUSY, EEXIST, EINVAL, ENOENT, ENOSPC};
 use libfoddi::vmsvc::*;
 
 libfoddi::entry!(main);
@@ -58,6 +61,9 @@ struct Machine {
     process: Option<Handle>,
     /// Its number while it runs.
     id: u64,
+    /// Its screen since it last started (kept after it ends, so the app
+    /// can still show the last picture).
+    screen: Option<Handle>,
 }
 
 struct Vmmd {
@@ -171,7 +177,7 @@ impl Vmmd {
         for i in (at..n).rev() {
             self.machines[i + 1] = self.machines[i].take();
         }
-        self.machines[at] = Some(Machine { info, process: None, id: 0 });
+        self.machines[at] = Some(Machine { info, process: None, id: 0, screen: None });
         self.rewatch();
         Ok(at)
     }
@@ -258,17 +264,28 @@ impl Vmmd {
         }
         let _ = ipc::mem_unmap(page);
         let port = ipc::cap_mint(NETD, rights::SEND | rights::GRANT, 0x100 + id)?;
+        let screen = ipc::mem_create(SCREEN_BYTES)?;
         let grants = [
             Grant::all(HYPERVISOR),
             Grant::only(VFS, rights::SEND),
             Grant::only(port, rights::SEND),
             Grant::all(obj),
+            Grant::all(screen),
         ];
         let mode = info.guest.code() | (info.memory_mib as u64) << 8;
         let r = process::spawn("vmm", &grants, [id, mode, info.switch.code(), 0]);
         let _ = ipc::cap_close(port);
         let _ = ipc::cap_close(obj);
-        let p = r?;
+        let p = match r {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = ipc::cap_close(screen);
+                return Err(e);
+            }
+        };
+        if let Some(old) = m.screen.replace(screen) {
+            let _ = ipc::cap_close(old);
+        }
         let _ = process::watch(p, exits, 1 << index);
         m.process = Some(p);
         m.id = id;
@@ -364,6 +381,13 @@ impl Vmmd {
             }
             VM_START => self.start(msg.data[0] as usize),
             VM_STOP => self.stop(msg.data[0] as usize),
+            VM_SCREEN => {
+                let screen = self.get(msg.data[0])?.screen.ok_or(ENOENT)?;
+                // A copy the client can only read; the reply hands it over
+                // and `main` closes vmmd's handle of it.
+                reply.cap = ipc::cap_dup(screen, rights::READ | rights::GRANT)? as u64;
+                Ok(())
+            }
             _ => Err(EINVAL),
         }
     }
@@ -413,5 +437,12 @@ fn main() -> i32 {
             reply = Message::new(e as u64);
         }
         let _ = ipc::reply(token, &reply);
+        if reply.cap != ipc::NO_CAP {
+            let _ = ipc::cap_close(reply.cap as Handle);
+        }
+        // A capability a client sent along is not used.
+        if msg.cap != ipc::NO_CAP {
+            let _ = ipc::cap_close(msg.cap as Handle);
+        }
     }
 }
