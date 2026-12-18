@@ -102,6 +102,9 @@ enum Service {
     /// netd with a badge of its own, and the vfs (`service netfiles`: the
     /// weather app's forecasts and saved places).
     NetFiles,
+    /// The vfs, system control, claude-d and a netd badge of its own (the
+    /// terminal).
+    Terminal,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -996,6 +999,8 @@ impl<'a> Desktop<'a> {
         let net_grants;
         let monitor_grants;
         let net_files_grants;
+        let terminal_grants;
+        let terminal_plain;
         let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
@@ -1090,6 +1095,32 @@ impl<'a> Desktop<'a> {
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
                         &[Grant::all(cap)][..]
+                    }
+                }
+            }
+            Service::Terminal => {
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        terminal_grants = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
+                            Grant::only(h, rights::SEND),
+                        ];
+                        &terminal_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        terminal_plain = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
+                        ];
+                        &terminal_plain[..]
                     }
                 }
             }

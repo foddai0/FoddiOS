@@ -211,6 +211,10 @@ Release (`docs/RELEASING.md`).
   a push is refused if a new commit uses any identity other than the GitHub
   noreply address, or the changes hold a key, a token or a personal e-mail
   address (ADR-0043).
+- Terminal: a new app in the Start menu with `ls`, `cd`, `pwd`, `cat`,
+  `echo`, `ps`, `kill`, `ping`, `uptime` and `clear`, command history and
+  paste; `ask` or any sentence goes to Claude, which answers in the
+  terminal. Its messages are in English and Italian.
 - A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
   health and self-repair with Claude, a security center, a home network
   manager, activity memory and voice.
@@ -409,6 +413,8 @@ Release (`docs/RELEASING.md`).
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The Linux VM test no longer fails when a late kernel message lands in the guest's
+  prompt: the guest's init keeps kernel messages off the console.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"
