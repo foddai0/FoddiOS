@@ -461,7 +461,7 @@ USB_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
 # Start menu and the Task Manager from it (last row), select the welcome
 # app by typing its first letter and end it with Delete, switch to the
 # Performance tab with Tab (processor chart) and go down to the network page
-# with the arrow keys (ADR-0061), then choose "Shut down" in the Start menu:
+# with the arrow keys (ADR-0066), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \

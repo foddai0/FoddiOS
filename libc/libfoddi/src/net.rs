@@ -159,7 +159,7 @@ pub const NET_SET_DISCOVERY: u64 = 20;
 /// datagram left from. Reply: `data[0]` length of the answer, copied to
 /// the start of the buffer (`ETIMEDOUT` without one).
 pub const UDP_EXCHANGE: u64 = 21;
-/// netd: traffic on the network card since boot (ADR-0061). Reply:
+/// netd: traffic on the network card since boot (ADR-0066). Reply:
 /// `data[0]` bytes received, `data[1]` bytes sent, `data[2]` frames
 /// received, `data[3]` frames sent, `data[4]` 1 when an address is set.
 pub const NET_COUNTERS: u64 = 22;

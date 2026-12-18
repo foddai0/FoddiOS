@@ -1,6 +1,6 @@
 //! Live charts: a history of samples drawn as a filled area with a line on
 //! top, sliding left smoothly while the next sample is awaited (the Task
-//! Manager's Performance view, ADR-0061).
+//! Manager's Performance view, ADR-0066).
 //!
 //! A chart is drawn immediate-mode style like the widgets: the program
 //! keeps a [`History`] per quantity, pushes a sample at every refresh and

@@ -43,7 +43,7 @@ arrive, so `netd` never polls.
 | 14 | `NET_PING6` | the 16-byte address in the buffer | `data[0]` round trip in ms |
 | 15 | `NET_STATUS` | – | `data[0]` bytes written to the buffer (layout below) |
 | 21 | `UDP_EXCHANGE` | the 16-byte server address in the buffer, then the datagram; `data[0]` its length (1-512), `data[1]` the server's port, `data[2]` timeout in ms (0 = 2 s, at most 10 s) | `data[0]` length of the answer, copied to the start of the buffer (`ETIMEDOUT`, `ENETUNREACH`) |
-| 22 | `NET_COUNTERS` | – | `data[0]` bytes received on the card since boot, `data[1]` bytes sent, `data[2]` frames received, `data[3]` frames sent, `data[4]` 1 when an IPv4 lease or a global IPv6 address is set (ADR-0061, the Task Manager) |
+| 22 | `NET_COUNTERS` | – | `data[0]` bytes received on the card since boot, `data[1]` bytes sent, `data[2]` frames received, `data[3]` frames sent, `data[4]` 1 when an IPv4 lease or a global IPv6 address is set (ADR-0066, the Task Manager) |
 
 `UDP_EXCHANGE` (ADR-0045, used by the time service for SNTP) sends from a
 random local port; only a datagram from the server's address and port to

@@ -67,7 +67,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 53 | `time_set` | `system`, Unix time in ms | 0; sets the wall clock (`time_now`) and writes the same second into the CMOS clock as UTC. `EINVAL` outside 2020-01-01 to 2200-01-01. Used by the time service `timed` (ADR-0045) |
 | 54 | `time_zone` | – | the system's time zone id (0: not set, which programs show as Europe/Rome); the ids are the indices + 1 of `foddi_locale::time::ZONES` |
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
-| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0061) |
+| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0066) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -104,7 +104,7 @@ mode.
 
 ## Performance record
 
-`sys_perf` (ADR-0061) feeds the Task Manager's Performance view. Its record is little-endian
+`sys_perf` (ADR-0066) feeds the Task Manager's Performance view. Its record is little-endian
 64-bit words: the record's length in words (46); flags (bit 0 core temperature present, bit 1
 package temperature present, bit 2 APERF/MPERF present, bit 3 the processor throttles because
 of heat, bit 4 running under a hypervisor); thread switches, hardware interrupts and system

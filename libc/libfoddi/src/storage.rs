@@ -89,7 +89,7 @@ pub const STG_EJECT: u64 = 20;
 /// Space of volume `data[0]` (0: `/disk`). Reply: `data[0]` total bytes,
 /// `data[1]` free bytes.
 pub const STG_VOLUME_SPACE: u64 = 21;
-/// Reads and writes of disk `data[0]` since its driver started (ADR-0061).
+/// Reads and writes of disk `data[0]` since its driver started (ADR-0066).
 /// Reply: as [`crate::fs::BLK_STATS`]; `EINVAL` when the driver does not
 /// count them.
 pub const STG_IO: u64 = 40;
@@ -104,7 +104,7 @@ pub const RIGHT_VIEW: u8 = 1;
 pub const RIGHT_MAINTAIN: u8 = 2;
 pub const RIGHT_MANAGE: u8 = 4;
 
-/// The badge of the Task Manager's capability: it may only look (ADR-0061).
+/// The badge of the Task Manager's capability: it may only look (ADR-0066).
 pub const MONITOR_BADGE: u64 = 0x0972;
 
 pub fn rights_of(badge: u64) -> u8 {

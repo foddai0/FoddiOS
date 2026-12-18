@@ -1,5 +1,5 @@
 //! System-wide event counters for the Task Manager's performance view
-//! (`sys_perf`, ADR-0061).
+//! (`sys_perf`, ADR-0066).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

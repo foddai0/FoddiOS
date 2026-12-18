@@ -183,7 +183,7 @@ pub const BLK_IDENTIFY: u64 = 7;
 /// (TRIM, deallocate, discard). Disks without it answer `EINVAL`.
 pub const BLK_TRIM: u64 = 8;
 /// BLK: how much the client's disk has read and written since the driver
-/// started (ADR-0061). Reply: see [`IoStats::encode`]. Drivers from before
+/// started (ADR-0066). Reply: see [`IoStats::encode`]. Drivers from before
 /// it answer `EINVAL`.
 pub const BLK_STATS: u64 = 9;
 
