@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
+.PHONY: test-keys release all iso test-isos test-deps test-host test-boot test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
 
 all: iso
 
@@ -535,8 +535,26 @@ $(USB_DISK):
 
 disk: $(DISK)
 
-test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+# The whole suite, one part after the other. The parts only read what
+# test-deps builds, so tools/docker-gate.sh can run them side by side, each
+# in its own container (its own copy of build/ and its own network ports).
+test: test-deps
+	@$(MAKE) --no-print-directory test-host
+	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-install
+	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-r710
+	@echo "==> all boot tests passed"
+
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+
+# The host-side unit tests of the libc crates.
+test-host:
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
+
+# The boot tests, with each firmware in TEST_FW (default: bios uefi).
+test-boot: test-deps
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
@@ -940,10 +958,10 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
@@ -1043,11 +1061,6 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
-	@$(MAKE) --no-print-directory test-install
-	@$(MAKE) --no-print-directory test-install-disks
-	@$(MAKE) --no-print-directory test-nics
-	@$(MAKE) --no-print-directory test-r710
-	@echo "==> all boot tests passed"
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
 # 82540EM (VirtualBox's default card is the same family), 82574L and
