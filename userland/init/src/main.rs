@@ -128,7 +128,8 @@ fn main() -> i32 {
     // the screen instead of the desktop shell.
     let server_mode = shifts >> 54 & 1 != 0;
     let vm_linux_test = shifts >> 53 & 1 != 0;
-    let shifts = shifts & !(0x7ff << 53);
+    let vmmd_test = shifts >> 52 & 1 != 0;
+    let shifts = shifts & !(0xfff << 52);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -213,6 +214,9 @@ fn main() -> i32 {
     // backupd's endpoint (ADR-0058): Settings (through the shell) and
     // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // vmmd's endpoint: the Virtual machines app (through the shell) lists,
+    // creates, starts and stops machines.
+    let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -537,6 +541,20 @@ fn main() -> i32 {
             [u64::from(net_test), 0, 0, 0],
             true,
         ),
+        // The virtual machine manager (V5): one monitor per running
+        // machine, each with its own port on netd's switch.
+        Service::new(
+            "vmmd",
+            &[
+                // Passed on to the monitors.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
+                Grant::all(HYPERVISOR),
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                Grant::only(vmmd_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -573,6 +591,9 @@ fn main() -> i32 {
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
                 // The backup service, passed on to Settings.
                 Grant::only(backupd_ep, rights::SEND | rights::GRANT),
+                // The virtual machine manager, passed on to the Virtual
+                // machines app.
+                Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -969,6 +990,12 @@ fn main() -> i32 {
                 [5, 0, 1, OUTSIDE | NAT_VM3 << 32],
             ],
         );
+    }
+    if vmmd_test {
+        match process::spawn("vms-check", &[Grant::only(vmmd_ep, rights::SEND)], [0; 4]) {
+            Ok(_) => println!("init: started vms-check"),
+            Err(e) => println!("init: cannot start vms-check: error {e}"),
+        }
     }
     if vm_linux_test {
         // One Linux guest from /disk/vms/linux (V3), on the NAT switch

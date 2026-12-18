@@ -105,6 +105,8 @@ enum Service {
     /// The vfs, system control, claude-d and a netd badge of its own (the
     /// terminal).
     Terminal,
+    /// The virtual machine manager (`vmmd`): the Virtual machines app.
+    Vms,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -1124,6 +1126,7 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
+            Service::Vms => &[Grant::all(cap), Grant::only(crate::VMS, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.

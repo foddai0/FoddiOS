@@ -61,6 +61,10 @@ path = "src/sys_check.rs"
 name = "vm-check"
 path = "src/vm_check.rs"
 
+[[bin]]
+name = "vms-check"
+path = "src/vms_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }

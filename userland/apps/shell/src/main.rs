@@ -75,6 +75,9 @@ pub const TIME: ipc::Handle = 13;
 pub const SECURITY: ipc::Handle = 14;
 /// The backup service, passed on to Settings.
 pub const BACKUP: ipc::Handle = 15;
+/// The virtual machine manager (`vmmd`), passed on to the Virtual
+/// machines app.
+pub const VMS: ipc::Handle = 16;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

@@ -547,6 +547,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmmd"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "vms"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "weather"
 version = "1.0.0"
 dependencies = [

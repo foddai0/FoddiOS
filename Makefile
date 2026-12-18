@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -243,6 +243,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/servertest.iso server
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmlinuxtest.iso vmlinuxtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmmdtest.iso vmmdtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
@@ -264,6 +265,19 @@ run-uefi: iso $(DISK)
 # bar, close it with the X at the right of its title bar, minimize the
 # welcome window with its own button (at 605,185), bring it back from the
 # taskbar and hide it again from there.
+# The Virtual machines app (V5), on the VM manager test's second boot
+# (vmmdtest, with hardware virtualization), opened through the Start
+# menu's search: a new machine, moved to the internal switch, given 128 MiB
+# and set to start with FoddiOS; then the screen of 'Test VM', which
+# started with FoddiOS and printed its progress on it.
+VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
+  move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
+  move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
+  move:-2000,-2000 move:604,452 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
+  move:-2000,-2000 move:300,290 press release wait:1 \
+  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
+
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
@@ -466,7 +480,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
-  wait:1 move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,668 press release until:terminal:_ready wait:1 \
+  wait:1 app:terminal until:terminal:_ready wait:1 \
   l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
   c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
@@ -538,14 +552,14 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 
 # Task Manager and power (no disk, so the first-boot setup runs; on a
 # processor with SMEP, SMAP and UMIP, so the desktop runs with them): open the
-# Start menu and the Task Manager from it (next to last row), select the welcome
+# Start menu (a screenshot), then the Task Manager through its search, select the welcome
 # app by typing its first letter and end it with Delete, switch to the
 # Performance tab with Tab (processor chart) and go down to the network page
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  move:-2000,-2000 move:600,588 press release until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+  esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
   dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release wait:1 \
@@ -603,7 +617,7 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # cancel in the confirmation dialog; last, the Volumes & RAID page. The
 # window opens at 148,112 (after Settings and Files); the failing-disk
 # notification is closed first, as it covers the buttons.
-DISKS_SCRIPT = move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-2000 move:600,628 press release until:disks:_ready wait:1 \
+DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
   move:-2000,-2000 move:1242,604 press release wait:1 move:-2000,-2000 move:224,242 press release until:disks:_page_Disks wait:0.5 \
   move:-2000,-2000 move:876,680 press release until:disks:_defragmented_disk_1 wait:0.5 dump:build/screen-disks-$$fw.ppm \
   move:-2000,-2000 move:708,350 press release until:disks:_selected_disk_2 wait:0.5 dump:build/screen-disks-2-$$fw.ppm \
@@ -1319,6 +1333,27 @@ test-boot: test-deps
 	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
+	  cp $(DISK) build/test/disk-vmmd-$$fw.img; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
+	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
+	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: ready, 1 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
+	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
+	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
+	    "vms: ready, 1 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
+	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" \
+	    "vms: showing the screen of 'Test VM'" || exit 1; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
+	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
+	    | grep -q "guest=test switch=internal memory=128 autostart=1" \
+	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 

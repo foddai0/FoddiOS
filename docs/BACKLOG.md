@@ -136,6 +136,7 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 
 - When another provider becomes usable: name OpenAI and Moonshot AI in About (`about.trademarks`, with "Other names are trademarks of their owners"), in the README Trademarks section and in the website footer, and extend "not affiliated with" to them.
 - Before the first send to a new provider, show its company, country and terms (Moonshot AI is a Chinese company; a custom host can be anyone). Read each provider's API terms and brand guidelines then, and add its prices only with the exact source page.
+From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the monitor at once, like pulling the power cord, which can corrupt a Linux guest's `disk.img`. Add a confirmation before Stop for Linux guests (string `vms.stop_confirm`, EN and IT), together with a clean ACPI shutdown request to the guest.
 
 ## Waiting on Valerio (do not block on these)
 
