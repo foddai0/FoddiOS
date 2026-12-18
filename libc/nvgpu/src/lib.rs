@@ -6,6 +6,7 @@
 
 #![no_std]
 
+pub mod firmware;
 pub mod regs;
 
 /// Extracts bit field `(high, low)` from `value`.

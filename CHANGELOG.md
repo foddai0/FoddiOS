@@ -17,6 +17,9 @@ release moves it under its version when `develop` is merged into `main`.
   to the internal disks (SATA, NVMe, RAID, virtio) is refused; USB disks
   stay writable; `make test-readonly` checks that a SATA disk image comes
   out unchanged.
+- `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
+  chip needs (version 570.144, pinned linux-firmware commit, sizes and
+  SHA-256) and an ELF section reader for the GSP image.
 - `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
   controllers; it reads the boot registers and logs the chip (for example
   GA104, Ampere) without touching the screen. Register definitions are
