@@ -1,4 +1,4 @@
-# ADR-0061: Claude's background care: automatic fixes, notifications, undo
+# ADR-0061: Background care: automatic fixes, notifications, undo
 
 - Status: proposed (2026-12-18, A track: A3 self-repair and A4 Security Center); plan in steps
 
@@ -19,13 +19,18 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    (`undo=restore <quarantine name>`, `undo=allow tcp 445 local`, `undo=start <program>`). healthd
    owns the file; securityd sends its actions to healthd, so there is one writer. Settings >
    System > Health gets a **History** list with an **Undo** button per line; undoing is itself
-   logged.
+   logged. The history keeps only the newest actions: past 16 KiB healthd rewrites the file with
+   the last 8 KiB (whole lines), so older lines are dropped.
 2. **Notifications, batched**: healthd posts one notice per run of actions to the notification
    centre (at most one every 10 minutes per family), in the user's language from the catalogs:
    "FoddiOS freed 600 MB of memory (2 programs)", "FoddiOS fixed 2 security issues". The notice
    opens the History. With the Claude diagnosis switch on (ADR-0034), Claude writes one sentence of
    explanation for the notice; without it the notice is plain text. Claude never acts outside the
-   rules: it explains and, for problems without a rule, proposes (an Ask card).
+   rules: it explains and, for problems without a rule, proposes (an Ask card). Notices name
+   FoddiOS as the one that acted; Claude is named only for its explanation sentence. The
+   explanation request is sent only while the diagnosis switch is on and holds the family, the
+   counts and the program names (no pids, paths or file names); the switch's description in
+   Settings says it also covers these explanations.
 3. **New repair families**, each Off / Ask / Automatic in Settings > System > Health, default Ask:
    - `idle-memory`: a user program (never a system service) with no visible window for 15 minutes
      that holds 128 MiB or more. Fix: end it; undo: start it again (its unsaved state is gone, so

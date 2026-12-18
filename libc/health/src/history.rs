@@ -8,10 +8,29 @@
 //! (a word such as `end`, which Settings translates), its subject (a
 //! program's name) and the details in English (for Claude and the log).
 //! Tabs and line breaks in the text become spaces.
+//!
+//! The file is kept small: once it passes [`MAX`] bytes, healthd rewrites it
+//! with only the newest lines (about [`KEEP`] bytes, see [`kept`]), so it
+//! holds roughly the last hundred actions and older ones are dropped.
 
 use core::fmt::{self, Write};
 
 pub const PATH: &str = "FoddiOS/actions.log";
+
+/// The size past which the oldest lines are dropped.
+pub const MAX: usize = 16 * 1024;
+
+/// About how much of the newest text is kept when the file is cut.
+pub const KEEP: usize = 8 * 1024;
+
+/// The part of `tail` (the last bytes of the file) to keep when it is cut:
+/// everything after the first line break, so no cut line survives.
+pub fn kept(tail: &[u8]) -> &[u8] {
+    match tail.iter().position(|&b| b == b'\n') {
+        Some(i) => &tail[i + 1..],
+        None => &[],
+    }
+}
 
 /// How an action came about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,5 +186,11 @@ mod tests {
         assert!(Entry::parse("").is_none());
         assert!(Entry::parse("2026-12-18 01:02\tx\tmaybe\t-\tend\ta\tb").is_none());
         assert!(Entry::parse("2026-12-18\tx\tauto\t-\tend\ta\tb").is_none());
+    }
+
+    #[test]
+    fn cut_keeps_whole_lines() {
+        assert_eq!(kept(b"ld line\nnew 1\nnew 2\n"), b"new 1\nnew 2\n");
+        assert_eq!(kept(b"no break"), b"");
     }
 }

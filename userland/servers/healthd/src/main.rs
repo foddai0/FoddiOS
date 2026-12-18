@@ -338,7 +338,17 @@ impl State {
                 Err(ENOENT) => disk.create(history::PATH, false)?,
                 Err(e) => return Err(e),
             };
-            let at = f.size;
+            let mut at = f.size;
+            if at as usize + n > history::MAX {
+                // Keep only the newest lines (ADR-0061: the history is small).
+                let mut tail = [0u8; history::KEEP];
+                let from = at.saturating_sub(history::KEEP as u64);
+                let got = disk.read(&f, from, &mut tail)?;
+                let keep = history::kept(&tail[..got]);
+                disk.truncate(&mut f, 0)?;
+                disk.write_all(&mut f, 0, keep)?;
+                at = keep.len() as u64;
+            }
             let r = disk.write_all(&mut f, at, &line[..n]);
             disk.close(f);
             r
