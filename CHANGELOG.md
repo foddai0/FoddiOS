@@ -9,6 +9,50 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
+  and cross-built, not yet tried on a Windows computer): `clients/windows`
+  builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
+  resizable window with a form for the computer, the user and the
+  password, a question about the server's fingerprint the first time
+  and a warning when it changes, then the FoddiOS desktop as large as
+  the window, with keyboard (key positions, AltGr), mouse and wheel;
+  English and Italian.
+- FoddiOS Remote Desktop client core (ADR-0063, day 7): `clients/core`
+  (`foddi-frd-client`: the connection with trust by fingerprint,
+  sign-in, monitors, the screens' pictures built from frames, input; no
+  window system, `no_std` with `alloc`) and `clients/headless`
+  (`frd-headless`, a client without a window that saves the screens),
+  which the server boot test runs with three monitors. The TLS client
+  can trust a server by its certificate's fingerprint (`Config::pin`).
+- FoddiOS Remote Desktop copies (ADR-0063, day 6): a window that is
+  dragged, or moved by its program, and content a program says it
+  scrolled (the browser does) reach the client as one copy instruction
+  when the display server reports the move and at least half of the
+  pixels agree; of a changed tile only the rectangle that differs
+  travels. In the boot test a dragged window's content typically costs no
+  tile bytes; its shadow over the wallpaper still does (about 24 KB a
+  frame; about 39 KB in a one-off measurement with copies turned off).
+  The plan's target of a few kilobytes per frame is not met yet.
+- FoddiOS Remote Desktop codec, first layers (ADR-0063, day 5): only
+  tiles that changed travel, as one colour, a small palette with run
+  lengths, or our own DEFLATE stream per screen; in the boot test the
+  first picture of three 800 x 600 screens (a mostly empty desktop) takes
+  about 1.5 % of its raw size; other content will differ.
+- FoddiOS Remote Desktop input (ADR-0063, day 4): keys with the layout of
+  the client's keyboard, typed text, and windows dragged between the
+  client's screens, checked at boot.
+- FoddiOS Remote Desktop sign-in (ADR-0063, day 3): the machine's
+  administrators (users marked so in `FoddiOS/accounts`, ADR-0067) sign in, wrong passwords pause sign-in, and the server
+  keeps its key and certificate so its fingerprint stays the same.
+- FoddiOS Remote Desktop, first working server (ADR-0063, day 2):
+  `remoted` shares the desktop over TLS with the protocol of
+  `docs/abi/frd.md` (crate `foddi-frd`), one screen per monitor of the
+  client, with a test account only for now; `tools/frd-check.py` is an
+  independent client for the boot tests.
+- Remote screens in the display server (ADR-0063, day 1): screens that
+  exist only in memory for a remote desktop session, a shared list of
+  changed rectangles and absolute pointer input; first draft of the
+  FoddiOS Remote Desktop protocol in `docs/abi/frd.md`.
 - TCP recovers from lost segments (ADR-0076): segments that arrive early are
   kept and joined, three duplicate acknowledgements resend at once, and the
   retransmission timeout follows the measured round-trip time; the network

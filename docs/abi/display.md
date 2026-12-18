@@ -20,6 +20,7 @@ badge identifies it:
 | 1 | PS/2 driver (from init) | `INPUT_*` |
 | 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 | 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
+| 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY`, `INPUT_CODE` |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
 | 16+ with bit 32 | System apps (Settings), minted with `CLIENT_NEW` bit 0 | `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 
@@ -135,7 +136,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 2 | `DISPLAY_EVENTS` | `cap` = notification (`SEND`), `data[0]` bits | – |
 | 3 | `SURFACE_CREATE` | `cap` = pixels, `data[0]` w,h, `data[1]` x,y (`i32::MIN` = let the server place a window), `data[2]` layer \| flags | `data[0]` surface id (hidden) |
 | 4 | `SURFACE_TITLE` | `data[0]` id, `data[1]` length ≤ 32, `data[2..6]` UTF-8 | – |
-| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates | – once on screen |
+| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates; `data[5]` 0, or `dx << 32 \| dy` when the program scrolled the rectangle's content that far (a hint for remote screens) | – once on screen |
 | 6 | `SURFACE_SHOW` | `data[0]` id, `data[1]` 1 show / 0 hide | – |
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
@@ -207,3 +208,52 @@ The server sets up every connected output, places them left to right with
 the first one as main screen, stops using the bootloader framebuffer and
 sends `OutputsChanged`. The arrangement is not saved yet: it is lost at
 reboot until FAT32 writing (M14) gives settings a place on disk.
+
+### Remote screens
+
+Screens that exist only in memory, for a remote desktop session
+(ADR-0063): one per monitor of the client. The remote desktop server
+(badge 4) lists them and the desktop moves onto them; the machine's own
+screens keep their last picture and get the desktop back when the session
+ends. The display server never calls the remote desktop server: that one
+gives the memory and polls, so a slow network cannot hold up the desktop.
+
+| Label | Name | Request | Reply |
+|-------|------|---------|-------|
+| 34 | `REMOTE_BEGIN` | `cap` = 4 KiB of memory for the damage ring | – (a list started earlier and not committed is dropped) |
+| 35 | `REMOTE_OUTPUT` | `cap` = memory of `w * h * 4` bytes (`0x00RRGGBB`, rows of `w` pixels), `data[0]` x,y, `data[1]` w,h, `data[2]` bit 0 primary | – (`EINVAL` without a ring or for a side outside 320–7680, `ENOMEM` after 5 screens) |
+| 36 | `REMOTE_COMMIT` | – | – (`EINVAL` if the screens overlap or do not all touch: the list is dropped and nothing changes) |
+| 37 | `REMOTE_END` | – | – |
+| 38 | `INPUT_POINTER` | `data[0]` x,y in desktop coordinates, `data[1]` buttons (bit 0 left, 1 right, 2 middle), `data[2]` wheel steps, `data[4]` time of the event in ms since boot (0 = now) | – |
+| 39 | `INPUT_CODE` | `data[0]` a key code of `foddi_keymap` (a character, or a named key with its modifier bits): the remote server translated the key with the layout of the client's keyboard | – (`EINVAL` above 32 bits) |
+
+`REMOTE_COMMIT` makes the listed screens the desktop's screens, numbered
+in the order they were listed, with one primary (the first marked, else
+the first). The pointer goes to the middle of the primary screen, windows
+left on no screen move to it, and every client gets `OutputsChanged`. A
+commit during a session replaces the session's screens. `REMOTE_END`
+brings back the machine's own screens.
+
+The server draws each remote screen into its memory exactly as into a
+scanout buffer, pointer included, and notes every rectangle it changed in
+the **damage ring** (`libfoddi::display::remote::Damage`): `head: u32`
+(next slot the display server writes), `tail: u32` (next slot the reader
+takes), `lost: u32`, 4 reserved bytes, then 254 entries of 16 bytes:
+`output: u32` (the screen's number in bits 0–30), `x, y, w, h: u16` in
+that screen's own coordinates, `from_x, from_y: u16`. With bit 31 of
+`output` set the entry is a **move**: the rectangle is about to show what
+the same screen had at (`from_x`, `from_y`), because a window was moved
+or a program presented scrolled content. A move is only a hint for
+sending a copy: the changed rectangles that follow cover the same pixels,
+and the reader checks the pixels before relying on it. When the ring is full the display
+server sets `lost` instead of waiting, and the reader then treats every
+screen as changed.
+
+A remote pointer sends positions, not movements: `INPUT_POINTER` puts the
+pointer at a point of the desktop (clamped to the screens) and reports
+buttons and the wheel as `INPUT_MOUSE` does. Keys come as `INPUT_KEY`.
+
+Not yet: telling the server when the process holding badge 4 dies during
+a session (the remote screens then stay until the next `REMOTE_END`), a
+lock picture on the machine's own screens during a session, and a machine
+with no screen of its own at boot.

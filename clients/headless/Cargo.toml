@@ -1,0 +1,11 @@
+[package]
+name = "frd-headless"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Remote Desktop client without a window: connects, receives the screens and saves them (for tests and scripts)"
+publish = false
+
+[dependencies]
+foddi-frd = { path = "../../libc/frd" }
+foddi-frd-client = { path = "../core" }
+foddi-tls = { path = "../../libc/tls" }

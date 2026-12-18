@@ -137,6 +137,11 @@ fn main() -> i32 {
     let display_input =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
             .expect("init: mint");
+    // The remote desktop server lists remote screens and sends input
+    // (ADR-0063); until it exists the capability goes to its test.
+    let display_remote =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_REMOTE)
+            .expect("init: mint");
     let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
         .expect("init: mint");
     let display_shell =
@@ -188,6 +193,11 @@ fn main() -> i32 {
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
             .expect("init: mint");
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
+    // The remote desktop server opens its own firewall rule while it is
+    // on (ADR-0063), so its capability may change the firewall.
+    let remoted_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN | 9)
+            .expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
@@ -588,6 +598,14 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // Checks the display server's remote screens (only when the test
+        // disk asks for it).
+        Service::new(
+            "remote-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(display_remote, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
@@ -837,6 +855,18 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // FoddiOS Remote Desktop server: ends at once unless it was
+        // turned on.
+        Service::new(
+            "remoted",
+            &[
+                Grant::all(remoted_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(display_remote, rights::SEND),
+            ],
+            [0; 4],
+            false,
+        ),
         // SMB file server: shares the disk with other computers; it
         // stops by itself without a network.
         Service::new(
@@ -861,7 +891,7 @@ fn main() -> i32 {
             continue;
         }
         if text_mode
-            && matches!(s.name, "fs-check" | "disk-check" | "backup-check" | "winrun" | "net-check")
+            && matches!(s.name, "fs-check" | "disk-check" | "backup-check" | "remote-check" | "winrun" | "net-check")
         {
             continue;
         }

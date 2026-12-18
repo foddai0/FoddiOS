@@ -232,6 +232,7 @@ fn connect(ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
         random,
         roots: ep.roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     // SAFETY: one thread, and at most one connection (holding this borrow)
     // exists at a time: the previous one is dropped before a new one opens.

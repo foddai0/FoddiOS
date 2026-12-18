@@ -316,6 +316,7 @@ fn https_get(
         random: syscall::random,
         roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     let result = Client::connect(Tcp { net: &mut *net, socket }, bufs, &cfg).and_then(|mut tls| {
         println!(
