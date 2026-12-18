@@ -130,3 +130,6 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 - His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).
+
+## S7: Settings > Backup (from the legal review of step 2)
+- An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).

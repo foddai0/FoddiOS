@@ -198,6 +198,9 @@ fn main() -> i32 {
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
+    // backupd's endpoint (ADR-0058): Settings (through the shell) and
+    // the boot test call it.
+    let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -508,6 +511,13 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Backups to the destinations the user picks (ADR-0058).
+        Service::new(
+            "backupd",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(backupd_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -542,6 +552,8 @@ fn main() -> i32 {
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
+                // The backup service, passed on to Settings.
+                Grant::only(backupd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -555,6 +567,13 @@ fn main() -> i32 {
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks backups when a USB disk is attached (the USB test).
+        Service::new(
+            "backup-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(backupd_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks disk management on a scratch disk (only tests attach one).
         Service::new(
             "disk-check",
@@ -834,7 +853,9 @@ fn main() -> i32 {
             s.keep_alive = false;
             continue;
         }
-        if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+        if text_mode
+            && matches!(s.name, "fs-check" | "disk-check" | "backup-check" | "winrun" | "net-check")
+        {
             continue;
         }
         // A release image (ADR-0050) runs none of the boot checks: they

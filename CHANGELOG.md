@@ -9,6 +9,17 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
+  `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
+  repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
+  and recovery code), backup, restore, retention and prune, checks, and
+  replication across several destinations with failover.
+- `backupd`, the backup service (S7 step 2): plans with a schedule and
+  retention, backups to folders on a USB disk or another volume with a
+  replica, restore of a snapshot, a folder or one file.
+- Settings > Backup (S7 step 2b): set up backups of the disk to a folder
+  with an optional second copy, see the recovery code, the destinations and
+  the versions, back up now and restore a version.
 - AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
   Settings is now "AI agents", with a "Usage and budget" page: tokens and
   estimated cost of each feature (diagnosis, storage optimization, the
