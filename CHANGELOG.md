@@ -20,6 +20,10 @@ release moves it under its version when `develop` is merged into `main`.
 - `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
   chip needs (version 570.144, pinned linux-firmware commit, sizes and
   SHA-256) and an ELF section reader for the GSP image.
+- The health monitor no longer counts one jump in a program's memory as a
+  leak (memory growth needs at least two rises in the window), so a
+  driver taking its firmware buffers is not offered for ending; `nvgpu`
+  is also protected from automatic ending.
 - Settings > About > Graphics card, G1 step 3c (ADR-0049): with an NVIDIA
   card, the page explains that the firmware is NVIDIA's, shows NVIDIA's
   licence whole (in English, as published) when asked, and downloads the

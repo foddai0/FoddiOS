@@ -21,7 +21,9 @@ pub const WINDOW: usize = 6;
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Memory growth: at least this many bytes over the whole window, with
-    /// no sample lower than the one before.
+    /// no sample lower than the one before and at least two rises (a leak
+    /// keeps growing; one jump is a program taking a buffer it needs, such
+    /// as a driver's firmware).
     pub grow_bytes: u64,
     /// Processor: a process above this share (thousandths) ...
     pub hog_permille: u32,
@@ -290,7 +292,8 @@ impl Monitor {
             if t.len == WINDOW {
                 let (t0, first) = t.mem[0];
                 let (t1, last) = t.mem[WINDOW - 1];
-                let rising = t.mem.windows(2).all(|w| w[1].1 >= w[0].1);
+                let rising = t.mem.windows(2).all(|w| w[1].1 >= w[0].1)
+                    && t.mem.windows(2).filter(|w| w[1].1 > w[0].1).count() >= 2;
                 let kind = Kind::MemoryGrowth { from: first, to: last, over_ms: t1 - t0 };
                 if !t.growing && rising && last >= first + limits.grow_bytes {
                     t.growing = true;
@@ -417,6 +420,18 @@ mod tests {
         for k in 0..30u64 {
             let mem = (k * MIB).min(10 * MIB);
             all.extend(run(&mut m, k * 2000, 200 * MIB, None, &[Proc::new(16, "shell", mem, 0)]));
+        }
+        assert!(all.is_empty(), "{all:?}");
+    }
+
+    #[test]
+    fn one_allocation_is_not_a_leak() {
+        let mut m = Monitor::new(Limits::DEFAULT);
+        let mut all = Vec::new();
+        // A driver takes 64 MiB for firmware in one go, long after it started.
+        for k in 0..30u64 {
+            let mem = if k < 20 { MIB } else { 65 * MIB };
+            all.extend(run(&mut m, k * 2000, 200 * MIB, None, &[Proc::new(30, "nvgpu", mem, 0)]));
         }
         assert!(all.is_empty(), "{all:?}");
     }
@@ -560,7 +575,7 @@ impl Rules {
 /// say: ending them could take the desktop, the disk or the network with
 /// them. A repair for them is only proposed.
 pub fn protected(name: &str) -> bool {
-    const SYSTEM: [&str; 23] = [
+    const SYSTEM: [&str; 24] = [
         "init",
         "display",
         "ps2",
@@ -584,6 +599,7 @@ pub fn protected(name: &str) -> bool {
         "virtio-net",
         "e1000",
         "virtio-gpu",
+        "nvgpu",
     ];
     SYSTEM.contains(&name) || name == "r8169"
 }

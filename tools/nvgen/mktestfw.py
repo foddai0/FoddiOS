@@ -20,6 +20,9 @@ LICENCE = (
     "Stand-in licence for the FoddiOS boot tests.\n\n"
     "This text takes the place of the firmware licence in the network boot\n"
     "test. The files next to it are random bytes, not firmware.\n"
+) + "".join(
+    f"\n{n}. A numbered paragraph, so that the text is longer than the box that shows it\n"
+    for n in range(1, 41)
 )
 files = [
     ("licence", "LICENSES/LICENCE.nvidia", LICENCE.encode()),
