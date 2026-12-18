@@ -161,6 +161,7 @@ fn main() -> i32 {
         }
     };
     let code_len = text.text(&reply).len();
+    text.clear();
     println!("backup-check: set up, recovery code of {code_len} characters");
     if code_len != 30 {
         return fail("recovery code length");

@@ -94,6 +94,11 @@ impl TextBuf {
         Ok(msg)
     }
 
+    /// Zeroes the object (after a request that carried the passphrase).
+    pub fn clear(&mut self) {
+        self.bytes().fill(0);
+    }
+
     /// The reply's text.
     pub fn text(&mut self, reply: &Message) -> &str {
         let n = (reply.data[0] as usize).min(PAGE);

@@ -147,6 +147,16 @@ impl Backupd {
         m.save(path, text.as_bytes())
     }
 
+    /// Overwrites the saved passphrase before it is removed or replaced,
+    /// so a shorter new one leaves nothing of the old one in its clusters
+    /// (removed, not securely erased: flash disks may keep old blocks).
+    fn wipe_passphrase(&mut self) {
+        let Some(len) = self.passphrase.as_ref().map(String::len) else { return };
+        if let Some(m) = self.disk.as_mut() {
+            let _ = m.save(PASSPHRASE, &alloc::vec![0u8; len]);
+        }
+    }
+
     fn save_state(&mut self) {
         let s = self.state;
         let text = format!(
@@ -214,6 +224,7 @@ impl Backupd {
             Err(e) => return Err(errno(&e)),
         }
         self.save(PLAN, &plan.to_text())?;
+        self.wipe_passphrase();
         self.save(PASSPHRASE, pass)?;
         println!("backupd: plan '{}' with {} destination(s)", plan.name, plan.destinations.len());
         self.plan = Some(plan);
@@ -396,6 +407,7 @@ impl Backupd {
             BK_RESTORE => self.restore(&input, reply)?,
             BK_FORGET => {
                 self.plan = None;
+                self.wipe_passphrase();
                 self.passphrase = None;
                 if let Some(m) = self.disk.as_mut() {
                     let _ = m.remove(PLAN);
@@ -405,6 +417,8 @@ impl Backupd {
             }
             _ => return Err(EINVAL),
         }
+        // The request may hold the passphrase: clear it before the reply.
+        text[..n].fill(0);
         let len = out.len().min(text.len());
         text[..len].copy_from_slice(&out.as_bytes()[..len]);
         reply.data[0] = len as u64;
