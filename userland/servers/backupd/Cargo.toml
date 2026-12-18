@@ -9,3 +9,4 @@ publish = false
 libfoddi = { path = "../../../libc/libfoddi" }
 foddi-backup = { path = "../../../libc/backup" }
 foddi-locale = { path = "../../../libc/locale" }
+foddi-tls = { path = "../../../libc/tls" }

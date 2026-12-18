@@ -20,8 +20,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Settings > Backup (S7 step 2b): set up backups of the disk to a folder
   with an optional second copy, see the recovery code, the destinations and
   the versions, back up now and restore a version.
-- WebDAV and S3-compatible stores in `foddi-backup` (S7 step 3, library
-  part): Nextcloud and NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO.
+- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO, over HTTPS, checked
+  in the network boot test against stand-in servers.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

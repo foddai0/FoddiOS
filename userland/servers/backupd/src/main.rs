@@ -11,14 +11,19 @@
 //! plan         the plan (foddi_backup::plan)
 //! passphrase   unlocks the repository for scheduled runs
 //! state        last=<unix ms> result=<code> snapshots=<n> outcomes=<word>
+//! secrets      passwords and secret keys of the network destinations
 //! ```
 //!
-//! Destinations reached so far: folders on FoddiOS volumes (a USB disk, a
-//! second disk). The network kinds come in later steps; until then a plan
-//! lists them as unreachable.
+//! Destinations: folders on FoddiOS volumes (a USB disk, a second disk),
+//! WebDAV and S3-compatible storage over HTTPS. In a plan a network
+//! destination carries its options after the address
+//! (`destination webdav https://host/dav/Backups user=me`,
+//! `destination s3 https://endpoint/bucket/prefix region=eu-west-1 key=ID`);
+//! the setup request passes their secrets as `secret <n> <value>` lines,
+//! which are saved apart from the plan.
 //!
 //! Protocol: `libfoddi::backup`. Capabilities: 0 = vfs (SEND), 1 = its
-//! endpoint (RECV).
+//! endpoint (RECV), 2 = netd (SEND).
 
 #![no_std]
 #![no_main]
@@ -26,6 +31,7 @@
 extern crate alloc;
 
 mod heap;
+mod net;
 mod vfs;
 
 use alloc::format;
@@ -34,21 +40,25 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use foddi_backup::chunker::Params;
 use foddi_backup::keys::DEFAULT_ITERATIONS;
-use foddi_backup::plan::{DestKind, DestOutcome, Plan};
+use foddi_backup::plan::{DestKind, DestOutcome, Destination, Plan};
 use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
+use foddi_backup::s3::S3;
 use foddi_backup::store::Store;
+use foddi_backup::webdav::WebDav;
 use foddi_backup::{Error, Rng};
 use libfoddi::backup::*;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT, ENOSYS};
+use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT};
+use net::Https;
 use vfs::{Files, FolderStore};
 
 libfoddi::entry!(main);
 
 const VFS: Handle = 0;
 const ENDPOINT: Handle = 1;
+const NETD: Handle = 2;
 
 const DISK_BUF: u64 = 0x1000_0000;
 /// Where a request's text object is mapped while it is served.
@@ -62,6 +72,9 @@ const DIR: &str = "FoddiOS/backup";
 const PLAN: &str = "FoddiOS/backup/plan";
 const PASSPHRASE: &str = "FoddiOS/backup/passphrase";
 const STATE: &str = "FoddiOS/backup/state";
+/// The network destinations' passwords and secret keys, one per line:
+/// `<destination number> <secret>`.
+const SECRETS: &str = "FoddiOS/backup/secrets";
 
 /// The schedule is looked at once a minute.
 const TICK_MS: u64 = 60_000;
@@ -90,10 +103,111 @@ struct Backupd {
     disk: Option<Mount>,
     plan: Option<Plan>,
     passphrase: Option<String>,
+    /// Secrets of the network destinations, by destination number.
+    secrets: Vec<(usize, String)>,
     /// The keys of the plan's repository, so the passphrase is stretched
     /// once, not on every request.
     keys: KeyCache,
     state: State,
+}
+
+/// A destination of any kind.
+enum AnyStore {
+    Folder(FolderStore),
+    WebDav(WebDav<Https>),
+    S3(S3<Https>),
+}
+
+impl Store for AnyStore {
+    fn put(&mut self, name: &str, data: &[u8]) -> Result<(), Error> {
+        match self {
+            AnyStore::Folder(s) => s.put(name, data),
+            AnyStore::WebDav(s) => s.put(name, data),
+            AnyStore::S3(s) => s.put(name, data),
+        }
+    }
+    fn get(&mut self, name: &str) -> Result<Vec<u8>, Error> {
+        match self {
+            AnyStore::Folder(s) => s.get(name),
+            AnyStore::WebDav(s) => s.get(name),
+            AnyStore::S3(s) => s.get(name),
+        }
+    }
+    fn get_range(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        match self {
+            AnyStore::Folder(s) => s.get_range(name, offset, len),
+            AnyStore::WebDav(s) => s.get_range(name, offset, len),
+            AnyStore::S3(s) => s.get_range(name, offset, len),
+        }
+    }
+    fn list(&mut self, prefix: &str) -> Result<Vec<String>, Error> {
+        match self {
+            AnyStore::Folder(s) => s.list(prefix),
+            AnyStore::WebDav(s) => s.list(prefix),
+            AnyStore::S3(s) => s.list(prefix),
+        }
+    }
+    fn delete(&mut self, name: &str) -> Result<(), Error> {
+        match self {
+            AnyStore::Folder(s) => s.delete(name),
+            AnyStore::WebDav(s) => s.delete(name),
+            AnyStore::S3(s) => s.delete(name),
+        }
+    }
+}
+
+/// The address of a destination without its options (`user=`, `key=`...).
+fn address_of(d: &Destination) -> &str {
+    d.address.split_whitespace().next().unwrap_or("")
+}
+
+/// The value of option `name` in a destination's address.
+fn option<'a>(d: &'a Destination, name: &str) -> Option<&'a str> {
+    d.address.split_whitespace().skip(1).find_map(|o| o.strip_prefix(name)?.strip_prefix('='))
+}
+
+fn parse_secrets(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (n, v) = l.split_once(' ')?;
+            Some((n.parse().ok()?, v.to_string()))
+        })
+        .collect()
+}
+
+fn now_s() -> u64 {
+    syscall::time_now_ms() / 1000
+}
+
+/// Connects to destination `i` (from 0). A network destination is asked
+/// for the repository's config first, so one that cannot be reached is
+/// left out of the run (the run then goes to the next one).
+fn open_store(i: usize, d: &Destination, secrets: &[(usize, String)]) -> Result<AnyStore, Error> {
+    let secret = secrets.iter().find(|(n, _)| *n == i + 1).map_or("", |(_, v)| v.as_str());
+    let url = address_of(d);
+    let mut store = match d.kind {
+        DestKind::Folder => {
+            return FolderStore::open(VFS, STORE_BASE + i as u64 * STORE_SPAN, url)
+                .map(AnyStore::Folder);
+        }
+        DestKind::WebDav => {
+            let (origin, _) = foddi_backup::webdav::split_url(url)?;
+            let user = option(d, "user").unwrap_or("");
+            AnyStore::WebDav(WebDav::new(Https::new(origin)?, url, user, secret)?)
+        }
+        DestKind::S3 => {
+            let (host, _, _) = foddi_backup::s3::split_url(url)?;
+            let region = option(d, "region").unwrap_or("us-east-1");
+            let key = option(d, "key")
+                .ok_or(Error::Unsupported("the S3 destination has no access key"))?;
+            AnyStore::S3(S3::new(Https::new(host)?, url, region, key, secret, now_s)?)
+        }
+        _ => return Err(Error::Unsupported("this kind of destination is not supported yet")),
+    };
+    match store.get("config") {
+        Ok(_) | Err(Error::NotFound(_)) => Ok(store),
+        Err(e) => Err(e),
+    }
 }
 
 fn errno(e: &Error) -> i64 {
@@ -127,6 +241,7 @@ impl Backupd {
             }
         }
         self.passphrase = read_text(m, PASSPHRASE).map(|s| s.trim_end_matches('\n').to_string());
+        self.secrets = read_text(m, SECRETS).map(|t| parse_secrets(&t)).unwrap_or_default();
         if let Some(text) = read_text(m, STATE) {
             for item in text.split_whitespace() {
                 match item.split_once('=') {
@@ -160,6 +275,21 @@ impl Backupd {
         }
     }
 
+    /// Like `wipe_passphrase`, for the destinations' secrets.
+    fn wipe_secrets(&mut self) {
+        let len: usize = self.secrets.iter().map(|(_, v)| v.len() + 8).sum();
+        if len > 0
+            && let Some(m) = self.disk.as_mut()
+        {
+            let _ = m.save(SECRETS, &alloc::vec![0u8; len]);
+        }
+        for (_, v) in self.secrets.iter_mut() {
+            // SAFETY: zeros keep the String valid UTF-8.
+            unsafe { v.as_bytes_mut() }.fill(0);
+        }
+        self.secrets.clear();
+    }
+
     fn save_state(&mut self) {
         let s = self.state;
         let text = format!(
@@ -172,27 +302,19 @@ impl Backupd {
     }
 
     /// Connects to every destination of the plan that can be reached now.
-    fn stores(plan: &Plan) -> Vec<Option<FolderStore>> {
+    fn stores(plan: &Plan, secrets: &[(usize, String)]) -> Vec<Option<AnyStore>> {
         plan.destinations
             .iter()
             .enumerate()
-            .map(|(i, d)| match d.kind {
-                DestKind::Folder => {
-                    match FolderStore::open(VFS, STORE_BASE + i as u64 * STORE_SPAN, &d.address) {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            println!(
-                                "backupd: destination {} ({}) cannot be reached: {:?}",
-                                i + 1,
-                                d.address,
-                                e
-                            );
-                            None
-                        }
-                    }
-                }
-                k => {
-                    println!("backupd: destination {} ({}) is not supported yet", i + 1, k.name());
+            .map(|(i, d)| match open_store(i, d, secrets) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    println!(
+                        "backupd: destination {} ({}) cannot be reached: {:?}",
+                        i + 1,
+                        d.address,
+                        e
+                    );
                     None
                 }
             })
@@ -200,41 +322,69 @@ impl Backupd {
     }
 
     fn setup(&mut self, text: &str, out: &mut String) -> Result<(), i64> {
-        let (pass, plan_text) = text.split_once('\n').ok_or(EINVAL)?;
+        let (pass, rest) = text.split_once('\n').ok_or(EINVAL)?;
         if pass.len() < 8 {
             return Err(EINVAL);
         }
-        let plan = Plan::parse(plan_text).map_err(|e| {
+        // `secret <n> <value>` lines carry the network destinations'
+        // passwords; they are kept apart from the plan.
+        let mut secrets = Vec::new();
+        let mut plan_text = String::new();
+        for line in rest.lines() {
+            match line.strip_prefix("secret ").and_then(|r| r.split_once(' ')) {
+                Some((n, v)) => {
+                    secrets.push((n.parse::<usize>().map_err(|_| EINVAL)?, v.to_string()))
+                }
+                None => {
+                    plan_text.push_str(line);
+                    plan_text.push('\n');
+                }
+            }
+        }
+        let plan = Plan::parse(&plan_text).map_err(|e| {
             println!("backupd: plan line {}: {}", e.line, e.what);
             EINVAL
         })?;
         let first = &plan.destinations[0];
-        if first.kind != DestKind::Folder {
-            return Err(ENOSYS);
-        }
-        let store = FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
+        let store = open_store(0, first, &secrets).map_err(|e| {
+            println!("backupd: destination 1 ({}): {:?}", first.address, e);
+            errno(&e)
+        })?;
         match Repository::init(store, pass, DEFAULT_ITERATIONS, CHUNKS, PACK, &mut KernelRng) {
             Ok((mut repo, code)) => {
                 self.keys.clear();
                 let _ = repo.remember_keys(pass, &mut self.keys);
-                println!("backupd: new backup made in {}", first.address);
+                println!("backupd: new backup made in {}", address_of(first));
                 out.push_str(&code);
             }
             Err(Error::Exists) => {
-                let store =
-                    FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
+                let store = open_store(0, first, &secrets).map_err(|e| errno(&e))?;
                 self.keys.clear();
                 Repository::open_cached(store, pass, &mut self.keys).map_err(|e| errno(&e))?;
-                println!("backupd: joined the backup in {}", first.address);
+                println!("backupd: joined the backup in {}", address_of(first));
             }
-            Err(e) => return Err(errno(&e)),
+            Err(e) => {
+                println!("backupd: setup failed: {:?}", e);
+                return Err(errno(&e));
+            }
         }
         self.save(PLAN, &plan.to_text())?;
         self.wipe_passphrase();
         self.save(PASSPHRASE, pass)?;
+        self.wipe_secrets();
+        if !secrets.is_empty() {
+            let mut t = String::new();
+            for (n, v) in &secrets {
+                let _ = writeln!(t, "{n} {v}");
+            }
+            self.save(SECRETS, &t)?;
+            // SAFETY: zeros keep the String valid UTF-8.
+            unsafe { t.as_bytes_mut() }.fill(0);
+        }
         println!("backupd: plan '{}' with {} destination(s)", plan.name, plan.destinations.len());
         self.plan = Some(plan);
         self.passphrase = Some(pass.to_string());
+        self.secrets = secrets;
         self.state = State::default();
         self.save_state();
         Ok(())
@@ -244,7 +394,7 @@ impl Backupd {
         let (Some(plan), Some(pass)) = (self.plan.clone(), self.passphrase.clone()) else {
             return Err(ENOENT);
         };
-        let mut stores = Self::stores(&plan);
+        let mut stores = Self::stores(&plan, &self.secrets);
         let mut refs: Vec<Option<&mut dyn Store>> =
             stores.iter_mut().map(|s| s.as_mut().map(|x| x as &mut dyn Store)).collect();
         let paths: Vec<&str> = plan.sources.iter().map(String::as_str).collect();
@@ -315,12 +465,12 @@ impl Backupd {
     }
 
     /// A repository on the first destination that can be reached.
-    fn open_any(&mut self) -> Result<Repository<FolderStore>, i64> {
+    fn open_any(&mut self) -> Result<Repository<AnyStore>, i64> {
         let (Some(plan), Some(pass)) = (self.plan.as_ref(), self.passphrase.as_ref()) else {
             return Err(ENOENT);
         };
         let mut last = ENOENT;
-        for s in Self::stores(plan).into_iter().flatten() {
+        for s in Self::stores(plan, &self.secrets).into_iter().flatten() {
             match Repository::open_cached(s, pass, &mut self.keys) {
                 Ok(r) => return Ok(r),
                 Err(e) => last = errno(&e),
@@ -421,10 +571,12 @@ impl Backupd {
                 self.plan = None;
                 self.keys.clear();
                 self.wipe_passphrase();
+                self.wipe_secrets();
                 self.passphrase = None;
                 if let Some(m) = self.disk.as_mut() {
                     let _ = m.remove(PLAN);
                     let _ = m.remove(PASSPHRASE);
+                    let _ = m.remove(SECRETS);
                 }
                 println!("backupd: plan forgotten");
             }
@@ -440,10 +592,14 @@ impl Backupd {
 }
 
 fn main() -> i32 {
+    // Start argument 0: 1 in the network boot test (test DNS and root).
+    let [test, ..] = libfoddi::start_args();
+    net::init(NETD, test == 1);
     let mut b = Backupd {
         disk: Mount::connect(VFS, "disk", DISK_BUF).ok(),
         plan: None,
         passphrase: None,
+        secrets: Vec::new(),
         keys: KeyCache::default(),
         state: State::default(),
     };

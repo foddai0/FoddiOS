@@ -28,6 +28,13 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
+- HTTPS on TCP 127.0.0.1:8453 and 8454: stand-in backup destinations for
+  the network boot test (ADR-0058): a WebDAV server (Basic auth) and an
+  S3-compatible bucket (path-style, every request's AWS Signature Version
+  4 checked). Their credentials come from FODDIOS_BACKUP_TEST, 48 hex
+  digits that the Makefile makes for each run and also puts on the test
+  disk; nothing is kept after the helper stops. Both refuse an upload that
+  holds the test files' plain text.
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -50,6 +57,10 @@ import subprocess
 import threading
 import zlib
 import gzip
+import base64
+import hashlib
+import hmac
+import urllib.parse
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
@@ -649,6 +660,243 @@ def old_camera():
         conn.close()
 
 
+# ------------------------------------------------------------------ backups
+
+def backup_creds():
+    """(user, password, access key id, secret key) of the backup test, as
+    userland/tests/src/backup_check.rs derives them."""
+    h = os.environ.get("FODDIOS_BACKUP_TEST", "")
+    if len(h) != 48:
+        return None
+    return h[:8], h[8:24], "FT" + h[24:40].upper(), h[8:48]
+
+
+PLAIN_MARKERS = (b"first version", b"second version")
+
+
+class DavHandler(http.server.BaseHTTPRequestHandler):
+    """A WebDAV folder tree in memory under /dav/."""
+    files = {}
+    dirs = {"/", "/dav/"}
+    lock = threading.Lock()
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", ctype="application/octet-stream"):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        if body:
+            self.send_header("Content-Type", ctype)
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def path_only(self):
+        return urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+
+    def authorized(self):
+        c = backup_creds()
+        want = "Basic " + base64.b64encode(f"{c[0]}:{c[1]}".encode()).decode() if c else None
+        if want is None or self.headers.get("Authorization") != want:
+            self.reply(401)
+            return False
+        return True
+
+    def parent_ok(self, p):
+        parent = p.rstrip("/").rsplit("/", 1)[0] + "/"
+        return parent in self.dirs
+
+    def do_MKCOL(self):
+        if not self.authorized():
+            return
+        p = self.path_only().rstrip("/") + "/"
+        with self.lock:
+            if p in self.dirs:
+                return self.reply(405)
+            if not self.parent_ok(p):
+                return self.reply(409)
+            self.dirs.add(p)
+        self.reply(201)
+
+    def do_PUT(self):
+        if not self.authorized():
+            return
+        data, p = self.body(), self.path_only()
+        if any(m in data for m in PLAIN_MARKERS):
+            return self.reply(400, b"plain text in an upload")
+        with self.lock:
+            if not self.parent_ok(p):
+                return self.reply(409)
+            self.files[p] = data
+        self.reply(201)
+
+    def do_MOVE(self):
+        if not self.authorized():
+            return
+        dest = urllib.parse.unquote(urllib.parse.urlsplit(self.headers.get("Destination", "")).path)
+        with self.lock:
+            data = self.files.pop(self.path_only(), None)
+            if data is None:
+                return self.reply(404)
+            self.files[dest] = data
+        self.reply(201)
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        data = self.files.get(self.path_only())
+        if data is None:
+            return self.reply(404)
+        rng = self.headers.get("Range")
+        if rng:
+            a, b = rng.removeprefix("bytes=").split("-")
+            return self.reply(206, data[int(a):int(b) + 1])
+        self.reply(200, data)
+
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        with self.lock:
+            found = self.files.pop(self.path_only(), None) is not None
+        self.reply(204 if found else 404)
+
+    def do_PROPFIND(self):
+        if not self.authorized():
+            return
+        self.body()
+        if self.headers.get("Depth") != "1":
+            return self.reply(403)
+        p = self.path_only().rstrip("/") + "/"
+        if p not in self.dirs:
+            return self.reply(404)
+        q = urllib.parse.quote
+        out = ['<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">']
+
+        def entry(href, is_dir):
+            rt = "<d:resourcetype><d:collection/></d:resourcetype>" if is_dir else "<d:resourcetype/>"
+            out.append(f"<d:response><d:href>{href}</d:href><d:propstat><d:prop>{rt}</d:prop>"
+                       "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+        with self.lock:
+            entry(q(p), True)
+            for d in sorted(self.dirs):
+                if d != p and d.startswith(p) and "/" not in d[len(p):].rstrip("/"):
+                    entry("https://foddios.test:8453" + q(d), True)
+            for f in sorted(self.files):
+                if f.startswith(p) and "/" not in f[len(p):]:
+                    entry(q(f), False)
+        out.append("</d:multistatus>")
+        self.reply(207, "".join(out).encode(), "application/xml; charset=utf-8")
+
+
+class S3Handler(http.server.BaseHTTPRequestHandler):
+    """An S3 bucket "foddios-test" in memory, path-style, SigV4 checked."""
+    objects = {}
+    lock = threading.Lock()
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", ctype="application/xml"):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        if body:
+            self.send_header("Content-Type", ctype)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def error(self, status, code):
+        self.reply(status, f"<Error><Code>{code}</Code></Error>".encode())
+
+    def signed(self, data):
+        """Checks the request's Signature Version 4 on our own."""
+        c = backup_creds()
+        auth = self.headers.get("Authorization", "")
+        m = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/s3/aws4_request, "
+                         r"SignedHeaders=([^,]+), Signature=([0-9a-f]{64})", auth)
+        if not c or not m or m.group(1) != c[2]:
+            self.error(403, "InvalidAccessKeyId")
+            return False
+        day, region, signed_names, sig = m.group(2), m.group(3), m.group(4), m.group(5)
+        payload = self.headers.get("x-amz-content-sha256", "")
+        if payload != hashlib.sha256(data).hexdigest():
+            self.error(400, "XAmzContentSHA256Mismatch")
+            return False
+        date = self.headers.get("x-amz-date", "")
+        if not date.startswith(day):
+            self.error(403, "SignatureDoesNotMatch")
+            return False
+        path, _, query = self.path.partition("?")
+        pairs = sorted(tuple(kv.split("=", 1)) if "=" in kv else (kv, "") for kv in query.split("&") if kv)
+        names = signed_names.split(";")
+        headers = "".join(f"{n}:{self.headers.get(n, '').strip()}\n" for n in names)
+        canonical = "\n".join([self.command, path, "&".join(f"{k}={v}" for k, v in pairs),
+                               headers, signed_names, payload])
+        scope = f"{day}/{region}/s3/aws4_request"
+        to_sign = "\n".join(["AWS4-HMAC-SHA256", date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+        k = ("AWS4" + c[3]).encode()
+        for part in (day, region, "s3", "aws4_request"):
+            k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+        want = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            self.error(403, "SignatureDoesNotMatch")
+            return False
+        return True
+
+    def key(self):
+        path = urllib.parse.unquote(self.path.partition("?")[0])
+        bucket, _, key = path.lstrip("/").partition("/")
+        if bucket != "foddios-test":
+            self.error(404, "NoSuchBucket")
+            return None
+        return key
+
+    def handle_any(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        data = self.rfile.read(n) if n else b""
+        if not self.signed(data):
+            return
+        key = self.key()
+        if key is None:
+            return
+        if self.command == "PUT":
+            if any(m in data for m in PLAIN_MARKERS):
+                return self.error(400, "PlainTextUpload")
+            with self.lock:
+                self.objects[key] = data
+            return self.reply(200)
+        if self.command == "DELETE":
+            with self.lock:
+                self.objects.pop(key, None)
+            return self.reply(204)
+        if key == "":
+            q = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+            prefix, after = q.get("prefix", ""), q.get("continuation-token", "")
+            with self.lock:
+                keys = sorted(k for k in self.objects if k.startswith(prefix) and k > after)
+            page = keys[:50]
+            xml = "".join(f"<Contents><Key>{k}</Key></Contents>" for k in page)
+            more = len(keys) > 50
+            tail = (f"<IsTruncated>true</IsTruncated><NextContinuationToken>{page[-1]}</NextContinuationToken>"
+                    if more else "<IsTruncated>false</IsTruncated>")
+            return self.reply(200, f'<?xml version="1.0"?><ListBucketResult>{xml}{tail}</ListBucketResult>'.encode())
+        data = self.objects.get(key)
+        if data is None:
+            return self.error(404, "NoSuchKey")
+        rng = self.headers.get("Range")
+        if rng:
+            a, b = rng.removeprefix("bytes=").split("-")
+            return self.reply(206, data[int(a):int(b) + 1], "application/octet-stream")
+        self.reply(200, data, "application/octet-stream")
+
+    do_GET = do_PUT = do_DELETE = handle_any
+
+
 threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=ntp_server, daemon=True).start()
@@ -658,4 +906,6 @@ threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
