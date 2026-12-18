@@ -199,15 +199,17 @@ A part is `encoding: u8`, 3 reserved bytes, `x, y, w, h: u16`, then data:
 | 0 | raw | – | `w × h` pixels, top row first |
 | 1 | fill | – | one pixel: the whole rectangle has this colour |
 | 2 | palette | 0 | `colours: u8` (2–16), the colours, then runs covering the rectangle in row order: one byte `index << 4 \| (length - 1)` for lengths up to 15, and for longer runs `index << 4 \| 15` followed by `u16` length - 16 |
-| 3 | compressed | 1 | a DEFLATE stream (RFC 1951, no zlib or gzip wrapper) that decompresses to the raw form. Each screen has one stream per connection: the window carries over from part to part, and a new layout starts a new stream |
+| 3 | compressed | 1 | the next piece of the screen's DEFLATE stream (RFC 1951, no zlib or gzip wrapper), which decompresses to the raw form of this part. Each screen has one stream per layout: repeats may reach into the 32 KiB the stream produced before this part. A piece is a run of whole blocks, none marked final, ending with an empty stored block (the bytes `00 00 FF FF`), so it ends on a byte boundary and can be read when it arrives. Parts sent in other encodings are not part of the stream |
 | 4 | copy | 2 | `from_x, from_y: u16`: the rectangle's new content is what the screen showed at that place **before this frame** |
 | 5 | lossy | 4 | reserved (ADR-0063, codec layer 4) |
 
 Parts with `w` or `h` of 0, or reaching outside the screen, end the
 connection. Raw, palette and compressed parts are at most 64 × 64 pixels
 (a **tile**; tiles start at multiples of 64); fill and copy parts may be
-of any size. The server chooses per tile whichever form is smallest; the
-choice is not part of the protocol.
+of any size. The server chooses per tile a form the client announced; the
+choice is not part of the protocol. A server sends a tile only if it
+differs from what the client shows, except in a screen's first frame of
+a layout, which carries every tile.
 
 ## Clipboard channel (3)
 
@@ -237,12 +239,12 @@ plainest form meanwhile.
 | TLS 1.3 | transport | RFC 8446 (IETF) |
 | Remembering a server's key at first contact | trust | the practice of SSH clients since the 1990s (RFC 4251 section 4.1 describes it, 2006) |
 | Key positions as USB HID usages | input | USB HID Usage Tables (USB-IF, 1.0 in 1996), free to implement |
-| Changed rectangles reported by the window system; comparing a tile with the sender's own previous frame at the same position (the comparison is not implemented yet) | frames | ordinary engineering; rectangle updates are in the RFB protocol document (Richardson, Wood, "The RFB Protocol", ORL/AT&T, 1998) |
+| Changed rectangles reported by the window system; comparing a tile with the sender's own copy of what the receiver shows, at the same position | frames | ordinary engineering; rectangle updates are in the RFB protocol document (Richardson, Wood, "The RFB Protocol", ORL/AT&T, 1998) |
 | Fill of one colour, raw pixels | parts | RFB 1998 (Raw, RRE, Hextile) |
 | Small palettes with run lengths on 64 × 64 tiles | parts | RFB's ZRLE and Tight encodings (about 2000–2003; exact publication dates to be recorded here before the codec ships) |
-| LZ77 with Huffman coding in the DEFLATE format, one stream per screen | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream as in RFB's Zlib and ZRLE encodings |
+| LZ77 with Huffman coding in the DEFLATE format, one stream per screen; repeats found inside the compressor's own byte stream with the chained hash table over three-byte sequences that RFC 1951 section 4 describes (greedy, no lazy matching). This is the general-purpose compressor's internal search over its last 32 KiB of output; it is not a search of the screen for moved content and not a store of tiles referred to by hash (see the row below); this draft's server writes blocks with the fixed codes only | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream whose pieces each end with an empty stored block, as in the PPP Deflate Protocol (RFC 1979, 1996) and later RFB's Zlib and ZRLE encodings; taking a piece back when it does not get smaller is our own engineering |
 | Copying a rectangle the receiver already shows, when the window system reports a move or scroll | parts | RFB 1998 (CopyRect) |
-| Finding moved content by searching with hashes; caches of tiles keyed by hash | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG6) |
+| Finding moved screen content by hashing blocks of pixels; caches of tiles keyed by hash and referred to on the wire | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG6) |
 | Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG6) |
 | A pause after repeated wrong passwords, doubling up to a limit | sign-in | ordinary engineering (binary exponential back-off as in Ethernet, 1970s; growing delays after failed logins in time-sharing systems) |
 | The client names its keyboard layout; the server turns key positions into characters with its own layout tables | input | ordinary engineering (key positions with a separate keyboard mapping, as in the X Window System protocol of the 1980s); layout tables written for FoddiOS (`foddi_keymap`) |

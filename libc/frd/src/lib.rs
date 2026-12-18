@@ -9,9 +9,11 @@
 #![no_std]
 
 pub mod control;
+pub mod flate;
 pub mod input;
 pub mod layout;
 pub mod screen;
+pub mod tile;
 pub mod wire;
 
 /// The provisional TCP port (see the protocol document).

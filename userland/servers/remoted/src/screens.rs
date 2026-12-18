@@ -16,6 +16,8 @@ const RING_ADDR: u64 = 0x3000_0000;
 /// Where screen `i`'s picture is mapped: room for the largest screen (7680 x 7680 pixels) each.
 const SCREEN_ADDR: u64 = 0x1_0000_0000;
 const SCREEN_STEP: u64 = 0x1000_0000;
+/// Where the copy of what the client shows of screen `i` is mapped.
+const SHADOW_ADDR: u64 = 0x2_0000_0000;
 
 #[derive(Clone, Copy)]
 struct Screen {
@@ -27,6 +29,8 @@ pub struct Screens {
     display: Handle,
     screens: [Screen; MAX_OUTPUTS],
     count: usize,
+    /// How many screens have their copy of the client's picture mapped.
+    shadows: usize,
     ring: bool,
 }
 
@@ -45,7 +49,13 @@ fn call(ep: Handle, label: u64, data: &[u64], cap: Option<Handle>) -> Result<(),
 
 impl Screens {
     pub const fn new(display: Handle) -> Screens {
-        Screens { display, screens: [Screen { w: 0, h: 0 }; MAX_OUTPUTS], count: 0, ring: false }
+        Screens {
+            display,
+            screens: [Screen { w: 0, h: 0 }; MAX_OUTPUTS],
+            count: 0,
+            shadows: 0,
+            ring: false,
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -60,6 +70,10 @@ impl Screens {
         for i in 0..self.count {
             let _ = ipc::mem_unmap(SCREEN_ADDR + i as u64 * SCREEN_STEP);
         }
+        for i in 0..self.shadows {
+            let _ = ipc::mem_unmap(SHADOW_ADDR + i as u64 * SCREEN_STEP);
+        }
+        self.shadows = 0;
         if self.ring {
             let _ = ipc::mem_unmap(RING_ADDR);
         }
@@ -97,6 +111,18 @@ impl Screens {
         for (i, s) in layout.screens().iter().enumerate() {
             let (w, h) = (s.w as i32, s.h as i32);
             let size = w as u64 * h as u64 * 4;
+            // The copy of what the client shows, to send only what differs.
+            let shadow = ipc::mem_create(size).and_then(|mem| {
+                let r = ipc::mem_map(mem, SHADOW_ADDR + i as u64 * SCREEN_STEP);
+                let _ = ipc::cap_close(mem);
+                r
+            });
+            if let Err(e) = shadow {
+                let _ = call(self.display, REMOTE_END, &[], None);
+                self.unmap();
+                return Err(e);
+            }
+            self.shadows = i + 1;
             let made = ipc::mem_create(size).and_then(|mem| {
                 let r = ipc::mem_map(mem, SCREEN_ADDR + i as u64 * SCREEN_STEP).and_then(|_| {
                     self.count = i + 1;
@@ -161,6 +187,24 @@ impl Screens {
         // shows pixels of two frames, and the changed rectangle comes
         // again through the ring.
         unsafe { core::slice::from_raw_parts((base + at as u64) as *const u32, w as usize) }
+    }
+
+    /// The same run of the copy of what the client shows.
+    pub fn shadow(&mut self, i: usize, x: i32, y: i32, w: i32) -> &mut [u32] {
+        if i >= self.shadows || i >= self.count {
+            return &mut [];
+        }
+        let s = &self.screens[i];
+        if x < 0 || y < 0 || w < 0 || x + w > s.w || y >= s.h {
+            return &mut [];
+        }
+        let base = SHADOW_ADDR + i as u64 * SCREEN_STEP;
+        let at = (y as usize * s.w as usize + x as usize) * 4;
+        // SAFETY: screen `i`'s copy of `s.w * s.h` pixels is mapped at
+        // `base` while it is counted, the bounds were checked above, and
+        // only this single-threaded program has the memory: the borrow of
+        // `self` makes this the one reference.
+        unsafe { core::slice::from_raw_parts_mut((base + at as u64) as *mut u32, w as usize) }
     }
 
     /// A key code of `foddi_keymap` for the window that has the focus.

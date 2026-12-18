@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop codec, first layers (ADR-0063, day 5): only
+  tiles that changed travel, as one colour, a small palette with run
+  lengths, or our own DEFLATE stream per screen; in the boot test the
+  first picture of three 800 x 600 screens (a mostly empty desktop) takes
+  about 1.5 % of its raw size; other content will differ.
 - FoddiOS Remote Desktop input (ADR-0063, day 4): keys with the layout of
   the client's keyboard, typed text, and windows dragged between the
   client's screens, checked at boot.

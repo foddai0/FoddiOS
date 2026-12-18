@@ -38,6 +38,7 @@ import ssl
 import struct
 import sys
 import time
+import zlib
 
 CONTROL, INPUT = 0, 1
 SCREEN = 16
@@ -45,7 +46,8 @@ HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1
 KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
 KEYBOARD = 10
 FRAME, PART, DONE, ACK = range(1, 5)
-RAW, FILL = 0, 1
+RAW, FILL, PALETTE, COMPRESSED = 0, 1, 2, 3
+FEATURES = 3  # palette tiles and compressed tiles
 TILE = 64
 
 
@@ -132,7 +134,7 @@ class Client:
 
 
 def hello(name=b"frd-check"):
-    return b"FRD0" + struct.pack("<HIB", 0, 0, len(name)) + name
+    return b"FRD0" + struct.pack("<HIB", 0, FEATURES, len(name)) + name
 
 
 def sign_in(user, password):
@@ -156,6 +158,25 @@ def parse_screens(body):
     return layout_id, out
 
 
+def unpalette(data):
+    check(len(data) >= 1 and 2 <= data[0] <= 16, "palette of a wrong size")
+    count = data[0]
+    check(len(data) >= 1 + 4 * count, "palette cut short")
+    colours = [data[1 + 4 * i : 5 + 4 * i] for i in range(count)]
+    out = bytearray()
+    i = 1 + 4 * count
+    while i < len(data):
+        index, run = data[i] >> 4, (data[i] & 15) + 1
+        i += 1
+        if run == 16:
+            check(i + 2 <= len(data), "run cut short")
+            run = 16 + struct.unpack_from("<H", data, i)[0]
+            i += 2
+        check(index < count, "colour outside the palette")
+        out += colours[index] * run
+    return bytes(out)
+
+
 class Screen:
     def __init__(self, w, h):
         self.w, self.h = w, h
@@ -165,6 +186,11 @@ class Screen:
         self.parts = 0
         self.last = 0
         self.changed = []
+        # The screen's DEFLATE stream, read by zlib: another implementation
+        # than the server's compressor.
+        self.stream = zlib.decompressobj(-15)
+        self.kinds = {}
+        self.bytes = 0
 
     def tiles(self):
         return {(tx, ty) for ty in range(0, self.h, TILE) for tx in range(0, self.w, TILE)}
@@ -188,8 +214,23 @@ class Screen:
             for r in range(h):
                 at = ((y + r) * self.w + x) * 4
                 self.pixels[at : at + w * 4] = row
+        elif enc in (PALETTE, COMPRESSED):
+            check(w <= TILE and h <= TILE and x % TILE == 0 and y % TILE == 0, "packed part is not a tile")
+            if enc == COMPRESSED:
+                check(data[-4:] == b"\0\0\xff\xff", "compressed part does not end with an empty stored block")
+                pixels = self.stream.decompress(data)
+                check(not self.stream.eof, "the stream of a screen ended")
+            else:
+                pixels = unpalette(data)
+            check(len(pixels) == w * h * 4, f"part of {len(pixels)} bytes for {w}x{h} pixels")
+            check(all(pixels[i] == 0 for i in range(3, len(pixels), 4)), "fourth byte of a pixel is not 0")
+            for r in range(h):
+                at = ((y + r) * self.w + x) * 4
+                self.pixels[at : at + w * 4] = pixels[r * w * 4 : (r + 1) * w * 4]
         else:
-            raise Failed(f"encoding {enc} was not announced")
+            raise Failed(f"encoding {enc} is not known")
+        self.kinds[enc] = self.kinds.get(enc, 0) + 1
+        self.bytes += len(body) + 6
         self.parts += 1
         self.changed.append((x, y, w, h))
         for ty in range(y - y % TILE, y + h, TILE):
@@ -363,7 +404,8 @@ def run(log, port, switch, prefix, first):
     c.send(CONTROL, HELLO, hello())
     version, features, auth, name_len = struct.unpack_from("<HIBB", c.expect(CONTROL, WELCOME))
     check((version, auth) == (0, 1), f"WELCOME says version {version}, sign-in {auth}")
-    check(features == 0, "the server announced features the client does not have")
+    check(features & ~FEATURES == 0, "the server announced features the client does not have")
+    check(features == FEATURES, f"the server has features {features}, expected palette and compressed tiles")
     c.send(CONTROL, SIGN_IN, sign_in(b"test", b"not the password"))
     check(c.expect(CONTROL, SIGNED_IN)[0] == 1, "a wrong password was not refused")
     c.send(CONTROL, SIGN_IN, sign_in(b"nobody", password))
@@ -389,6 +431,9 @@ def run(log, port, switch, prefix, first):
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the three screens whole")
     check(s.screens[0].colours() >= 20, "the primary screen is not a desktop")
     print(f"frd-check: three screens received whole ({s.screens[0].colours()} colours on the first)")
+    first = sum(x.bytes for x in s.screens)
+    raw = sum(x.w * x.h * 4 for x in s.screens)
+    check(first * 10 < raw, f"the first pictures took {first} bytes, more than a tenth of {raw}")
 
     s.quiet(2)
     for x in s.screens:
@@ -461,6 +506,12 @@ def run(log, port, switch, prefix, first):
 
     for n, x in enumerate(s.screens):
         x.save(f"{prefix}-{n}.ppm")
+    kinds = {k: sum(x.kinds.get(k, 0) for x in s.screens) for k in (RAW, FILL, PALETTE, COMPRESSED)}
+    check(kinds[FILL] and kinds[PALETTE] and kinds[COMPRESSED], f"not every kind of part was used: {kinds}")
+    print(
+        f"frd-check: parts: {kinds[FILL]} one colour, {kinds[PALETTE]} palette, {kinds[COMPRESSED]} compressed, "
+        f"{kinds[RAW]} raw; first pictures {first} bytes for {raw} of pixels"
+    )
 
     # Two other monitors, as when the client's window moves.
     s.quiet(1)

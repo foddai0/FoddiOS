@@ -22,10 +22,11 @@ mod screens;
 
 use accounts::{Accounts, SignIn};
 use foddi_frd::control::{self, Control, Monitor, bye, result};
+use foddi_frd::flate::Deflater;
 use foddi_frd::input::{self, Input};
 use foddi_frd::layout::{self, Layout};
 use foddi_frd::screen::{self, Message as Picture, TILE, encoding};
-use foddi_frd::{HEADER, Header, MAX_MONITORS, channel};
+use foddi_frd::{HEADER, Header, MAX_MONITORS, channel, feature, tile};
 use foddi_keymap::{Layout as Keyboard, code, mods, translate};
 use foddi_netfilter::{Proto, Rule, Scope};
 use foddi_tls::server::Server as Tls;
@@ -74,6 +75,9 @@ const ATTEMPTS: u8 = 5;
 /// pixels, rounded up to a power of two), and its words.
 const GRID: usize = 128;
 const WORDS: usize = GRID * GRID / 64;
+const TILE_AREA: usize = TILE as usize * TILE as usize;
+/// The optional features this server has.
+const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -131,6 +135,10 @@ struct Sending {
     screen: usize,
     frame: u32,
     parts: u32,
+    /// `FRAME` left: at least one tile differed from what the client has.
+    started: bool,
+    /// The screen's first frame of a layout: every tile travels.
+    whole: bool,
 }
 
 struct Session {
@@ -168,6 +176,10 @@ struct Session {
     /// said it showed.
     sent: [u32; MAX_OUTPUTS],
     acked: [u32; MAX_OUTPUTS],
+    /// Per screen: the client has not been sent the whole picture yet.
+    whole: [bool; MAX_OUTPUTS],
+    /// What both sides can do (`foddi_frd::feature` bits).
+    features: u32,
     /// Where the search for a screen with changes starts, so every screen
     /// gets its turn.
     turn: usize,
@@ -211,6 +223,8 @@ impl Session {
             sending: None,
             sent: [0; MAX_OUTPUTS],
             acked: [0; MAX_OUTPUTS],
+            whole: [true; MAX_OUTPUTS],
+            features: 0,
             turn: 0,
             mods: 0,
             keyboard: Keyboard::Us,
@@ -241,6 +255,8 @@ impl Session {
         self.sending = None;
         self.sent = [0; MAX_OUTPUTS];
         self.acked = [0; MAX_OUTPUTS];
+        self.whole = [true; MAX_OUTPUTS];
+        self.features = 0;
         self.turn = 0;
         self.mods = 0;
         self.keyboard = Keyboard::Us;
@@ -307,6 +323,14 @@ impl Session {
 
 static mut SESSION: Session = Session::new();
 static mut TLS: Tls = Tls::new();
+/// Scratch for the tile being sent: its pixels, the same as bytes, and
+/// its packed form.
+static mut TILE_PIXELS: [u32; TILE_AREA] = [0; TILE_AREA];
+static mut TILE_BYTES: [u8; TILE_AREA * 4] = [0; TILE_AREA * 4];
+static mut TILE_PACKED: [u8; TILE_AREA * 4] = [0; TILE_AREA * 4];
+static mut TILE_TRY: [u8; TILE_AREA * 4] = [0; TILE_AREA * 4];
+/// One DEFLATE stream per screen.
+static mut STREAMS: [Deflater; MAX_OUTPUTS] = [const { Deflater::new() }; MAX_OUTPUTS];
 
 struct Server {
     net: Net,
@@ -483,7 +507,8 @@ impl Server {
                 println!("remoted: {}: the client left (reason {reason}) {text}", s.peer);
                 Ok(false)
             }
-            (Phase::Hello, Control::Hello { version, name, .. }) => {
+            (Phase::Hello, Control::Hello { version, features, name }) => {
+                s.features = features & FEATURES;
                 let name = clean(name, &mut name_buf);
                 // The lower of the two; true to its name once the
                 // protocol has a version after 0.
@@ -491,10 +516,9 @@ impl Server {
                 let version = version.min(foddi_frd::VERSION);
                 println!("remoted: {}: '{name}' connected, protocol {version}", s.peer);
                 s.phase = Phase::SignIn;
-                // No optional feature is served yet.
                 Ok(s.control(&Control::Welcome {
                     version,
-                    features: 0,
+                    features: s.features,
                     auth: control::AUTH_PASSWORD,
                     name: SERVER_NAME,
                 }))
@@ -577,6 +601,12 @@ impl Server {
         }
         // Frame numbers go on; nothing of the old layout is still owed.
         s.acked = s.sent;
+        s.whole = [true; MAX_OUTPUTS];
+        // SAFETY: single-threaded; no other reference to the streams
+        // exists while this one does.
+        for stream in unsafe { (*core::ptr::addr_of_mut!(STREAMS)).iter_mut() } {
+            stream.reset();
+        }
         s.all_dirty(&self.screens);
         println!(
             "remoted: {}: session on {} screen(s), desktop {}x{}",
@@ -701,14 +731,18 @@ impl Server {
                 return;
             }
             let Some((tx, ty)) = s.job.take() else {
-                // Everything of the frame is queued.
-                let space = s.pic_space();
-                if let Ok(m) = screen::write_done(space, n, z.frame, z.parts) {
-                    s.pic_len += m;
+                // Everything of the frame is queued; a frame in which no
+                // tile turned out to differ was never begun.
+                if z.started {
+                    let space = s.pic_space();
+                    if let Ok(m) = screen::write_done(space, n, z.frame, z.parts) {
+                        s.pic_len += m;
+                    }
+                    s.sent[z.screen] = z.frame;
+                    s.whole[z.screen] = false;
+                    s.frames += 1;
                 }
-                s.sent[z.screen] = z.frame;
                 s.sending = None;
-                s.frames += 1;
                 continue;
             };
             let (x, y) = (tx as i32 * TILE as i32, ty as i32 * TILE as i32);
@@ -717,29 +751,85 @@ impl Server {
             }
             let (w, h) = ((sw - x).min(TILE as i32), (sh - y).min(TILE as i32));
             let rect = (x as u16, y as u16, w as u16, h as u16);
-            // One colour all over? Then the colour alone travels.
-            let first = self.screens.row(z.screen, x, y, w).first().copied().unwrap_or(0);
-            let plain =
-                (0..h).all(|r| self.screens.row(z.screen, x, y + r, w).iter().all(|&p| p == first));
-            let space = s.pic_space();
-            let data = if plain { 4 } else { w as usize * h as usize * 4 };
-            let kind = if plain { encoding::FILL } else { encoding::RAW };
-            let Ok(head) = screen::write_part_start(space, n, kind, rect, data) else {
-                continue;
+            let count = w as usize * h as usize;
+            // SAFETY: single-threaded, and `pictures` is not re-entered:
+            // the only references to the scratch buffers.
+            let (tile, bytes, packed) = unsafe {
+                (
+                    &mut *core::ptr::addr_of_mut!(TILE_PIXELS),
+                    &mut *core::ptr::addr_of_mut!(TILE_BYTES),
+                    &mut *core::ptr::addr_of_mut!(TILE_PACKED),
+                )
             };
-            let out = &mut space[head..head + data];
-            if plain {
-                out.copy_from_slice(&(first & 0x00ff_ffff).to_le_bytes());
+            let (tile, bytes) = (&mut tile[..count], &mut bytes[..count * 4]);
+            // The tile as it is now, taken once: the display server may
+            // be drawing it. Tiles the client already shows are skipped.
+            let mut same = !z.whole;
+            for r in 0..h {
+                let src = self.screens.row(z.screen, x, y + r, w);
+                let row = &mut tile[r as usize * w as usize..][..w as usize];
+                for (d, p) in row.iter_mut().zip(src) {
+                    *d = p & 0x00ff_ffff;
+                }
+                let shadow = self.screens.shadow(z.screen, x, y + r, w);
+                same = same && shadow == row;
+                if shadow.len() == row.len() {
+                    shadow.copy_from_slice(row);
+                }
+            }
+            if same {
+                continue;
+            }
+            // The smallest form the client reads: one colour, a palette
+            // with runs, the screen's DEFLATE stream, or the pixels.
+            let mut kind = encoding::RAW;
+            let mut size = count * 4;
+            if let Some(colour) = tile::plain(tile) {
+                packed[..4].copy_from_slice(&colour.to_le_bytes());
+                (kind, size) = (encoding::FILL, 4);
             } else {
-                for r in 0..h {
-                    let src = self.screens.row(z.screen, x, y + r, w);
-                    let dst = &mut out[r as usize * w as usize * 4..][..w as usize * 4];
-                    for (d, p) in dst.chunks_exact_mut(4).zip(src) {
-                        d.copy_from_slice(&(p & 0x00ff_ffff).to_le_bytes());
+                if s.features & feature::PALETTE != 0
+                    && let Some(n) = tile::pack(tile, &mut packed[..size - 1])
+                {
+                    (kind, size) = (encoding::PALETTE, n);
+                }
+                // Worth a try when the palette form is not already tiny.
+                if s.features & feature::COMPRESSED != 0 && size > 256 {
+                    for (b, p) in bytes.chunks_exact_mut(4).zip(tile.iter()) {
+                        b.copy_from_slice(&p.to_le_bytes());
+                    }
+                    // SAFETY: as above; one stream per screen.
+                    let stream = unsafe { &mut (*core::ptr::addr_of_mut!(STREAMS))[z.screen] };
+                    // Kept only if smaller than what was found so far;
+                    // otherwise the stream is as if this was not tried.
+                    // SAFETY: as above.
+                    let attempt = unsafe { &mut *core::ptr::addr_of_mut!(TILE_TRY) };
+                    if let Some(n) = stream.compress(bytes, &mut attempt[..size - 1]) {
+                        packed[..n].copy_from_slice(&attempt[..n]);
+                        (kind, size) = (encoding::COMPRESSED, n);
                     }
                 }
             }
-            s.pic_len += head + data;
+            if !z.started {
+                let layout_id = s.layout_id;
+                if let Ok(m) = screen::write_frame(s.pic_space(), n, layout_id, z.frame) {
+                    s.pic_len += m;
+                }
+                z.started = true;
+            }
+            let space = s.pic_space();
+            let Ok(head) = screen::write_part_start(space, n, kind, rect, size) else {
+                continue;
+            };
+            let out = &mut space[head..head + size];
+            if kind == encoding::RAW {
+                for (d, p) in out.chunks_exact_mut(4).zip(tile.iter()) {
+                    d.copy_from_slice(&p.to_le_bytes());
+                }
+            } else {
+                out.copy_from_slice(&packed[..size]);
+            }
+            s.pic_len += head + size;
             z.parts += 1;
             s.sending = Some(z);
         }
@@ -769,14 +859,10 @@ impl Server {
                 continue;
             }
             let frame = s.sent[i].wrapping_add(1);
-            let layout_id = s.layout_id;
-            let Ok(m) = screen::write_frame(s.pic_space(), i as u8, layout_id, frame) else {
-                return false;
-            };
-            s.pic_len += m;
             s.job = s.dirty[i];
             s.dirty[i].clear();
-            s.sending = Some(Sending { screen: i, frame, parts: 0 });
+            s.sending =
+                Some(Sending { screen: i, frame, parts: 0, started: false, whole: s.whole[i] });
             s.turn = (i + 1) % count;
             return true;
         }
