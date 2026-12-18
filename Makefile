@@ -404,7 +404,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # "Ciao da FoddiOS\r\nfineè@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
-# (its window is placed at 350,251, so its File menu is at 372,298).
+# This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
+# depends on how many windows came before it).
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
@@ -427,8 +428,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   wait:1 move:-2000,-2000 move:1150,776 press release until:shell:_keyboard_layout_it wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
   ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
-  move:-2000,-2000 move:372,298 press release wait:1 \
-  move:-2000,-2000 move:392,430 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
+  ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   $(TIME_SCRIPT)
 
