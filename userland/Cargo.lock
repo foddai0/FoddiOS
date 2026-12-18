@@ -178,6 +178,10 @@ name = "foddi-ntp"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-nvgpu"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-part"
 version = "0.1.0"
 
@@ -299,6 +303,14 @@ version = "0.1.0"
 dependencies = [
  "foddi-accounts",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "nvgpu"
+version = "0.1.0"
+dependencies = [
+ "foddi-nvgpu",
  "libfoddi",
 ]
 

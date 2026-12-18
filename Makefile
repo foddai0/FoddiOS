@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/nvgpu
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -33,7 +33,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
+.PHONY: release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot
 
 all: iso
 
@@ -215,6 +215,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -557,6 +558,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
+	@$(MAKE) --no-print-directory test-readonly
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
@@ -1091,6 +1093,30 @@ test-boot: test-deps
 	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
+	done
+
+# The hardware test session (`readonlydisks`, ADR-0049): a live boot with a
+# SATA disk kept writable at the QEMU level; FoddiOS reads it, refuses the
+# file checks' writes, and the image must come out byte for byte unchanged.
+# Under UEFI, OVMF (with no variable store of its own in these tests) saves
+# its variables as NvVars on the FAT volume before FoddiOS starts, so there
+# the files are compared instead, without NvVars.
+test-readonly: $(DISK)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ro-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-ro-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/readonlytest.iso $$fw timeout \
+	    "devmgr: hardware test session: the disks are read only" "devmgr: 1 disk(s) on 1 disk controllers, read only" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write check '" "fs-check: done" || exit 1; \
+	  if [ $$fw = bios ]; then \
+	    cmp -s $(DISK) build/disk-ro-$$fw.img || { echo "FAIL: the read-only session changed the disk"; exit 1; }; \
+	    echo "    $$fw: the disk is byte for byte unchanged"; \
+	  else \
+	    rm -rf build/ro-before build/ro-after; mkdir -p build/ro-before build/ro-after; \
+	    mcopy -s -i $(DISK) ::/ build/ro-before/ && mcopy -s -i build/disk-ro-$$fw.img ::/ build/ro-after/ && rm -f build/ro-after/NvVars; \
+	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
+	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
+	  fi; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's

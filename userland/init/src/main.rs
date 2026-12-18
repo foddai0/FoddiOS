@@ -7,7 +7,7 @@
 //! Start argument 3 carries flags in its top bits (63 crash test, 62
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
 //! the update test; 58 text mode; 54 the server console instead of the
-//! desktop). Init creates the IPC endpoints that connect the
+//! desktop; 53 read-only disks, the hardware test session). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -127,7 +127,11 @@ fn main() -> i32 {
     // `server` on the command line: the server console (`srvcon`) takes
     // the screen instead of the desktop shell.
     let server_mode = shifts >> 54 & 1 != 0;
-    let shifts = shifts & !(0x3ff << 54);
+    // `readonlydisks`: the hardware test session (ADR-0049). devmgr refuses
+    // every write and TRIM to the internal disks, whoever asks (files, the
+    // installer, disk optimization).
+    let readonly_disks = shifts >> 53 & 1 != 0;
+    let shifts = shifts & !(0x7ff << 53);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -354,7 +358,7 @@ fn main() -> i32 {
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
             ],
-            [0, u64::from(text_mode), 0, 0],
+            [0, u64::from(text_mode), u64::from(readonly_disks), 0],
             false,
         ),
         Service::new(

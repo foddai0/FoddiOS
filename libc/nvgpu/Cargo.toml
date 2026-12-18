@@ -1,0 +1,8 @@
+[package]
+name = "foddi-nvgpu"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS NVIDIA GPU support: chip identification (ADR-0049)"
+publish = false
+
+[dependencies]

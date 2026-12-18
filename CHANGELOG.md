@@ -9,6 +9,21 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
+  NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
+  G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
+- Hardware test session (ADR-0049): a boot menu entry, "FoddiOS:
+  hardware test (internal disks are read only)", where every write and TRIM
+  to the internal disks (SATA, NVMe, RAID, virtio) is refused; USB disks
+  stay writable; `make test-readonly` checks that a SATA disk image comes
+  out unchanged.
+- `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
+  chip needs (version 570.144, pinned linux-firmware commit, sizes and
+  SHA-256) and an ELF section reader for the GSP image.
+- `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
+  controllers; it reads the boot registers and logs the chip (for example
+  GA104, Ampere) without touching the screen. Register definitions are
+  generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can

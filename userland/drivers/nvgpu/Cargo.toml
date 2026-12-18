@@ -1,0 +1,10 @@
+[package]
+name = "nvgpu"
+version = "0.1.0"
+edition = "2024"
+description = "Driver for NVIDIA GPUs of the Turing generation and later (ADR-0049)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-nvgpu = { path = "../../../libc/nvgpu" }
