@@ -28,8 +28,9 @@ libfoddi::entry!(main);
 const ENDPOINT: Handle = 0;
 const CLIENTS_BASE: u64 = 0x4000_0000;
 const MAX_OBJECTS: usize = 256;
-/// Processes holding one object at the same time.
-const MAX_HOLDERS: usize = 32;
+/// Processes holding one object at the same time: as many as the server
+/// has clients (the registry's mutex is held by every Windows program).
+const MAX_HOLDERS: usize = libfoddi::fs::MAX_CLIENTS;
 /// Bytes of names, all objects together.
 const NAMES_SIZE: usize = 64 * 1024;
 /// `EOVERFLOW`: a semaphore released past its maximum.

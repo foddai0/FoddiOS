@@ -22,15 +22,15 @@ HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/sca
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
-MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe
+MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/win/threads.exe build/win/memory.exe build/win/procs.exe build/win/registry.exe build/win/console.exe build/win/conin.exe build/win/envs.exe build/win/filemap.exe build/win/named.exe build/win/locales.exe build/win/sysinfo.exe
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
-DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe
+DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-%
@@ -82,7 +82,7 @@ build/win/%.lib: userland/win/fixtures/%.def
 # Programs built the usual way with MinGW-w64 GCC (C runtime, TLS, files).
 $(MINGW_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32 -lshell32 -lole32 -luserenv -luuid
 
 $(MINGW_GUI_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.c
 	mkdir -p build/win
@@ -97,6 +97,24 @@ build/win/osver.exe: userland/win/fixtures/mingw/osver/osver.c userland/win/fixt
 	mkdir -p build/win
 	cd userland/win/fixtures/mingw/osver && x86_64-w64-mingw32-windres osver.rc -O coff -o ../../../../../build/win/osver-res.o
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/osver/osver.c build/win/osver-res.o -o $@ -ladvapi32 -lntdll -lversion
+
+# Common controls: toolbar, status bar, tooltips, progress bar, trackbar,
+# up-down, image lists (one from a bitmap resource) and subclassing.
+COMCTL_DIR := userland/win/fixtures/mingw/comctl
+build/win/comctl.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && x86_64-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Common controls, part 2: list views, tree view, tab control.
+build/win/views.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# Window positions, states, z order, monitors, DPI and DWM.
+build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -ldwmapi -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -130,6 +148,17 @@ build/win/plugin.dll: userland/win/fixtures/mingw/dll/plugin.c userland/win/fixt
 
 build/win/dlls.exe: userland/win/fixtures/mingw/dll/dlls.cpp build/win/mathlib.dll
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -Lbuild/win/implib -lmathlib
+
+# COM: comserver.dll, an in-process server that registers itself, and
+# com.exe, which uses it through the COM runtime.
+COM_DIR := userland/win/fixtures/mingw/com
+build/win/comserver.dll: $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -shared $(COM_DIR)/comserver.c $(COM_DIR)/comserver.def -o $@ -loleaut32 -ladvapi32 -luuid
+
+build/win/com.exe: $(COM_DIR)/com.c $(COM_DIR)/counter.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(COM_DIR)/com.c -o $@ -lole32 -loleaut32 -luuid
 
 # C++ with exceptions (MinGW-w64 G++, its runtime linked in).
 $(MINGW_CXX_FIXTURES): build/win/%.exe: userland/win/fixtures/mingw/%.cpp
@@ -310,7 +339,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # program and the shell saves it; the persistence boot must start in
 # Maestrale dark. The Settings window's content starts at 180,82.
 APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
-  move:-2000,-2000 move:622,297 press release until:shell:_appearance_saved_(orange_light) wait:1 \
+  move:-2000,-2000 move:622,297 press release until:shell:_appearance_saved_(maestrale_light) wait:1 \
   dump:build/screen-appearance-light-$$fw.ppm \
   move:-2000,-2000 move:960,535 press release until:shell:_appearance_saved_(violet_light) wait:1 \
   dump:build/screen-appearance-violet-$$fw.ppm \
@@ -551,7 +580,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
-	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
+	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
@@ -671,19 +700,61 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "locales.exe: comparisons and case mapping work" "locales.exe: it-IT is Italian" \
 	      "locales.exe: C locale Italian_Italy.utf8 prints 3,50, decimal point ,, thousands ." \
 	      "locales.exe: back in the C locale: 2.5" "locales.exe: All locale checks passed" \
-	      "winrun: locales.exe exited with code 59" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: locales.exe exited with code 59" \
+	      "sysinfo.exe: time zone W. Europe Standard Time, bias -60" "sysinfo.exe: UTC and local time conversions work" \
+	      "sysinfo.exe: strftime: 2026-12-17 14:05:09 Thu Dec 351 50 50" \
+	      "sysinfo.exe: asctime: Thu Dec 17 14:05:09 2026" "sysinfo.exe: C runtime time functions work" \
+	      "sysinfo.exe: processors, caches and memory agree" "sysinfo.exe: host name foddios, Windows in C:\\Windows" \
+	      "sysinfo.exe: known folders work, documents in <profile>\\Documents" \
+	      "sysinfo.exe: All time, system and folder checks passed" "winrun: sysinfo.exe exited with code 60" \
+	      "com.exe: the counter from comserver.dll counts 42, its name is Counter (7 characters)" \
+	      "com.exe: COM objects from a DLL server, the program and the global interface table work" \
+	      "com.exe: CLSID {F0DD1000-0001-4F0D-8D10-000000000001}" "com.exe: 3.5 as text: 3.5 in English, 3,5 in Italian" \
+	      "com.exe: array 1..8, sum 150, element 5 still 50, type 3" "com.exe: BSTR, VARIANT and SAFEARRAY work" \
+	      "com.exe: All COM checks passed" "winrun: com.exe exited with code 61" \
+	      "comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl.exe: All common control checks passed" "winrun: comctl.exe exited with code 62" \
+	      "views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views.exe: sorted by lParam and by text through the callback" \
+	      "views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views.exe: tab 1 picked by mouse after a veto" \
+	      "views.exe: All list and tree checks passed" "winrun: views.exe exited with code 63" \
+	      "winpos.exe: size kept within 200x150 and 640x480 by WM_GETMINMAXINFO" \
+	      "winpos.exe: WM_WINDOWPOSCHANGING moved the window to x 77, WM_MOVE at the client corner" \
+	      "winpos.exe: minimized and restored, normal rectangle kept" \
+	      "winpos.exe: maximized within the work area and the tracking size, minimized, restored twice" \
+	      "winpos.exe: SetWindowPlacement moved the window to 30,80" \
+	      "winpos.exe: child order A B C, then C after A" \
+	      "winpos.exe: top-level order: HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST, HWND_BOTTOM" \
+	      "winpos.exe: two children moved together by DeferWindowPos" \
+	      "winpos.exe: the child under a point found" \
+	      "winpos.exe: one monitor, its work area matches SPI_GETWORKAREA" \
+	      "winpos.exe: 96 DPI, per-monitor aware v2" \
+	      "winpos.exe: DWM composition on, frame bounds match the window rectangle" \
+	      "winpos.exe: All window position checks passed" "winrun: winpos.exe exited with code 64" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
-	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
-	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-maximized-$$fw.ppm 300,10=242328 1270,400=1c1b1f 5,700=1c1b1f 900,745=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-files-resized-$$fw.ppm 1100,450=1c1b1f 1140,735=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=6366f1 has=ffffff || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=6366f1 has=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=6366f1 has=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=6366f1 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
@@ -694,13 +765,13 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
 	  python3 tools/check-screen.py build/screen-wallpaper-later-$$fw.ppm moved=build/screen-wallpaper-aurora-$$fw.ppm || exit 1; \
-	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=bb5214 has=f3f3f6 has=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=4565a6 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-maestrale-$$fw.ppm has=6383c6 has=1c1b1f has=242328 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=6383c6 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
@@ -710,7 +781,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^== Done (with Claude) ==" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^Proposal: trim_volume on volume 0" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization.log | grep -q " trim_volume 0: Done: " || exit 1; \
-	  python3 tools/check-screen.py build/screen-settings-optimization-$$fw.ppm has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-settings-optimization-$$fw.ppm has=6383c6 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
@@ -740,8 +811,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
-	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300!=1c1b1f 400,300!=242328 723,762=14b8a6 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
@@ -752,8 +823,8 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=a9bde6 has=6383c6 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
@@ -822,7 +893,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "shell: Ctrl+Space, opening Claude" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
 	  fsck.fat -n build/usb-$$fw.img || exit 1; \
-	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=232a3b has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
@@ -830,7 +901,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 503,764=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
@@ -845,15 +916,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" \
 	        "disks: ready (3 disk(s), 3 volume(s))" "storaged: defragmentation of /disk: " "disks: defragmented disk 1: " \
 	        "disks: selected disk 2" "disks: confirm Eject" "disks: cancelled" "disks: page Volumes" || exit 1; \
-	    python3 tools/check-screen.py build/screen-disks-eject-$$fw.ppm has=ec7a32 || exit 1; \
-	    python3 tools/check-screen.py build/screen-disks-volumes-$$fw.ppm has=3f2b20 has=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-eject-$$fw.ppm has=6383c6 || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-volumes-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
-	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=f0656a || exit 1; \
-	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
@@ -913,7 +984,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
 	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
-	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
@@ -948,7 +1019,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
-	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
@@ -1039,7 +1110,7 @@ test-install: $(TEST_KEYS)
 	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
 	    "installer: partitions: boot 4096..1052671, data 1052672..4194270" "fat-system: FAT32 volume mounted" \
 	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
-	python3 tools/check-screen.py build/screen-installed.ppm has=ec7a32 has=27262b
+	python3 tools/check-screen.py build/screen-installed.ppm has=6383c6 has=27262b
 	sgdisk -v build/install.img | grep -q "No problems found"
 	dd if=build/install.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none
 	fsck.fat -n build/install-esp.img

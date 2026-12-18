@@ -161,23 +161,37 @@ impl Wallpaper {
     }
 }
 
-/// A theme in a mode, with a wallpaper.
+/// A theme in a mode, with a wallpaper, and whether the interface
+/// animates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Appearance {
     pub theme: Theme,
     pub mode: Mode,
     pub wallpaper: Wallpaper,
+    /// False when the user turned animations off (Settings > Appearance):
+    /// every transition is then instant and the wallpaper stands still
+    /// (ADR-0062).
+    pub motion: bool,
 }
 
 impl Appearance {
-    /// What FoddiOS looks like until the user picks something else.
-    pub const DEFAULT: Appearance =
-        Appearance { theme: Theme::Orange, mode: Mode::Dark, wallpaper: Wallpaper::Aurora };
+    /// What FoddiOS looks like until the user picks something else:
+    /// Maestrale blue in dark mode (Valerio, ADR-0062) with the aurora.
+    pub const DEFAULT: Appearance = Appearance {
+        theme: Theme::Maestrale,
+        mode: Mode::Dark,
+        wallpaper: Wallpaper::Aurora,
+        motion: true,
+    };
 
     /// The form the display protocol carries: theme in bits 0-7, mode in
-    /// bits 8-15, wallpaper in bits 20-23.
+    /// bits 8-15, bit 16 set when animations are off, wallpaper in bits
+    /// 20-23.
     pub const fn code(self) -> u32 {
-        self.theme as u32 | (self.mode as u32) << 8 | (self.wallpaper as u32) << 20
+        self.theme as u32
+            | (self.mode as u32) << 8
+            | (!self.motion as u32) << 16
+            | (self.wallpaper as u32) << 20
     }
 
     pub const fn from_code(code: u32) -> Appearance {
@@ -185,12 +199,35 @@ impl Appearance {
             theme: Theme::from_index(code & 0xff),
             mode: Mode::from_index(code >> 8 & 0xff),
             wallpaper: Wallpaper::from_index(code >> 20 & 0xf),
+            motion: code >> 16 & 1 == 0,
         }
     }
 
-    /// Parses the saved setting: `theme=<id>`, `mode=<id>` and
-    /// `wallpaper=<id>` lines;
-    /// missing or unknown values keep the default.
+    /// The saved setting, as [`Appearance::parse`] reads it.
+    pub fn write(self, out: &mut [u8]) -> usize {
+        let motion = if self.motion { "on" } else { "off" };
+        let mut len = 0;
+        for part in [
+            "theme=",
+            self.theme.id(),
+            "\nmode=",
+            self.mode.id(),
+            "\nwallpaper=",
+            self.wallpaper.id(),
+            "\nanimations=",
+            motion,
+            "\n",
+        ] {
+            let n = part.len().min(out.len() - len);
+            out[len..len + n].copy_from_slice(&part.as_bytes()[..n]);
+            len += n;
+        }
+        len
+    }
+
+    /// Parses the saved setting: `theme=<id>`, `mode=<id>`,
+    /// `wallpaper=<id>` and `animations=on|off` lines; missing or unknown
+    /// values keep the default.
     pub fn parse(text: &str) -> Appearance {
         let mut a = Appearance::DEFAULT;
         for line in text.lines() {
@@ -201,6 +238,7 @@ impl Appearance {
                 "wallpaper" => {
                     a.wallpaper = Wallpaper::from_id(v.trim()).unwrap_or(a.wallpaper);
                 }
+                "animations" => a.motion = v.trim() != "off",
                 _ => {}
             }
         }
@@ -638,13 +676,17 @@ mod tests {
     }
 
     fn all() -> impl Iterator<Item = Appearance> {
-        Theme::ALL.into_iter().flat_map(|theme| {
-            [Mode::Dark, Mode::Light].map(|mode| Appearance {
-                theme,
-                mode,
-                wallpaper: Wallpaper::Aurora,
+        Theme::ALL
+            .into_iter()
+            .flat_map(|theme| [Mode::Dark, Mode::Light].map(|mode| (theme, mode)))
+            .flat_map(|(theme, mode)| {
+                [true, false].map(|motion| Appearance {
+                    theme,
+                    mode,
+                    wallpaper: Wallpaper::Aurora,
+                    motion,
+                })
             })
-        })
     }
 
     /// Every pair of colours the widgets put together meets WCAG 2.1 AA:
@@ -705,6 +747,23 @@ mod tests {
         assert!(failures.is_empty(), "contrast failures:\n{}", failures.join("\n"));
     }
 
+    /// Chart series are told apart from the window and card backgrounds.
+    #[test]
+    fn series_contrast() {
+        for a in all() {
+            set(a);
+            let (n, _) = a.tokens();
+            for i in 0..crate::ui::color::SERIES {
+                let c = crate::ui::color::series(i);
+                for bg in [n.canvas, n.surface] {
+                    let r = contrast(c, bg);
+                    assert!(r >= 3.0, "{a:?} series {i}: {r:.2}");
+                }
+            }
+        }
+        set(Appearance::DEFAULT);
+    }
+
     #[test]
     fn codes_and_saved_text_round_trip() {
         for a in all() {
@@ -712,18 +771,18 @@ mod tests {
             for wallpaper in Wallpaper::ALL {
                 let a = Appearance { wallpaper, ..a };
                 assert_eq!(Appearance::from_code(a.code()), a);
-                let text = std::format!(
-                    "theme={}\nmode={}\nwallpaper={}\n",
-                    a.theme.id(),
-                    a.mode.id(),
-                    a.wallpaper.id()
-                );
-                assert_eq!(Appearance::parse(&text), a);
+                let mut buf = [0u8; 96];
+                let n = a.write(&mut buf);
+                assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
             }
         }
         // A setting saved before wallpapers existed keeps the default one.
         assert_eq!(Appearance::parse("theme=violet\nmode=light\n").wallpaper, Wallpaper::Aurora);
         assert_eq!(Appearance::parse("junk"), Appearance::DEFAULT);
-        assert_eq!(Appearance::DEFAULT.code(), 0);
+        // Files saved before animations could be turned off.
+        let old = Appearance::parse("theme=orange\nmode=light\n");
+        assert_eq!((old.theme, old.mode, old.motion), (Theme::Orange, Mode::Light, true));
+        assert_eq!(Appearance::DEFAULT.theme, Theme::Maestrale);
+        assert_eq!(Appearance::DEFAULT.mode, Mode::Dark);
     }
 }

@@ -461,7 +461,7 @@ impl<'a> Desktop<'a> {
     /// less on a slow computer.
     fn wall_frame(&mut self, d: &Display) {
         self.motion.fired();
-        if !foddi_gfx::theme::get().wallpaper.moves() {
+        if !wallpaper_moves() {
             return;
         }
         let start = syscall::uptime_ms();
@@ -1430,6 +1430,13 @@ fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
     c.fill_round_rect_alpha(r, 6, color::overlay(), alpha);
 }
 
+/// True while the wallpaper should be animated: it is one that moves and
+/// the user has not turned animations off (ADR-0062).
+fn wallpaper_moves() -> bool {
+    let look = foddi_gfx::theme::get();
+    look.motion && look.wallpaper.moves()
+}
+
 /// A moving wallpaper may use one part in this many of a processor: an
 /// eighth where a frame is quick, much less where it is slow (an old
 /// computer, or an emulated one), since there the frames are few anyway
@@ -1470,7 +1477,7 @@ impl WallClock {
     /// Asks for the next frame in `ms`, when the wallpaper moves and no
     /// frame is on its way already.
     pub fn arm(&mut self, d: &Display, ms: u64) {
-        if self.armed || !foddi_gfx::theme::get().wallpaper.moves() {
+        if self.armed || !wallpaper_moves() {
             return;
         }
         self.armed = ipc::notify_after(d.notification, TIMER_WALL, ms).is_ok();

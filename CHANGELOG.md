@@ -14,6 +14,10 @@ release moves it under its version when `develop` is merged into `main`.
   their colours from the theme and the mode. Settings > Appearance >
   Background picks one; the lock and sign-in screens show it too. A moving
   wallpaper never uses more than about an eighth of one processor.
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
+  default look; a shared motion module (`foddi_gfx::anim`: durations,
+  easing curves, timelines) that follows a new "animations" setting saved
+  in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
@@ -184,8 +188,41 @@ release moves it under its version when `develop` is merged into `main`.
 
 - Task Manager: letters typed in quick succession select the first
   process whose name starts with all of them, as in Windows lists.
+- Windows programs, day 9: local time and the Central European time zone
+  with daylight saving (`GetLocalTime`, `GetTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`), the C runtime's `localtime`, `mktime`
+  and `strftime`, the real processor count, caches and memory
+  (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
+  profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
+
+- Windows programs, day 10: the COM runtime (`CoInitializeEx`,
+  `CoCreateInstance` with in-process servers registered under
+  `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
+  table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
+  (copies and type conversions) and SAFEARRAY.
+- Windows programs, day 11: the common controls of COMCTL32, part 1:
+  image lists, the toolbar (images, text, check buttons, drop-downs,
+  tooltips), the status bar, tooltips, the progress bar, the trackbar and
+  the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
+- Windows programs, day 12: the common controls of COMCTL32, part 2:
+  the list view (all four views, columns, callbacks, sorting, selection,
+  owner data, check boxes, custom draw), the tree view, the tab control
+  and the header control.
+- Windows programs, day 13: window management: `SetWindowPos` and its
+  messages, tracking sizes, minimizing, maximizing and restoring, window
+  placement, deferred positions, the z order of child and top-level
+  windows, windows under a point, the monitor, DPI awareness, DWMAPI
+  and UXTHEME basics.
 
 ### Fixed
+- The update test could fail when the installed system restarted into the
+  update within a second of printing its last expected line;
+  `tools/qemu-test.sh` now accepts a system that ends by itself once every
+  expected line is in its log.
+- The registry's lock between Windows programs never locked when its
+  mutex was the first named object (id 0 was taken for "none"), and the
+  named-object server let only 32 processes hold one object; with more
+  Windows programs at boot, registry writes were lost.
 - The boot test's check that `mem_unmap` gives memory back measures the
   test program's own memory instead of the system's free memory, which
   dozens of Windows test programs change at the same time.
@@ -199,6 +236,13 @@ release moves it under its version when `develop` is merged into `main`.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
+- Many programs starting at once could find a filesystem server with no
+  free client slot, and a Windows program then failed to start: winrun
+  now waits for a slot, and a refused connection no longer leaves its
+  buffer mapped.
+- Two Windows programs changing the registry at the same time could lose
+  one of the changes: the hives are now changed in turn, under a named
+  mutex shared by all Windows programs.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it

@@ -8,9 +8,9 @@ use foddi_locale::{Lang, tr};
 const STYLE: &str = ":root{color-scheme:dark}\
 body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:#1c1b1f;color:#f2f1f4}\
 header{display:flex;align-items:center;gap:24px;padding:12px 28px;background:#242328;border-bottom:1px solid #2f2e34}\
-.brand{font-weight:700;font-size:17px;margin-right:12px}.brand b{color:#ec7a32}\
+.brand{font-weight:700;font-size:17px;margin-right:12px}.brand b{color:#4565a6}\
 nav{display:flex;gap:6px;flex:1}nav a{color:#c9c7cf;text-decoration:none;padding:6px 14px;border-radius:999px}\
-nav a.on{background:#ec7a32;color:#fff}\
+nav a.on{background:#4565a6;color:#fff}\
 main{max-width:980px;margin:28px auto;padding:0 20px}\
 .card{background:#242328;border-radius:14px;padding:20px 24px;margin-bottom:18px}\
 h1{font-size:22px;margin:0 0 16px}h2{font-size:13px;color:#a9a7b0;margin:0 0 12px;text-transform:uppercase;letter-spacing:.05em}\
@@ -18,7 +18,7 @@ dl{display:grid;grid-template-columns:200px 1fr;gap:8px 12px;margin:0}dt{color:#
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-bottom:1px solid #2f2e34}\
 th{color:#a9a7b0;font-weight:500}td.num{text-align:right;white-space:nowrap}\
 a{color:#f5a36b;text-decoration:none}a:hover{text-decoration:underline}\
-button{background:#ec7a32;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit;cursor:pointer}\
+button{background:#4565a6;color:#fff;border:0;border-radius:999px;padding:8px 18px;font:inherit;cursor:pointer}\
 button.ghost{background:#3a3940}button.small{padding:3px 12px;font-size:13px}\
 input{background:#1c1b1f;color:inherit;border:1px solid #3a3940;border-radius:10px;padding:8px 12px;font:inherit}\
 input[type=password],input.wide{width:100%;box-sizing:border-box}\
