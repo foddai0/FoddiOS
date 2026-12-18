@@ -441,6 +441,12 @@ def new_layout(c, old, session):
     return layout_id, screens
 
 
+def disconnections(log):
+    """How many connections the server has closed so far."""
+    with open(log, "rb") as f:
+        return f.read().count(b"remoted: 10.0.2.2: disconnected (")
+
+
 def check_headless(log, port, program, password, fingerprint, prefix):
     """Runs the headless client (another implementation of the client side,
     built on the shared client core) with three monitors and compares its
@@ -472,6 +478,7 @@ def check_headless(log, port, program, password, fingerprint, prefix):
             check(mine == theirs, f"the headless client's screens are not the server's: {mine} {theirs}")
             print("frd-check: the headless client's three screens equal the server's, pixel for pixel")
             # A wrong fingerprint must stop it before sign-in.
+            closed = disconnections(log)
             r = subprocess.run(
                 [program, f"127.0.0.1:{port}", "00" * 32, "test", f"{prefix}-headless"],
                 env={**os.environ, "FRD_PASSWORD": password.decode()},
@@ -481,6 +488,12 @@ def check_headless(log, port, program, password, fingerprint, prefix):
             )
             check(r.returncode != 0 and "fingerprint" in r.stderr, "the headless client accepted another fingerprint")
             print("frd-check: the headless client refuses a server with another fingerprint")
+            # The server takes one client at a time: wait until it has
+            # noticed that this one is gone.
+            end = time.time() + 30
+            while disconnections(log) == closed:
+                check(time.time() < end, "the server did not notice that the headless client left")
+                time.sleep(0.3)
             return
         # The server was sending a frame when the client left: once more.
         time.sleep(2)

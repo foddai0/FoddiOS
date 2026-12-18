@@ -258,10 +258,7 @@ mod tests {
             Ok(())
         );
         // A rectangle inside a tile.
-        assert_eq!(
-            part(encoding::RAW, 70, 5, 20, 30, &raw[..20 * 30 * 4]).check(800, 600),
-            Ok(())
-        );
+        assert_eq!(part(encoding::RAW, 70, 5, 20, 30, &raw[..20 * 30 * 4]).check(800, 600), Ok(()));
         // Across tiles, too large, wrong size of data, empty.
         assert!(part(encoding::RAW, 10, 0, 64, 64, &raw[..]).check(800, 600).is_err());
         assert!(part(encoding::RAW, 0, 0, 65, 1, &raw[..65 * 4]).check(800, 600).is_err());

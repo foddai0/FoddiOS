@@ -199,6 +199,8 @@ struct Session {
     /// while it is not zero, nothing else may go in between.
     pic_left: usize,
     started: u64,
+    /// When the socket was last asked whether the peer is still there.
+    probed: u64,
     last_in: u64,
     last_out: u64,
     attempts: u8,
@@ -254,6 +256,7 @@ impl Session {
             pic_len: 0,
             pic_left: 0,
             started: 0,
+            probed: 0,
             last_in: 0,
             last_out: 0,
             attempts: 0,
@@ -1101,6 +1104,7 @@ fn main() -> i32 {
                 s.socket = socket;
                 s.peer = peer;
                 s.started = uptime_ms();
+                s.probed = s.started;
                 s.last_in = s.started;
                 s.last_out = s.started;
                 used = true;
@@ -1115,7 +1119,14 @@ fn main() -> i32 {
         if writable & bit != 0 || s.pending_out() {
             alive = server.flush(s, t);
         }
-        if alive && (readable & bit != 0 || t.has_input()) && s.in_len < IN_SIZE {
+        // A connection that was reset is not always reported as readable:
+        // once a second the socket is asked anyway, so a client that
+        // vanished does not keep the one session.
+        let probe = now.saturating_sub(s.probed) >= 1000;
+        if probe {
+            s.probed = now;
+        }
+        if alive && (readable & bit != 0 || t.has_input() || probe) && s.in_len < IN_SIZE {
             match server.receive(s, t) {
                 Ok(0) => alive = false,
                 Ok(n) => {
