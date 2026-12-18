@@ -28,13 +28,13 @@ English and Italian.
 The code is written by Claude through Claude Code. Every feature is asked for,
 directed and tested by me.
 
-| Files | Settings |
+| Files | A Windows program (Win32, built with MinGW) |
 |---|---|
-| ![Files](docs/screenshots/files.png) | ![Settings](docs/screenshots/settings.png) |
-| **A Windows program (Win32, built with MinGW)** | **Web browser** |
-| ![A Windows program](docs/screenshots/windows-program.png) | ![Browser](docs/screenshots/browser.png) |
-| **Task Manager** | **Signed automatic updates** |
-| ![Task Manager](docs/screenshots/task-manager.png) | ![Updates](docs/screenshots/updates.png) |
+| ![Files](docs/screenshots/files.png) | ![A Windows program](docs/screenshots/windows-program.png) |
+| **Web browser** | **Task Manager** |
+| ![Browser](docs/screenshots/browser.png) | ![Task Manager](docs/screenshots/task-manager.png) |
+| **Signed automatic updates** | |
+| ![Updates](docs/screenshots/updates.png) | |
 
 The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
 theme in dark mode.
