@@ -139,7 +139,7 @@ queueing, window scaling, TIME-WAIT.
 ## Manual IPv4 address
 
 `NET_IPV4_SET` replaces DHCP with an address set by hand (Settings >
-Network & internet > Connection, Manual). netd saves it in
+Network > Connection, Manual). netd saves it in
 `FoddiOS/network.conf` and uses it from the next start without asking
 DHCP:
 
