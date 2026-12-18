@@ -24,6 +24,10 @@ release moves it under its version when `develop` is merged into `main`.
   NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
   HTTPS; checked in the network boot test against stand-in servers, not yet
   tried against the real services.
+- Settings > Backup can set up WebDAV and S3-compatible destinations (S7
+  step 3b: address, account, password or keys, region) and has a Forget
+  button that forgets the plan with its saved passphrase and secrets (the
+  backups themselves stay where they are).
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
