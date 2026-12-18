@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows
+HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/chatapi libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
