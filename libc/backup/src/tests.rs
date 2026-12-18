@@ -880,3 +880,159 @@ fn webdav_store_holds_a_repository() {
         WebDav::new(FakeDav::new(&auth), "https://dav.test/dav/", "valerio", "nope").unwrap();
     assert!(matches!(bad.get("config"), Err(Error::Io(_))));
 }
+
+// ------------------------------------------------------------ S3
+
+/// An S3 bucket in memory: path-style requests, ListObjectsV2 pages of
+/// three keys, and a check of the signature's shape and access key.
+struct FakeS3 {
+    objects: BTreeMap<String, Vec<u8>>,
+    key_id: String,
+}
+
+impl crate::http::Http for FakeS3 {
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<crate::http::Response, Error> {
+        let h = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| *v);
+        let auth = h("Authorization").unwrap();
+        let date = h("x-amz-date").unwrap();
+        assert_eq!(date.len(), 16);
+        let cred = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{}/eu-test-1/s3/aws4_request, ",
+            self.key_id,
+            &date[..8]
+        );
+        if !auth.starts_with(&cred) {
+            return reply(403, b"<Error><Code>InvalidAccessKeyId</Code></Error>");
+        }
+        assert_eq!(h("x-amz-content-sha256").unwrap(), crate::s3::sha256_hex(body));
+        let (p, query) = path.split_once('?').unwrap_or((path, ""));
+        let key = webdav::percent_decode(p.strip_prefix("/backups/").unwrap()).unwrap();
+        match method {
+            "PUT" => {
+                self.objects.insert(key, body.to_vec());
+                reply(200, b"")
+            }
+            "GET" if key.is_empty() => {
+                let q: BTreeMap<String, String> = query
+                    .split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.to_string(), webdav::percent_decode(v).unwrap()))
+                    .collect();
+                assert_eq!(q["list-type"], "2");
+                let prefix = &q["prefix"];
+                let after = q.get("continuation-token").cloned().unwrap_or_default();
+                let keys: Vec<&String> = self
+                    .objects
+                    .keys()
+                    .filter(|k| k.starts_with(prefix.as_str()) && **k > after)
+                    .collect();
+                let page = &keys[..keys.len().min(3)];
+                let mut x = String::from("<?xml version=\"1.0\"?><ListBucketResult>");
+                for k in page {
+                    x.push_str(&format!("<Contents><Key>{k}</Key><Size>1</Size></Contents>"));
+                }
+                if keys.len() > 3 {
+                    x.push_str(&format!(
+                        "<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>",
+                        page[2]
+                    ));
+                } else {
+                    x.push_str("<IsTruncated>false</IsTruncated>");
+                }
+                x.push_str("</ListBucketResult>");
+                reply(200, x.as_bytes())
+            }
+            "GET" => {
+                let Some(f) = self.objects.get(&key) else {
+                    return reply(404, b"<Error><Code>NoSuchKey</Code></Error>");
+                };
+                match h("Range") {
+                    Some(r) => {
+                        let (a, b) = r.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+                        let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                        reply(206, &f[a..(b + 1).min(f.len())])
+                    }
+                    None => reply(200, &f.clone()),
+                }
+            }
+            "DELETE" => {
+                self.objects.remove(&key);
+                reply(204, b"")
+            }
+            _ => reply(405, b""),
+        }
+    }
+}
+
+fn s3_now() -> u64 {
+    1_797_000_000
+}
+
+#[test]
+fn s3_store_holds_a_repository() {
+    use crate::s3::S3;
+    let mut rng = TestRng(21);
+    // Credentials made for the test run, never written down.
+    let mut raw = [0u8; 20];
+    rng.fill(&mut raw);
+    let key_id = hex(&sha256(&raw))[..20].to_uppercase();
+    rng.fill(&mut raw);
+    let secret = hex(&sha256(&raw));
+    let server = FakeS3 { objects: BTreeMap::new(), key_id: key_id.clone() };
+    let mut s3 = S3::new(
+        server,
+        "https://s3.example.test/backups/FoddiOS/pc",
+        "eu-test-1",
+        &key_id,
+        &secret,
+        s3_now,
+    )
+    .unwrap();
+    Repository::init(&mut s3, "correct horse", ITER, SMALL, PACK, &mut rng).unwrap();
+    let mut fs = sample();
+    let mut repo = Repository::open(&mut s3, "correct horse").unwrap();
+    let (id, _) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
+    let mut out = MemFs::default();
+    repo.restore(&id, "", &mut out, "/r").unwrap();
+    let mut want = files_under(&fs, "/");
+    want.remove("disk/FoddiOS/backup/credentials");
+    assert_eq!(files_under(&out, "/r/"), want);
+    assert!(repo.check(true).unwrap().problems.is_empty());
+    drop(repo);
+    // Every key sits under the prefix; listing spans several pages.
+    assert!(s3.http().objects.keys().all(|k| k.starts_with("FoddiOS/pc/")));
+    let mut local = MemStore::default();
+    replicate(&mut s3, &mut local).unwrap();
+    let mut names = s3.list("").unwrap();
+    names.sort();
+    assert!(names.len() > 3);
+    assert_eq!(names, local.objects.keys().cloned().collect::<Vec<_>>());
+    assert!(matches!(s3.get("nothing"), Err(Error::NotFound(_))));
+
+    // A wrong access key is a clear error.
+    let mut bad = S3::new(
+        FakeS3 { objects: BTreeMap::new(), key_id },
+        "https://s3.example.test/backups",
+        "eu-test-1",
+        "OTHER",
+        &secret,
+        s3_now,
+    )
+    .unwrap();
+    assert!(matches!(bad.get("config"), Err(Error::Io(e)) if e.contains("InvalidAccessKeyId")));
+
+    // Addresses and dates.
+    assert_eq!(crate::s3::split_url("https://h:9000/bkp/a/b/").unwrap(), ("h:9000", "bkp", "a/b"));
+    assert!(crate::s3::split_url("https://h/Bad_Bucket").is_err());
+    assert!(crate::s3::split_url("http://h/bucket").is_err());
+    assert_eq!(crate::s3::amz_date(0), "19700101T000000Z");
+    assert_eq!(crate::s3::amz_date(951_782_400 + 86_399), "20000229T235959Z");
+    assert_eq!(crate::s3::uri_encode("a b/c~", false), "a%20b/c~");
+    assert_eq!(crate::s3::uri_encode("a/b", true), "a%2Fb");
+}

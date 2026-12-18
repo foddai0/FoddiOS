@@ -4,29 +4,12 @@
 //! on FoddiOS, a fake server in the tests) is behind [`Http`].
 
 use crate::Error;
+pub use crate::http::{Http, Response};
 use crate::store::Store;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-
-/// One HTTP response, whole.
-pub struct Response {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
-
-/// Sends one request to the server and returns its response. `path` is
-/// absolute and already percent-encoded.
-pub trait Http {
-    fn request(
-        &mut self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: &[u8],
-    ) -> Result<Response, Error>;
-}
 
 /// A WebDAV folder seen as a [`Store`].
 pub struct WebDav<H: Http> {
