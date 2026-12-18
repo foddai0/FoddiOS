@@ -488,9 +488,24 @@ fn transfer(from: &str, dest: &str, func: u32, flags: u16) -> Result<(), u32> {
     }
 }
 
+/// Asks before deleting; without a display the answer is no.
+fn confirm_delete(owner: u64) -> bool {
+    if !crate::user::has_display() {
+        return false;
+    }
+    let text = tr(lang(), "winrun.confirm_delete");
+    let caption = tr(lang(), "winrun.confirm_delete_title");
+    // MB_YESNO | MB_ICONWARNING; IDYES is 6.
+    super::user32::message_box(owner, text, caption, 0x4 | 0x30) == 6
+}
+
+const ERROR_CANCELLED: u32 = 1223;
+
 /// `SHFILEOPSTRUCT`: hwnd, wFunc (8), pFrom (16), pTo (24), fFlags (32),
 /// fAnyOperationsAborted (36), hNameMappings (40), lpszProgressTitle
-/// (48). Works without asking: winrun shows no progress or confirmation.
+/// (48). Shows no progress. A delete asks first unless the program sets
+/// `FOF_NOCONFIRMATION`, and is refused without a display, where nobody
+/// can answer. There is no Recycle Bin: `FOF_ALLOWUNDO` deletes for good.
 fn file_operation(p: u64, unicode: bool) -> i32 {
     if p == 0 {
         return werr::INVALID_PARAMETER as i32;
@@ -501,7 +516,11 @@ fn file_operation(p: u64, unicode: bool) -> i32 {
     let sources = read_multi(rd64(p, 16), unicode);
     let targets = read_multi(rd64(p, 24), unicode);
     wr32(p, 36, 0);
-    let _ = flags & FOF_NOCONFIRMATION;
+    if func == FO_DELETE && flags & FOF_NOCONFIRMATION == 0 && !confirm_delete(rd64(p, 0)) {
+        wr32(p, 36, 1);
+        println!("winrun: {} file operation delete: not confirmed", program());
+        return ERROR_CANCELLED as i32;
+    }
     let files_only = flags & FOF_FILESONLY != 0;
     let mut done = 0usize;
     let result = (|| -> Result<(), u32> {

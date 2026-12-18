@@ -92,6 +92,18 @@ static void file_operations(void)
     CHECK(op(FO_RENAME, L"C:\\ShellTest\\moved\\a.txt\0", L"renamed.txt\0", 0) == 0
               && exists(L"C:\\ShellTest\\moved\\renamed.txt"),
           "rename");
+    {
+        /* Without FOF_NOCONFIRMATION a delete asks; with no display to ask
+         * on, it is refused and nothing is removed. */
+        SHFILEOPSTRUCTW ask;
+        memset(&ask, 0, sizeof ask);
+        ask.wFunc = FO_DELETE;
+        ask.pFrom = L"C:\\ShellTest\\moved\0";
+        ask.fFlags = FOF_SILENT | FOF_NOERRORUI;
+        CHECK(SHFileOperationW(&ask) != 0 && ask.fAnyOperationsAborted
+                  && exists(L"C:\\ShellTest\\moved\\renamed.txt"),
+              "an unconfirmed delete is refused");
+    }
     CHECK(op(FO_DELETE, L"C:\\ShellTest\\dst\0C:\\ShellTest\\moved\0", NULL, FOF_ALLOWUNDO) == 0
               && !exists(L"C:\\ShellTest\\dst") && !exists(L"C:\\ShellTest\\moved"),
           "delete two trees");
