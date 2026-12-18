@@ -1,6 +1,6 @@
 # ADR-0053: Updates with as few restarts as possible
 
-- Status: accepted (2026-12-17), to be implemented after M31. Valerio, like most Windows users, hates restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0051).
+- Status: accepted (2026-12-17), to be implemented after M31. Valerio dislikes restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0051).
 
 ## Context
 A FoddiOS update is a whole system image (ADR-0018) that takes effect at the next boot of the other slot, and bundled apps already update on their own (ADR-0052). FoddiOS is a microkernel: drivers, the filesystem, the network stack, the display server and every service are ordinary processes that `init` starts and restarts when they exit (M8), and `proc_spawn_image` (ADR-0052) can start a program from an image that is not in the initrd. So most of an update can be applied by restarting processes, not the machine.
@@ -20,7 +20,7 @@ The release (`tools/release.py`) lists every member of the new image with its SH
 - Restarting a whole subsystem (network, storage) while the desktop shows a short notice, for services that cannot hand state over.
 
 ## Alternatives
-- **Restart for every update** (Windows): simple, the complaint this ADR answers.
+- **Restart for every system update** (what many desktop systems do for most updates): simple, but it is the complaint this ADR answers.
 - **Live updates of everything with state transfer from the start**: too much at once; state handoff is added per service where it pays.
 
 ## Consequences
