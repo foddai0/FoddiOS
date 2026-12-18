@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Changed
+- init: with more than 62 services, the end of smbd (sharing off) read as
+  a power button press and shut the machine down; services now share
+  notification bits and init checks which one really ended.
 - Programs get a 128 KiB stack instead of 64 KiB: Settings, with the
   wallpaper preview, the usage page and the repair history, ran out of the
   old one and was killed when it opened.
