@@ -1,4 +1,4 @@
-# ADR-0063: Wallpapers that move and follow the theme
+# ADR-0068: Wallpapers that move and follow the theme
 
 - Status: accepted (2026-12-18)
 

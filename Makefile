@@ -319,7 +319,7 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
   dump:build/screen-appearance-maestrale-$$fw.ppm \
   $(WALLPAPER_SCRIPT)
 
-# Background (ADR-0063), from the Appearance page: open Background, pick
+# Background (ADR-0068), from the Appearance page: open Background, pick
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.

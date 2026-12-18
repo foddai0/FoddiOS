@@ -1,4 +1,4 @@
-//! Moving wallpapers (ADR-0063): the aurora, curtains of light
+//! Moving wallpapers (ADR-0068): the aurora, curtains of light
 //! over a night sky, and the currents, soft lights drifting through each
 //! other. Both take their colours from the current theme.
 //!
