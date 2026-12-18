@@ -5,5 +5,5 @@ name.it Giochi
 icon GAMEPAD_2
 color 2f6fe6
 service none
-order 65
-pinned yes
+order 90
+pinned no

@@ -89,6 +89,7 @@
 | S2 | Server/NAS | **Network services and remote administration** | Listening TCP sockets in netd; web administration panel (setup code, password, overview, files); console screen for servers without a desktop | From the host's browser the user sets the password with the setup code, signs in and uploads and downloads files | Done | 4–6 days |
 | S3 | Server/NAS | **File sharing** | NFSv3 and SMB 2/3 servers from the public specifications; shares configured in the panel | Linux mounts an NFS share and Windows (smbclient in the test) opens an SMB share, both reading and writing files | Done | 15–20 days |
 | S6 | Server/NAS | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | Done | 8–12 days |
+| M34 | Desktop | **Games** | The Games app (ADR-0078): chess and Italian draughts against the computer at three levels, and Sunset Lap, a calm 3D drive on a coast road against five other cars, drawn by our own software 3D renderer; key release events in the display protocol | In the boot test a chess move and a draughts move get the computer's reply, and the car passes 30 km/h with the Up arrow held | Done | 2 days |
 
 ## Later (ideas)
 

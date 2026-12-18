@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Games (ADR-0078), a new app in the Start menu: chess and Italian
+  draughts against the computer at three levels (pick a side, take moves
+  back), and Sunset Lap, a calm 3D drive against five other cars on a coast
+  road at sunset (arrows to steer, accelerate and reverse, space to brake).
+  Everything is drawn by FoddiOS, the drive by a new software 3D renderer.
+  New display event `KeyUp` (14): programs now see key releases.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

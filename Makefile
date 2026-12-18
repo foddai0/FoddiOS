@@ -468,6 +468,22 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
 
+# Games (ADR-0078): a chess move and the computer's reply, the same in
+# Italian draughts, then the drive: Enter starts it, the Up arrow held for
+# five seconds takes the car past 30 km/h (which needs the key to stay
+# down: the release is its own event), Escape pauses. Under BIOS the
+# keys come from the PS/2 keyboard, under UEFI from a USB one behind a
+# hub. The window's content starts at 140,44.
+GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 app:games until:games:_ready wait:2 dump:build/screen-games-$$fw.ppm \
+  move:-2000,-2000 move:328,598 press release until:games:_chess wait:1 move:-2000,-2000 move:494,534 press release wait:0.5 \
+  move:-2000,-2000 move:494,398 press release until:games:_chess_reply wait:1 dump:build/screen-games-chess-$$fw.ppm esc until:games:_home \
+  move:-2000,-2000 move:640,598 press release until:games:_draughts wait:1 move:-2000,-2000 move:290,466 press release wait:0.5 \
+  move:-2000,-2000 move:358,398 press release until:games:_draughts_reply wait:1 dump:build/screen-games-draughts-$$fw.ppm esc until:games:_home \
+  move:-2000,-2000 move:952,598 press release until:games:_drive wait:1 dump:build/screen-games-drive-menu-$$fw.ppm \
+  ret until:games:_drive_go mon:sendkey+up+5000 until:games:_drive_moving wait:3 dump:build/screen-games-drive-$$fw.ppm \
+  esc until:games:_drive_paused wait:1 dump:build/screen-games-paused-$$fw.ppm
+
 # USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
 # keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
 # keyboard and mouse, so the setup and the clicks prove they work. Files
@@ -870,6 +886,15 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=151c2a 723,762=14b8a6 || exit 1; \
+	  USB=; [ $$fw = uefi ] && USB=1; \
+	  QEMU_USB=$$USB QEMU_USB_HUB=$$USB QEMU_IDLE_TIMEOUT=300 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(GAMES_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "display: window 'Giochi' at 139,6 size 1002x679" "games: ready" \
+	      "games: chess e2e4" "games: chess reply " "games: draughts 41-34" "games: draughts reply " \
+	      "games: drive start, pace 0" "games: drive go" "games: drive moving, 30 km/h" "games: drive paused" || exit 1; \
+	  python3 tools/check-screen.py build/screen-games-$$fw.ppm 328,598=6383c6 has=c8d5e8 has=4f74ad || exit 1; \
+	  python3 tools/check-screen.py build/screen-games-chess-$$fw.ppm 222,466=4f74ad 222,398=c8d5e8 || exit 1; \
+	  python3 tools/check-screen.py build/screen-games-draughts-$$fw.ppm 222,466=c8d5e8 290,466=4f74ad || exit 1; \
+	  python3 tools/check-screen.py build/screen-games-paused-$$fw.ppm 640,340=27262b has=6383c6 || exit 1; \
 	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
