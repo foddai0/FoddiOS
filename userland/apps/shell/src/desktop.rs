@@ -76,7 +76,10 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // `Display` is for apps that need no service (none yet)
 enum Service {
+    /// Nothing besides the display (`service none` in `app.txt`).
+    Display,
     /// The vfs (reads and writes files).
     Files,
     /// claude-d (talks to Claude).
@@ -104,13 +107,6 @@ const INSTALLER: usize = usize::MAX - 1;
 /// netd badges for apps start above this (init uses 1 and 2).
 const NET_BADGE_BASE: u64 = 0x1000;
 
-/// The Claude app, opened by the Ctrl+Space shortcut too.
-const CLAUDE_APP: usize = 3;
-
-/// The first apps have a button on the taskbar; the rest are only in the
-/// Start menu.
-const PINNED: usize = 6;
-
 /// An app tile in the theme's accent colour instead of its own.
 const BRAND_TILE: Color = Color(1 << 24);
 
@@ -119,72 +115,7 @@ fn tile_color(c: Color) -> Color {
     if c == BRAND_TILE { color::primary() } else { c }
 }
 
-const APPS: [App; 8] = [
-    App {
-        program: "welcome",
-        title: "app.welcome",
-        glyph: icons::HAND,
-        color: BRAND_TILE,
-        system: false,
-        service: Service::Installer,
-    },
-    App {
-        program: "files",
-        title: "app.files",
-        glyph: icons::FOLDER,
-        color: Color::hex(0x3b82f6),
-        system: false,
-        service: Service::Files,
-    },
-    App {
-        program: "settings",
-        title: "app.settings",
-        glyph: icons::SETTINGS,
-        color: Color::hex(0x6b7280),
-        system: true,
-        service: Service::ClaudeSettings,
-    },
-    App {
-        program: "claude",
-        title: "app.claude",
-        glyph: icons::SPARKLES,
-        color: Color::hex(0x6366f1),
-        system: false,
-        service: Service::Claude,
-    },
-    App {
-        program: "about",
-        title: "app.about",
-        glyph: icons::INFO,
-        color: Color::hex(0x14b8a6),
-        system: false,
-        service: Service::Updates,
-    },
-    App {
-        program: "browser",
-        title: "app.browser",
-        glyph: icons::GLOBE,
-        color: Color::hex(0x0ea5e9),
-        system: false,
-        service: Service::Net,
-    },
-    App {
-        program: "taskmgr",
-        title: "app.taskmgr",
-        glyph: icons::CPU,
-        color: Color::hex(0x8b5cf6),
-        system: false,
-        service: Service::System,
-    },
-    App {
-        program: "disks",
-        title: "app.disks",
-        glyph: icons::HARD_DRIVE,
-        color: Color::hex(0x10b981),
-        system: false,
-        service: Service::Storage,
-    },
-];
+include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
@@ -240,6 +171,10 @@ pub struct Desktop<'a> {
     bar: Surface,
     menu: Surface,
     menu_open: bool,
+    /// What the user typed while the Start menu is open: the apps whose
+    /// name or id contains it (ASCII, lower case).
+    query: [u8; 24],
+    query_len: usize,
     tasks: [Option<Task>; MAX_TASKS],
     running: [Option<Running>; MAX_RUNNING],
     hover: Option<Target>,
@@ -303,6 +238,8 @@ impl<'a> Desktop<'a> {
             bar,
             menu,
             menu_open: false,
+            query: [0; 24],
+            query_len: 0,
             tasks: [None; MAX_TASKS],
             running: [None; MAX_RUNNING],
             hover: None,
@@ -639,6 +576,56 @@ impl<'a> Desktop<'a> {
         let _ = d.present_all(&self.bar);
     }
 
+    fn query(&self) -> &str {
+        core::str::from_utf8(&self.query[..self.query_len]).unwrap_or("")
+    }
+
+    /// True when app `i` matches what was typed in the Start menu.
+    fn matches(&self, i: usize) -> bool {
+        let q = self.query();
+        if q.is_empty() {
+            return true;
+        }
+        let has = |s: &str| {
+            s.as_bytes()
+                .windows(q.len())
+                .any(|w| w.iter().zip(q.bytes()).all(|(a, b)| a.to_ascii_lowercase() == b))
+        };
+        has(APPS[i].program) || has(tr(self.lang, APPS[i].title))
+    }
+
+    /// The app shown in row `row` of the Start menu.
+    fn menu_app(&self, row: usize) -> Option<usize> {
+        (0..APPS.len()).filter(|&i| self.matches(i)).nth(row)
+    }
+
+    /// A key while the Start menu is open: typing searches, Enter opens
+    /// the first app found, Escape closes the menu.
+    fn menu_key(&mut self, d: &Display, code: u32) {
+        match code {
+            key::ESCAPE => return self.set_menu(d, false),
+            key::ENTER => {
+                if let Some(i) = self.menu_app(0).filter(|&i| !APPS[i].program.is_empty()) {
+                    println!(
+                        "shell: start menu search '{}' opens {}",
+                        self.query(),
+                        APPS[i].program
+                    );
+                    self.set_menu(d, false);
+                    self.open_app(d, i);
+                }
+                return;
+            }
+            key::BACKSPACE => self.query_len = self.query_len.saturating_sub(1),
+            c if (0x20..0x7f).contains(&c) && self.query_len < self.query.len() => {
+                self.query[self.query_len] = (c as u8).to_ascii_lowercase();
+                self.query_len += 1;
+            }
+            _ => return,
+        }
+        self.draw_menu(d);
+    }
+
     /// Menu rows in menu-surface coordinates.
     fn menu_rows(&self) -> [Rect; APPS.len()] {
         let m = MENU_MARGIN;
@@ -658,14 +645,13 @@ impl<'a> Desktop<'a> {
         let f = self.fonts;
         let m = MENU_MARGIN;
         let (w, h) = (self.menu.width, self.menu.height);
-        let states: [State; APPS.len()] = core::array::from_fn(|i| {
-            if APPS[i].program.is_empty() {
-                State::Disabled
-            } else {
-                self.state(Target::MenuItem(i))
-            }
+        let states: [State; APPS.len()] = core::array::from_fn(|row| match self.menu_app(row) {
+            Some(i) if !APPS[i].program.is_empty() => self.state(Target::MenuItem(row)),
+            _ => State::Disabled,
         });
         let rows = self.menu_rows();
+        let visible: [Option<usize>; APPS.len()] = core::array::from_fn(|row| self.menu_app(row));
+        let (query, query_len) = (self.query, self.query_len);
         let power = self.power_rects();
         let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
         let name = self.name;
@@ -692,16 +678,26 @@ impl<'a> Desktop<'a> {
             color::on_primary(),
         );
         f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::foreground());
-        f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::muted());
+        if query_len == 0 {
+            f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::muted());
+        } else {
+            let mut buf = [0u8; 64];
+            let q = core::str::from_utf8(&query[..query_len]).unwrap_or("");
+            let text = foddi_locale::tr_fmt(lang, "menu.search", q, &mut buf);
+            f.regular14.draw(&mut c, m + 68, m + 52, text, color::primary());
+        }
         c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::separator());
-        for (i, app) in APPS.iter().enumerate() {
+        let mut shown = 0;
+        for (row, i) in visible.iter().enumerate().filter_map(|(r, i)| Some((r, (*i)?))) {
+            shown += 1;
+            let app = &APPS[i];
             let label = tr(lang, app.title);
             let tile = tile_color(app.color);
-            ui::menu_item(&mut c, &f.medium14, rows[i], tile, app.glyph, label, states[i]);
+            ui::menu_item(&mut c, &f.medium14, rows[row], tile, app.glyph, label, states[row]);
             if app.program.is_empty() {
                 let soon = tr(lang, "menu.soon");
                 let sw = f.regular14.width(soon);
-                let r = rows[i];
+                let r = rows[row];
                 f.regular14.draw_centered_v(
                     &mut c,
                     r.right() - 10 - sw,
@@ -711,6 +707,17 @@ impl<'a> Desktop<'a> {
                     color::muted(),
                 );
             }
+        }
+        if shown == 0 {
+            let r = rows[0];
+            f.regular14.draw_centered_v(
+                &mut c,
+                r.x + 12,
+                r.y,
+                r.h,
+                tr(lang, "menu.no_results"),
+                color::muted(),
+            );
         }
         // Power: restart and shut down.
         c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::separator());
@@ -912,7 +919,7 @@ impl<'a> Desktop<'a> {
                 args[0] |= 1 << 16;
                 &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
             }
-            Service::Installer => &[Grant::all(cap)],
+            Service::Installer | Service::Display => &[Grant::all(cap)],
             Service::Files => &[
                 Grant::all(cap),
                 Grant::only(crate::VFS, rights::SEND),
@@ -1073,6 +1080,7 @@ impl<'a> Desktop<'a> {
             return;
         }
         self.menu_open = open;
+        self.query_len = 0;
         if open {
             self.draw_menu(d);
         }
@@ -1151,8 +1159,8 @@ impl<'a> Desktop<'a> {
                 }
                 self.draw_bar(d);
             }
-            Target::MenuItem(i) => {
-                if !APPS[i].program.is_empty() {
+            Target::MenuItem(row) => {
+                if let Some(i) = self.menu_app(row).filter(|&i| !APPS[i].program.is_empty()) {
                     self.set_menu(d, false);
                     self.open_app(d, i);
                 }
@@ -1181,6 +1189,14 @@ impl<'a> Desktop<'a> {
         }
         if e.is(EventKind::AppearanceChanged) {
             return self.restyle(d, e.code);
+        }
+        if e.is(EventKind::Key) && e.code == key::OPEN_START {
+            println!("shell: Ctrl+Escape, start menu");
+            let open = !self.menu_open;
+            return self.set_menu(d, open);
+        }
+        if e.is(EventKind::Key) && self.menu_open && e.surface == self.menu.id {
+            return self.menu_key(d, e.code);
         }
         if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
             println!("shell: Ctrl+Space, opening Claude");
@@ -1414,9 +1430,6 @@ fn layout_tip(l: Layout) -> &'static str {
     }
 }
 
-/// Bundled apps (ADR-0052): they may run from a newer copy that `updated`
-/// installed on the boot partition.
-const BUNDLED: &[&str] = &["browser"];
 /// Buffers of the boot partition and initrd mounts, and where an app
 /// image is mapped while it is read (16 MiB free).
 const SYSTEM_BUF: u64 = 0x1400_0000;

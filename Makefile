@@ -1009,11 +1009,11 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # Settings > Updates on the installed system: first-run profile, then open
 # the page and check now.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
-  move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1
+  app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
 	mkdir -p build/test

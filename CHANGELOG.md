@@ -17,6 +17,11 @@ release moves it under its version when `develop` is merged into `main`.
   systems install newer apps from the release without a system update, the
   shell starts the newest copy, and Settings > Updates lists the apps. New
   system call `proc_spawn_image` (56).
+- The app registry (ADR-0054): every app has an `app.txt` (names in
+  English and Italian, icon, colour, service, order, pinned); the Start
+  menu and the taskbar are built from them, and apps can keep their own
+  string catalogs. The Start menu searches as you type, and Ctrl+Escape
+  opens it from anywhere. Boot tests open apps with `app:<id>`.
 - Settings > Updates: "Restart by itself at night", for servers (off by
   default).
 

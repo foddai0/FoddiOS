@@ -1,2 +1,9 @@
 id browser
 version 1.0.0
+name.en Browser
+name.it Browser
+icon GLOBE
+color 0ea5e9
+service net
+order 60
+pinned yes

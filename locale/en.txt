@@ -8,11 +8,10 @@ setup.name.placeholder = Your name
 setup.continue = Continue
 footer.version = FoddiOS 0.1 preview
 
-app.welcome = Welcome
-app.about = About FoddiOS
-app.files = Files
 app.terminal = Terminal
 menu.soon = coming soon
+menu.search = Search: {}
+menu.no_results = No apps found
 
 welcome.hello = Hello, {}!
 welcome.text = This is your desktop. Open apps from the taskbar at the bottom or from the Start menu (the F button), drag windows by their title bar and close them with the red dot.
@@ -27,7 +26,6 @@ about.language = Language
 about.trademarks = FoddiOS is an independent project, not affiliated with or endorsed by Anthropic or Microsoft. Claude is a trademark of Anthropic, PBC. Windows is a trademark of Microsoft.
 about.ok = OK
 
-app.settings = Settings
 
 settings.account = Local account
 settings.nav.system = System
@@ -254,7 +252,6 @@ winrun.path_not_found = The folder {} does not exist.
 winrun.replace_file = {} already exists. Do you want to replace it?
 
 # Claude app
-app.claude = Claude
 claude.connect.title = Connect Claude
 claude.connect.subtitle = Use Claude across FoddiOS with your Anthropic API key
 claude.connect.intro = FoddiOS talks to Claude through the Anthropic API. You need an API key from your Anthropic account: you only enter it once.
@@ -456,7 +453,6 @@ settings.remote.none = Not running: there is no network or no disk
 settings.remote.open = Open this address in a browser on another computer
 settings.remote.code = Setup code: {}
 settings.remote.ready = Password set
-app.taskmgr = Task Manager
 taskmgr.cpu = Processor
 taskmgr.memory = Memory
 taskmgr.free = {} free
@@ -475,7 +471,6 @@ menu.restart = Restart
 menu.shutdown = Shut down
 
 # Browser (ADR-0023)
-app.browser = Browser
 browser.address = Search or type an address
 browser.loading = Loading {}…
 browser.images = Loading pictures ({})…
@@ -546,7 +541,6 @@ settings.fw.recent = Recently blocked
 settings.fw.recent.none = Nothing has been blocked yet.
 
 # Disk Manager (ADR-0031)
-app.disks = Disk Manager
 disks.nav.overview = Overview
 disks.nav.disks = Disks
 disks.nav.volumes = Volumes & RAID

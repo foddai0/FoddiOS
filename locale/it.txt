@@ -8,11 +8,10 @@ setup.name.placeholder = Il tuo nome
 setup.continue = Continua
 footer.version = Anteprima di FoddiOS 0.1
 
-app.welcome = Benvenuto
-app.about = Informazioni su FoddiOS
-app.files = File
 app.terminal = Terminale
 menu.soon = in arrivo
+menu.search = Cerca: {}
+menu.no_results = Nessuna app trovata
 
 welcome.hello = Ciao, {}!
 welcome.text = Questo è il tuo desktop. Apri le app dalla barra delle applicazioni in basso o dal menu Start (il pulsante F), trascina le finestre dalla barra del titolo e chiudile con il pallino rosso.
@@ -27,7 +26,6 @@ about.language = Lingua
 about.trademarks = FoddiOS è un progetto indipendente, non affiliato né approvato da Anthropic o Microsoft. Claude è un marchio di Anthropic, PBC. Windows è un marchio di Microsoft.
 about.ok = OK
 
-app.settings = Impostazioni
 
 settings.account = Account locale
 settings.nav.system = Sistema
@@ -254,7 +252,6 @@ winrun.path_not_found = La cartella {} non esiste.
 winrun.replace_file = {} esiste già. Vuoi sostituirlo?
 
 # App Claude
-app.claude = Claude
 claude.connect.title = Collega Claude
 claude.connect.subtitle = Usa Claude in tutto FoddiOS con la tua chiave API di Anthropic
 claude.connect.intro = FoddiOS parla con Claude tramite l'API di Anthropic. Ti serve una chiave API del tuo account Anthropic: la inserisci una volta sola.
@@ -456,7 +453,6 @@ settings.remote.none = Non attiva: manca la rete o il disco
 settings.remote.open = Apri questo indirizzo nel browser di un altro computer
 settings.remote.code = Codice di configurazione: {}
 settings.remote.ready = Password impostata
-app.taskmgr = Gestione attività
 taskmgr.cpu = Processore
 taskmgr.memory = Memoria
 taskmgr.free = {} liberi
@@ -475,7 +471,6 @@ menu.restart = Riavvia
 menu.shutdown = Arresta
 
 # Browser (ADR-0023)
-app.browser = Browser
 browser.address = Cerca o scrivi un indirizzo
 browser.loading = Caricamento di {}…
 browser.images = Caricamento delle immagini ({})…
@@ -546,7 +541,6 @@ settings.fw.recent = Bloccati di recente
 settings.fw.recent.none = Non è stato ancora bloccato nulla.
 
 # Disk Manager (ADR-0031)
-app.disks = Gestione dischi
 disks.nav.overview = Panoramica
 disks.nav.disks = Dischi
 disks.nav.volumes = Volumi e RAID
