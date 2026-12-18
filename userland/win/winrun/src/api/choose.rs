@@ -118,17 +118,33 @@ fn set_swatch(s: u64, colour: u32) {
 
 // ---- ChooseColor -------------------------------------------------------------------
 
-/// The 48 basic colours (`COLORREF`s), eight columns by six rows: light
-/// to dark shades of red, yellow, green, cyan, blue, magenta, then
-/// greys.
-const BASIC: [u32; 48] = [
-    0x8080ff, 0x80ffff, 0x80ff80, 0x80ff00, 0xffff80, 0xff8000, 0xc080ff, 0xff80ff, 0x0000ff,
-    0x00ffff, 0x00ff80, 0x40ff00, 0xffff00, 0xc08000, 0xc08080, 0xff00ff, 0x404080, 0x4080ff,
-    0x00ff00, 0x808000, 0x804000, 0xff8080, 0x400080, 0x8000ff, 0x000080, 0x0080ff, 0x008000,
-    0x408000, 0xff0000, 0xa00000, 0x800080, 0xff0080, 0x000040, 0x004080, 0x004000, 0x404000,
-    0x800000, 0x400000, 0x400040, 0x800040, 0x000000, 0x008080, 0x408080, 0x808080, 0x808040,
-    0xc0c0c0, 0x400040, 0xffffff,
-];
+/// The 48 basic colours (`COLORREF`s), eight columns by six rows,
+/// made by a rule of FoddiOS's own: five rows of eight hues 45 degrees
+/// apart (red first) at full saturation, from light to dark, then a row
+/// of greys from white to black.
+fn basic(i: usize) -> u32 {
+    let (col, row) = ((i % 8) as i32, (i / 8) as i32);
+    if row == 5 {
+        let v = (255 - col * 255 / 7) as u32;
+        return v | v << 8 | v << 16;
+    }
+    // HSL to RGB with S = 1, in thousandths.
+    let l: i32 = [850, 700, 500, 350, 200][row as usize];
+    let c = 1000 - (2 * l - 1000).abs();
+    let h = col * 45; // degrees
+    let x = c * (60 - ((h % 120) - 60).abs()) / 60;
+    let m = l - c / 2;
+    let (r, g, b) = match h / 60 {
+        0 => (c, x, 0),
+        1 => (x, c, 0),
+        2 => (0, c, x),
+        3 => (0, x, c),
+        4 => (x, 0, c),
+        _ => (c, 0, x),
+    };
+    let to = |v: i32| (((v + m) * 255 + 500) / 1000).clamp(0, 255) as u32;
+    to(r) | to(g) << 8 | to(b) << 16
+}
 
 const ID_BASIC: u64 = 0x2c0;
 const ID_CUSTOM: u64 = 0x2f0;
@@ -179,7 +195,7 @@ extern "win64" fn colour_proc(h: u64, msg: u32, wparam: u64, _lparam: u64) -> i6
         }
         _ if (ID_BASIC..ID_BASIC + 48).contains(&id) => {
             if let Some(d) = COLOUR.get().as_mut() {
-                d.colour = BASIC[(id - ID_BASIC) as usize];
+                d.colour = basic((id - ID_BASIC) as usize);
             }
             show_colour(h);
         }
@@ -233,9 +249,9 @@ fn run_colour(owner: u64, colour: u32, custom: [u32; 16]) -> Option<(u32, [u32; 
     *COLOUR.get() = Some(ColourDlg { colour, custom, next: 0, updating: false });
     let label = |text: &str, r: Rect| controls::add_control(h, "Static", text, 0, 0xffff, r);
     label(tr(lang, "winrun.basic_colours"), Rect::new(12, 10, 220, 20));
-    for (i, &c) in BASIC.iter().enumerate() {
+    for i in 0..48 {
         let (col, row) = ((i % 8) as i32, (i / 8) as i32);
-        swatch(h, ID_BASIC + i as u64, c, Rect::new(12 + col * 26, 34 + row * 24, 22, 20));
+        swatch(h, ID_BASIC + i as u64, basic(i), Rect::new(12 + col * 26, 34 + row * 24, 22, 20));
     }
     label(tr(lang, "winrun.custom_colours"), Rect::new(12, 186, 220, 20));
     for (i, &c) in custom.iter().enumerate() {
