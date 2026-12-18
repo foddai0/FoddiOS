@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Wallpapers that move and follow the theme (ADR-0063): Aurora (the new
+  default) and Currents are animated, Glow and Plain stand still; all take
+  their colours from the theme and the mode. Settings > Appearance >
+  Background picks one; the lock and sign-in screens show it too. A moving
+  wallpaper never uses more than about an eighth of one processor.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

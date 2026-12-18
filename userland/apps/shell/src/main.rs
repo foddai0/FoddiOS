@@ -85,6 +85,8 @@ pub const TIMER_CLOCK: u64 = 1 << 2;
 pub const TIMER_DISKS: u64 = 1 << 3;
 /// healthd signals it when its repair proposals change.
 pub const TIMER_HEALTH: u64 = 1 << 4;
+/// The next frame of a moving wallpaper.
+pub const TIMER_WALL: u64 = 1 << 5;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 

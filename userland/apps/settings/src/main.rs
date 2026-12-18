@@ -264,6 +264,8 @@ enum Page {
     Health,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
+    /// Appearance > Background: the wallpapers (ADR-0063).
+    Background,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -324,6 +326,10 @@ enum Target {
     /// The Appearance page: light (0) or dark (1), and a theme.
     Mode(usize),
     Theme(usize),
+    /// Appearance: the row that opens the Background page.
+    BackgroundRow,
+    /// Background: a wallpaper.
+    Wallpaper(usize),
     /// Date & time: "Sync now", the automatic switch, a server, the
     /// time zone row, and a zone of the list.
     SyncNow,
@@ -533,6 +539,7 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
+            Page::Background => NAV_APPEARANCE,
             _ => NAV_SYSTEM,
         }
     }
@@ -688,6 +695,7 @@ impl Settings<'_> {
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
+            Page::Background => self.background_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -753,6 +761,7 @@ impl Settings<'_> {
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
+            Page::Background => self.draw_background(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
@@ -776,6 +785,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
+            Page::Background => NAV_APPEARANCE,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -2131,6 +2141,7 @@ impl Settings<'_> {
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
+            Page::Background => "background",
             Page::Section(NAV_TIME) => {
                 self.load_time();
                 "time"
@@ -2319,7 +2330,8 @@ impl Settings<'_> {
                 self.time_activate(t)
             }
             Target::ZoneRow => self.open(Page::TimeZones),
-            Target::Mode(_) | Target::Theme(_) => {
+            Target::BackgroundRow => self.open(Page::Background),
+            Target::Mode(_) | Target::Theme(_) | Target::Wallpaper(_) => {
                 if let Some(a) = appearance::chosen(t) {
                     self.set_appearance(d, a);
                 }

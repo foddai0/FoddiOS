@@ -146,7 +146,7 @@ impl Setup<'_> {
         let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
         c.set_clip(region);
         if region == Rect::new(0, 0, w, h) {
-            crate::desktop::paint_wallpaper(&mut c, w, h);
+            crate::desktop::paint_wallpaper(&mut c, w, h, ui::WALLPAPER_STILL_MS);
             c.drop_shadow(
                 l.panel,
                 size::PANEL_RADIUS,

@@ -6,8 +6,8 @@
 //! Format: `lang=<code>` and `name=<name>` lines.
 //!
 //! The appearance (theme and light/dark mode, ADR-0031) is saved apart in
-//! `FoddiOS/appearance` as `theme=<id>` and `mode=<id>` lines, whenever
-//! Settings changes it.
+//! `FoddiOS/appearance` as `theme=<id>`, `mode=<id>` and `wallpaper=<id>`
+//! lines, whenever Settings changes it.
 //!
 //! The keyboard layout chosen on the taskbar is kept apart too, in
 //! `FoddiOS/keyboard` (the layout's code, such as `it`).
@@ -92,9 +92,11 @@ pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
     if let Ok(f) = m.create(DIR, true) {
         m.close(f);
     }
-    let mut buf = [0u8; 48];
+    let mut buf = [0u8; 80];
     let mut len = 0;
-    for part in ["theme=", a.theme.id(), "\nmode=", a.mode.id(), "\n"] {
+    let parts =
+        ["theme=", a.theme.id(), "\nmode=", a.mode.id(), "\nwallpaper=", a.wallpaper.id(), "\n"];
+    for part in parts {
         buf[len..len + part.len()].copy_from_slice(part.as_bytes());
         len += part.len();
     }

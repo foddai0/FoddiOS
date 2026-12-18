@@ -7,7 +7,8 @@
 //! testing is just `Rect::contains`.
 
 use crate::icon::{self, Icon};
-use crate::{Canvas, Color, Font, Rect};
+use crate::theme::{self, Wallpaper};
+use crate::{Canvas, Color, Font, Rect, aurora};
 
 /// Semantic colour tokens of the current appearance (see [`crate::theme`]).
 /// Each is a function because the user can change theme and mode while a
@@ -57,6 +58,14 @@ pub mod color {
     }
     pub fn overlay_alpha() -> u32 {
         n().overlay_alpha
+    }
+
+    /// The aurora's sky (top, bottom) and lights.
+    pub fn aurora_sky() -> [Color; 2] {
+        b().aurora_sky
+    }
+    pub fn aurora_lights() -> [Color; 3] {
+        b().aurora_lights
     }
 
     /// The wallpaper's glows.
@@ -285,11 +294,37 @@ pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
     c.fill_circle(cx, r.y + rad, d / 2, knob);
 }
 
-/// Paints the desktop wallpaper into `r`: a vertical gradient lit by soft
-/// glows (smooth radial falloff computed per pixel), all from the theme's
-/// wallpaper tokens. The same picture at any size, so Settings can show
-/// it small.
+/// The moment of a moving wallpaper shown where it stands still (small
+/// pictures in Settings, screens drawn once).
+pub const WALLPAPER_STILL_MS: u64 = 20_000;
+
+/// Paints the current wallpaper into `r` as it looks standing still. The
+/// same picture at any size, so Settings can show it small.
 pub fn wallpaper(c: &mut Canvas, r: Rect) {
+    wallpaper_at(c, r, WALLPAPER_STILL_MS);
+}
+
+/// Paints the current wallpaper into `r` as it looks at time `t_ms`
+/// (only the moving ones change with it).
+pub fn wallpaper_at(c: &mut Canvas, r: Rect, t_ms: u64) {
+    paint_wallpaper(c, r, theme::get().wallpaper, t_ms);
+}
+
+/// Paints wallpaper `kind` in the current theme's colours into `r`.
+pub fn paint_wallpaper(c: &mut Canvas, r: Rect, kind: Wallpaper, t_ms: u64) {
+    let pal = aurora::Palette::current();
+    match kind {
+        Wallpaper::Aurora => aurora::paint(c, r, t_ms, &pal),
+        Wallpaper::Currents => aurora::paint_currents(c, r, t_ms, &pal),
+        Wallpaper::Glow => glow_wallpaper(c, r),
+        Wallpaper::Plain => aurora::paint_sky(c, r, &pal),
+    }
+}
+
+/// The glow wallpaper: a vertical gradient lit by soft glows (smooth
+/// radial falloff computed per pixel), all from the theme's wallpaper
+/// tokens.
+fn glow_wallpaper(c: &mut Canvas, r: Rect) {
     let (w, h) = (r.w, r.h);
     let [g0, g1, g2] = color::wall_glows();
     let (top, bottom) = (color::wall_top(), color::wall_bottom());
