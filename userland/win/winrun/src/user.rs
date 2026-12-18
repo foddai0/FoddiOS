@@ -181,6 +181,8 @@ pub struct Window {
     pub props: Vec<(String, u64)>,
     /// Scroll bars: horizontal, vertical, and a SCROLLBAR control's own.
     pub scroll: [crate::scroll::Bar; 3],
+    /// Place among the siblings: higher is above (`winpos`).
+    pub z: i64,
 }
 
 impl Window {
@@ -304,6 +306,8 @@ struct State {
     active: u64,
     capture: u64,
     cursor: (i32, i32),
+    /// The top-level window the pointer is over (its last mouse event).
+    pointer_top: u64,
     buttons: u64,
     /// The last button press (button, time, x, y) for double clicks.
     last_click: (u32, u32, i32, i32),
@@ -328,6 +332,7 @@ static STATE: Global = Global(UnsafeCell::new(State {
     active: 0,
     capture: 0,
     cursor: (0, 0),
+    pointer_top: 0,
     buttons: 0,
     last_click: (0, 0, 0, 0),
     next_atom: 0xc000,
@@ -360,8 +365,24 @@ pub fn all() -> Vec<u64> {
     state().windows.iter().flatten().map(|w| w.handle).collect()
 }
 
+/// The children of `h`, bottom first (in creation order unless
+/// `SetWindowPos` moved them).
 pub fn children(h: u64) -> Vec<u64> {
-    state().windows.iter().flatten().filter(|w| w.parent == h).map(|w| w.handle).collect()
+    let mut v: Vec<(i64, u64)> = state()
+        .windows
+        .iter()
+        .flatten()
+        .filter(|w| w.parent == h)
+        .map(|w| (w.z, w.handle))
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, x)| x).collect()
+}
+
+/// The z value of a new window: above everything made before.
+fn next_z() -> i64 {
+    static NEXT: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(1 << 32);
+    NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
 /// The top-level window that `h` belongs to.
@@ -805,6 +826,7 @@ pub fn create(c: Create) -> u64 {
         destroying: false,
         props: Vec::new(),
         scroll: Default::default(),
+        z: next_z(),
     });
     if !child {
         let (cw, ch) = win.buffer_size();
@@ -865,6 +887,18 @@ pub fn create(c: Create) -> u64 {
     put(&mut cs, 72, &c.ex_style.to_le_bytes());
     let csp = cs.as_ptr() as u64;
     let unicode = cls_unicode(c.class);
+    // As on Windows, a sizable or captioned top-level window first gets
+    // `WM_GETMINMAXINFO`, and its size stays within the tracking sizes.
+    if parent == 0 && c.style & (ws::THICKFRAME | ws::CAPTION) != 0 {
+        let m = crate::winpos::min_max(handle);
+        let (min, max) = (m.min_track, m.max_track);
+        if let Some(r) = window(handle).map(|w| w.rect) {
+            let size = (r.w.clamp(min.0, max.0.max(min.0)), r.h.clamp(min.1, max.1.max(min.1)));
+            if size != (r.w, r.h) {
+                apply_rect(handle, None, Some(size));
+            }
+        }
+    }
     if deliver(handle, wm::NCCREATE, 0, csp, unicode) == 0 {
         destroy(handle);
         return 0;
@@ -915,7 +949,13 @@ pub fn destroy(h: u64) -> bool {
         destroy(o);
     }
     deliver(h, wm::NCDESTROY, 0, 0, unicode);
+    crate::comctl::forget(h);
+    crate::winpos::forget(h);
+    crate::icons::window_gone(h);
     let s = state();
+    if s.pointer_top == h {
+        s.pointer_top = 0;
+    }
     for q in s.queues.iter_mut() {
         q.timers.retain(|t| t.hwnd != h);
     }
@@ -938,8 +978,56 @@ pub fn destroy(h: u64) -> bool {
     true
 }
 
-/// `ShowWindow` (shown or hidden). Returns whether it was visible.
+/// Shows or hides `h`, activating a top-level window it shows. Returns
+/// whether it was visible.
 pub fn show(h: u64, visible: bool) -> bool {
+    show_ex(h, visible, true)
+}
+
+/// The top-level window the pointer is over, or 0.
+pub fn pointer_window() -> u64 {
+    let h = state().pointer_top;
+    if is_window(h) { h } else { 0 }
+}
+
+/// Shows display pointer shape `shape` (`POINTER_*`) over top-level
+/// window `h`.
+pub fn set_pointer(h: u64, shape: u64) {
+    if let Some(Some(Top { backing: Backing::Surface(sf), .. })) = window(h).map(|w| &w.top)
+        && let Some(d) = state().display.as_ref()
+    {
+        let _ = d.set_cursor(sf, shape);
+    }
+}
+
+/// Shows or hides the display surface of top-level window `h` without
+/// changing whether Windows calls it visible (minimized windows).
+pub fn surface_show(h: u64, visible: bool) {
+    if let Some(Some(Top { backing: Backing::Surface(sf), .. })) = window(h).map(|w| &w.top)
+        && let Some(d) = state().display.as_ref()
+    {
+        if visible {
+            update_now(h);
+            present_window(h);
+        }
+        let _ = d.show(sf, visible);
+    }
+}
+
+/// Makes top-level window `h` inactive, taking the focus away.
+pub fn deactivate(h: u64) {
+    let s = state();
+    if s.active != h {
+        return;
+    }
+    s.active = 0;
+    let u = window(h).is_some_and(|w| w.unicode);
+    deliver(h, wm::ACTIVATE, 0, 0, u);
+    set_focus(0);
+}
+
+/// Shows or hides `h`; `activate` activates a top-level window shown.
+pub fn show_ex(h: u64, visible: bool, activate_it: bool) -> bool {
     let Some(w) = window(h) else { return false };
     let was = w.visible;
     if was == visible {
@@ -953,19 +1041,15 @@ pub fn show(h: u64, visible: bool) -> bool {
     } else if let Some(p) = window(h).map(|w| w.parent).filter(|&p| p != 0) {
         invalidate(p, None, true);
     }
-    let s = state();
-    if let Some(Some(Top { backing: Backing::Surface(sf), .. })) = window(h).map(|w| &w.top)
-        && let Some(d) = s.display.as_ref()
-    {
-        if visible {
-            // Draw before the surface appears.
-            update_now(h);
-            present_window(h);
-        }
-        let _ = d.show(sf, visible);
+    // A minimized window stays off the display.
+    if !(visible && crate::winpos::shown(h) == crate::winpos::Shown::Minimized) {
+        surface_show(h, visible);
     }
-    if visible && window(h).is_some_and(|w| w.parent == 0) {
+    if visible && activate_it && window(h).is_some_and(|w| w.parent == 0) {
         activate(h);
+    }
+    if !visible && state().active == h {
+        deactivate(h);
     }
     was
 }
@@ -1025,9 +1109,25 @@ pub fn cursor() -> (i32, i32) {
     state().cursor
 }
 
-/// `SetWindowPos`/`MoveWindow`: new position and/or size (window
-/// rectangle, in the parent's client coordinates or on the screen).
+/// New position and/or size (window rectangle, in the parent's client
+/// coordinates or on the screen), through `SetWindowPos`.
 pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
+    use crate::winpos::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER};
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if x.is_none() {
+        flags |= SWP_NOMOVE;
+    }
+    if size.is_none() {
+        flags |= SWP_NOSIZE;
+    }
+    let (px, py) = x.unwrap_or((0, 0));
+    let (cx, cy) = size.unwrap_or((0, 0));
+    crate::winpos::set_pos(h, 0, px, py, cx, cy, flags);
+}
+
+/// Changes the rectangle of `h` and its display surface, without
+/// messages but repainting; `winpos::set_pos` tells the window.
+pub fn apply_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
     let Some(w) = window(h) else { return };
     let old = w.rect;
     if let Some((x, y)) = x {
@@ -1038,8 +1138,7 @@ pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
         w.rect.w = cx.max(0);
         w.rect.h = cy.max(0);
     }
-    let (rect, unicode, parent) = (w.rect, w.unicode, w.parent);
-    let (cw, ch) = w.client_size();
+    let (rect, parent) = (w.rect, w.parent);
     let (bw, bh) = w.buffer_size();
     let (l, t, _, _) = w.deco();
     if let Some(top) = w.top.as_mut() {
@@ -1066,12 +1165,8 @@ pub fn set_rect(h: u64, x: Option<(i32, i32)>, size: Option<(i32, i32)>) {
         }
     }
     if rect.w != old.w || rect.h != old.h {
-        deliver(h, wm::SIZE, 0, make_lparam(cw, ch), unicode);
         crate::menus::draw_bar(h);
         invalidate(h, None, true);
-    }
-    if rect.x != old.x || rect.y != old.y {
-        deliver(h, wm::MOVE, 0, make_lparam(rect.x, rect.y), unicode);
     }
     if parent != 0 {
         invalidate(parent, None, true);
@@ -1392,6 +1487,9 @@ pub fn get_message(filter: Filter, remove: bool, wait: bool) -> Option<Msg> {
         if let Some(i) = q.posted.iter().position(|m| filter.matches(m)) {
             let m = if remove { q.posted.remove(i)? } else { q.posted[i] };
             q.last = m;
+            if remove {
+                set_cursor_for(&m);
+            }
             return Some(m);
         }
         if let Some(code) = q.quit
@@ -1442,6 +1540,20 @@ pub fn get_message(filter: Filter, remove: bool, wait: bool) -> Option<Msg> {
     }
 }
 
+/// Before a mouse message from the mouse is handed out, the window under the pointer
+/// chooses the cursor: `WM_SETCURSOR` (window, `HTCLIENT` and the mouse
+/// message). Not while a window holds the capture, as in Windows.
+fn set_cursor_for(m: &Msg) {
+    let mouse =
+        matches!(m.message, wm::MOUSEMOVE | wm::LBUTTONDOWN | wm::RBUTTONDOWN | wm::MBUTTONDOWN);
+    if !mouse || m.private & FROM_MOUSE == 0 || m.hwnd == 0 || state().capture != 0 {
+        return;
+    }
+    let u = window(m.hwnd).is_some_and(|w| w.unicode);
+    const HTCLIENT: u64 = 1;
+    send(m.hwnd, wm::SETCURSOR, m.hwnd, HTCLIENT | (m.message as u64) << 16, u);
+}
+
 /// Waits until something may have arrived for this thread, or `ms`.
 pub fn wait_for_messages(ms: u64) {
     let t = now();
@@ -1473,9 +1585,11 @@ pub fn dispatch(m: &Msg, unicode: bool) -> i64 {
     if m.message == wm::PAINT {
         paint_frame(m.hwnd);
     }
+    crate::comctl::relay(m);
     let r = deliver(m.hwnd, m.message, m.wparam, m.lparam, unicode);
     if m.message == wm::PAINT {
         crate::lists::repaint_over(m.hwnd);
+        crate::comctl::repaint_over(m.hwnd);
         // A procedure that did not validate the window would get WM_PAINT
         // again and again; Windows erases it only for... none here.
         if window(m.hwnd).is_some_and(|w| w.update.is_some()) {
@@ -1556,7 +1670,7 @@ pub(crate) fn translate_key(code: u32) -> (u32, Option<char>) {
 
 /// The deepest visible child of `h` at (x, y) in `h`'s client coordinates,
 /// and the point in that window's client coordinates.
-fn hit(h: u64, x: i32, y: i32) -> (u64, i32, i32) {
+pub fn hit(h: u64, x: i32, y: i32) -> (u64, i32, i32) {
     for c in children(h).into_iter().rev() {
         let Some(w) = window(c) else { continue };
         if !w.visible || !w.rect.contains(x, y) {
@@ -1586,7 +1700,14 @@ fn pump_display() {
     }
 }
 
-fn queue_input(m: Msg) {
+/// `Msg::private` of mouse messages that came from the mouse (not from
+/// `PostMessage`): they choose the cursor first (`WM_SETCURSOR`).
+const FROM_MOUSE: u32 = 1 << 28;
+
+fn queue_input(mut m: Msg) {
+    if (wm::MOUSEMOVE..=wm::MBUTTONDOWN + 2).contains(&m.message) {
+        m.private |= FROM_MOUSE;
+    }
     let Some(w) = window(m.hwnd) else { return };
     let q = queue_of(w.thread);
     q.posted.push_back(stamp(m));
@@ -1630,7 +1751,13 @@ fn input(top: u64, e: &libfoddi::display::Event) {
         return;
     }
     if kind == EventKind::Focus as u32 {
+        if e.code == 2 {
+            // Minimized on the display.
+            crate::winpos::hidden_by_user(top);
+            return;
+        }
         if e.code == 1 {
+            crate::winpos::shown_again(top);
             activate(top);
         } else if s.active == top {
             s.active = 0;
@@ -1641,9 +1768,7 @@ fn input(top: u64, e: &libfoddi::display::Event) {
         return;
     }
     if kind == EventKind::Resize as u32 {
-        let Some(w) = window(top) else { return };
-        let (l, t, r, b) = w.deco();
-        set_rect(top, None, Some((e.x + l + r, e.y + t + b)));
+        crate::winpos::user_resize(top, e.x, e.y, e.code);
         update_now(top);
         present_window(top);
         return;
@@ -1654,6 +1779,7 @@ fn input(top: u64, e: &libfoddi::display::Event) {
         (sx + e.x, sy + e.y - mh)
     };
     s.cursor = screen;
+    s.pointer_top = top;
     if kind != EventKind::Scroll as u32
         && s.capture == 0
         && crate::menus::mouse(top, kind, e.x, e.y)

@@ -34,6 +34,24 @@ pub const SURFACE_DESTROY: u64 = 8;
 /// drawn: in the memory it had, or in new memory `cap` when that was too
 /// small. Programs send it to answer [`EventKind::Resize`].
 pub const SURFACE_RESIZE: u64 = 9;
+/// The pointer picture over surface `data[0]`'s content: `data[1]` one of
+/// the `POINTER_*` shapes.
+pub const SURFACE_CURSOR: u64 = 10;
+
+/// Pointer shapes for [`SURFACE_CURSOR`].
+pub const POINTER_ARROW: u64 = 0;
+pub const POINTER_TEXT: u64 = 1;
+pub const POINTER_WAIT: u64 = 2;
+pub const POINTER_CROSS: u64 = 3;
+pub const POINTER_HAND: u64 = 4;
+pub const POINTER_RESIZE_EW: u64 = 5;
+pub const POINTER_RESIZE_NS: u64 = 6;
+pub const POINTER_RESIZE_NWSE: u64 = 7;
+pub const POINTER_RESIZE_NESW: u64 = 8;
+pub const POINTER_MOVE: u64 = 9;
+pub const POINTER_NO: u64 = 10;
+/// No pointer at all (a program hid it over its window).
+pub const POINTER_NONE: u64 = 11;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
@@ -184,7 +202,8 @@ pub enum EventKind {
     Leave = 5,
     /// The user clicked the window's close button.
     Close = 6,
-    /// The surface gained (`code` 1) or lost (0) the keyboard focus.
+    /// The surface gained (`code` 1) or lost (0) the keyboard focus, or
+    /// its window was minimized by its caption button (2).
     Focus = 7,
     /// A popup was hidden by a click outside it.
     Dismissed = 8,
@@ -432,6 +451,12 @@ impl Display {
 
     pub fn move_to(&self, s: &Surface, x: i32, y: i32) -> Result<(), i64> {
         self.call(SURFACE_MOVE, &[s.id as u64, pack(x, y)]).map(|_| ())
+    }
+
+    /// Shows pointer shape `shape` (a `POINTER_*`) while the pointer is
+    /// over the content of `s`.
+    pub fn set_cursor(&self, s: &Surface, shape: u64) -> Result<(), i64> {
+        self.call(SURFACE_CURSOR, &[s.id as u64, shape]).map(|_| ())
     }
 
     /// First half of a resize (see [`EventKind::Resize`]): gives `s` room

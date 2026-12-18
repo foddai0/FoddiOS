@@ -92,7 +92,7 @@ pub const SHARE_DELETE: u64 = 4;
 pub const LOCK_EXCLUSIVE: u64 = 1;
 pub const LOCK_UNLOCK: u64 = 2;
 
-/// FS: tells the disk that the free space holds no data (TRIM, ADR-0031).
+/// FS: tells the disk that the free space holds no data (TRIM, ADR-0048).
 /// Reply: `data[0]` sectors trimmed. `EINVAL` when the disk cannot trim.
 pub const FS_TRIM: u64 = 13;
 /// FS: fragmentation analysis. Reply: see [`Fragmentation::decode`].
@@ -176,7 +176,7 @@ pub const BLK_SELECT: u64 = 5;
 /// (S.M.A.R.T.). Reply: see [`Health::encode`]. Drivers without it
 /// answer `EINVAL`.
 pub const BLK_HEALTH: u64 = 6;
-/// BLK: what the client's disk is (ADR-0031). Reply: see
+/// BLK: what the client's disk is (ADR-0048). Reply: see
 /// [`Identity::encode`]. Drivers from before it answer `EINVAL`.
 pub const BLK_IDENTIFY: u64 = 7;
 /// BLK: the `data[1]` sectors from sector `data[0]` hold no data any more
@@ -560,18 +560,29 @@ impl Mount {
         pack_name(name, &mut msg)?;
         ipc::call(vfs, &mut msg)?;
         check(&msg)?;
-        Mount::attach(msg.cap as Handle, buf_addr)
+        let server = msg.cap as Handle;
+        Mount::attach(server, buf_addr).inspect_err(|_| {
+            let _ = ipc::cap_close(server);
+        })
     }
 
     /// Connects to a filesystem server directly (a capability with a
     /// badge of its own), with a buffer mapped at `buf_addr`.
     pub fn attach(server: Handle, buf_addr: u64) -> Result<Mount, i64> {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;
-        ipc::mem_map(mem, buf_addr)?;
+        if let Err(e) = ipc::mem_map(mem, buf_addr) {
+            let _ = ipc::cap_close(mem);
+            return Err(e);
+        }
         let mut msg = Message::new(FS_ATTACH);
         msg.cap = mem as u64;
-        ipc::call(server, &mut msg)?;
-        check(&msg)?;
+        // A server that serves as many clients as it can refuses: undo the
+        // mapping so the caller may try again later at the same address.
+        if let Err(e) = ipc::call(server, &mut msg).and_then(|_| check(&msg)) {
+            let _ = ipc::mem_unmap(buf_addr);
+            let _ = ipc::cap_close(mem);
+            return Err(e);
+        }
         // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes,
         // and nothing else in this process uses that range.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
@@ -705,6 +716,27 @@ impl Mount {
         let result = self.truncate(&mut file, 0).and_then(|_| self.write_all(&mut file, 0, data));
         self.close(file);
         result
+    }
+
+    /// Reads the whole file at `path` into `out`, up to its size. Returns
+    /// the number of bytes read; a file larger than `out` is cut short.
+    pub fn read_file(&mut self, path: &str, out: &mut [u8]) -> Result<usize, i64> {
+        let file = self.open(path)?;
+        let want = (file.size as usize).min(out.len());
+        let mut n = 0;
+        let mut result = Ok(());
+        while n < want {
+            match self.read(&file, n as u64, &mut out[n..want]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.close(file);
+        result.map(|_| n)
     }
 
     /// Reads from `offset` into `out`. Returns the number of bytes read.

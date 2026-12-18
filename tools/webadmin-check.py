@@ -7,16 +7,24 @@ the right one), overview, file listing, download, new folder, upload of a
 300 KB file and its download, a refused upload without the panel's header,
 delete, sign out, a wrong password and signing in again.
 
+Then accounts (S6): a group and two users, two shared folders with
+different access; each user signs in and sees and changes only what
+they were given. The users' passwords are made at random and written
+to `<serial-log>.users` for smb-check.py and nfs-check.py.
+
 With a third argument, the same panel over HTTPS on 127.0.0.1:`tls-port`:
 the certificate is the one whose fingerprint webadmin logged, a client
-that trusts it connects, signs in, uploads and downloads.
+that trusts it connects, signs in, uploads and downloads; "HTTPS only"
+sends plain HTTP there, and is turned off again.
 
 Usage: webadmin-check.py <serial-log> <port> [<tls-port>]
 """
 import hashlib
 import http.client
+import json
 import os
 import re
+import secrets
 import ssl
 import sys
 import time
@@ -85,7 +93,94 @@ def check(cond, what):
     print(f"ok: {what}")
 
 
-def check_https(log, port):
+def form(**fields):
+    from urllib.parse import urlencode
+    return urlencode(fields)
+
+
+def check_accounts(log, p, port):
+    """Users, groups and shared folders, as the administrator `p` sets
+    them up and as each user then sees them."""
+    users = {"anna": secrets.token_urlsafe(12), "bruno": secrets.token_urlsafe(12)}
+    with open(log + ".users", "w") as f:
+        json.dump(users, f)
+    status, _, page = p.request("GET", "/users")
+    check(status == 200 and b"<b>admin</b>" in page, "users page lists admin")
+    status, loc, _ = p.request("POST", "/users?op=group-add", form(name="famiglia"))
+    check(status == 303 and loc == "/users", "group added")
+    for name, pw in users.items():
+        status, loc, _ = p.request("POST", "/users?op=add", form(name=name, password=pw, password2=pw))
+        check(status == 303 and loc == "/users", f"user {name} added")
+    status, _, page = p.request("POST", "/users?op=add", form(name="Anna", password="x" * 8, password2="x" * 8))
+    check(status == 400 and b"already taken" in page, "same name refused")
+    status, _, page = p.request("POST", "/users?op=add", form(name="../x", password="x" * 8, password2="x" * 8))
+    check(status == 400, "bad user name refused")
+    # Slots: admin 0, anna 1, bruno 2; group famiglia 0.
+    status, loc, _ = p.request("POST", "/users?op=groups&u=2", form(g0="on"))
+    check(status == 303, "bruno joins famiglia")
+    status, _, page = p.request("GET", "/users")
+    check(b'<td><b>famiglia</b></td><td class="muted">bruno</td>' in page, "group lists bruno")
+    status, loc, _ = p.request("POST", "/manage/?op=add", form(name="Anna", on="disk", path="Utenti/anna"))
+    check(status == 303 and loc == "/manage/Anna", "shared folder Anna made")
+    status, loc, _ = p.request("POST", "/manage/Anna?op=save", form(u1="write", u2="none", g0="none"))
+    check(status == 303, "Anna: read and write for anna only")
+    status, loc, _ = p.request("POST", "/manage/?op=add", form(name="Foto", on="disk", path="Foto"))
+    check(status == 303, "shared folder Foto made")
+    status, loc, _ = p.request("POST", "/manage/Foto?op=save", form(u1="write", u2="none", g0="read", nfs="on"))
+    check(status == 303, "Foto: anna writes, famiglia reads, NFS on")
+    status, _, page = p.request("POST", "/manage/?op=add", form(name="Sistema", on="disk", path="FoddiOS"))
+    check(status == 400, "system folder cannot be shared")
+    status, _, page = p.request("GET", "/manage/")
+    check(status == 200 and b"Utenti/anna" in page and b"@famiglia (read only)" in page, "sharing page")
+
+    anna = Panel(port)
+    status, loc, _ = anna.request("POST", "/login", form(user="anna", password=users["anna"]))
+    check(status == 303 and anna.cookie, "anna signs in")
+    status, loc, _ = anna.request("GET", "/")
+    check(status == 303 and loc == "/shares/", "anna goes to her shared folders")
+    status, _, page = anna.request("GET", "/shares/")
+    check(status == 200 and b"/shares/Anna/" in page and b"/shares/Foto/" in page, "anna sees Anna and Foto")
+    check(b"/files/" not in page and b"/users" not in page, "anna has no administrator tabs")
+    for path in ("/files/", "/users", "/manage/"):
+        status, _, _ = anna.request("GET", path)
+        check(status == 403, f"anna cannot open {path}")
+    note = "Il diario di Anna\n".encode()
+    status, _, _ = anna.request("PUT", "/shares/Anna/diario.txt", note, headers={"X-Foddi-Upload": "1"})
+    check(status == 201, "anna uploads to Anna")
+    status, _, data = anna.request("GET", "/shares/Anna/diario.txt")
+    check(status == 200 and data == note, "anna reads it back")
+    status, _, _ = anna.request("PUT", "/shares/Foto/mare.txt", b"Foto del mare\n", headers={"X-Foddi-Upload": "1"})
+    check(status == 201, "anna uploads to Foto")
+    status, _, _ = anna.request("GET", "/shares/Anna/../Foto/mare.txt")
+    check(status in (403, 404), "dot-dot out of a share refused")
+
+    bruno = Panel(port)
+    status, _, _ = bruno.request("POST", "/login", form(user="bruno", password=users["anna"]))
+    check(status == 401, "bruno with anna's password refused")
+    status, _, _ = bruno.request("POST", "/login", form(user="bruno", password=users["bruno"]))
+    check(status == 303 and bruno.cookie, "bruno signs in")
+    status, _, page = bruno.request("GET", "/shares/")
+    check(b"/shares/Foto/" in page and b"/shares/Anna/" not in page, "bruno only sees Foto")
+    status, _, page = bruno.request("GET", "/shares/Foto/")
+    check(status == 200 and b"mare.txt" in page and b"op=delete" not in page, "Foto is read only for bruno")
+    status, _, _ = bruno.request("PUT", "/shares/Foto/bruno.txt", b"no", headers={"X-Foddi-Upload": "1"})
+    check(status == 403, "bruno cannot upload to Foto")
+    status, _, _ = bruno.request("POST", "/shares/Foto/mare.txt?op=delete", "")
+    check(status == 403, "bruno cannot delete in Foto")
+    status, _, _ = bruno.request("GET", "/shares/Anna/diario.txt")
+    check(status == 404, "bruno cannot open Anna")
+    # bruno changes his password; the old one stops working.
+    new = secrets.token_urlsafe(12)
+    status, _, _ = bruno.request("POST", "/password", form(current=users["bruno"], password=new, password2=new))
+    check(status == 303 and bruno.cookie, "bruno changes his password")
+    users["bruno"] = new
+    with open(log + ".users", "w") as f:
+        json.dump(users, f)
+    status, _, _ = Panel(port).request("POST", "/login", form(user="bruno", password=new))
+    check(status == 303, "the new password works")
+
+
+def check_https(log, port, http_port):
     with open(log, "rb") as f:
         m = re.search(rb"webadmin: certificate SHA-256 ([0-9A-F:]{95})", f.read())
     check(m is not None, "certificate fingerprint logged")
@@ -118,6 +213,22 @@ def check_https(log, port):
     check(status == 200 and data == blob, "download it back over HTTPS")
     status, loc, _ = p.request("POST", "/files/Dal%20web/sicuro.bin?op=delete", "")
     check(status == 303, "delete it over HTTPS")
+    # HTTPS only: plain HTTP is sent to the encrypted address.
+    plain = Panel(http_port)
+    status, loc, _ = plain.request("POST", "/login", f"password={PASSWORD}")
+    check(status == 303 and plain.cookie, "signed in over HTTP")
+    status, loc, _ = plain.request("POST", "/security", "https_only=on")
+    check(status == 303 and loc == "https://10.0.2.15/", "HTTPS only turned on")
+    status, loc, _ = plain.request("GET", "/files/Dal%20web/?x=1")
+    check(status == 301 and loc == "https://10.0.2.15/files/Dal%20web/?x=1", "plain HTTP redirected")
+    status, _, _ = plain.request("POST", "/login", f"password={PASSWORD}")
+    check(status == 403, "forms over plain HTTP refused")
+    status, _, page = p.request("GET", "/")
+    check(status == 200 and b"Allow plain HTTP too" in page, "overview shows HTTPS only")
+    status, loc, _ = p.request("POST", "/security", "https_only=off")
+    check(status == 303, "HTTPS only turned off over HTTPS")
+    status, _, _ = plain.request("GET", "/")
+    check(status == 200, "plain HTTP answers again")
 
 
 def main():
@@ -169,13 +280,14 @@ def main():
     status, loc, _ = p.request("GET", "/files/")
     check(status == 303 and loc == "/", "files need a session")
     status, _, page = p.request("POST", "/login", "password=wrong-password")
-    check(status == 401 and b"Wrong password" in page, "wrong password refused")
+    check(status == 401 and b"Wrong user name or password" in page, "wrong password refused")
     status, loc, _ = p.request("POST", "/login", f"password={PASSWORD}")
     check(status == 303 and p.cookie, "signed in again")
     status, _, _ = p.request("GET", "/files/Dal%20web/nota.txt")
     check(status == 200, "session works")
+    check_accounts(log, p, port)
     if len(sys.argv) > 3:
-        check_https(log, int(sys.argv[3]))
+        check_https(log, int(sys.argv[3]), port)
     print("webadmin-check: all checks passed")
     return 0
 
