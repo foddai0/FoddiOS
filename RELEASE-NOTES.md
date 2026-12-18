@@ -1,4 +1,4 @@
-FoddiOS is an operating system written from scratch in Rust: its own microkernel, its own desktop, an AI assistant built into the system (Claude models through your own Anthropic API key today), and a compatibility layer that runs Windows programs. This is the first public release. It is experimental: try it in a virtual machine (QEMU or VirtualBox), not on a computer with data you care about.
+FoddiOS is an operating system written from scratch in Rust: its own microkernel, its own desktop, an AI assistant built into the system, and a compatibility layer that runs Windows programs. This is the first public release. It is experimental: try it in a virtual machine (QEMU or VirtualBox), not on a computer with data you care about.
 
 ## Download
 
@@ -21,11 +21,11 @@ VirtualBox and other setups: see [docs/BUILDING.md](https://github.com/foddai0/f
 - First start: language (English or Italian), keyboard layout, user account and password.
 - Maestrale blue in dark mode is the default look; light mode and the Orange, Maestrale and Violet themes in Settings > Appearance.
 - Windows that move, resize from their edges and corners, minimize and maximize; a taskbar with the clock, a calendar and the keyboard layout indicator (ENG/ITA).
-- Apps: Files, Settings, Browser, Claude, Disk Manager, Task Manager, About, Welcome.
+- Apps: Files, Settings, Browser, the AI assistant, Disk Manager, Task Manager, About, Welcome.
 
-**Claude in the system** (needs your own API key from the Anthropic Console)
+**AI assistant** (today it uses Anthropic's Claude models through your own API key from the Anthropic Console; models that run locally are in development)
 - A chat app that can read the system journal, health, security and network status through its tools, and explain incidents when you turn that on.
-- Privacy: nothing is sent until you add your API key. What you type, the files you let Claude read and the system data its tools return go to Anthropic, under Anthropic's terms and privacy policy. Before system data is sent, the last half of each MAC address, your user name and file paths outside the FoddiOS folder are removed. Diagnosis of incidents is off until you turn it on.
+- Privacy: nothing is sent until you add your API key. What you type, the files you let the assistant read and the system data its tools return go to the AI provider you connect (today Anthropic), under its terms and privacy policy. Before system data is sent, the last half of each MAC address, your user name and file paths outside the FoddiOS folder are removed. Diagnosis of incidents is off until you turn it on.
 
 **System**
 - A microkernel with services supervised by init, a FAT filesystem server, virtio, AHCI, NVMe and MegaRAID (Dell PERC) disk drivers, networking with DHCP or a manual address, IPv4 and IPv6.
