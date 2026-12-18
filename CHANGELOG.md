@@ -106,6 +106,9 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Security Center: the TCP ports this computer listens on, the service
+  behind each (web panel, file sharing) and whether the firewall lets other
+  devices reach it, in Claude's security report and on the Security page.
 - Settings > Security: a score from 0 to 100 and the Security Center's
   findings (malicious and disguised files, port scans, risks and known
   vulnerabilities on the home network, ports open to anyone), each with
