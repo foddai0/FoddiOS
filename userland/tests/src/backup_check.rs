@@ -331,15 +331,25 @@ fn run_net(disk: &mut Mount, c: &NetCreds) -> i32 {
     for b in raw {
         let _ = write!(pass, "{b:02x}");
     }
+    // The stand-in servers live for the whole test run (BIOS, then UEFI):
+    // each boot uses folders of its own.
+    let mut tag_raw = [0u8; 4];
+    syscall::random(&mut tag_raw);
+    let mut tag = Buf::<16>::new();
+    for b in tag_raw {
+        let _ = write!(tag, "{b:02x}");
+    }
     let mut req = Buf::<1024>::new();
     let _ = write!(
         req,
         "{}\nname Net\nsource /disk/BackupTest\nschedule manual\n\
-         destination webdav https://foddios.test:8453/dav/My%20Backups user={}\n\
-         destination s3 https://foddios.test:8454/foddios-test/pc region=eu-test-1 key={}\n\
+         destination webdav https://foddios.test:8453/dav/My%20Backups/{} user={}\n\
+         destination s3 https://foddios.test:8454/foddios-test/pc-{} region=eu-test-1 key={}\n\
          secret 1 {}\nsecret 2 {}\n",
         pass.as_str(),
+        tag.as_str(),
         c.user,
+        tag.as_str(),
         c.key.as_str(),
         c.pass,
         c.secret
@@ -376,8 +386,9 @@ fn run_net(disk: &mut Mount, c: &NetCreds) -> i32 {
     let _ = write!(
         req,
         "{}\nname Replica\nsource /disk/BackupTest\nschedule manual\n\
-         destination s3 https://foddios.test:8454/foddios-test/pc region=eu-test-1 key={}\nsecret 1 {}\n",
+         destination s3 https://foddios.test:8454/foddios-test/pc-{} region=eu-test-1 key={}\nsecret 1 {}\n",
         pass.as_str(),
+        tag.as_str(),
         c.key.as_str(),
         c.secret
     );

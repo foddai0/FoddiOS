@@ -1005,8 +1005,8 @@ test-boot: test-deps
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
-	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
-	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc" \
+	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
+	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
 	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
