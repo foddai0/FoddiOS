@@ -107,7 +107,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|
 | H1 | NVMe driver, multi-port AHCI with interrupts, virtio-blk with MSI-X | QEMU boots from NVMe; two SATA disks both mount | M | todo |
-| H2 | x2APIC, hardware-reduced ACPI power off, ACPI battery and power button | Boot with `-cpu ...,+x2apic` forced; power button shuts down cleanly | M | doing (branch `h2-power-button`, ADR-0068: fixed power button and hardware-reduced power off done, x2APIC done in the audit; left: battery and the control-method button, which need AML) |
+| H2 | x2APIC, hardware-reduced ACPI power off, ACPI battery and power button | Boot with `-cpu ...,+x2apic` forced; power button shuts down cleanly | M | doing (branch `h2-power-button`, ADR-0071: fixed power button and hardware-reduced power off done, x2APIC done in the audit; left: battery and the control-method button, which need AML) |
 | H3 | USB (PR #34) then EHCI for pre-2012 PCs, USB tablet (absolute pointer), several USB disks through the storage manager (S1) | QEMU `usb-tablet` moves the pointer | M | todo |
 | H4 | Real hardware report tool: a boot option that writes PCI devices, ACPI tables summary and driver results to a USB stick, so Valerio's server and PCs tell us what to write next | The report file appears on the test USB disk | S | todo |
 | H5 | GPU: VMSVGA (VirtualBox), Bochs/QEMU std VGA mode setting, Intel integrated graphics mode setting later | Resolution change in Settings under VirtualBox | M | todo |

@@ -332,7 +332,7 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no health card: error {e}"))
             .ok();
         desk.check_health(d);
-        // The power button shuts down like Start > Shut down (ADR-0068).
+        // The power button shuts down like Start > Shut down (ADR-0071).
         match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
             Ok(true) => println!("shell: the power button shuts down the computer"),
             Ok(false) => println!("shell: this computer has no power button the system can see"),

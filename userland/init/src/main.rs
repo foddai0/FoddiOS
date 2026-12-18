@@ -950,7 +950,7 @@ fn main() -> i32 {
 /// bits; bit 63 would read as an error from `notify_wait`).
 const POWER_BUTTON: u64 = 1 << 62;
 
-/// Makes the power button signal init (ADR-0068).
+/// Makes the power button signal init (ADR-0071).
 fn bind_power_button(events: Handle) {
     if let Err(e) = system::power_button(SYSTEM, events, POWER_BUTTON) {
         println!("init: cannot watch the power button: error {e}");

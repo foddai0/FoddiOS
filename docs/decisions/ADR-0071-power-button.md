@@ -1,4 +1,4 @@
-# ADR-0068: The power button
+# ADR-0071: The power button
 
 - Status: accepted (2026-12-18; backlog item H2)
 
