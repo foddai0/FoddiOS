@@ -100,10 +100,11 @@ after results 1 and 2, on the same connection, at most five times),
 `MONITORS`, `SCREENS`, then everything else. The server sends nothing
 about the desktop before result 0.
 
-The account is the machine's administrator: the name `admin` and the
-password set in the web administration panel. Result 4 means nobody can
-sign in because that password was never set; the server then ends the
-connection. Wrong passwords are counted over all connections: after five
+The account is one of the machine's administrators: a user marked as
+administrator in `FoddiOS/accounts` (ADR-0067), with the password the web
+administration panel keeps there. Other users are refused like a wrong
+password. Result 4 means nobody can sign in because no administrator has
+a password yet; the server then ends the connection. Wrong passwords are counted over all connections: after five
 the server answers result 2 with the seconds to wait, to everybody and
 whatever the password, for one minute, then twice as long after each
 further five, up to an hour, until someone signs in. The server ends a
@@ -230,7 +231,7 @@ ADR-0063's rule: every technique is our own plain engineering, or was
 published more than 22 years ago, or is published for royalty-free use.
 This table is kept current as the codec grows. An entry marked "lawyer:
 before use" is not implemented until that question is answered (BACKLOG
-LEG6); an entry marked "lawyer: to confirm" is implemented only in its
+LEG7); an entry marked "lawyer: to confirm" is implemented only in its
 plainest form meanwhile.
 
 | Technique | Where used | Source |
@@ -244,14 +245,14 @@ plainest form meanwhile.
 | Small palettes with run lengths on 64 × 64 tiles | parts | RFB's ZRLE and Tight encodings (about 2000–2003; exact publication dates to be recorded here before the codec ships) |
 | LZ77 with Huffman coding in the DEFLATE format, one stream per screen; repeats found inside the compressor's own byte stream with the chained hash table over three-byte sequences that RFC 1951 section 4 describes (greedy, no lazy matching). This is the general-purpose compressor's internal search over its last 32 KiB of output; it is not a search of the screen for moved content and not a store of tiles referred to by hash (see the row below); this draft's server writes blocks with the fixed codes only | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream whose pieces each end with an empty stored block, as in the PPP Deflate Protocol (RFC 1979, 1996) and later RFB's Zlib and ZRLE encodings; taking a piece back when it does not get smaller is our own engineering |
 | Copying a rectangle the receiver already shows, when the window system reports a move or scroll | parts | RFB 1998 (CopyRect) |
-| Finding moved screen content by hashing blocks of pixels; caches of tiles keyed by hash and referred to on the wire | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG6) |
-| Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG6) |
+| Finding moved screen content by hashing blocks of pixels; caches of tiles keyed by hash and referred to on the wire | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG7) |
+| Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG7) |
 | A pause after repeated wrong passwords, doubling up to a limit | sign-in | ordinary engineering (binary exponential back-off as in Ethernet, 1970s; growing delays after failed logins in time-sharing systems) |
 | The client names its keyboard layout; the server turns key positions into characters with its own layout tables | input | ordinary engineering (key positions with a separate keyboard mapping, as in the X Window System protocol of the 1980s); layout tables written for FoddiOS (`foddi_keymap`) |
 | Characters sent as text when they have no key position | input | ordinary engineering; RFB 1998 sends keys as character symbols |
 | Pointer drawn by the client from shapes sent once | pointer | RFB cursor pseudo-encodings (about 2000); X11 and others earlier |
 | Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988–1989) |
-| Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG6), for anything beyond the reduced form of ADR-0063 |
+| Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG7), for anything beyond the reduced form of ADR-0063 |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
 
 Windows is a trademark of the Microsoft group of companies; VNC and RFB

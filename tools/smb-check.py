@@ -8,8 +8,12 @@ password (smbd signs users in with it). Checks: a wrong password is
 refused, the share lists the disk without the system folder, a file is
 read, a folder is made, a 200 KB file goes up and comes back unchanged,
 a rename, a delete, and that the system folder cannot be reached.
+Then the users webadmin-check.py made (passwords in SERIAL_LOG.users):
+each lists and opens only the shared folders they were given, read only
+where so.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -29,10 +33,10 @@ def check(ok, what):
         failures += 1
 
 
-def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=(), share="Disk"):
+def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=(), share="Disk", user="admin"):
     """Runs smbclient commands against //127.0.0.1/<share>; returns (rc, output)."""
     args = [
-        "smbclient", "//127.0.0.1/" + share, "-p", str(port), "-U", "admin%" + password,
+        "smbclient", "//127.0.0.1/" + share, "-p", str(port), "-U", user + "%" + password,
         "-m", dialect, "--option=client min protocol=SMB2_02",
         "--option=client signing=required", *extra, "-c", commands,
     ]
@@ -43,10 +47,10 @@ def smb(port, commands, password=PASSWORD, cwd=None, dialect="SMB3_11", extra=()
     return p.returncode, p.stdout + p.stderr
 
 
-def list_shares(port):
+def list_shares(port, user="admin", password=PASSWORD):
     """The share list as `smbclient -L` prints it ("" on failure)."""
     p = subprocess.run(
-        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", "admin%" + PASSWORD, "-m", "SMB3_11",
+        ["smbclient", "-L", "//127.0.0.1", "-p", str(port), "-U", user + "%" + password, "-m", "SMB3_11",
          "--option=client min protocol=SMB2_02", "--option=client signing=required"],
         capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
@@ -79,6 +83,46 @@ def check_volumes(log, port):
     check(rc == 0 and "via-smb.txt" in out, "volume reached by its vfs name")
     rc, out = smb(port, "ls", share="BETA")
     check(rc != 0 and "BAD_NETWORK_NAME" in out, "deleted volume not reachable")
+
+
+def check_users(log, port):
+    """anna writes in Anna and Foto; bruno (group famiglia) reads Foto
+    only; neither may open Disk."""
+    try:
+        users = json.load(open(log + ".users"))
+    except OSError:
+        check(False, "users made by webadmin-check.py")
+        return
+    anna, bruno = users["anna"], users["bruno"]
+    shares = list_shares(port, "anna", anna)
+    check("Anna" in shares and "Foto" in shares and "FoddiOS disk" not in shares, "anna lists Anna and Foto only")
+    shares = list_shares(port, "bruno", bruno)
+    check("Foto" in shares and "Anna" not in shares and "FoddiOS disk" not in shares, "bruno lists Foto only")
+    rc, out = smb(port, "ls", user="anna", password=anna)
+    check(rc != 0 and "ACCESS_DENIED" in out, "anna cannot open Disk")
+    rc, out = smb(port, "ls", user="anna", password=bruno, share="Anna")
+    check(rc != 0 and "LOGON_FAILURE" in out, "anna with bruno's password refused")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "lettera.txt"), "w") as f:
+            f.write("Scritto da Anna via SMB\n")
+        rc, out = smb(port, "put lettera.txt; get diario.txt diario.txt; ls", cwd=tmp,
+                      user="anna", password=anna, share="Anna")
+        data = open(os.path.join(tmp, "diario.txt"), "rb").read() if rc == 0 else b""
+        check(rc == 0 and b"Il diario di Anna" in data and "lettera.txt" in out, "anna reads and writes in Anna")
+        if rc != 0:
+            print(out)
+        rc, out = smb(port, "get mare.txt mare.txt", cwd=tmp, user="bruno", password=bruno, share="Foto")
+        data = open(os.path.join(tmp, "mare.txt"), "rb").read() if rc == 0 else b""
+        check(rc == 0 and b"Foto del mare" in data, "bruno reads Foto")
+        rc, out = smb(port, "put lettera.txt bruno.txt", cwd=tmp, user="bruno", password=bruno, share="Foto")
+        check("ACCESS_DENIED" in out, "bruno cannot write in Foto")
+        rc, out = smb(port, "del mare.txt", user="bruno", password=bruno, share="Foto")
+        check("ACCESS_DENIED" in out, "bruno cannot delete in Foto")
+        rc, out = smb(port, "ls", user="bruno", password=bruno, share="Anna")
+        check(rc != 0 and "ACCESS_DENIED" in out, "bruno cannot open Anna")
+    # The administrator opens every shared folder.
+    rc, out = smb(port, "ls", share="Anna")
+    check(rc == 0 and "lettera.txt" in out, "admin opens Anna")
 
 
 def wait_for(log, text, seconds):
@@ -159,6 +203,7 @@ def main():
         rc, out = smb(port, "get FoddiOS/admin admin", cwd=tmp)
         check(not os.path.exists(os.path.join(tmp, "admin")), "system folder refused")
 
+    check_users(log, port)
     check_volumes(log, port)
 
     print("smb-check: %s" % ("all checks passed" if failures == 0 else "%d failure(s)" % failures))

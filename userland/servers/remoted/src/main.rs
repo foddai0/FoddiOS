@@ -527,7 +527,9 @@ impl Server {
                 s.attempts += 1;
                 let answer = self.accounts.sign_in(&mut self.disk, user, password, uptime_ms());
                 let (result, wait_seconds) = match answer {
-                    SignIn::Ok(account) => {
+                    SignIn::Ok => {
+                        // The name of an account that exists: safe to log.
+                        let account = clean(user, &mut name_buf);
                         println!("remoted: {}: '{account}' signed in", s.peer);
                         s.phase = Phase::Monitors;
                         s.keyboard = self.screens.machine_layout().unwrap_or(Keyboard::Us);
@@ -548,7 +550,7 @@ impl Server {
                         (result::WAIT, seconds)
                     }
                     SignIn::Off => {
-                        println!("remoted: {}: no administrator password is set yet", s.peer);
+                        println!("remoted: {}: no administrator has a password yet", s.peer);
                         (result::OFF, 0)
                     }
                 };

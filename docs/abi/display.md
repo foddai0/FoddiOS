@@ -141,6 +141,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
+| 10 | `SURFACE_CURSOR` | `data[0]` id, `data[1]` pointer shape: 0 arrow, 1 text (I-beam), 2 wait, 3 cross, 4 hand, 5 resize left-right, 6 resize up-down, 7 resize top-left to bottom-right, 8 resize top-right to bottom-left, 9 move, 10 not allowed, 11 none (hidden); other values give the arrow | – (shown while the pointer is over the surface's content, and while a press on it holds the pointer) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
