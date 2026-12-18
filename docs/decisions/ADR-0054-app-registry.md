@@ -12,7 +12,7 @@
   | `name.en`, `name.it` | the app's name, shown in the Start menu, the taskbar and the Settings app list |
   | `icon` | a Lucide icon of `foddi_gfx::icons` (`GLOBE`, `FOLDER`...) |
   | `color` | the tile colour as six hex digits, or `brand` for the theme's accent |
-  | `service` | what the shell gives it besides the display: `none`, `files`, `net`, `netfiles` (netd and the vfs), `claude`, `settings`, `updates`, `system`, `storage`, `installer` |
+  | `service` | what the shell gives it besides the display: `none`, `files`, `net`, `netfiles` (netd and the vfs), `claude`, `settings`, `updates`, `system`, `storage`, `terminal` (the vfs, system control, claude-d and a netd badge), `installer`, `monitor` (system control, a netd badge without the administrator bit, and storaged's look-only badge: the Task Manager, ADR-0068) |
   | `order` | position in the Start menu (smaller first) |
   | `pinned` | `yes`: also a button on the taskbar |
   | `system` | `yes`: may change system-wide display settings |
