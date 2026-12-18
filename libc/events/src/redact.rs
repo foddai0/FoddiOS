@@ -28,7 +28,8 @@ fn mac_at(b: &[u8]) -> bool {
 }
 
 /// Writes `text` into `out` with MAC addresses masked, `user` (when two
-/// letters or longer) replaced and quoted paths outside `FoddiOS/`
+/// letters or longer; under four only as a whole word; any ASCII case)
+/// replaced and quoted paths outside `FoddiOS/`
 /// removed. Returns the length written; the text is cut when `out` is
 /// full, never in the middle of a character.
 pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
@@ -55,7 +56,15 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             i += 17;
             continue;
         }
-        if user.len() >= 2 && b[i..].starts_with(user) {
+        // Short names only as a whole word ("Al" must not mangle "Also");
+        // longer ones wherever they appear ("valerio1990"), any case.
+        let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c >= 0x80);
+        let short = user.len() < 4;
+        if user.len() >= 2
+            && b.len() - i >= user.len()
+            && b[i..i + user.len()].eq_ignore_ascii_case(user)
+            && (!short || (!(i > 0 && word(b.get(i - 1))) && !word(b.get(i + user.len()))))
+        {
             if !put(USER_REMOVED.as_bytes(), &mut n) {
                 break;
             }
@@ -128,6 +137,11 @@ mod tests {
             core::str::from_utf8(&o[..n]).unwrap(),
             "shell: signed in as '<user>'\nsecurityd: warning: malicious file '<path removed>' moved as 'FoddiOS/quarantine/1'"
         );
+        // Only whole words: a short name is left inside longer words.
+        let (o, n) = run("Al: Also Al's [Al]", "Al");
+        assert_eq!(&o[..n], b"<user>: Also <user>'s [<user>]");
+        let (o, n) = run("ValerioPC valerio1990 VALERIO", "Valerio");
+        assert_eq!(&o[..n], b"<user>PC <user>1990 <user>");
         // A one-letter name would remove too much: left alone.
         let (o, n) = run("a b", "a");
         assert_eq!(&o[..n], b"a b");

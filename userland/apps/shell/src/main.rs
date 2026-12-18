@@ -70,6 +70,8 @@ pub const HEALTH: ipc::Handle = 11;
 pub const OPTIMIZE: ipc::Handle = 12;
 /// The time service (`timed`), passed on to Settings.
 pub const TIME: ipc::Handle = 13;
+/// The Security Center (`securityd`), passed on to Settings.
+pub const SECURITY: ipc::Handle = 14;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
