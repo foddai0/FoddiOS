@@ -55,7 +55,7 @@ pub const CATALOG: &[Entry] = &[
     Entry {
         file: "smollm2-1.7b-instruct-q4_k_m.gguf",
         name: "SmolLM2 1.7B Instruct",
-        publisher: "Hugging Face",
+        publisher: "Hugging Face (HuggingFaceTB)",
         licence: "Apache-2.0",
         checked: "2026-12-17",
         params_tenths: 17,

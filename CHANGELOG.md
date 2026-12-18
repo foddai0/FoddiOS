@@ -19,6 +19,9 @@ release moves it under its version when `develop` is merged into `main`.
   earlier turns (`libfoddi::llm`); a heap for programs that use `alloc`
   (`libfoddi::heap`). llmd also downloads models over HTTPS, resumes broken
   downloads and keeps a file only when its size and SHA-256 match.
+- Local models app (`apps/models`, ADR-0055): catalog of three Apache-2.0
+  models with pinned SHA-256, download with progress and resume, and a chat
+  with the chosen model; a notice that downloads come from Hugging Face.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

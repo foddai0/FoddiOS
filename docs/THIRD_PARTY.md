@@ -19,6 +19,7 @@ The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the
 |--------|----------|-------|
 | [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The Security Center's daily match against the home network's devices (ADR-0035) | CC0 / public domain |
 | [NVD CVE API 2.0](https://nvd.nist.gov/developers) | Keyword searches for the devices' makers and programs (ADR-0035) | NVD terms of use: "This product uses the NVD API but is not endorsed or certified by the NVD." Shown in the security report, Settings > Devices and the README; public rate limit, no key |
+| [Hugging Face Hub](https://huggingface.co) model repositories: Qwen/Qwen2.5-0.5B-Instruct-GGUF, Qwen/Qwen2.5-1.5B-Instruct-GGUF, HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF | Models the user chooses to download in the Local models app (ADR-0055); pinned size and SHA-256 in `apps/models/src/catalog.rs` | Each model under its own licence (all Apache-2.0, checked 2026-12-17 on the model pages); Hugging Face [terms](https://huggingface.co/terms-of-service) and [privacy policy](https://huggingface.co/privacy). Not stored in the repository or the images. |
 
 ## Notices in the images
 
