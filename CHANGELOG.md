@@ -265,6 +265,9 @@ release moves it under its version when `develop` is merged into `main`.
   and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
 
 ### Fixed
+- The kernel frees an ended thread's memory as soon as another thread has
+  waited for it, so the user tests no longer fail now and then with "out
+  of memory" right after `hog`.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"

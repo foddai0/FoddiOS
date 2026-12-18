@@ -361,6 +361,10 @@ pub fn join(id: ThreadId) {
                 .any(|t| t.id == id && t.state != State::Dead)
         });
         if !alive {
+            // Free what the thread held now (its stack and, with its
+            // process's last thread, the address space), so the caller
+            // finds the memory back instead of waiting for the idle thread.
+            reap();
             return;
         }
         sleep_ms(10);
