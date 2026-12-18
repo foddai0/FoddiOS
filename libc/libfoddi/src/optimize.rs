@@ -1,4 +1,4 @@
-//! The optimization service (`optimd`, ADR-0031): its rules and the
+//! The optimization service (`optimd`, ADR-0048): its rules and the
 //! protocol Settings uses to read and change them.
 //!
 //! | Label | Request | Reply |

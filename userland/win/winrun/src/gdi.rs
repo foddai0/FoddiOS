@@ -281,6 +281,28 @@ impl Bitmap {
         self.bits.as_mut_ptr()
     }
 
+    /// A bitmap holding `px` (top-down, `width` per row), alpha byte kept.
+    pub fn from_pixels(width: i32, height: i32, px: &[u32], dib: bool) -> Bitmap {
+        let mut b = Bitmap::new(width, height, false, dib);
+        let n = b.bits.len().min(px.len());
+        b.bits[..n].copy_from_slice(&px[..n]);
+        b
+    }
+
+    /// The pixels top-down as stored, with the alpha byte a program may
+    /// have written into a 32-bit DIB section.
+    pub fn top_down(&self) -> Vec<u32> {
+        let w = self.width as usize;
+        if !self.bottom_up {
+            return self.bits.to_vec();
+        }
+        let mut out = Vec::with_capacity(self.bits.len());
+        for row in self.bits.chunks(w).rev() {
+            out.extend_from_slice(row);
+        }
+        out
+    }
+
     pub fn pixels(&mut self) -> Pixels {
         let (w, h) = (self.width, self.height);
         let base = self.bits.as_mut_ptr();
@@ -1048,6 +1070,152 @@ pub fn blit(
     }
     dst.damage(&dv, clipped);
     true
+}
+
+/// Decodes a device-independent bitmap as it is stored in a `BITMAP`
+/// resource or after a `.bmp` file's header: a `BITMAPINFOHEADER`, the
+/// colour table and the rows. 1, 4, 8, 16, 24 and 32 bits per pixel,
+/// uncompressed or with bit fields. Returns the size and the pixels,
+/// top-down, as 0x00RRGGBB.
+pub fn decode_dib(b: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let size = u32_at(0)? as usize;
+    if size < 40 {
+        return None;
+    }
+    let w = u32_at(4)? as i32;
+    let raw_h = u32_at(8)? as i32;
+    let bpp = u16_at(14)? as u32;
+    let compression = u32_at(16)?;
+    let used = u32_at(32)? as usize;
+    if w <= 0 || raw_h == 0 || w > 16384 || raw_h.unsigned_abs() > 16384 {
+        return None;
+    }
+    let h = raw_h.abs();
+    let mut at = size;
+    let masks = if compression == 3 {
+        let m = (u32_at(at)?, u32_at(at + 4)?, u32_at(at + 8)?);
+        if size == 40 {
+            at += 12;
+        }
+        Some(m)
+    } else if compression == 0 {
+        None
+    } else {
+        return None;
+    };
+    let mut palette = Vec::new();
+    if bpp <= 8 {
+        let n = if used == 0 { 1usize << bpp } else { used.min(256) };
+        for i in 0..n {
+            let q = b.get(at + i * 4..at + i * 4 + 4)?;
+            palette.push((q[2] as u32) << 16 | (q[1] as u32) << 8 | q[0] as u32);
+        }
+        at += n * 4;
+    }
+    let stride = ((w as usize * bpp as usize).div_ceil(32)) * 4;
+    let channel = |v: u32, m: u32| -> u32 {
+        if m == 0 {
+            return 0;
+        }
+        let shift = m.trailing_zeros();
+        let max = m >> shift;
+        ((v & m) >> shift) * 255 / max.max(1)
+    };
+    let mut out = alloc::vec![0u32; (w * h) as usize];
+    for row in 0..h as usize {
+        let src = at + row * stride;
+        let line = b.get(src..src + stride)?;
+        let y = if raw_h > 0 { h as usize - 1 - row } else { row };
+        for x in 0..w as usize {
+            let p = match bpp {
+                1 | 4 | 8 => {
+                    let bit = x * bpp as usize;
+                    let byte = line[bit / 8];
+                    let v = (byte >> (8 - bpp as usize - bit % 8)) & ((1u16 << bpp) - 1) as u8;
+                    palette.get(v as usize).copied().unwrap_or(0)
+                }
+                16 => {
+                    let v = u16::from_le_bytes([line[x * 2], line[x * 2 + 1]]) as u32;
+                    let (r, g, bl) = masks.unwrap_or((0x7c00, 0x03e0, 0x001f));
+                    channel(v, r) << 16 | channel(v, g) << 8 | channel(v, bl)
+                }
+                24 => {
+                    let q = &line[x * 3..x * 3 + 3];
+                    (q[2] as u32) << 16 | (q[1] as u32) << 8 | q[0] as u32
+                }
+                32 => {
+                    let v = u32::from_le_bytes(line[x * 4..x * 4 + 4].try_into().ok()?);
+                    match masks {
+                        Some((r, g, bl)) => {
+                            channel(v, r) << 16 | channel(v, g) << 8 | channel(v, bl)
+                        }
+                        None => v & 0x00ff_ffff,
+                    }
+                }
+                _ => return None,
+            };
+            out[y * w as usize + x] = p;
+        }
+    }
+    Some((w, h, out))
+}
+
+/// Draws a `w` x `h` block of pixels (top-down, `w` per row) at logical
+/// (x, y): the pixels whose `mask` entry is true are left alone. With
+/// `tint`, every pixel drawn is mixed with that colour by `alpha`
+/// (0..=255), as image lists draw selected or disabled images.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pixels(
+    dst: &Dc,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    px: &[u32],
+    mask: Option<&[bool]>,
+    tint: Option<(u32, u32)>,
+) {
+    let Some(dv) = dst.view() else { return };
+    let (dx, dy) = dst.point_px(&dv, x, y);
+    if w <= 0 || h <= 0 || px.len() < (w * h) as usize {
+        return;
+    }
+    let target = Rect::new(dx, dy, w, h).intersect(&dv.clip);
+    for yy in target.y..target.bottom() {
+        let row = ((yy - dy) * w) as usize;
+        for (k, p) in dv.px.row(yy, target.x, target.right()).iter_mut().enumerate() {
+            let i = row + (target.x - dx) as usize + k;
+            if mask.is_some_and(|m| m.get(i).copied().unwrap_or(false)) {
+                continue;
+            }
+            let c = px[i] & 0x00ff_ffff;
+            *p = match tint {
+                Some((colour, alpha)) => mix(colour, c, alpha),
+                None => c,
+            };
+        }
+    }
+    dst.damage(&dv, target);
+}
+
+/// Draws a `w` x `h` block of `0xAARRGGBB` pixels (top-down) at logical
+/// (x, y), each blended over what is there by its alpha.
+pub fn draw_argb(dst: &Dc, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
+    let Some(dv) = dst.view() else { return };
+    let (dx, dy) = dst.point_px(&dv, x, y);
+    if w <= 0 || h <= 0 || px.len() < (w * h) as usize {
+        return;
+    }
+    let target = Rect::new(dx, dy, w, h).intersect(&dv.clip);
+    for yy in target.y..target.bottom() {
+        for xx in target.x..target.right() {
+            let p = px[((yy - dy) * w + (xx - dx)) as usize];
+            dv.blend(xx, yy, p, p >> 24);
+        }
+    }
+    dst.damage(&dv, target);
 }
 
 /// Draws rows of 32-bit pixels from the program (`SetDIBitsToDevice`,

@@ -12,7 +12,39 @@ release moves it under its version when `develop` is merged into `main`.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
-- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it; a Linux kernel NFS mount reads and
+  writes them (S3 done).
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
+- Weekly research of Windows user feedback (ADR-0066): first report in
+  `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
+  answer, and backlog tier W (WF1-WF11).
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
+  default look; a shared motion module (`foddi_gfx::anim`: durations,
+  easing curves, timelines) that follows a new "animations" setting saved
+  in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
+- Plan for a remote desktop with several screens (ADR-0063, roadmap
+  milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
+  client for Windows and for FoddiOS, so a FoddiOS machine without a
+  monitor is used from a PC, with one FoddiOS screen per monitor of the
+  client.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0048):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
   disks; Settings > Optimization runs it on a schedule, with Claude or
@@ -90,6 +122,12 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
+  (Windows with Docker Desktop too), with the parts of `make test` side
+  by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see
+  docs/LOCAL-GATE.md. The
+  Dockerfile now has every package the tests need.
 - Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
   PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
   log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
@@ -137,6 +175,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Desktop: windows that can be maximized can also be resized by dragging
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
+- Network: a manual IPv4 address (address and prefix, gateway, DNS server)
+  in Settings > Network & internet > Connection, next to Automatic
+  (DHCP). netd keeps it on the disk and uses it from the next start;
+  Settings pings the gateway after saving (backlog item NET5).
 
 - Windows programs, day 4: environment variables (the variables of a
   Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
@@ -178,8 +220,54 @@ release moves it under its version when `develop` is merged into `main`.
 
 - Task Manager: letters typed in quick succession select the first
   process whose name starts with all of them, as in Windows lists.
+- Windows programs, day 9: local time and the Central European time zone
+  with daylight saving (`GetLocalTime`, `GetTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`), the C runtime's `localtime`, `mktime`
+  and `strftime`, the real processor count, caches and memory
+  (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
+  profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
+
+- Windows programs, day 10: the COM runtime (`CoInitializeEx`,
+  `CoCreateInstance` with in-process servers registered under
+  `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
+  table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
+  (copies and type conversions) and SAFEARRAY.
+- Windows programs, day 11: the common controls of COMCTL32, part 1:
+  image lists, the toolbar (images, text, check buttons, drop-downs,
+  tooltips), the status bar, tooltips, the progress bar, the trackbar and
+  the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
+- Windows programs, day 12: the common controls of COMCTL32, part 2:
+  the list view (all four views, columns, callbacks, sorting, selection,
+  owner data, check boxes, custom draw), the tree view, the tab control
+  and the header control.
+- Windows programs, day 13: window management: `SetWindowPos` and its
+  messages, tracking sizes, minimizing, maximizing and restoring, window
+  placement, deferred positions, the z order of child and top-level
+  windows, windows under a point, the monitor, DPI awareness, DWMAPI
+  and UXTHEME basics.
+- Windows programs, day 14: icons, cursors and bitmap images. `LoadIcon`,
+  `LoadCursor`, `LoadImage` and `LoadBitmap` read group resources (8-bit,
+  32-bit with alpha and PNG pictures), `.ico`, `.cur` and `.bmp` files;
+  `CreateIconIndirect`, `CreateIcon`, `CreateCursor`, `CopyImage`,
+  `GetIconInfo` and `DrawIconEx`; the cursor is chosen through
+  `WM_SETCURSOR` and shown by the display server, which has new pointer
+  shapes (text, wait, cross, hand, move, not allowed) that programs pick
+  per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
+- The update test could fail when the installed system restarted into the
+  update within a second of printing its last expected line;
+  `tools/qemu-test.sh` now accepts a system that ends by itself once every
+  expected line is in its log.
+- The registry's lock between Windows programs never locked when its
+  mutex was the first named object (id 0 was taken for "none"), and the
+  named-object server let only 32 processes hold one object; with more
+  Windows programs at boot, registry writes were lost.
 - The boot test's check that `mem_unmap` gives memory back measures the
   test program's own memory instead of the system's free memory, which
   dozens of Windows test programs change at the same time.
@@ -193,6 +281,13 @@ release moves it under its version when `develop` is merged into `main`.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
+- Many programs starting at once could find a filesystem server with no
+  free client slot, and a Windows program then failed to start: winrun
+  now waits for a slot, and a refused connection no longer leaves its
+  buffer mapped.
+- Two Windows programs changing the registry at the same time could lose
+  one of the changes: the hives are now changed in turn, under a named
+  mutex shared by all Windows programs.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it

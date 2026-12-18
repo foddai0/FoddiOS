@@ -107,7 +107,7 @@ fn pattern(which: u8, k: usize, out: &mut [u8]) {
 const CHUNKS: usize = 24;
 const CHUNK: usize = 4096;
 
-/// Maintenance (ADR-0031) on `/volN`: two files written in turns are
+/// Maintenance (ADR-0048) on `/volN`: two files written in turns are
 /// fragmented; the analysis must see it, defragmentation must make them
 /// whole without changing a byte, and TRIM must run where the disk can.
 fn maintenance(s: &Storage, n: u32, buf: u64) -> Result<(), i64> {

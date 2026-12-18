@@ -113,7 +113,7 @@ struct Disk {
     model: [u8; 32],
     /// IDENTIFY word 82 bit 0: the disk has S.M.A.R.T.
     smart: bool,
-    /// Kind, TRIM support, serial number and firmware (ADR-0031).
+    /// Kind, TRIM support, serial number and firmware (ADR-0048).
     identity: Identity,
 }
 
