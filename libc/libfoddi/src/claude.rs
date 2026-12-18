@@ -82,6 +82,8 @@ pub const ACTION_SECURITY_STATUS: u64 = 13;
 pub const ACTION_NETWORK_DEVICES: u64 = 14;
 /// Name a device of the home network (A5).
 pub const ACTION_NAME_DEVICE: u64 = 15;
+/// Read the state of the backups (S7, ADR-0058).
+pub const ACTION_BACKUP_STATUS: u64 = 16;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;

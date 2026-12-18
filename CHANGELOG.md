@@ -33,6 +33,8 @@ release moves it under its version when `develop` is merged into `main`.
   another FoddiOS, over SMB 3 with signing and, when the server agrees,
   encryption; tested so far only against FoddiOS's own SMB server (network
   boot test).
+- Claude can read the state of the backups (S7 step 6, tool `backup_status`,
+  read only: it cannot change, run or restore backups).
 
 ## [1.0.0] — 2026-12-18
 

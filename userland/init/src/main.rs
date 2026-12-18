@@ -203,6 +203,10 @@ fn main() -> i32 {
     // backupd's endpoint (ADR-0058): Settings (through the shell) and
     // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // claude-d reads the state of the backups (and may do nothing else).
+    let backupd_claude =
+        ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
+            .expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -443,6 +447,7 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::SEND),
                 Grant::only(health_claude, rights::SEND),
                 Grant::only(security_claude, rights::SEND),
+                Grant::only(backupd_claude, rights::SEND),
             ],
             [0; 4],
             false,
