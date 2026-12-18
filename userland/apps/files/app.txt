@@ -1,0 +1,8 @@
+id files
+name.en Files
+name.it File
+icon FOLDER
+color 3b82f6
+service files
+order 20
+pinned yes

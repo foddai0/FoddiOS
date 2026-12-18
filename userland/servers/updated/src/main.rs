@@ -8,8 +8,11 @@
 //! network is up and every few hours, it fetches the signed manifest from
 //! the update server; a newer version is downloaded into the other slot,
 //! checked (size, SHA-256, Ed25519 signature of the manifest) and made the
-//! slot to boot next, on trial. The machine restarts into it at night
-//! (03:00-04:59 local time), or at once in the boot tests.
+//! slot to boot next, on trial. The machine never restarts by itself: the
+//! user restarts from Settings when it suits them. Only when automatic
+//! restarts are turned on (`night` in `/system/foddios/restart`, for
+//! servers) does it restart at night, 03:00-04:59 local time; the boot
+//! tests restart at once.
 //!
 //! The server is `https://host[:port]/path` (one line) in
 //! `/system/foddios/server`, which overrides the built-in address in
@@ -41,8 +44,13 @@ use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::syscall::{self, EINVAL, EIO, ENOENT};
-use libfoddi::update::{State as UpdateState, Status, UPDATE_CHECK, UPDATE_RESTART, UPDATE_STATUS};
+use libfoddi::update::{
+    State as UpdateState, Status, UPDATE_APP_INFO, UPDATE_AUTO_RESTART, UPDATE_CHECK,
+    UPDATE_RESTART, UPDATE_STATUS,
+};
 use libfoddi::{println, system};
+
+mod apps;
 
 libfoddi::entry!(main);
 
@@ -56,6 +64,8 @@ const BOOT_BUF: u64 = 0x1100_0000;
 const NET_BUF: u64 = 0x1200_0000;
 
 const SERVER_PATH: &str = "/foddios/server";
+/// `night`: restart into a waiting update at night by itself.
+const RESTART_PATH: &str = "/foddios/restart";
 static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 /// Delays, in milliseconds: (confirm a trial boot, check again, retry
@@ -148,16 +158,91 @@ impl Drop for Tcp {
     }
 }
 
-/// Starts a GET of `<server path>/<name>` and hands the body, piece by
-/// piece, to `sink`. Returns the number of bytes.
+/// Where one request goes: `https://host[:port]<path>`, the path with
+/// its query (the download addresses GitHub redirects to are long).
+struct Target {
+    host: Buf<128>,
+    port: u16,
+    path: Buf<2048>,
+}
+
+impl Target {
+    /// Parses an absolute `https://` address.
+    fn parse(url: &str) -> Option<Target> {
+        let rest = url.trim().strip_prefix("https://")?;
+        let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(cut);
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (authority, 443),
+        };
+        if host.is_empty() || host.contains('@') {
+            return None;
+        }
+        let mut t = Target { host: Buf::default(), port, path: Buf::default() };
+        t.host.write_str(host).ok()?;
+        if !path.starts_with('/') {
+            t.path.write_str("/").ok()?;
+        }
+        t.path.write_str(path).ok()?;
+        Some(t)
+    }
+
+    /// The target of a redirect: an absolute `https://` address, or a path
+    /// on the same server. Plain `http://` is refused.
+    fn redirect(&self, location: &str) -> Option<Target> {
+        let location = location.trim();
+        if location.starts_with("https://") {
+            return Target::parse(location);
+        }
+        if !location.starts_with('/') || location.starts_with("//") {
+            return None;
+        }
+        let mut t = Target { host: Buf::default(), port: self.port, path: Buf::default() };
+        t.host.write_str(self.host.as_str()).ok()?;
+        t.path.write_str(location).ok()?;
+        Some(t)
+    }
+}
+
+/// Redirects followed per request (GitHub's `releases/latest/download`
+/// takes two: to the newest release, then to the file's storage).
+const MAX_REDIRECTS: usize = 5;
+
+/// Starts a GET of `<server path>/<name>`, following redirects, and hands
+/// the body, piece by piece, to `sink`. Returns the number of bytes.
 fn fetch(
     server: &Server,
     name: &str,
     mut sink: impl FnMut(&[u8]) -> Result<(), i64>,
 ) -> Result<u64, i64> {
-    let host = server.host.as_str();
+    let mut target = Target { host: Buf::default(), port: server.port, path: Buf::default() };
+    target.host.write_str(server.host.as_str()).map_err(|_| EINVAL)?;
+    write!(target.path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
+    let mut redirects = 0;
+    loop {
+        if let Some(n) = get(server, &mut target, &mut sink)? {
+            return Ok(n);
+        }
+        redirects += 1;
+        if redirects > MAX_REDIRECTS {
+            println!("updated: too many redirects for {name}");
+            return Err(EIO);
+        }
+    }
+}
+
+/// One GET of `target`: the body goes to `sink` and its length comes
+/// back, or, on a redirect, `target` becomes its destination and `None`
+/// comes back.
+fn get(
+    server: &Server,
+    target: &mut Target,
+    sink: &mut impl FnMut(&[u8]) -> Result<(), i64>,
+) -> Result<Option<u64>, i64> {
+    let host = target.host.as_str();
     let ip = net()?.resolve(host, server.dns)?;
-    let socket = net()?.tcp_connect(ip, server.port)?;
+    let socket = net()?.tcp_connect(ip, target.port)?;
     let cfg = Config {
         host,
         now: (syscall::time_now_ms() / 1000) as i64,
@@ -177,29 +262,37 @@ fn fetch(
         println!("updated: cannot connect to {host}: {e}");
         EIO
     })?;
-    let mut path = Buf::<256>::default();
-    write!(path, "{}/{name}", server.path.as_str()).map_err(|_| EINVAL)?;
-    *stream = Streaming::start(
-        &mut tls,
-        "GET",
-        host,
-        path.as_str(),
-        &[("User-Agent", "FoddiOS-updated")],
-        &[],
-    )
-    .map_err(|e| {
-        println!("updated: request for {} failed: {e}", path.as_str());
+    let path = target.path.as_str();
+    // The log names the file, not the (long, signed) query of a download.
+    let shown = path.split('?').next().unwrap_or(path);
+    *stream = Streaming::start(&mut tls, "GET", host, path, &[], &[]).map_err(|e| {
+        println!("updated: request for {shown} failed: {e}");
         EIO
     })?;
+    if matches!(stream.status, 301 | 302 | 303 | 307 | 308) {
+        let next = stream.header("location").and_then(|l| target.redirect(l));
+        tls.close();
+        return match next {
+            Some(t) => {
+                println!("updated: {host}{shown} redirects to {}", t.host.as_str());
+                *target = t;
+                Ok(None)
+            }
+            None => {
+                println!("updated: {host}{shown} gave an unusable redirect");
+                Err(EIO)
+            }
+        };
+    }
     if stream.status != 200 {
-        println!("updated: {} answered HTTP {}", path.as_str(), stream.status);
+        println!("updated: {host}{shown} answered HTTP {}", stream.status);
         tls.close();
         return Err(if stream.status == 404 { ENOENT } else { EIO });
     }
     let mut total = 0u64;
     loop {
         let n = stream.read(&mut tls, chunk).map_err(|e| {
-            println!("updated: download of {} failed: {e}", path.as_str());
+            println!("updated: download of {shown} failed: {e}");
             EIO
         })?;
         if n == 0 {
@@ -209,7 +302,7 @@ fn fetch(
         total += n as u64;
     }
     tls.close();
-    Ok(total)
+    Ok(Some(total))
 }
 
 /// Opens `path` empty (creating it if needed).
@@ -334,6 +427,7 @@ fn check(
     current: &Version,
     server: &Server,
     keys: &[[u8; 32]],
+    bundled: &mut [Option<apps::Bundled>; apps::MAX],
 ) -> Result<Outcome, i64> {
     let mut text = Buf::<2048>::default();
     fetch(server, "manifest", |data| {
@@ -353,6 +447,11 @@ fn check(
             current.build,
             m.version.build
         );
+        // The system stays; its bundled apps may still have news (ADR-0052).
+        let n = apps::update(sys, bundled, current.build, server, &m)?;
+        if n > 0 {
+            println!("updated: {n} app(s) updated");
+        }
         return Ok(Outcome::UpToDate);
     }
     let target = running.other();
@@ -431,6 +530,7 @@ struct Updater {
     current: Version,
     server: Option<Server>,
     keys: &'static [[u8; 32]],
+    bundled: [Option<apps::Bundled>; apps::MAX],
     test: bool,
     delays: (u64, u64, u64),
     status: Status,
@@ -445,8 +545,15 @@ impl Updater {
     fn run_check(&mut self) {
         let Some(server) = self.server.as_ref() else { return };
         let now = syscall::uptime_ms();
-        let result =
-            check(&mut self.sys, &mut self.state, self.running, &self.current, server, self.keys);
+        let result = check(
+            &mut self.sys,
+            &mut self.state,
+            self.running,
+            &self.current,
+            server,
+            self.keys,
+            &mut self.bundled,
+        );
         self.status.checked_ms = syscall::time_now_ms();
         match result {
             Ok(Outcome::UpToDate) => {
@@ -482,7 +589,7 @@ impl Updater {
                 println!("updated: cannot confirm the trial boot: error {e}");
             }
         }
-        if self.status.state == UpdateState::Pending {
+        if self.status.state == UpdateState::Pending && self.status.auto_restart {
             let hour = foddi_locale::time::local(syscall::time_zone(), syscall::time_now_ms()).hour;
             if (3..5).contains(&hour) {
                 println!("updated: restarting into the update ({hour}:00)");
@@ -504,7 +611,7 @@ impl Updater {
     }
 
     /// Answers a request from Settings; returns the reply label.
-    fn request(&mut self, label: u64) -> i64 {
+    fn request(&mut self, label: u64, msg_on: bool) -> i64 {
         match label {
             UPDATE_STATUS => 0,
             UPDATE_CHECK => {
@@ -514,6 +621,21 @@ impl Updater {
                 }
                 0
             }
+            UPDATE_AUTO_RESTART => {
+                let on = msg_on;
+                let text: &[u8] = if on { b"night\n" } else { b"ask\n" };
+                match self.sys.save(RESTART_PATH, text) {
+                    Ok(()) => {
+                        self.status.auto_restart = on;
+                        println!(
+                            "updated: restart into updates {}",
+                            if on { "at night by itself" } else { "when the user asks" }
+                        );
+                        0
+                    }
+                    Err(e) => e,
+                }
+            }
             UPDATE_RESTART if self.status.state == UpdateState::Pending => {
                 println!("updated: restarting into the update (asked by the user)");
                 system::restart(POWER)
@@ -521,6 +643,35 @@ impl Updater {
             _ => EINVAL,
         }
     }
+
+    /// Bundled app number `index` for Settings (`UPDATE_APP_INFO`).
+    fn app_info(&self, index: u64, msg: &mut Message) -> i64 {
+        let Some(b) = self.bundled.iter().flatten().nth(index as usize) else { return ENOENT };
+        let (name, build, installed) = match b.installed {
+            Some(v) => (name_word(v.name()), v.build, 1),
+            None => (name_word(b.builtin.as_str()), self.current.build, 0),
+        };
+        let id = b.id.as_bytes();
+        let mut idw = [0u8; 16];
+        idw[..id.len()].copy_from_slice(id);
+        msg.data = [
+            u64::from_le_bytes(idw[..8].try_into().unwrap()),
+            u64::from_le_bytes(idw[8..].try_into().unwrap()),
+            build,
+            name,
+            installed,
+            0,
+        ];
+        0
+    }
+}
+
+/// A version name in 8 bytes, zero padded (as in [`Status`]).
+fn name_word(name: &str) -> u64 {
+    let mut b = [0u8; 8];
+    let n = name.len().min(8);
+    b[..n].copy_from_slice(&name.as_bytes()[..n]);
+    u64::from_le_bytes(b)
 }
 
 /// Sets up the service on an installed system; `None` (after logging
@@ -530,6 +681,7 @@ fn installed(
     test: bool,
     current: Option<Version>,
     built_in: Option<Server>,
+    boot: Option<&mut Mount>,
     status: &mut Status,
 ) -> Option<Updater> {
     let running = match slot {
@@ -577,14 +729,22 @@ fn installed(
             None
         }
     };
-    let server = read_text::<256>(&mut sys, SERVER_PATH)
-        .ok()
-        .and_then(|b| Server::parse(b.as_str()))
-        .or(built_in);
+    let configured = read_text::<256>(&mut sys, SERVER_PATH).ok();
+    // `off` in /system/foddios/server turns every check off (ADR-0051).
+    let off = configured.as_ref().is_some_and(|b| b.as_str().trim() == "off");
+    let server = if off {
+        println!("updated: updates turned off in /system{SERVER_PATH}");
+        None
+    } else {
+        configured.and_then(|b| Server::parse(b.as_str())).or(built_in)
+    };
     // The boot tests reach their server through the test DNS server and
     // trust the test root, whatever address is configured.
-    let server =
-        if test { Some(server.map_or_else(Server::test, Server::for_test)) } else { server };
+    let server = if test && !off {
+        Some(server.map_or_else(Server::test, Server::for_test))
+    } else {
+        server
+    };
     match &server {
         Some(s) => {
             println!("updated: update server {}:{}{}", s.host.as_str(), s.port, s.path.as_str());
@@ -596,6 +756,20 @@ fn installed(
     }
     let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
     let next_check = server.as_ref().map(|_| 0);
+    let bundled = apps::load(boot, Some(&mut sys), current.build);
+    status.auto_restart =
+        read_text::<16>(&mut sys, RESTART_PATH).is_ok_and(|b| b.as_str().trim() == "night");
+    if status.auto_restart {
+        println!("updated: restarts into updates at night by itself");
+    }
+    for b in bundled.iter().flatten() {
+        match b.installed {
+            Some(v) => {
+                println!("updated: app {} {} {} (installed)", b.id.as_str(), v.name(), v.build)
+            }
+            None => println!("updated: app {} {} (built in)", b.id.as_str(), b.builtin.as_str()),
+        }
+    }
     Some(Updater {
         sys,
         state,
@@ -603,6 +777,7 @@ fn installed(
         current,
         server,
         keys,
+        bundled,
         test,
         delays,
         status: *status,
@@ -627,7 +802,7 @@ fn main() -> i32 {
         Some(v) => Status::new(UpdateState::Live, v.build, v.name()),
         None => Status::new(UpdateState::Live, 0, "?"),
     };
-    let mut updater = installed(slot, test != 0, current, built_in, &mut status);
+    let mut updater = installed(slot, test != 0, current, built_in, boot.as_mut(), &mut status);
 
     let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
     let Ok(timer) = timer else {
@@ -646,8 +821,19 @@ fn main() -> i32 {
             }
             continue;
         }
+        if msg.label == UPDATE_APP_INFO {
+            // The live system runs only its built-in apps.
+            let mut reply = Message::new(0);
+            let label = match updater.as_ref() {
+                Some(u) => u.app_info(msg.data[0], &mut reply),
+                None => ENOENT,
+            };
+            reply.label = label as u64;
+            let _ = ipc::reply(token, &reply);
+            continue;
+        }
         let label = match updater.as_mut() {
-            Some(u) => u.request(msg.label),
+            Some(u) => u.request(msg.label, msg.data[0] == 1),
             None if msg.label == UPDATE_STATUS || msg.label == UPDATE_CHECK => 0,
             None => EINVAL,
         };

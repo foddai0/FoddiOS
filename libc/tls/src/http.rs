@@ -232,6 +232,9 @@ pub struct Streaming {
     buf: [u8; 8192],
     start: usize,
     end: usize,
+    /// Length of the response head at the start of `buf`, until the body
+    /// reads overwrite it (then 0).
+    head_len: usize,
 }
 
 impl Default for Streaming {
@@ -252,6 +255,7 @@ impl Streaming {
             buf: [0; 8192],
             start: 0,
             end: 0,
+            head_len: 0,
         }
     }
 
@@ -274,6 +278,7 @@ impl Streaming {
             buf: [0; 8192],
             start: 0,
             end: 0,
+            head_len: 0,
         };
         let head_end = loop {
             if let Some(p) = find(&st.buf[..st.end], b"\r\n\r\n") {
@@ -312,13 +317,21 @@ impl Streaming {
             st.left = 0;
         }
         st.start = head_end + 4;
+        st.head_len = head_end;
         Ok(st)
+    }
+
+    /// The value of the response header `name` (case-insensitive). Only
+    /// available before the body is read past what came with the head.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header(&self.buf[..self.head_len], name)
     }
 
     /// Next raw byte of the connection.
     fn byte<S: Stream>(&mut self, s: &mut S) -> Result<Option<u8>, Error> {
         if self.start == self.end {
             self.start = 0;
+            self.head_len = 0;
             self.end = s.read(&mut self.buf)?;
             if self.end == 0 {
                 return Ok(None);
