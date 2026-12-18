@@ -226,6 +226,11 @@ ordinary tiles in the same frame. It never looks for where content might
 have come from. This server sends at most one copy per frame; a first
 frame of a layout has none.
 
+For the boot tests only (when the tests' account exists) the server
+writes a whole-screen Adler-32 checksum (RFC 1950) of its record to the
+log, which the test client compares with its own pictures. It is not on
+the wire and is never used to find, compare or refer to content.
+
 ## Clipboard channel (3)
 
 | Kind | Name | Cap | Body |
@@ -259,8 +264,9 @@ plainest form meanwhile.
 | Fill of one colour, raw pixels | parts | RFB 1998 (Raw, RRE, Hextile) |
 | Small palettes with run lengths on 64 × 64 tiles | parts | RFB's ZRLE and Tight encodings (about 2000–2003; exact publication dates to be recorded here before the codec ships) |
 | LZ77 with Huffman coding in the DEFLATE format, one stream per screen; repeats found inside the compressor's own byte stream with the chained hash table over three-byte sequences that RFC 1951 section 4 describes (greedy, no lazy matching). This is the general-purpose compressor's internal search over its last 32 KiB of output; it is not a search of the screen for moved content and not a store of tiles referred to by hash (see the row below); this draft's server writes blocks with the fixed codes only | parts | RFC 1951 (1996), whose stated purpose includes a format that "can be implemented readily in a manner not covered by patents"; a persistent stream whose pieces each end with an empty stored block, as in the PPP Deflate Protocol (RFC 1979, 1996) and later RFB's Zlib and ZRLE encodings; taking a piece back when it does not get smaller is our own engineering |
-| Copying a rectangle the receiver already shows, when the window system reports a move or scroll | parts | RFB 1998 (CopyRect) |
+| Copying a rectangle the receiver already shows, only where the window system reported a move or a program declared a scroll; one same-position comparison of the reported destination with the sender's record of the reported source (sent when at least half the pixels agree), the rest repaired with ordinary tiles; successive reported moves of one rectangle joined into one. No search for where content came from | parts | RFB 1998 (CopyRect; stable description in RFC 6143 section 7.7.2, 2011); the check, the threshold and the repair are our own engineering. lawyer: to confirm (LEG7) |
 | Finding moved screen content by hashing blocks of pixels; caches of tiles keyed by hash and referred to on the wire | **not used** | avoided as a precaution: patents on such techniques may still be in force (automated first-pass review of 2026-12-18, not a patent search or legal opinion; BACKLOG LEG7) |
+| Per-row prediction filters (None, Sub, Up, Average, Paeth) on a tile before DEFLATE; blocks with dynamic Huffman codes | reserved | PNG 1.0 (W3C Recommendation 1996; RFC 2083, March 1997); RFC 1951 section 3.2.7 (1996). Only the filters and selection heuristic as published; lawyer: to confirm (LEG7) |
 | Showing a frame only when complete; acknowledging frames; a limit of frames in flight | flow control | ordinary engineering (windowed acknowledgement as in transport protocols since the 1970s). Implemented in its plainest form: a fixed limit of two frames, changes collected meanwhile, no adaptation of rate or quality from acknowledgement timing. lawyer: to confirm (LEG7) |
 | A pause after repeated wrong passwords, doubling up to a limit | sign-in | ordinary engineering (binary exponential back-off as in Ethernet, 1970s; growing delays after failed logins in time-sharing systems) |
 | The client names its keyboard layout; the server turns key positions into characters with its own layout tables | input | ordinary engineering (key positions with a separate keyboard mapping, as in the X Window System protocol of the 1980s); layout tables written for FoddiOS (`foddi_keymap`) |

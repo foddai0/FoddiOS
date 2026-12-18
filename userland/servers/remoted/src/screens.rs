@@ -257,7 +257,8 @@ impl Screens {
     }
 
     /// Adler-32 (RFC 1950) of the copy of what the client shows on screen
-    /// `i`, as the bytes of its pixels. For the boot tests.
+    /// `i`, as the bytes of its pixels. For the boot tests' log only: never
+    /// sent, never used to find or cache content.
     pub fn shadow_sum(&mut self, i: usize) -> u32 {
         let (w, h) = self.size(i);
         let (mut a, mut b) = (1u32, 0u32);
