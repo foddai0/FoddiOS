@@ -617,7 +617,7 @@ test-boot: test-deps
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \

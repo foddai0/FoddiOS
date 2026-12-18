@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- An animated first start (ADR-0071): the welcome screen sits on the
+  moving wallpaper, its panel rises into place, and after the name a
+  greeting ("Hello, <name>") rises over the wallpaper before the desktop
+  opens. With animations off both are skipped.
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >

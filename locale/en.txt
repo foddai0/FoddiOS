@@ -6,6 +6,7 @@ setup.language = Language
 setup.name.label = What's your name?
 setup.name.placeholder = Your name
 setup.continue = Continue
+setup.greeting = Hello, {}
 footer.version = FoddiOS {}
 
 app.welcome = Welcome

@@ -1,21 +1,30 @@
 //! The first-boot welcome screen: a full-screen step with the language
-//! choice and the user's name. (The installer steps come in M14.)
+//! choice and the user's name, over the moving wallpaper. The panel rises
+//! into place when the screen opens, and a greeting with the user's name
+//! closes it (ADR-0071). With animations off both are skipped.
 
+use foddi_gfx::anim::{self, Ease, Timeline};
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
-use foddi_gfx::{Canvas, Rect};
+use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, tr, tr_fmt};
 use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::ipc;
 use libfoddi::println;
+use libfoddi::syscall;
 
-use crate::TIMER_CARET;
+use crate::desktop::frame_wait;
+use crate::{TIMER_CARET, TIMER_WALL};
 
 const BLINK_MS: u64 = 530;
 const PANEL_W: i32 = 480;
 const PAD: i32 = 40;
 const TEXT_W: i32 = PANEL_W - 2 * PAD;
 const LINE_16: i32 = 24;
+/// How far below its place the panel starts, and the greeting's words.
+const RISE: i32 = 28;
+/// How long the greeting stays once it has arrived.
+const GREETING_HOLD_MS: u64 = 900;
 
 /// The name the user typed, at most 24 bytes (it travels to apps in their
 /// start arguments).
@@ -59,9 +68,19 @@ struct Setup<'a> {
     caret: bool,
     hover: Option<Target>,
     pressed: Option<Target>,
+    /// The panel's way into place, and the moment the wallpaper shows.
+    rise: Timeline,
+    wall_t: u64,
+    /// "shell: ready" is said once the panel stands still.
+    ready: bool,
 }
 
 impl Setup<'_> {
+    /// How far the panel still is below its place.
+    fn offset(&self) -> i32 {
+        anim::lerp(RISE, 0, self.rise.at(self.wall_t))
+    }
+
     fn layout(&self) -> Layout {
         let f = self.fonts;
         let (w, h) = (self.surface.width, self.surface.height);
@@ -85,7 +104,7 @@ impl Setup<'_> {
         let bw = ui::button_width(&f.medium14, tr(self.lang, "setup.continue"));
         let button = Rect::new(PANEL_W - PAD - bw, y, bw, size::CONTROL_HEIGHT);
         y += button.h + PAD;
-        let panel = Rect::new((w - PANEL_W) / 2, (h - y) / 2 - 12, PANEL_W, y);
+        let panel = Rect::new((w - PANEL_W) / 2, (h - y) / 2 - 12 + self.offset(), PANEL_W, y);
         let (dx, dy) = (panel.x, panel.y);
         let shift = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
         Layout {
@@ -146,7 +165,7 @@ impl Setup<'_> {
         let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
         c.set_clip(region);
         if region == Rect::new(0, 0, w, h) {
-            crate::desktop::paint_wallpaper(&mut c, w, h, ui::WALLPAPER_STILL_MS);
+            crate::desktop::paint_wallpaper(&mut c, w, h, self.wall_t);
             c.drop_shadow(
                 l.panel,
                 size::PANEL_RADIUS,
@@ -202,6 +221,76 @@ impl Setup<'_> {
         if let Some(t) = t {
             let r = self.target_rect(t).inset(-2);
             self.redraw(d, r);
+        }
+    }
+
+    /// One more frame: the wallpaper as it is now, the panel where its
+    /// rise has brought it. Returns the wait before the next frame, or
+    /// `None` when nothing moves any more.
+    fn frame(&mut self, d: &Display) -> Option<u64> {
+        let start = syscall::uptime_ms();
+        let rising = !self.rise.finished(self.wall_t);
+        self.wall_t = start;
+        self.redraw_all(d);
+        let took = syscall::uptime_ms().saturating_sub(start);
+        if !self.rise.finished(start) {
+            return Some(anim::FRAME_LARGE);
+        }
+        if !self.ready {
+            self.ready = true;
+            if rising {
+                println!("shell: setup panel in place");
+            }
+            println!("shell: ready");
+        }
+        anim::enabled().then(|| frame_wait(took))
+    }
+
+    /// The closing greeting: the user's name rises into the middle of the
+    /// wallpaper, stays a moment, and the desktop follows.
+    fn greet(&mut self, d: &mut Display) {
+        if !anim::enabled() {
+            return;
+        }
+        let f = self.fonts;
+        let mut buf = [0u8; 64];
+        let text = tr_fmt(self.lang, "setup.greeting", self.name.as_str(), &mut buf);
+        let (w, h) = (self.surface.width, self.surface.height);
+        let tw = f.medium44.width(text);
+        let line = Timeline::new(syscall::uptime_ms(), anim::HERO, Ease::Decelerate);
+        loop {
+            let now = syscall::uptime_ms();
+            let t = line.at(now);
+            let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
+            crate::desktop::paint_wallpaper(&mut c, w, h, now);
+            // As on the lock screen: a little darker, so white words read
+            // in every theme. They come out of the sky's colour as they rise.
+            c.dim(Rect::new(0, 0, w, h), 216);
+            let sky = color::aurora_sky()[0];
+            let alpha = (t * 255 / anim::ONE).clamp(0, 255) as u32;
+            let ink = Color::hex(0xffffff).over(sky, alpha);
+            let y = (h - f.medium44.ascent - f.medium44.descent) / 2 + anim::lerp(RISE, 0, t);
+            f.medium44.draw(&mut c, (w - tw) / 2, y + f.medium44.ascent, text, ink);
+            let _ = d.present(&self.surface, 0, 0, w, h);
+            if line.finished(now) {
+                break;
+            }
+            let took = syscall::uptime_ms().saturating_sub(now);
+            let _ = ipc::notify_after(d.notification, TIMER_WALL, anim::FRAME_LARGE.max(took / 4));
+            if d.wait().is_err() {
+                return;
+            }
+            while d.next_event().is_some() {}
+        }
+        println!("shell: greeting shown");
+        let end = syscall::uptime_ms() + GREETING_HOLD_MS;
+        while syscall::uptime_ms() < end {
+            let left = end - syscall::uptime_ms();
+            let _ = ipc::notify_after(d.notification, TIMER_WALL, left.max(1));
+            if d.wait().is_err() {
+                return;
+            }
+            while d.next_event().is_some() {}
         }
     }
 
@@ -320,11 +409,15 @@ pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
         caret: true,
         hover: None,
         pressed: None,
+        rise: Timeline::done(),
+        wall_t: syscall::uptime_ms(),
+        ready: false,
     };
+    s.rise = Timeline::new(s.wall_t, anim::LONG, Ease::Decelerate);
     s.redraw_all(d);
     let _ = d.show(&s.surface, true);
     let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
-    println!("shell: ready");
+    let _ = ipc::notify_after(d.notification, TIMER_WALL, anim::FRAME_LARGE);
     loop {
         let bits = d.wait().ok()?;
         let mut done = false;
@@ -337,9 +430,15 @@ pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
         }
         if done {
             println!("shell: name '{}' language {}", s.name.as_str(), s.lang.code());
+            s.greet(d);
             let (lang, name) = (s.lang, s.name);
             let _ = d.destroy(s.surface);
             return Some((lang, name));
+        }
+        if bits & TIMER_WALL != 0
+            && let Some(ms) = s.frame(d)
+        {
+            let _ = ipc::notify_after(d.notification, TIMER_WALL, ms);
         }
         if bits & TIMER_CARET != 0 {
             s.caret = !s.caret;
