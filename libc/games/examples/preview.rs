@@ -36,9 +36,84 @@ fn pieces(dir: &std::path::Path) {
     save(&dir.join("pieces.ppm"), w, h, &px);
 }
 
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+
+fn clock() -> u64 {
+    CLOCK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The app's screens, driven like a person would.
+fn screens(dir: &std::path::Path) {
+    use foddi_games::ui::{App, HEIGHT, Input, WIDTH, key};
+    use foddi_gfx::Canvas;
+    let mut app = App::new(foddi_locale::Lang::Italian, clock, 7);
+    let mut px = vec![0u32; (WIDTH * HEIGHT) as usize];
+    let mut shot = |app: &mut App, name: &str| {
+        let mut c = Canvas::new(&mut px, WIDTH, HEIGHT, WIDTH as usize);
+        app.draw(&mut c);
+        save(&dir.join(format!("{name}.ppm")), WIDTH, HEIGHT, &px);
+        for line in app.s.log.drain(..) {
+            println!("{name}: {line}");
+        }
+    };
+    let wait = |app: &mut App, ms: u64| {
+        for _ in 0..ms / 16 {
+            CLOCK.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+            app.input(Input::Tick);
+        }
+    };
+    let click = |app: &mut App, x: i32, y: i32| {
+        app.input(Input::Move(x, y));
+        app.input(Input::Down(x, y));
+        app.input(Input::Up(x, y));
+    };
+    let square = |col: i32, row: i32| (48 + col * 68 + 34, 48 + row * 68 + 34);
+    app.input(Input::Move(500, 300));
+    shot(&mut app, "home");
+    click(&mut app, 150, 300);
+    for (from, to) in [((4, 6), (4, 4)), ((6, 7), (5, 5)), ((5, 7), (2, 4)), ((3, 6), (3, 5))] {
+        let (a, b) = (square(from.0, from.1), square(to.0, to.1));
+        click(&mut app, a.0, a.1);
+        if from == (3, 6) {
+            shot(&mut app, "chess-pick");
+        }
+        click(&mut app, b.0, b.1);
+        wait(&mut app, 3200);
+    }
+    shot(&mut app, "chess");
+    app.input(Input::Key(key::ESCAPE));
+    click(&mut app, 500, 300);
+    for (from, to) in [((1, 5), (2, 4)), ((3, 5), (4, 4)), ((5, 5), (6, 4))] {
+        let (a, b) = (square(from.0, from.1), square(to.0, to.1));
+        click(&mut app, a.0, a.1);
+        click(&mut app, b.0, b.1);
+        wait(&mut app, 3200);
+    }
+    let a = square(2, 6);
+    click(&mut app, a.0, a.1);
+    shot(&mut app, "draughts");
+    app.input(Input::Key(key::ESCAPE));
+    click(&mut app, 800, 300);
+    wait(&mut app, 400);
+    shot(&mut app, "drive-menu");
+    app.input(Input::Key(key::ENTER));
+    wait(&mut app, 2000);
+    shot(&mut app, "drive-count");
+    app.input(Input::Key(key::UP));
+    wait(&mut app, 6000);
+    app.input(Input::Key(key::LEFT));
+    wait(&mut app, 300);
+    app.input(Input::KeyUp(key::LEFT));
+    wait(&mut app, 2500);
+    shot(&mut app, "drive-race");
+    app.input(Input::Key(key::ESCAPE));
+    shot(&mut app, "drive-pause");
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".".into()));
     pieces(&dir);
+    screens(&dir);
     if std::env::args().nth(2).as_deref() == Some("pieces") {
         return;
     }

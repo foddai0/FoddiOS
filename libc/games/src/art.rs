@@ -119,15 +119,7 @@ const KNIGHT_FORMS: &[Form] = &[
 
 /// The crown on a draughts king.
 const CROWN_FORMS: &[Form] = &[
-    Poly(&[
-        (230, 700),
-        (170, 330),
-        (345, 520),
-        (500, 250),
-        (655, 520),
-        (830, 330),
-        (770, 700),
-    ]),
+    Poly(&[(230, 700), (170, 330), (345, 520), (500, 250), (655, 520), (830, 330), (770, 700)]),
     Rect(230, 740, 770, 810),
     Oval(170, 310, 52, 52),
     Oval(500, 230, 52, 52),
@@ -263,10 +255,10 @@ impl Sprite {
         Sprite { size, fill, edge: shrink(&grown, hi, size) }
     }
 
-    /// Draws the sprite with its top left corner at (x, y): the outline
-    /// in `line`, the inside shading from `top` to `bottom`. `alpha` is
-    /// 0..=255.
-    pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, top: Color, bottom: Color, line: Color, alpha: u32) {
+    /// Draws the sprite with its top left corner at (x, y) in a side's
+    /// colours. `alpha` is 0..=255.
+    pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, ink: &Ink, alpha: u32) {
+        let (top, bottom, line) = (ink.top, ink.bottom, ink.line);
         let n = self.size;
         for row in 0..n {
             let shade = Color(crate::r3d::mix(top.0, bottom.0, (row * 256 / n) as u32));
@@ -367,7 +359,7 @@ impl Pieces {
         debug_assert!((PAWN..=KING).contains(&kind));
         let _ = (KNIGHT, BISHOP, ROOK, QUEEN);
         let ink = if white { &WHITE_INK } else { &BLACK_INK };
-        self.chess[(kind - PAWN) as usize].draw(c, x, y, ink.top, ink.bottom, ink.line, alpha);
+        self.chess[(kind - PAWN) as usize].draw(c, x, y, ink, alpha);
     }
 
     /// Draws a draughts piece centred in the square at (x, y).

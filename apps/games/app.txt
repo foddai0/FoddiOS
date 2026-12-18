@@ -1,0 +1,9 @@
+id games
+version 1.0.0
+name.en Games
+name.it Giochi
+icon STAR
+color 2f6fe6
+service none
+order 65
+pinned yes

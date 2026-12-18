@@ -44,6 +44,7 @@ members = [
     "servers/storaged",
     "servers/mirror",
     "../apps/browser",
+    "../apps/games",
     "vm/vmm",
     "vm/guest",
 ]
