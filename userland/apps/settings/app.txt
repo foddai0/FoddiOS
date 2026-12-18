@@ -1,0 +1,9 @@
+id settings
+name.en Settings
+name.it Impostazioni
+icon SETTINGS
+color 6b7280
+service settings
+order 30
+pinned yes
+system yes

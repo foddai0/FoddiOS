@@ -13,6 +13,15 @@
 //! signature <128 hex digits>
 //! ```
 //!
+//! Each bundled app (ADR-0052) may add a line, also signed:
+//!
+//! ```text
+//! app browser 1.0.0 1797100000 app-browser-1797100000.elf 1172696 <64 hex digits>
+//! ```
+//!
+//! (id, version name, build, file, size, SHA-256). Systems before ADR-0052
+//! ignore those lines.
+//!
 //! The signature covers every byte before the `signature` line. The
 //! updater trusts the public keys built into it; [`Manifest::parse`]
 //! checks the signature against them before it reads any field.
@@ -78,6 +87,90 @@ pub enum Error {
     Signature,
 }
 
+/// Most bundled apps one manifest lists.
+pub const MAX_APPS: usize = 8;
+
+/// A bundled app in a manifest (ADR-0052).
+#[derive(Clone, Copy, Debug)]
+pub struct App {
+    id: [u8; 16],
+    id_len: usize,
+    pub version: Version,
+    file: [u8; 64],
+    file_len: usize,
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
+
+impl App {
+    /// The app's id, which is also its program name (`browser`).
+    pub fn id(&self) -> &str {
+        core::str::from_utf8(&self.id[..self.id_len]).unwrap_or("")
+    }
+
+    /// The app's file name, next to the manifest.
+    pub fn file(&self) -> &str {
+        core::str::from_utf8(&self.file[..self.file_len]).unwrap_or("")
+    }
+
+    /// Parses `<id> <name> <build> <file> <size> <sha256>`.
+    fn parse(value: &str) -> Option<App> {
+        let mut w = value.split_whitespace();
+        let (id, name, build) = (w.next()?, w.next()?, w.next()?);
+        let (file, size, sha) = (w.next()?, w.next()?, w.next()?);
+        if w.next().is_some()
+            || id.is_empty()
+            || id.len() > 16
+            || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            || !plain_file_name(file)
+        {
+            return None;
+        }
+        let mut v = [0u8; 64];
+        let mut line = Buf64 { b: &mut v, n: 0 };
+        line.put(name)?;
+        line.put(" ")?;
+        line.put(build)?;
+        let n = line.n;
+        let version = Version::parse(core::str::from_utf8(&v[..n]).ok()?)?;
+        let mut app = App {
+            id: [0; 16],
+            id_len: id.len(),
+            version,
+            file: [0; 64],
+            file_len: file.len(),
+            size: size.parse().ok()?,
+            sha256: [0; 32],
+        };
+        parse_hex(sha, &mut app.sha256)?;
+        app.id[..id.len()].copy_from_slice(id.as_bytes());
+        app.file[..file.len()].copy_from_slice(file.as_bytes());
+        Some(app)
+    }
+}
+
+struct Buf64<'a> {
+    b: &'a mut [u8; 64],
+    n: usize,
+}
+
+impl Buf64<'_> {
+    fn put(&mut self, s: &str) -> Option<()> {
+        let end = self.n.checked_add(s.len()).filter(|&e| e <= self.b.len())?;
+        self.b[self.n..end].copy_from_slice(s.as_bytes());
+        self.n = end;
+        Some(())
+    }
+}
+
+/// A plain file name: no paths, no spaces, at most 64 bytes.
+fn plain_file_name(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() <= 64
+        && file.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        && !file.starts_with('.')
+}
+
 /// A verified manifest.
 #[derive(Clone, Copy, Debug)]
 pub struct Manifest {
@@ -86,6 +179,7 @@ pub struct Manifest {
     file_len: usize,
     pub size: u64,
     pub sha256: [u8; 32],
+    apps: [Option<App>; MAX_APPS],
 }
 
 impl Manifest {
@@ -104,6 +198,8 @@ impl Manifest {
             return Err(Error::Format);
         }
         let (mut version, mut file, mut size, mut sha) = (None, None, None, None);
+        let mut apps = [None; MAX_APPS];
+        let mut app_count = 0;
         for line in lines {
             let (key, value) = line.split_once(' ').ok_or(Error::Format)?;
             match key {
@@ -114,16 +210,21 @@ impl Manifest {
                     let mut h = [0u8; 32];
                     sha = parse_hex(value, &mut h).map(|_| h);
                 }
+                "app" => {
+                    let app = App::parse(value).ok_or(Error::Format)?;
+                    if app_count == MAX_APPS
+                        || apps.iter().flatten().any(|a: &App| a.id() == app.id())
+                    {
+                        return Err(Error::Format);
+                    }
+                    apps[app_count] = Some(app);
+                    app_count += 1;
+                }
                 _ => {} // later fields are ignored by older systems
             }
         }
         let file = file.ok_or(Error::Format)?;
-        // A plain file name: no paths, no spaces.
-        if file.is_empty()
-            || file.len() > 64
-            || !file.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            || file.starts_with('.')
-        {
+        if !plain_file_name(file) {
             return Err(Error::Format);
         }
         let mut m = Manifest {
@@ -132,6 +233,7 @@ impl Manifest {
             file_len: file.len(),
             size: size.ok_or(Error::Format)?,
             sha256: sha.ok_or(Error::Format)?,
+            apps,
         };
         m.file[..file.len()].copy_from_slice(file.as_bytes());
         Ok(m)
@@ -140,6 +242,11 @@ impl Manifest {
     /// The package's file name, next to the manifest.
     pub fn file(&self) -> &str {
         core::str::from_utf8(&self.file[..self.file_len]).unwrap_or("")
+    }
+
+    /// The bundled apps the manifest lists.
+    pub fn apps(&self) -> impl Iterator<Item = &App> {
+        self.apps.iter().flatten()
     }
 }
 

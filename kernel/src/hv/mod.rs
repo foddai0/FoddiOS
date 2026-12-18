@@ -96,6 +96,26 @@ pub const MAX_GPA: u64 = 1 << 39;
 /// `vm_map` flags (low bits of the guest-physical address).
 pub const MAP_READ_ONLY: u64 = 1 << 0;
 
+/// MSRs the guest reads and writes directly, without an exit: they only
+/// hold guest state, which the processor keeps in the VMCB (EFER, PAT as
+/// the guest's PAT under nested paging) or which VMLOAD/VMSAVE switch with
+/// the guest (the segment bases and the system call MSRs). A guest kernel
+/// writes them all the time, and none of them reaches the host.
+const GUEST_MSRS: &[u32] = &[
+    0x174,       // SYSENTER_CS
+    0x175,       // SYSENTER_ESP
+    0x176,       // SYSENTER_EIP
+    0x277,       // PAT
+    0xc000_0080, // EFER
+    0xc000_0081, // STAR
+    0xc000_0082, // LSTAR
+    0xc000_0083, // CSTAR
+    0xc000_0084, // SFMASK
+    0xc000_0100, // FS base
+    0xc000_0101, // GS base
+    0xc000_0102, // kernel GS base
+];
+
 /// A guest-physical address space.
 pub struct Vm {
     /// Root of the nested page tables (same format as host page tables).
@@ -135,6 +155,9 @@ impl Vm {
         unsafe {
             core::ptr::write_bytes(crate::mm::phys_to_virt(iopm) as *mut u8, 0xff, 3 * 4096);
             core::ptr::write_bytes(crate::mm::phys_to_virt(msrpm) as *mut u8, 0xff, 2 * 4096);
+        }
+        for &msr in GUEST_MSRS {
+            svm::pass_msr(msrpm, msr);
         }
         Some(Vm { npt_root, memory: SpinLock::new(Vec::new()), iopm, msrpm })
     }

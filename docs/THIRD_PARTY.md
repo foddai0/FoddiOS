@@ -12,6 +12,12 @@ FoddiOS code is written from scratch. The following third-party components are u
 | MinGW-w64 runtime, libgcc, libstdc++ | Linked into the Windows test programs in the image (`build/win/*.exe`, from `userland/win/fixtures/mingw`) | MinGW-w64 runtime: ZPL-2.1 and public domain, with some files under other permissive licences (its notice file, `assets/licenses/mingw-w64-runtime.txt`, goes into `NOTICES.txt`); libgcc and libstdc++: GPL-3.0 with the GCC Runtime Library Exception |
 | Rust standard library, MinGW-w64 runtime, libgcc | Linked into `foddios-remote.exe`, the remote desktop client for Windows (`clients/windows`, built by `make remote-client`; not part of the ISO, and not published yet) and into the build-machine tool `frd-headless` (standard library only) | Rust standard library: MIT or Apache-2.0, with the crates it bundles under the licences listed in the Rust distribution's `COPYRIGHT` file; MinGW-w64 runtime and libgcc as in the row above. A notice file with these texts must accompany the program before it is published (BACKLOG, Tier 4) |
 
+### Test guest built at build time (not stored in the repository or the images)
+
+| Component | Used for | License |
+|-----------|----------|---------|
+| Linux 6.8 kernel (Ubuntu 24.04 package `linux-source-6.8.0`, 6.8.0-31.31) and BusyBox 1.36.1 (package `busybox-static`, 1:1.36.1-6ubuntu3) | The guest of the virtual machine test (`make test`, V3): `tools/mklinux-guest.sh` downloads both packages from the Ubuntu archive (checked by SHA-256), builds a small kernel and an initramfs, and puts them on the test's disk image (`build/test/linux-disk.img`). They run only inside a test VM and are never part of an ISO, update package or release. No FoddiOS code is derived from them: the monitor implements the public Linux boot protocol and hardware specifications. Anyone who passes the test disk on must also offer the corresponding source: the `linux-source-6.8.0` package plus `tools/linux-guest/kernel.config` and `tools/mklinux-guest.sh` for the kernel, and the Ubuntu source package `busybox` 1:1.36.1-6ubuntu3 for BusyBox. | GPL-2.0-only (Linux: with the syscall note) |
+
 ### Data fetched at run time (not stored in the repository or the images)
 
 | Source | Used for | Terms |
@@ -30,5 +36,7 @@ installed systems and update packages carry it too.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic are
 trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft group of
-companies. Other names are trademarks of their owners and are used only to
-describe compatibility.
+companies. Docker and Docker Hub are trademarks or registered trademarks of
+Docker, Inc. in the United States and/or other countries. GitHub is a trademark
+of GitHub, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
+are trademarks of their owners and are used only to describe compatibility.

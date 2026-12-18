@@ -209,6 +209,11 @@ pub mod key {
     /// server sends it to the shell instead of the focused window.
     pub const ASK_CLAUDE: u32 = CTRL | ' ' as u32;
 
+    /// The system shortcut that opens the Start menu (Ctrl+Escape), also
+    /// sent to the shell whatever has the focus. While the Start menu (or
+    /// another popup of the shell) is open, keys go to it.
+    pub const OPEN_START: u32 = CTRL | ESCAPE;
+
     /// A navigation key (arrows, Home, End, Delete, Page Up and Down, F2)
     /// arrives with [`SHIFT`] and [`CTRL`] when those are held. This drops
     /// them, for programs that treat such keys alike; other codes are
