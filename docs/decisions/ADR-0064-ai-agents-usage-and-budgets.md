@@ -1,4 +1,4 @@
-# ADR-0063: AI agents: providers, tasks, token usage and budgets
+# ADR-0064: AI agents: providers, tasks, token usage and budgets
 
 - Status: accepted (step 1 implemented; steps 2 to 4 planned)
 - Date: 2026-12-18

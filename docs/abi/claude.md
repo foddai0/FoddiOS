@@ -31,7 +31,7 @@ success or a negative error code.
 
 `CLAUDE_STATUS` also replies `data[1]` = 1 when full control is on.
 `CLAUDE_OPTIMIZE` fails with `EDQUOT` when the budget of the system's own AI
-work is used up (ADR-0063): the client then uses its built-in rules.
+work is used up (ADR-0064): the client then uses its built-in rules.
 
 The conversation of `ASK` is a list of turns, oldest first. Each turn is
 one byte for the author (0 the user, 1 Claude), the text length as 4 bytes
@@ -86,7 +86,7 @@ diagnosis uses `claude-haiku-5-5` at low effort with at most 2,048 answer
 tokens. The assistant and the optimization mark the tools and the system
 prompt for the prompt cache and cache the conversation as it grows.
 
-## Usage and budget (ADR-0063)
+## Usage and budget (ADR-0064)
 
 After each request `claude-d` adds the tokens the API reported to the
 ledger in `/disk/FoddiOS/ai-usage.txt`, under the feature that asked

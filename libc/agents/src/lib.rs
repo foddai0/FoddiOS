@@ -1,4 +1,4 @@
-//! AI agents in FoddiOS (ADR-0063): which providers the user configured,
+//! AI agents in FoddiOS (ADR-0064): which providers the user configured,
 //! which of them does which task, how many tokens each feature used, what
 //! that costs by the providers' public price lists, and the budget that
 //! stops background work before it runs up the user's bill.

@@ -302,7 +302,7 @@ claude.confirm.deny = Non consentire
 claude.disk = il disco
 claude.action.list_root = Ha guardato il disco
 settings.nav.agents = Agenti AI
-# AI agents > Usage (ADR-0063)
+# AI agents > Usage (ADR-0064)
 settings.usage = Consumi e budget
 settings.usage.desc = Token e costo stimato di ogni funzione, e il limite di spesa
 settings.usage.unavailable = Il servizio AI non ha risposto.

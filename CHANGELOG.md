@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- AI agents, usage and budgets (ADR-0063, step 1): the Claude section of
+- AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
   Settings is now "AI agents", with a "Usage and budget" page: tokens and
   estimated cost of each feature (diagnosis, storage optimization, the
   user's chats) and provider for today and this month, and daily and

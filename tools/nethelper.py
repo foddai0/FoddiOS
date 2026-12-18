@@ -338,7 +338,7 @@ def agent_round_blocks(k, steps=AGENT_STEPS):
     ]
 
 
-# Token counts of the stand-in API (ADR-0063), so the tests can check what
+# Token counts of the stand-in API (ADR-0064), so the tests can check what
 # claude-d records: the first request of a question that uses the prompt
 # cache writes 1200 tokens to it, the later rounds of its tool loop read
 # them back; 100 more input tokens per request plus 10 per message; the
@@ -351,7 +351,7 @@ def start_usage(request, k):
             "output_tokens": 1}
 
 
-# What FoddiOS must send for each kind of work (ADR-0063): the assistant
+# What FoddiOS must send for each kind of work (ADR-0064): the assistant
 # on Claude Opus 5.5 with the prompt cache, the storage optimization on
 # Claude Sonnet 5.5 at low effort with the cache, a diagnosis on Claude
 # Haiku 5.5 at low effort, with a small answer limit, without the cache

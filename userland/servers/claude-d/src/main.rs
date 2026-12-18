@@ -19,7 +19,7 @@
 //! Every request is recorded with the tokens it used, under the feature
 //! that asked for it, and the system's own work (diagnoses, optimization)
 //! stops when it reaches the user's daily or monthly budget
-//! (`account.rs`, ADR-0063). The assistant runs on Claude Opus 5.5; the
+//! (`account.rs`, ADR-0064). The assistant runs on Claude Opus 5.5; the
 //! background work uses cheaper models.
 //!
 //! One answer streams at a time; `NEXT` blocks the server while it waits

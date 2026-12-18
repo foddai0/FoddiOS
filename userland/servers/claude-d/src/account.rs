@@ -1,4 +1,4 @@
-//! What the AI work costs (ADR-0063): the usage ledger, the budget of the
+//! What the AI work costs (ADR-0064): the usage ledger, the budget of the
 //! system's own work, and the agents configuration.
 //!
 //! Every request claude-d sends is recorded here with the tokens the API

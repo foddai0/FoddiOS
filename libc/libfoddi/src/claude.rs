@@ -42,7 +42,7 @@ pub const CLAUDE_OPTIMIZE: u64 = 9;
 /// The result of the pending [`PIECE_TOOL`]: text in the buffer
 /// (`data[0]` length), `data[1]` = 1 when it is an error.
 pub const CLAUDE_TOOL_RESULT: u64 = 10;
-/// The usage ledger (ADR-0063): the reply's buffer holds its text
+/// The usage ledger (ADR-0064): the reply's buffer holds its text
 /// (`foddi_agents::usage`, `data[0]` bytes); `data[1]` and `data[2]` are
 /// the daily and monthly caps of the system's own AI work in
 /// nano-dollars (0: no cap), `data[3]` is 0 while that work may go on, 1

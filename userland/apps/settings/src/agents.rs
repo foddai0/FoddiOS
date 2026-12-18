@@ -1,4 +1,4 @@
-//! AI agents > Usage (ADR-0063): how many tokens each feature used and
+//! AI agents > Usage (ADR-0064): how many tokens each feature used and
 //! what that costs by the providers' public price lists, the system's own
 //! work kept apart from the user's chats, and the budget that stops the
 //! background work when it is reached.
