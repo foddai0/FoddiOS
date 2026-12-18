@@ -2,6 +2,8 @@
 
 ![The FoddiOS desktop](docs/screenshots/desktop.png)
 
+**[Watch the 1.0.0 demo video](docs/media/foddios-1.0.0-demo.mp4)** (1 min 48 s, also attached to the [latest release](https://github.com/foddai0/foddios/releases/latest)).
+
 > I'm Valerio, a product designer with no background in writing code. FoddiOS is
 > my free-time project: an operating system built from scratch together with
 > Claude, to learn how an OS really works and what it becomes when AI is part of
@@ -16,31 +18,36 @@ The project website, with the roadmap and progress, is at
 
 FoddiOS is an operating system written from scratch in Rust: a microkernel for
 x86_64 with its own drivers, file system, network stack, TLS, desktop and apps.
-It boots from an ISO in QEMU or VirtualBox. Claude is built in: connect an
-Anthropic API key and Claude can answer, search the web and work with your files
-and apps. The interface is in English and Italian.
+It boots from an ISO in QEMU or VirtualBox. An AI assistant is part of the
+system: it answers, searches the web and works with your files and apps, and it
+can watch over the system's health and security. You choose the model behind it.
+Today it works with Anthropic's Claude models through your own API key; models
+that run locally on your own machine are in development. The interface is in
+English and Italian.
 
 The code is written by Claude through Claude Code. Every feature is asked for,
 directed and tested by me.
 
-| Lock screen | Files |
+| Files | Settings |
 |---|---|
-| ![Lock screen](docs/screenshots/lock-screen.png) | ![Files](docs/screenshots/files.png) |
-| **A Windows program (Win32, built with MinGW)** | **Light mode** |
-| ![A Windows program](docs/screenshots/windows-program.png) | ![Light mode](docs/screenshots/appearance-light.png) |
-| **Connect Claude with your API key** | **Web browser** |
-| ![Connect Claude](docs/screenshots/claude.png) | ![Browser](docs/screenshots/browser.png) |
+| ![Files](docs/screenshots/files.png) | ![Settings](docs/screenshots/settings.png) |
+| **A Windows program (Win32, built with MinGW)** | **Web browser** |
+| ![A Windows program](docs/screenshots/windows-program.png) | ![Browser](docs/screenshots/browser.png) |
+| **Task Manager** | **Signed automatic updates** |
+| ![Task Manager](docs/screenshots/task-manager.png) | ![Updates](docs/screenshots/updates.png) |
 
-The screenshots show the Orange theme, in dark mode unless noted.
+The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
+theme in dark mode.
 
 ### Themes
 
 Settings > Appearance switches between light and dark mode and three colour
-themes, built on design tokens and checked for WCAG AA contrast.
+themes (Orange, Maestrale, Violet), built on design tokens and checked for
+WCAG AA contrast.
 
-| Orange | Maestrale | Violet |
-|---|---|---|
-| ![Orange theme, dark mode](docs/screenshots/theme-orange-dark.png) | ![Maestrale theme, dark mode](docs/screenshots/theme-maestrale-dark.png) | ![Violet theme, dark mode](docs/screenshots/theme-violet-dark.png) |
+| Dark mode | Light mode |
+|---|---|
+| ![Maestrale theme, dark mode](docs/screenshots/appearance-dark.png) | ![Maestrale theme, light mode](docs/screenshots/appearance-light.png) |
 
 ## Download
 

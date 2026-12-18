@@ -15,7 +15,7 @@ What FoddiOS has today: a microkernel and servers written in Rust, no POSIX laye
 
 ## Decision
 - **Now: option 3**, a browser with FoddiOS's own engine, written from the WHATWG HTML and URL standards and the CSS 2.1 specification, with no code from other engines or libraries. Nothing third-party is used; if a later step wants an existing library (for example a JavaScript engine), it will be chosen with a compatible license (MIT, BSD, Apache-2.0 or MPL-2.0), written down in an ADR and named clearly to Valerio first.
-- **Later: option 4** for full compatibility, as part of M25 (Chromium, Electron and Claude Desktop): no separate native Chromium port.
+- **Later: option 4** for full compatibility, as part of M25 (Chromium and Electron): no separate native Chromium port.
 - **The engine** is the host-tested crate `libc/web` (`foddi-web`, `no_std` + `alloc`):
   - `url`: absolute URLs (`http`, `https`, `about:`), resolving links, dot segments, percent-encoding; what is typed in the address bar becomes a URL or a search.
   - `text` and `entity`: UTF-8 and windows-1252 (what pages call ISO-8859-1), the charset from the header or a `<meta>` tag, character references.
