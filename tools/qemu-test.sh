@@ -214,6 +214,16 @@ if [[ "$EXPECT" == "timeout" ]]; then
 fi
 wait "$QEMU_PID"
 STATUS=$?
+if [[ "$EXPECT" == "timeout" && -z "$EARLY" && $STATUS -eq 0 ]]; then
+    # The system restarted or powered off by itself (QEMU runs with
+    # -no-reboot) between two looks at the log, right after printing the
+    # last expected line, as the update test's restart does: that counts
+    # as stopped early when every line is there.
+    EARLY=1
+    for text in "$@"; do
+        grep -qF -- "$text" "$LOG" 2>/dev/null || { EARLY=""; break; }
+    done
+fi
 [[ -n "$EARLY" ]] && STATUS=124
 [[ -n "$KEYS_PID" ]] && wait "$KEYS_PID" 2>/dev/null
 HOST_STATUS=0
