@@ -587,6 +587,7 @@ pub const PANEL_RIGHT: Icon = Icon(&[
 pub const CHEVRON_RIGHT: Icon = Icon(&[3, 576, 1152, 960, 768, 576, 384]);
 pub const CHEVRON_DOWN: Icon = Icon(&[3, 384, 576, 768, 960, 1152, 576]);
 pub const CHEVRON_LEFT: Icon = Icon(&[3, 960, 1152, 576, 768, 960, 384]);
+pub const CHEVRON_UP: Icon = Icon(&[3, 1152, 960, 768, 576, 384, 960]);
 pub const CHECK: Icon = Icon(&[3, 1280, 384, 576, 1088, 256, 768]);
 pub const X: Icon = Icon(&[2, 1152, 384, 384, 1152, 2, 384, 384, 1152, 1152]);
 pub const MINUS: Icon = Icon(&[2, 320, 768, 1216, 768]);

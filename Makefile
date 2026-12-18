@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/math libc/calc libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/math libc/calc libc/accounts libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -228,6 +228,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/textmode.iso textmode
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/servertest.iso server
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmnettest.iso vmnettest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmlinuxtest.iso vmlinuxtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/com2test.iso com2
 
 # A processor model with the supervisor protections (SMEP, SMAP, UMIP),
@@ -437,14 +438,20 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   $(TIME_SCRIPT)
 
 # Date and time (end of the second boot, ADR-0045): a click on the
-# taskbar clock opens the calendar (its panel at 936,266), the arrow goes
-# to the next month, and the button opens Settings on the Date & time
+# taskbar clock opens the calendar (its panel at 936,286), the down arrow
+# goes to the next month, the title zooms out to the year, the March tile
+# zooms back in, the wheel pages on, and the button opens Settings on the
+# Date & time
 # page (window content from 66,80). There: "Sync now" asks the stand-in
 # time server again, the automatic switch goes off and on, and the time
 # zone row opens the list (Rome in view), where London is the fifth row.
 TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_calendar_open wait:1 \
   dump:build/screen-calendar-$$fw.ppm \
-  move:-2000,-2000 move:1236,386 press release until:shell:_calendar_Next wait:0.5 \
+  move:-2000,-2000 move:1236,370 press release until:shell:_calendar_Next wait:0.5 \
+  move:-2000,-2000 move:1050,370 press release until:shell:_calendar_Title until:(Year) wait:0.5 \
+  dump:build/screen-calendar-year-$$fw.ppm \
+  move:-2000,-2000 move:1141,430 press release until:shell:_calendar_Cell(2) until:-03_(Month) wait:0.5 \
+  wheel:1 until:shell:_calendar_scrolled until:-04_(Month) wait:0.5 \
   move:-2000,-2000 move:1016,705 press release until:settings:_page_time wait:1.5 \
   dump:build/screen-settings-time-$$fw.ppm \
   move:-2000,-2000 move:868,216 press release until:timed:_sync_asked until:timed:_local_time wait:1 \
@@ -459,7 +466,7 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
 
 # USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
 # keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB
@@ -578,6 +585,17 @@ $(USB_DISK):
 
 disk: $(DISK)
 
+# The Linux test guest of the virtual machine monitor (V3): a small kernel
+# and a BusyBox initramfs, downloaded and built by tools/mklinux-guest.sh
+# (cached in ~/.cache/foddios), on the disk of the Linux VM test.
+LINUX_GUEST := build/linux-guest/bzImage
+LINUX_DISK := build/test/linux-disk.img
+$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/udhcpc.script
+	tools/mklinux-guest.sh build/linux-guest
+$(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
+	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
+
+
 # The whole suite, one part after the other. The parts only read what
 # test-deps builds, so tools/docker-gate.sh can run them side by side, each
 # in its own container (its own copy of build/ and its own network ports).
@@ -590,7 +608,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
+test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS)
 
 # The host-side unit tests of the libc crates.
 test-host:
@@ -855,7 +873,7 @@ test-boot: test-deps
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \
+	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
@@ -876,11 +894,12 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=151c2a 723,762=14b8a6 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
+	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
-	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
+	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
+	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
@@ -1039,6 +1058,7 @@ test-boot: test-deps
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
+	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/sharing; \
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
@@ -1065,7 +1085,7 @@ test-boot: test-deps
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
-	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
+	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
@@ -1102,9 +1122,10 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
-	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
-	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
-	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
+	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
+	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
 	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
@@ -1127,12 +1148,37 @@ test-boot: test-deps
 	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
-	    "netd: switch port for 02:fd:00:00:00:01" "netd: switch port for 02:fd:00:00:00:02" \
+	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
 	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
 	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
-	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" || exit 1; \
+	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" \
+	    "netd: NAT switch port for 02:fd:00:00:00:03" "netd: internal switch port for 02:fd:00:00:00:05" \
+	    "vm3: guest: DHCP lease 192.168.137.103, gateway 192.168.137.1" \
+	    "vm4: guest: DHCP lease 192.168.137.104, gateway 192.168.137.1" \
+	    "vm5: guest: DHCP lease 192.168.138.105, gateway 0.0.0.0" \
+	    "vm3: guest: ping 192.168.137.1: reply" "vm4: guest: ping 192.168.137.1: reply" \
+	    "vm3: guest: ping 10.0.2.2: reply" "vm4: guest: ping 10.0.2.2: reply" \
+	    "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	    "vm5: guest: ping 10.0.2.2: no ARP reply" "vm5: guest: ping 192.168.137.103: no ARP reply" \
+	    "vm3: guest halted" "vm4: guest halted" "vm5: guest halted" || exit 1; \
 	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
+	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
+	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
+	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
+	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
+	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
+	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
+	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
+	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
+	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest halted" \
+	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
+	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
+	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
+	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 

@@ -7,7 +7,8 @@
 //! web administration panel's state), 3 = the update service's endpoint
 //! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
 //! 6 = netd endpoint (SEND, administrator badge, so it may change the
-//! firewall), 7 = the time service `timed` (SEND).
+//! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
+//! time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
@@ -2325,9 +2326,11 @@ impl Settings<'_> {
                 self.security.reload();
                 match self.security.summary {
                     Some(s) => println!(
-                        "settings: security: score {}, {} finding(s)",
+                        "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
                         foddi_scan::score::score(&s),
-                        s.findings()
+                        s.findings(),
+                        s.listening,
+                        s.exposed
                     ),
                     None => println!("settings: security: securityd not reachable"),
                 }

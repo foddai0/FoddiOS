@@ -516,6 +516,7 @@ settings.remote.code = Codice di configurazione: {}
 settings.remote.ready = Password impostata
 settings.remote.off = Disattivata: il pannello web e la condivisione file (SMB, NFS) non sono attivi
 settings.remote.restart = Diventa effettiva al riavvio del computer
+app.taskmgr = Gestione attività
 taskmgr.cpu = Processore
 taskmgr.memory = Memoria
 taskmgr.free = {} liberi
@@ -614,7 +615,9 @@ settings.fw.scope.anyone = Chiunque
 settings.fw.recent = Bloccati di recente
 settings.fw.recent.none = Non è stato ancora bloccato nulla.
 
+# Disk Manager (ADR-0031)
 # Disk Manager (ADR-0048)
+app.disks = Gestione dischi
 disks.nav.overview = Panoramica
 disks.nav.disks = Dischi
 disks.nav.volumes = Volumi e RAID
@@ -730,7 +733,7 @@ time.syncing = Sincronizzazione...
 time.auto = Imposta l'ora automaticamente
 time.auto.desc = Dai server dell'ora su internet (NTP), ogni ora; il server vede il tuo indirizzo IP
 time.server = Server dell'ora
-time.server.desc = Da dove arriva l'ora esatta
+time.server.desc = Da dove arriva l'ora esatta (predefinito: Cloudflare, oppure Google se non risponde)
 time.server.off = Attiva l'ora automatica per scegliere un server
 time.zone = Fuso orario
 day.full.0 = domenica
@@ -837,6 +840,8 @@ settings.security.not_scanned = La prima scansione completa del disco parte un m
 settings.security.no_network = Attiva il rilevamento in Rete e Internet > Dispositivi per controllare anche la rete di casa.
 settings.security.ask_claude = Chiedi a Claude "com'è la mia sicurezza?" per un consiglio su ogni problema.
 settings.security.disclaimer = Un'indicazione di massima dai controlli di FoddiOS, non una garanzia che questo computer o la tua rete siano sicuri.
+settings.security.listening = Servizi in ascolto: {}
+settings.security.reachable = raggiungibili da altri dispositivi: {}
 settings.security.list = Cosa è stato trovato
 settings.security.clean = Nessun problema trovato dai controlli eseguiti.
 settings.security.known = File dannosi conosciuti

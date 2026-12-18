@@ -516,6 +516,7 @@ settings.remote.code = Setup code: {}
 settings.remote.ready = Password set
 settings.remote.off = Off: the web panel and file sharing (SMB, NFS) are not running
 settings.remote.restart = Takes effect when you restart the computer
+app.taskmgr = Task Manager
 taskmgr.cpu = Processor
 taskmgr.memory = Memory
 taskmgr.free = {} free
@@ -614,7 +615,9 @@ settings.fw.scope.anyone = Anyone
 settings.fw.recent = Recently blocked
 settings.fw.recent.none = Nothing has been blocked yet.
 
+# Disk Manager (ADR-0031)
 # Disk Manager (ADR-0048)
+app.disks = Disk Manager
 disks.nav.overview = Overview
 disks.nav.disks = Disks
 disks.nav.volumes = Volumes & RAID
@@ -730,7 +733,7 @@ time.syncing = Syncing...
 time.auto = Set the time automatically
 time.auto.desc = From internet time servers (NTP), every hour; the server sees your IP address
 time.server = Time server
-time.server.desc = Where the exact time comes from
+time.server.desc = Where the exact time comes from (Cloudflare by default, Google if it does not answer)
 time.server.off = Turn on the automatic time to choose a server
 time.zone = Time zone
 day.full.0 = Sunday
@@ -837,6 +840,8 @@ settings.security.not_scanned = The first full scan of the disk runs a minute af
 settings.security.no_network = Turn on network discovery in Network & internet > Devices to check your home network too.
 settings.security.ask_claude = Ask Claude "how is my security?" for advice on each finding.
 settings.security.disclaimer = A rough guide from the checks FoddiOS runs, not a guarantee that this computer or your network is safe.
+settings.security.listening = Services listening: {}
+settings.security.reachable = reachable from other devices: {}
 settings.security.list = What was found
 settings.security.clean = No problems found by the checks that ran.
 settings.security.known = Known malicious files

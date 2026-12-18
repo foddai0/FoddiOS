@@ -114,6 +114,19 @@ pub struct Fadt {
     pub s5: Option<(u8, u8)>,
     /// Hardware-reduced ACPI: there are no PM1 registers.
     pub hardware_reduced: bool,
+    /// ISA interrupt of the System Control Interrupt (SCI).
+    pub sci_int: u16,
+    /// PM1a and PM1b event blocks (I/O ports; 0 = absent) and their
+    /// length in bytes: the status register is the first half, the enable
+    /// register the second (section 4.8.3.1).
+    pub pm1a_event: u16,
+    pub pm1b_event: u16,
+    pub pm1_event_len: u8,
+    /// The power button is a fixed feature (PWR_BUTTON flag clear): it sets
+    /// PWRBTN_STS in PM1 status and raises the SCI when PWRBTN_EN is set.
+    pub fixed_power_button: bool,
+    /// Sleep control register of hardware-reduced ACPI (section 4.8.3.7).
+    pub sleep_control: Option<Register>,
 }
 
 /// Decodes a Generic Address Structure (12 bytes) if it names an I/O port
@@ -188,10 +201,15 @@ pub fn fadt() -> Option<Fadt> {
         acpi_enable: t[52],
         pm1a_control: u32_at(t, 64).min(0xffff) as u16,
         pm1b_control: u32_at(t, 68).min(0xffff) as u16,
+        sci_int: u16::from_le_bytes([t[46], t[47]]),
+        pm1a_event: u32_at(t, 56).min(0xffff) as u16,
+        pm1b_event: u32_at(t, 60).min(0xffff) as u16,
+        pm1_event_len: t[88],
         ..Fadt::default()
     };
     let flags = u32_at(t, 112);
     fadt.hardware_reduced = flags & (1 << 20) != 0;
+    fadt.fixed_power_button = flags & (1 << 4) == 0 && !fadt.hardware_reduced;
     // The reset register exists from FADT revision 2 (table length 129+)
     // when the RESET_REG_SUP flag (bit 10) is set.
     if t.len() >= 129 && flags & (1 << 10) != 0 {
@@ -199,12 +217,21 @@ pub fn fadt() -> Option<Fadt> {
     }
     // The extended PM1 control blocks replace the 32-bit fields when set.
     if t.len() >= 196 {
+        if let Some(Register::Io(p)) = generic_address(&t[148..160]) {
+            fadt.pm1a_event = p;
+        }
+        if let Some(Register::Io(p)) = generic_address(&t[160..172]) {
+            fadt.pm1b_event = p;
+        }
         if let Some(Register::Io(p)) = generic_address(&t[172..184]) {
             fadt.pm1a_control = p;
         }
         if let Some(Register::Io(p)) = generic_address(&t[184..196]) {
             fadt.pm1b_control = p;
         }
+    }
+    if t.len() >= 256 {
+        fadt.sleep_control = generic_address(&t[244..256]);
     }
     let dsdt_phys = match (t.len() >= 148).then(|| u64_at(t, 140)) {
         Some(x) if x != 0 => x,
