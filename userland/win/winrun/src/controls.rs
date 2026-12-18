@@ -1741,17 +1741,35 @@ fn box_buttons(kind: u32) -> &'static [(u64, &'static str)] {
 /// client area of `cw` x `ch` and dialog procedure `proc_` (a winrun
 /// function). Fill it with `add_control` and run it with `run_modal`.
 pub fn code_dialog(owner: u64, caption: &str, cw: i32, ch: i32, proc_: u64) -> u64 {
+    make_code_dialog(owner, caption, cw, ch, proc_, false)
+}
+
+/// A dialog made in code, centred over its owner when it has one (as
+/// the colour and font dialogs are on Windows).
+pub fn code_dialog_centred(owner: u64, caption: &str, cw: i32, ch: i32, proc_: u64) -> u64 {
+    make_code_dialog(owner, caption, cw, ch, proc_, true)
+}
+
+fn make_code_dialog(owner: u64, caption: &str, cw: i32, ch: i32, proc_: u64, centred: bool) -> u64 {
     ensure_registered();
     let Some(class) = user::find_class("#32770") else { return 0 };
+    let (w, h) = (cw + 2, ch + libfoddi::display::TITLE_HEIGHT + 1);
+    let (x, y) = match user::window(owner).filter(|_| centred) {
+        Some(o) => {
+            let r = o.rect;
+            ((r.x + (r.w - w) / 2).max(0), (r.y + (r.h - h) / 2).max(0))
+        }
+        None => (user::CW_USEDEFAULT, 0),
+    };
     let h = user::create(Create {
         ex_style: 0,
         class,
         name: caption.into(),
         style: ws::POPUP | ws::CAPTION,
-        x: user::CW_USEDEFAULT,
-        y: 0,
-        w: cw + 2,
-        h: ch + libfoddi::display::TITLE_HEIGHT + 1,
+        x,
+        y,
+        w,
+        h,
         parent: owner,
         menu: 0,
         instance: 0,

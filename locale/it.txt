@@ -267,6 +267,22 @@ winrun.all_files = Tutti i file
 winrun.file_not_found = {}: file non trovato. Controlla il nome e riprova.
 winrun.path_not_found = La cartella {} non esiste.
 winrun.replace_file = {} esiste già. Vuoi sostituirlo?
+winrun.colour = Colore
+winrun.basic_colours = Colori di base:
+winrun.custom_colours = Colori personalizzati:
+winrun.red = Rosso:
+winrun.green = Verde:
+winrun.blue = Blu:
+winrun.add_custom = Aggiungi ai colori personalizzati
+winrun.font_dialog = Carattere
+winrun.font = Tipo di carattere:
+winrun.font_style = Stile:
+winrun.font_size = Dimensione:
+winrun.sample = Esempio
+winrun.sample_text = Aa Bb 123
+winrun.style_regular = Normale
+winrun.style_medium = Medio
+winrun.style_semibold = Semigrassetto
 
 # App Claude
 claude.connect.title = Collega Claude

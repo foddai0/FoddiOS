@@ -11,7 +11,7 @@ BEGIN
         MENUITEM "&Save\tCtrl+S", IDM_SAVE
         MENUITEM "Save &As...", IDM_SAVEAS
         MENUITEM SEPARATOR
-        MENUITEM "E&xit", IDM_EXIT
+        MENUITEM "E&xit\tCtrl+Q", IDM_EXIT
     END
     POPUP "&Edit"
     BEGIN
@@ -20,6 +20,11 @@ BEGIN
         MENUITEM "&Paste\tCtrl+V", IDM_PASTE
         MENUITEM SEPARATOR
         MENUITEM "Select &all\tCtrl+A", IDM_SELALL
+    END
+    POPUP "F&ormat"
+    BEGIN
+        MENUITEM "&Font...\tCtrl+T", IDM_FONT
+        MENUITEM "&Colour...\tCtrl+K", IDM_COLOUR
     END
     POPUP "&Help"
     BEGIN
@@ -32,4 +37,7 @@ BEGIN
     "N", IDM_NEW, VIRTKEY, CONTROL
     "S", IDM_SAVE, VIRTKEY, CONTROL
     "O", IDM_OPEN, VIRTKEY, CONTROL
+    "Q", IDM_EXIT, VIRTKEY, CONTROL
+    "T", IDM_FONT, VIRTKEY, CONTROL
+    "K", IDM_COLOUR, VIRTKEY, CONTROL
 END

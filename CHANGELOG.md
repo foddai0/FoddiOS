@@ -443,6 +443,13 @@ Release (`docs/RELEASING.md`).
   `WM_SETCURSOR` and shown by the display server, which has new pointer
   shapes (text, wait, cross, hand, move, not allowed) that programs pick
   per window (`SURFACE_CURSOR`).
+- Windows programs, day 15: fonts and more common dialogs. Font
+  enumeration over the bundled Geist faces, `GetTextExtentExPoint`,
+  `GetCharWidth32`, `GetCharABCWidths`, `GetGlyphIndices`, private fonts;
+  `ChooseColor`, `ChooseFont`, `PrintDlg` and `PageSetupDlg` (no printer);
+  the Common Item Dialog (`IFileOpenDialog`, `IFileSaveDialog`,
+  `IShellItem`). Text in Windows programs advances by whole pixels, so
+  character widths add up to text extents. xnote.exe has a Format menu.
 
 ### Fixed
 - The Linux VM test no longer fails when a late kernel message lands in the guest's

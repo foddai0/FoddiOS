@@ -211,7 +211,7 @@ extern "win64" fn GetObjectW(h: u64, size: i32, out: u64) -> i32 {
 
 // ---- Fonts ---------------------------------------------------------------------
 
-fn put_logfont(out: u64, log: &LogFont, unicode: bool) {
+pub(crate) fn put_logfont(out: u64, log: &LogFont, unicode: bool) {
     let total = if unicode { 92 } else { 60 };
     // SAFETY: the program's LOGFONT.
     unsafe { core::ptr::write_bytes(out as *mut u8, 0, total) };
@@ -228,7 +228,7 @@ fn put_logfont(out: u64, log: &LogFont, unicode: bool) {
     user::write_text(&name, out + 28, 32, unicode);
 }
 
-fn face_name(log: &LogFont) -> alloc::string::String {
+pub(crate) fn face_name(log: &LogFont) -> alloc::string::String {
     let n = log.face_name.iter().position(|&c| c == 0).unwrap_or(32);
     if n == 0 {
         return if log.fixed { "Geist Mono".into() } else { "Geist".into() };
@@ -353,6 +353,12 @@ fn text_metrics(dc: u64, out: u64, unicode: bool) -> BOOL {
         Some(Object::Font { log, .. }) => *log,
         _ => return FALSE,
     };
+    put_text_metrics(face, &log, out, unicode);
+    TRUE
+}
+
+/// Fills a `TEXTMETRICA`/`W` for bundled face `face` asked for as `log`.
+pub(crate) fn put_text_metrics(face: usize, log: &LogFont, out: u64, unicode: bool) {
     let f = gdi::face(face);
     let (ascent, descent) = (f.ascent, f.descent.abs());
     // The cell is ascent plus descent; the rest of the face's line
@@ -366,7 +372,11 @@ fn text_metrics(dc: u64, out: u64, unicode: bool) -> BOOL {
         (f.line_height - height).max(0),
         gdi::text_width(face, "x"),
         gdi::text_width(face, "W"),
-        if log.weight == 0 { 400 } else { log.weight as i32 },
+        if log.weight == 0 {
+            gdi::face_style(face).map_or(400, |s| s.0 as i32)
+        } else {
+            log.weight as i32
+        },
         0,
         96,
         96,
@@ -397,7 +407,6 @@ fn text_metrics(dc: u64, out: u64, unicode: bool) -> BOOL {
         *((out + at + 3) as *mut u8) = 6 | (!log.fixed) as u8;
         *((out + at + 4) as *mut u8) = 0;
     }
-    TRUE
 }
 
 extern "win64" fn GetTextMetricsA(dc: u64, out: u64) -> BOOL {
@@ -410,14 +419,14 @@ extern "win64" fn GetTextMetricsW(dc: u64, out: u64) -> BOOL {
 
 fn text_face(dc: u64, cap: i32, out: u64, unicode: bool) -> i32 {
     let Some(d) = gdi::dc(dc) else { return 0 };
-    let name = match gdi::get(d.font) {
-        Some(Object::Font { log, .. }) => face_name(log),
-        _ => "Geist".into(),
-    };
+    // As Windows names the face it drew with when the requested one is
+    // missing, this is the bundled family the font was matched to.
+    let fixed = gdi::face_style(d.face()).is_some_and(|s| s.1);
+    let name = if fixed { "Geist Mono" } else { "Geist" };
     if out == 0 {
-        return user::text_len(&name, unicode) as i32 + 1;
+        return user::text_len(name, unicode) as i32 + 1;
     }
-    user::write_text(&name, out, cap.max(0) as usize, unicode) as i32
+    user::write_text(name, out, cap.max(0) as usize, unicode) as i32
 }
 
 extern "win64" fn GetTextFaceA(dc: u64, cap: i32, out: u64) -> i32 {

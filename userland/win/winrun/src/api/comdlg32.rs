@@ -28,9 +28,8 @@ use foddi_locale::{Lang, tr};
 use libfoddi::println;
 
 exports! {
-    ChooseColorA, ChooseColorW, ChooseFontA, ChooseFontW, CommDlgExtendedError, GetFileTitleA,
-    GetFileTitleW, GetOpenFileNameA, GetOpenFileNameW, GetSaveFileNameA, GetSaveFileNameW,
-    PrintDlgA, PrintDlgW,
+    CommDlgExtendedError, GetFileTitleA, GetFileTitleW, GetOpenFileNameA, GetOpenFileNameW,
+    GetSaveFileNameA, GetSaveFileNameW,
 }
 
 type BOOL = i32;
@@ -50,15 +49,16 @@ const ID_FOLDER: u64 = 0x440;
 const ID_UP: u64 = 0x4a0;
 
 /// The program's `OPENFILENAME`, read.
-struct Request {
-    owner: u64,
-    filters: Vec<(String, Vec<String>)>,
-    filter_index: usize,
-    file: String,
-    initial_dir: String,
-    title: String,
-    flags: u32,
-    def_ext: String,
+#[derive(Default)]
+pub(crate) struct Request {
+    pub(crate) owner: u64,
+    pub(crate) filters: Vec<(String, Vec<String>)>,
+    pub(crate) filter_index: usize,
+    pub(crate) file: String,
+    pub(crate) initial_dir: String,
+    pub(crate) title: String,
+    pub(crate) flags: u32,
+    pub(crate) def_ext: String,
 }
 
 /// An open dialog's state.
@@ -230,6 +230,20 @@ fn file_dialog(p: u64, unicode: bool, save: bool) -> BOOL {
         return FALSE;
     }
     let req = read_request(p, unicode);
+    match pick(&req, save) {
+        Some((path, filter)) => answer(p, unicode, &path, filter),
+        None => {
+            state().error = 0;
+            FALSE
+        }
+    }
+}
+
+/// Asks for a file as `req` describes: on the display, or without one
+/// the name the program proposed when it is usable. Logs the answer;
+/// gives the full path and the filter chosen (from 1). Also used by the
+/// Common Item Dialog (`filedialog`).
+pub(crate) fn pick(req: &Request, save: bool) -> Option<(String, usize)> {
     let cwd = process::get().cwd.clone();
     // The folder of the proposed file, else the initial folder, else the
     // current one.
@@ -250,7 +264,7 @@ fn file_dialog(p: u64, unicode: bool, save: bool) -> BOOL {
         req.title.clone()
     };
     let chosen = if user::has_display() {
-        run_dialog(&req, &start, &title, save, lang)
+        run_dialog(req, &start, &title, save, lang)
     } else {
         // Headless: the name the program proposed, when it is usable.
         let proposed = (!req.file.is_empty()).then(|| full(&start, &req.file)).flatten();
@@ -259,17 +273,11 @@ fn file_dialog(p: u64, unicode: bool, save: bool) -> BOOL {
             .filter(|p| save || exists(p))
             .map(|p| (p, req.filter_index))
     };
-    match chosen {
-        Some((path, filter)) => {
-            println!("winrun: {name} file dialog '{title}': {path}");
-            answer(p, unicode, &path, filter)
-        }
-        None => {
-            println!("winrun: {name} file dialog '{title}': cancelled");
-            state().error = 0;
-            FALSE
-        }
+    match &chosen {
+        Some((path, _)) => println!("winrun: {name} file dialog '{title}': {path}"),
+        None => println!("winrun: {name} file dialog '{title}': cancelled"),
     }
+    chosen
 }
 
 // ---- The dialog on the display -------------------------------------------------
@@ -350,14 +358,14 @@ fn dlg(h: u64) -> Option<&'static mut Dlg> {
     state().dialogs.get_mut(&h)
 }
 
-fn item(h: u64, id: u64) -> u64 {
+pub(crate) fn item(h: u64, id: u64) -> u64 {
     user::children(h)
         .into_iter()
         .find(|&c| user::window(c).is_some_and(|w| w.id == id))
         .unwrap_or(0)
 }
 
-fn set_text(h: u64, s: &str) {
+pub(crate) fn set_text(h: u64, s: &str) {
     let buf = user::encode(s, true);
     user::send(h, wm::SETTEXT, 0, buf.as_ptr() as u64, true);
 }
@@ -568,33 +576,7 @@ extern "win64" fn GetFileTitleA(path: u64, buf: u64, cap: u16) -> i16 {
     file_title(path, buf, cap, false)
 }
 
-/// The colour, font and print dialogs are not there yet: cancelled.
-extern "win64" fn ChooseColorW(_p: u64) -> BOOL {
-    println!("winrun: {} colour dialog: cancelled", process::get().name);
-    state().error = 0;
-    FALSE
-}
-
-extern "win64" fn ChooseColorA(p: u64) -> BOOL {
-    ChooseColorW(p)
-}
-
-extern "win64" fn ChooseFontW(_p: u64) -> BOOL {
-    println!("winrun: {} font dialog: cancelled", process::get().name);
-    state().error = 0;
-    FALSE
-}
-
-extern "win64" fn ChooseFontA(p: u64) -> BOOL {
-    ChooseFontW(p)
-}
-
-extern "win64" fn PrintDlgW(_p: u64) -> BOOL {
-    println!("winrun: {} print dialog: cancelled", process::get().name);
-    state().error = 0;
-    FALSE
-}
-
-extern "win64" fn PrintDlgA(p: u64) -> BOOL {
-    PrintDlgW(p)
+/// Lets the colour, font and print dialogs in `choose` set the extended error.
+pub(crate) fn set_error(e: u32) {
+    state().error = e;
 }
