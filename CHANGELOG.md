@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- The power button (ADR-0053): pressing it, or an "ACPI shutdown" from a
+  hypervisor, shuts FoddiOS down like Start > Shut down; machines with
+  hardware-reduced ACPI can power off through the sleep control register
+  (not yet tried on such a machine).
 - Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
   a Linux kernel directly (64-bit boot protocol) and emulates a 16550
   serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
