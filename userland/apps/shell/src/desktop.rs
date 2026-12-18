@@ -4,7 +4,7 @@
 //! The taskbar spans the bottom of the main screen. In the middle sit the
 //! Start button (the FoddiOS mark, it opens the Start menu above it) and one
 //! icon per app: a short bar under an icon marks a running app, a longer
-//! orange bar the app in front, and a click opens the app or brings its
+//! accent-coloured bar the app in front, and a click opens the app or brings its
 //! window to the front. At the right are the system icons (Claude, the
 //! language) and the time and date; a click on the time and date opens
 //! the calendar flyout (`calendar`).
@@ -573,7 +573,7 @@ impl<'a> Desktop<'a> {
         let edge = Rect::new(0, BAR_Y, w, 1);
         c.fill_rect_alpha(edge, color::taskbar_edge(), color::taskbar_edge_alpha());
 
-        // Start: the FoddiOS mark on an orange tile.
+        // Start: the FoddiOS mark on a tile in the accent colour.
         hover_pill(&mut c, start, if menu_open { State::Hover } else { start_state });
         let tile = centred(start, TILE);
         c.fill_round_rect(tile, 8, color::primary());
@@ -589,7 +589,7 @@ impl<'a> Desktop<'a> {
         );
 
         // The apps: a coloured tile with a white line icon, and a bar under
-        // it while the app runs (long and orange for the app in front).
+        // it while the app runs (long and in the accent colour for the app in front).
         for (i, app) in APPS.iter().enumerate().take(PINNED) {
             let r = buttons[i];
             let ready = !app.program.is_empty();

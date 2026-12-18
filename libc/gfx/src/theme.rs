@@ -38,11 +38,12 @@ pub enum Theme {
 impl Theme {
     pub const ALL: [Theme; 3] = [Theme::Orange, Theme::Maestrale, Theme::Violet];
 
+    /// An unknown index gives Maestrale, the default theme (ADR-0062).
     pub const fn from_index(i: u32) -> Theme {
         match i {
-            1 => Theme::Maestrale,
+            0 => Theme::Orange,
             2 => Theme::Violet,
-            _ => Theme::Orange,
+            _ => Theme::Maestrale,
         }
     }
 
