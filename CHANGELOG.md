@@ -26,6 +26,11 @@ release moves it under its version when `develop` is merged into `main`.
   default look; a shared motion module (`foddi_gfx::anim`: durations,
   easing curves, timelines) that follows a new "animations" setting saved
   in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
+- Plan for a remote desktop with several screens (ADR-0063, roadmap
+  milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
+  client for Windows and for FoddiOS, so a FoddiOS machine without a
+  monitor is used from a PC, with one FoddiOS screen per monitor of the
+  client.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
