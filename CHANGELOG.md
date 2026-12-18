@@ -84,6 +84,11 @@ release moves it under its version when `develop` is merged into `main`.
   reads their banners and flags risks such as an open Telnet or an old
   camera web server; the map is saved in `FoddiOS/network-map` and Claude
   sees it.
+- Settings > Security: a score from 0 to 100 and the Security Center's
+  findings (malicious and disguised files, port scans, risks and known
+  vulnerabilities on the home network, ports open to anyone), each with
+  what to do about it; Claude's security report starts with the same
+  score (ADR-0044).
 - Security Center: after CISA's catalog it searches the NVD for the makers
   and programs of the home network's devices and warns about critical
   vulnerabilities. This product uses the NVD API but is not endorsed or
@@ -144,6 +149,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Desktop: windows that can be maximized can also be resized by dragging
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
+- Network: a manual IPv4 address (address and prefix, gateway, DNS server)
+  in Settings > Network & internet > Connection, next to Automatic
+  (DHCP). netd keeps it on the disk and uses it from the next start;
+  Settings pings the gateway after saving (backlog item NET5).
 
 - Windows programs, day 4: environment variables (the variables of a
   Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
