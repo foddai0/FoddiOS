@@ -320,10 +320,10 @@ pub fn icon_radius(size: i32, usual: i32) -> i32 {
     if bar.round_icons && bar.shape_everywhere { size / 2 } else { usual }
 }
 
-/// An app icon's tile (ADR-0069): `fill` as a soft top-to-bottom gradient
-/// (a little lighter at the top, a little deeper at the bottom) with a
-/// faint light rim at the top, so the tile reads as a lit surface rather
-/// than a flat block of colour. The glyph goes on top.
+/// An app icon's tile (ADR-0069): `fill`, flat in the upper part and a
+/// little deeper towards the bottom, with a faint light rim along the top
+/// edge, so the tile reads as a lit surface rather than a flat block of
+/// colour. The glyph goes on top.
 pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
     let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
     let white = Color::hex(0xffffff);
@@ -332,11 +332,7 @@ pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
     for y in area.y..area.bottom() {
         // 0 at the top, 255 at the bottom.
         let t = ((y - r.y) * 255 / (r.h - 1).max(1)) as u32;
-        let row = if t < 128 {
-            white.over(fill, (128 - t) * 40 / 128)
-        } else {
-            black.over(fill, (t - 128) * 34 / 128)
-        };
+        let row = if t <= 140 { fill } else { black.over(fill, (t - 140) * 44 / 115) };
         for x in area.x..area.right() {
             let cov = crate::round_rect_coverage(&r, radius, x, y);
             if cov > 0 {
