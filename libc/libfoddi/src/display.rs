@@ -85,6 +85,13 @@ pub const POINTER_EASE: u64 = 22;
 /// display server then drives the outputs through the GPU protocol.
 pub const GPU_REGISTER: u64 = 24;
 
+/// Any client: composition counters (ADR-0068). Reply: `data[0]` frames
+/// composed since start, `data[1]` pixels composed, `data[2]` time spent
+/// composing in time-stamp counter ticks, `data[3]` 1 when a GPU driver
+/// (virtio-gpu) drives the screens, 0 on the firmware framebuffer,
+/// `data[4]` the number of screens.
+pub const DISPLAY_STATS: u64 = 29;
+
 /// Clients: put text on the system clipboard. `cap` = memory holding
 /// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
 /// bytes empty the clipboard. The server keeps a copy. Reply: `data[0]`
@@ -628,6 +635,26 @@ impl Display {
     /// Shell only.
     pub fn client_gone(&self, client: u64) -> Result<(), i64> {
         self.call(CLIENT_GONE, &[client]).map(|_| ())
+    }
+}
+
+/// Composition counters ([`DISPLAY_STATS`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub frames: u64,
+    pub pixels: u64,
+    pub busy_ticks: u64,
+    /// A GPU driver drives the screens (else the firmware framebuffer).
+    pub gpu: bool,
+    pub screens: u64,
+}
+
+impl Display {
+    /// The composition counters.
+    pub fn stats(&self) -> Result<Stats, i64> {
+        let m = self.call(DISPLAY_STATS, &[])?;
+        let d = m.data;
+        Ok(Stats { frames: d[0], pixels: d[1], busy_ticks: d[2], gpu: d[3] == 1, screens: d[4] })
     }
 }
 

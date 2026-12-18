@@ -259,5 +259,6 @@ pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
 pub const POWER_BUTTON: u64 = 57;
+pub const SYS_PERF: u64 = 60;
 /// No such process.
 pub const ESRCH: i64 = -3;

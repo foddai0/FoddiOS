@@ -16,6 +16,11 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
+- Task Manager Performance view (ADR-0068): live animated charts of the
+  processor (per core), memory, each disk, the network, graphics and the
+  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
+  system calls, transfer rates and up time; new `sys_perf` system call and
+  I/O counters in the block drivers, netd and the display server.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

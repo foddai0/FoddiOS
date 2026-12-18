@@ -91,8 +91,10 @@ enum Service {
     Installer,
     /// The update service (About shows the running version).
     Updates,
-    /// System control (the process list, ending processes).
-    System,
+    /// System control (the process list, ending processes), plus a netd
+    /// badge of its own and storaged's look-only badge for the
+    /// performance graphs (the Task Manager, ADR-0068).
+    Monitor,
     /// netd, with a badge of its own for each start (the browser).
     Net,
     /// Disk management (`storaged`): the Disk Manager.
@@ -923,7 +925,9 @@ impl<'a> Desktop<'a> {
             args[0] |= core::mem::take(&mut self.settings_page) << 24;
         }
         let mut net_cap = None;
+        let mut storage_cap = None;
         let net_grants;
+        let monitor_grants;
         let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
@@ -974,7 +978,36 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
-            Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Monitor => {
+                // Without either capability the Task Manager still lists
+                // processes; its network and disk graphs say "not available".
+                self.net_badge += 1;
+                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+                    .inspect_err(|e| println!("shell: no network capability for taskmgr: {e}"))
+                    .ok();
+                // GRANT too: spawning passes only capabilities that have it.
+                let monitor = libfoddi::storage::MONITOR_BADGE;
+                storage_cap = ipc::cap_mint(crate::STORAGE, rights::SEND | rights::GRANT, monitor)
+                    .inspect_err(|e| println!("shell: no storage capability for taskmgr: {e}"))
+                    .ok();
+                // Handle 2 is netd and handle 3 storaged; bits 16 and 17
+                // of argument 0 say which were given.
+                let mut n = 2;
+                let mut grants =
+                    [Grant::all(cap), Grant::all(crate::SYSTEM), Grant::all(cap), Grant::all(cap)];
+                if let Some(h) = net_cap {
+                    grants[n] = Grant::all(h);
+                    n += 1;
+                    args[0] |= 1 << 16;
+                }
+                if let Some(h) = storage_cap {
+                    grants[n] = Grant::only(h, rights::SEND);
+                    n += 1;
+                    args[0] |= 1 << 17;
+                }
+                monitor_grants = grants;
+                &monitor_grants[..n]
+            }
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
@@ -1006,6 +1039,9 @@ impl<'a> Desktop<'a> {
         }
         let _ = ipc::cap_close(cap);
         if let Some(h) = net_cap {
+            let _ = ipc::cap_close(h);
+        }
+        if let Some(h) = storage_cap {
             let _ = ipc::cap_close(h);
         }
     }

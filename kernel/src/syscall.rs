@@ -75,6 +75,7 @@ pub const TIME_ZONE: u64 = 54;
 pub const TIME_ZONE_SET: u64 = 55;
 pub const PROC_SPAWN_IMAGE: u64 = 56;
 pub const POWER_BUTTON: u64 = 57;
+pub const SYS_PERF: u64 = 60;
 /// Unix times `time_set` accepts: 2020-01-01 to 2200-01-01 (ms).
 const TIME_MIN_MS: u64 = 1_577_836_800_000;
 const TIME_MAX_MS: u64 = 7_258_118_400_000;
@@ -82,6 +83,9 @@ const TIME_MAX_MS: u64 = 7_258_118_400_000;
 /// Size of the `sys_info` record and of one `proc_list` entry (bytes).
 const SYS_INFO_SIZE: usize = 18 * 8;
 const PROC_ENTRY_SIZE: usize = 64;
+/// Size of the `sys_perf` record: 14 words, then 2 per processor (16 at most).
+const PERF_CPUS: usize = 16;
+const SYS_PERF_SIZE: usize = (14 + 2 * PERF_CPUS) * 8;
 /// Most entries one `proc_list` call returns.
 const MAX_PROC_LIST: u64 = 256;
 pub const HV_INFO: u64 = 64;
@@ -266,6 +270,7 @@ fn unmap(process: &crate::proc::Process, virt: u64) -> Result<(), i64> {
 
 /// Entry point from `syscall_entry` (interrupts disabled on entry).
 pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
+    crate::stats::bump(&crate::stats::SYSCALLS);
     interrupts::enable();
     let result = match handle(frame.rax, frame.rdi, frame.rsi, frame.rdx) {
         Ok(v) => v,
@@ -320,6 +325,44 @@ fn sys_info() -> [u8; SYS_INFO_SIZE] {
     }
     out[80..92].copy_from_slice(&cpu::vendor());
     out[96..144].copy_from_slice(&cpu::brand());
+    out
+}
+
+/// The `sys_perf` record (see `docs/abi/syscalls.md`): event counters,
+/// processor sensors and per-processor times.
+fn sys_perf() -> [u8; SYS_PERF_SIZE] {
+    use crate::arch::{cpu, sensors};
+    let s = crate::arch::context::without_interrupts(sensors::read);
+    let (idle, kernel, _) = sched::cpu_times();
+    let flags = (s.core_mc != 0) as u64
+        | ((s.package_mc != 0) as u64) << 1
+        | (s.has_perf as u64) << 2
+        | (s.throttling as u64) << 3
+        | (cpu::in_virtual_machine() as u64) << 4;
+    let mut words = [0u64; SYS_PERF_SIZE / 8];
+    words[..14].copy_from_slice(&[
+        (SYS_PERF_SIZE / 8) as u64,
+        flags,
+        crate::stats::get(&crate::stats::SWITCHES),
+        crate::stats::get(&crate::stats::INTERRUPTS),
+        crate::stats::get(&crate::stats::SYSCALLS),
+        s.core_mc,
+        s.package_mc,
+        s.critical_mc,
+        s.aperf,
+        s.mperf,
+        s.base_mhz,
+        s.max_mhz,
+        cpu::tsc_to_us(cpu::tsc_since_boot()),
+        // One processor runs everything until SMP (M20).
+        1,
+    ]);
+    words[14] = cpu::tsc_to_us(idle);
+    words[15] = cpu::tsc_to_us(kernel);
+    let mut out = [0u8; SYS_PERF_SIZE];
+    for (i, w) in words.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+    }
     out
 }
 
@@ -632,6 +675,12 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let n = (a1 as usize).min(info.len());
             copy_to_user(a0, &info[..n])?;
             Ok(info.len() as i64)
+        }
+        SYS_PERF => {
+            let perf = sys_perf();
+            let n = (a1 as usize).min(perf.len());
+            copy_to_user(a0, &perf[..n])?;
+            Ok(perf.len() as i64)
         }
         PROC_LIST => {
             root_cap(a0, |o| matches!(o, Object::System))?;
