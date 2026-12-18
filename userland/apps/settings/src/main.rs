@@ -13,7 +13,7 @@
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
 //!
-//! Pages: System (with Displays), Network & internet (connection and
+//! Pages: System (with Displays), Network (connection and
 //! firewall), Claude, Updates, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
@@ -265,11 +265,11 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
-    /// Network & internet > Firewall: the allow rules.
+    /// Network > Firewall: the allow rules.
     Firewall,
-    /// Network & internet > Connection: IPv4 and IPv6 in detail.
+    /// Network > Connection: IPv4 and IPv6 in detail.
     Connection,
-    /// Network & internet > Devices: the home network map (A5).
+    /// Network > Devices: the home network map (A5).
     Devices,
     /// System > Storage: disks and partitions.
     Storage,
@@ -285,7 +285,7 @@ enum Page {
 enum Target {
     Nav(usize),
     Row(usize),
-    /// A row of the "Recommended settings" card on Home.
+    /// A shortcut tile on Home.
     HomeRow(usize),
     /// The button of the Claude card on Home.
     KeyField,
@@ -1172,7 +1172,7 @@ impl Settings<'_> {
         }
     }
 
-    /// Network & internet > Connection: what each address family got
+    /// Network > Connection: what each address family got
     /// from the network.
     fn draw_connection(&self, c: &mut Canvas) {
         let f = self.f;
@@ -1447,7 +1447,7 @@ impl Settings<'_> {
     fn draw_firewall(&self, c: &mut Canvas) {
         let f = self.f;
         let lang = self.lang;
-        // Title with breadcrumb: "Network & internet > Firewall".
+        // Title with breadcrumb: "Network > Firewall".
         let crumb = self.crumb_rect();
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
