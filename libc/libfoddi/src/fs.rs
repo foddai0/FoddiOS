@@ -182,6 +182,10 @@ pub const BLK_IDENTIFY: u64 = 7;
 /// BLK: the `data[1]` sectors from sector `data[0]` hold no data any more
 /// (TRIM, deallocate, discard). Disks without it answer `EINVAL`.
 pub const BLK_TRIM: u64 = 8;
+/// BLK: how much the client's disk has read and written since the driver
+/// started (ADR-0066). Reply: see [`IoStats::encode`]. Drivers from before
+/// it answer `EINVAL`.
+pub const BLK_STATS: u64 = 9;
 
 /// What kind of medium a disk is ([`BLK_IDENTIFY`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -410,6 +414,73 @@ pub fn disk_health(block: Handle) -> Result<Health, i64> {
     ipc::call(block, &mut msg)?;
     check(&msg)?;
     Ok(Health::decode(&msg))
+}
+
+/// A disk's reads and writes since its driver started ([`BLK_STATS`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoStats {
+    pub reads: u64,
+    pub read_bytes: u64,
+    pub writes: u64,
+    pub written_bytes: u64,
+    /// Time spent on requests, in time-stamp counter ticks
+    /// (`system::Info::tsc_hz` per second).
+    pub busy_ticks: u64,
+}
+
+/// Reads the time-stamp counter (user mode may: the kernel leaves CR4.TSD clear).
+pub fn tsc() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: `rdtsc` only reads the counter into EDX:EAX.
+    unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack)) };
+    ((hi as u64) << 32) | lo as u64
+}
+
+impl IoStats {
+    /// Counts one request of `bytes` that started at `start` (from [`tsc`])
+    /// and ended now.
+    pub fn record(&mut self, write: bool, bytes: usize, start: u64) {
+        let bytes = bytes as u64;
+        if write {
+            self.writes += 1;
+            self.written_bytes += bytes;
+        } else {
+            self.reads += 1;
+            self.read_bytes += bytes;
+        }
+        self.busy_ticks += tsc().wrapping_sub(start);
+    }
+
+    /// `data[0]` reads, `data[1]` bytes read, `data[2]` writes, `data[3]`
+    /// bytes written, `data[4]` busy time in time-stamp counter ticks.
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[..5].copy_from_slice(&[
+            self.reads,
+            self.read_bytes,
+            self.writes,
+            self.written_bytes,
+            self.busy_ticks,
+        ]);
+    }
+
+    pub fn decode(msg: &Message) -> IoStats {
+        let d = msg.data;
+        IoStats {
+            reads: d[0],
+            read_bytes: d[1],
+            writes: d[2],
+            written_bytes: d[3],
+            busy_ticks: d[4],
+        }
+    }
+}
+
+/// Reads the I/O counters of the disk `block` has selected.
+pub fn disk_stats(block: Handle) -> Result<IoStats, i64> {
+    let mut msg = Message::new(BLK_STATS);
+    ipc::call(block, &mut msg)?;
+    check(&msg)?;
+    Ok(IoStats::decode(&msg))
 }
 
 /// What a block driver says about a disk ([`BLK_INFO`]).

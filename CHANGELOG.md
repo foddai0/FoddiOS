@@ -53,6 +53,11 @@ release moves it under its version when `develop` is merged into `main`.
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
   refusing paths that would leave it.
+- Task Manager Performance view (ADR-0066): live animated charts of the
+  processor (per core), memory, each disk, the network, graphics and the
+  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
+  system calls, transfer rates and up time; new `sys_perf` system call and
+  I/O counters in the block drivers, netd and the display server.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in

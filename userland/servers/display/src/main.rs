@@ -21,6 +21,8 @@
 mod output;
 mod pointer;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use output::Output;
 use pointer::Cursor;
 
@@ -35,6 +37,12 @@ use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, ENOMEM, EPERM};
 
 libfoddi::entry!(main);
+
+/// Composition counters for the Task Manager (`DISPLAY_STATS`): frames
+/// composed, pixels composed and time spent, in time-stamp counter ticks.
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static PIXELS: AtomicU64 = AtomicU64::new(0);
+static BUSY: AtomicU64 = AtomicU64::new(0);
 
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
@@ -569,6 +577,7 @@ impl Server {
     /// Recomposes `r` (desktop coordinates) on every screen it touches
     /// and shows it.
     fn compose(&mut self, r: Rect) {
+        let start = libfoddi::fs::tsc();
         let (order, n) = self.order();
         for o in self.outputs.iter().flatten() {
             let area = r.intersect(&o.rect);
@@ -599,7 +608,10 @@ impl Server {
                 copy_content(&mut c, &t, local);
             }
             o.flush(area, self.x, self.y, self.cursor.shape());
+            PIXELS.fetch_add(area.w as u64 * area.h as u64, Ordering::Relaxed);
         }
+        FRAMES.fetch_add(1, Ordering::Relaxed);
+        BUSY.fetch_add(libfoddi::fs::tsc().wrapping_sub(start), Ordering::Relaxed);
     }
 
     fn compose_surface(&mut self, i: usize) {
@@ -1498,6 +1510,14 @@ impl Server {
                     reply.data[2] = pack(o.rect.w, o.rect.h);
                     reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
                 }
+            }
+            DISPLAY_STATS => {
+                let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+                reply.data[0] = get(&FRAMES);
+                reply.data[1] = get(&PIXELS);
+                reply.data[2] = get(&BUSY);
+                reply.data[3] = self.gpu.is_some() as u64;
+                reply.data[4] = self.outputs().count() as u64;
             }
             OUTPUT_CONFIGURE if system => {
                 let (x, y) = unpack(msg.data[1]);

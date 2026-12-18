@@ -146,6 +146,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
 | 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer |
+| 29 | `DISPLAY_STATS` | – | `data[0]` frames composed since start, `data[1]` pixels composed, `data[2]` time spent composing (time-stamp counter ticks), `data[3]` 1 when a GPU driver drives the screens, `data[4]` number of screens (any client, ADR-0066) |
 | 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen | – (`EINVAL` if screens would overlap or not all touch) |
 | 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |

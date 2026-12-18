@@ -95,6 +95,28 @@ fn main() -> i32 {
         return fail("implausible time accounting");
     }
 
+    // The performance record (ADR-0066): counters only grow, one
+    // processor's times fit in the time since boot.
+    let p1 = system::perf();
+    syscall::sleep_ms(20);
+    let p2 = system::perf();
+    if p1.cpus != 1
+        || p2.uptime_us <= p1.uptime_us
+        || p2.syscalls <= p1.syscalls
+        || p2.switches < p1.switches
+        || p2.interrupts <= p1.interrupts
+        || p2.idle_us[0] + p2.kernel_us[0] > p2.uptime_us
+    {
+        return fail("implausible performance record");
+    }
+    println!(
+        "sys-check: performance record ok ({} switches, {} interrupts, {} system calls, temperature {} thousandths of a degree C)",
+        p2.switches,
+        p2.interrupts,
+        p2.syscalls,
+        p2.core_mc.max(p2.package_mc)
+    );
+
     // Memory comes back after mem_unmap: 200 rounds of 1 MiB would use
     // 200 MiB if it did not.
     // Measured on this process's own memory: other programs (dozens of
