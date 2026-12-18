@@ -746,7 +746,7 @@ fn installed(
         }
     };
     let configured = read_text::<256>(&mut sys, SERVER_PATH).ok();
-    // `off` in /system/foddios/server turns every check off (ADR-0051).
+    // `off` in /system/foddios/server turns every check off (ADR-0073).
     let off = configured.as_ref().is_some_and(|b| b.as_str().trim() == "off");
     let server = if off {
         println!("updated: updates turned off in /system{SERVER_PATH}");

@@ -1,6 +1,6 @@
 # ADR-0053: Updates with as few restarts as possible
 
-- Status: accepted (2026-12-17), to be implemented after M31. Valerio dislikes restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0051).
+- Status: accepted (2026-12-17), to be implemented after M31. Valerio dislikes restarts forced by updates. He asked that FoddiOS update without a restart wherever it can, and restart only for large changes, always with the user's consent (ADR-0073).
 
 ## Context
 A FoddiOS update is a whole system image (ADR-0018) that takes effect at the next boot of the other slot, and bundled apps already update on their own (ADR-0052). FoddiOS is a microkernel: drivers, the filesystem, the network stack, the display server and every service are ordinary processes that `init` starts and restarts when they exit (M8), and `proc_spawn_image` (ADR-0052) can start a program from an image that is not in the initrd. So most of an update can be applied by restarting processes, not the machine.

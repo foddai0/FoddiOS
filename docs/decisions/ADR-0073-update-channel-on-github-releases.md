@@ -1,4 +1,4 @@
-# ADR-0051: The update channel on GitHub Releases
+# ADR-0073: The update channel on GitHub Releases
 
 - Status: accepted (2026-12-17). Valerio wants an installed FoddiOS, for example on his server, to keep updating itself from a fixed internet address, never by reinstalling the ISO. Updates the "Channel" part of ADR-0018.
 
