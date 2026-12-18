@@ -368,7 +368,18 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
   dump:build/screen-appearance-violet-$$fw.ppm \
   move:-2000,-2000 move:914,297 press release until:shell:_appearance_saved_(violet_dark) wait:0.5 \
   move:-2000,-2000 move:767,535 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
-  dump:build/screen-appearance-maestrale-$$fw.ppm
+  dump:build/screen-appearance-maestrale-$$fw.ppm \
+  $(WALLPAPER_SCRIPT)
+
+# Background (ADR-0068), from the Appearance page: open Background, pick
+# Glow (it stands still), then Aurora again and take two pictures a
+# frame apart (however long the machine takes for it): the aurora must
+# have moved between them.
+WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
+  move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
+  dump:build/screen-wallpaper-glow-$$fw.ppm \
+  move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
+  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -599,7 +610,7 @@ test-boot: test-deps
 	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_IDLE_TIMEOUT=360 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=480 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
@@ -631,7 +642,7 @@ test-boot: test-deps
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
@@ -820,6 +831,8 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "foddios-test-key-not-real" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
+	  python3 tools/check-screen.py build/screen-wallpaper-later-$$fw.ppm moved=build/screen-wallpaper-aurora-$$fw.ppm || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=4565a6 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-maestrale-$$fw.ppm has=6383c6 has=1c1b1f has=242328 || exit 1; \
@@ -869,7 +882,7 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=151c2a 723,762=14b8a6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300!=1c1b1f 400,300!=242328 723,762=14b8a6 || exit 1; \
 	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \

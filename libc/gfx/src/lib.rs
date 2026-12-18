@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod anim;
+pub mod aurora;
 pub mod font;
 pub mod fonts;
 pub mod icon;
@@ -141,6 +142,21 @@ impl<'a> Canvas<'a> {
         let mut c = Canvas::new(pixels, width, height, stride);
         c.argb = true;
         c
+    }
+
+    /// Darkens `r` (within the clip): every colour keeps `keep` parts in
+    /// 256 of its brightness. Much cheaper than blending black over it.
+    pub fn dim(&mut self, r: Rect, keep: u32) {
+        let r = r.intersect(&self.clip);
+        let keep = keep.min(256);
+        for y in r.y..r.bottom() {
+            let row = y as usize * self.stride;
+            for p in &mut self.pixels[row + r.x as usize..row + r.right() as usize] {
+                let rb = (((*p & 0x00ff_00ff) * keep) >> 8) & 0x00ff_00ff;
+                let g = (((*p & 0x0000_ff00) * keep) >> 8) & 0x0000_ff00;
+                *p = (*p & 0xff00_0000) | rb | g;
+            }
+        }
     }
 
     /// Makes the clip area fully transparent (or black on an opaque canvas).
