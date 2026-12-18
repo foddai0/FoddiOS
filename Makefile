@@ -349,7 +349,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
 # program and the shell saves it; the persistence boot must start in
 # Maestrale dark. The Settings window's content starts at 180,82.
 APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
-  move:-2000,-2000 move:622,297 press release until:shell:_appearance_saved_(orange_light) wait:1 \
+  move:-2000,-2000 move:622,297 press release until:shell:_appearance_saved_(maestrale_light) wait:1 \
   dump:build/screen-appearance-light-$$fw.ppm \
   move:-2000,-2000 move:960,535 press release until:shell:_appearance_saved_(violet_light) wait:1 \
   dump:build/screen-appearance-violet-$$fw.ppm \
@@ -599,7 +599,7 @@ test-boot: test-deps
 	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
-	      "settings: page appearance" "display: appearance orange light" "shell: appearance saved (orange light)" \
+	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
@@ -775,12 +775,12 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
-	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=3f2b20 has=f5bd52 || exit 1; \
-	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=ec7a32 596,470=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-maximized-$$fw.ppm 300,10=242328 1270,400=1c1b1f 5,700=1c1b1f 900,745=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-files-resized-$$fw.ppm 1100,450=1c1b1f 1140,735=1c1b1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-connect-$$fw.ppm has=6366f1 has=ffffff || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=6366f1 has=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-chat-$$fw.ppm has=6366f1 has=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-claude-maximized-$$fw.ppm 300,10=242328 5,400=1c1b1f 1274,400=1c1b1f has=6366f1 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-home-$$fw.ppm has=f6f5f3 has=c25a17 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
@@ -789,13 +789,13 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "foddios-test-key-not-real" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
-	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=bb5214 has=f3f3f6 has=ffffff || exit 1; \
+	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=4565a6 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-maestrale-$$fw.ppm has=6383c6 has=1c1b1f has=242328 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "^allow tcp 8080 local " || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/firewall.conf | grep -q "9090" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/server | grep -q "^setup_code=[0-9]\{8\}" || exit 1; \
-	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=6383c6 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 Router di casa" || { echo "FAIL: the device name was not saved"; exit 1; }; \
@@ -805,7 +805,7 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^== Done (with Claude) ==" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization-report.txt | grep -q "^Proposal: trim_volume on volume 0" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/optimization.log | grep -q " trim_volume 0: Done: " || exit 1; \
-	  python3 tools/check-screen.py build/screen-settings-optimization-$$fw.ppm has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-settings-optimization-$$fw.ppm has=6383c6 || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
@@ -835,10 +835,10 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \
 	  fsck.fat -n build/disk-$$fw.img || exit 1; \
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
-	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=ec7a32 has=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=2e1812 723,762=14b8a6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300=151c2a 723,762=14b8a6 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
@@ -847,8 +847,8 @@ test-boot: test-deps
 	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=a9bde6 has=6383c6 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
@@ -917,7 +917,7 @@ test-boot: test-deps
 	      "shell: Ctrl+Space, opening Claude" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
 	  fsck.fat -n build/usb-$$fw.img || exit 1; \
-	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=232a3b has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
@@ -925,7 +925,7 @@ test-boot: test-deps
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 503,764=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 503,764=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
@@ -940,15 +940,15 @@ test-boot: test-deps
 	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" \
 	        "disks: ready (3 disk(s), 3 volume(s))" "storaged: defragmentation of /disk: " "disks: defragmented disk 1: " \
 	        "disks: selected disk 2" "disks: confirm Eject" "disks: cancelled" "disks: page Volumes" || exit 1; \
-	    python3 tools/check-screen.py build/screen-disks-eject-$$fw.ppm has=ec7a32 || exit 1; \
-	    python3 tools/check-screen.py build/screen-disks-volumes-$$fw.ppm has=3f2b20 has=ec7a32 || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-eject-$$fw.ppm has=6383c6 || exit 1; \
+	    python3 tools/check-screen.py build/screen-disks-volumes-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
-	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=ec7a32 800,253=ec7a32 906,630=f0656a || exit 1; \
-	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=3f2b20 || exit 1; \
+	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
 	  QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
 	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
@@ -1008,7 +1008,7 @@ test-boot: test-deps
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
 	    "settings: page security" "settings: security: score 40, 5 finding(s)" || exit 1; \
-	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=3f2b20 || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
@@ -1043,7 +1043,7 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
-	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=ec7a32 1000,480=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw timeout "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" || exit 1; \
@@ -1129,7 +1129,7 @@ test-install: $(TEST_KEYS)
 	  tools/qemu-test.sh build/test/install.iso bios timeout "welcome: opened the installer" "installer: ready, disk of 4194304 sectors" \
 	    "installer: partitions: boot 4096..1052671, data 1052672..4194270" "fat-system: FAT32 volume mounted" \
 	    "installer: copied .initrd.tar to /foddios/a/initrd.tar" "installer: done, FoddiOS"
-	python3 tools/check-screen.py build/screen-installed.ppm has=ec7a32 has=27262b
+	python3 tools/check-screen.py build/screen-installed.ppm has=6383c6 has=27262b
 	sgdisk -v build/install.img | grep -q "No problems found"
 	dd if=build/install.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none
 	fsck.fat -n build/install-esp.img
