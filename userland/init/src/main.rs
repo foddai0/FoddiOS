@@ -193,7 +193,7 @@ fn main() -> i32 {
     let llmd_ep = ipc::endpoint_create().expect("init: endpoint");
     // Model downloads (netd badge 55, after the ADR's number).
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
-    let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND, 1).expect("init: mint");
+    let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
