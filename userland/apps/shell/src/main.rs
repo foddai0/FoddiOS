@@ -16,7 +16,9 @@
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
 //! notification card, passed on to Settings, 11 = the health monitor
 //! (passed on to Settings), 12 = the time service `timed` (SEND and
-//! GRANT, passed on to Settings). Start argument 0: the system slot (0
+//! GRANT, passed on to Settings), 14 = the Security Center (passed on to
+//! Settings), 15 = the NVIDIA driver (SEND and GRANT, passed on to Settings
+//! only, ADR-0049). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -72,6 +74,8 @@ pub const OPTIMIZE: ipc::Handle = 12;
 pub const TIME: ipc::Handle = 13;
 /// The Security Center (`securityd`), passed on to Settings.
 pub const SECURITY: ipc::Handle = 14;
+/// The NVIDIA driver (ADR-0049): passed on to Settings and to nothing else.
+pub const NVGPU: ipc::Handle = 15;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

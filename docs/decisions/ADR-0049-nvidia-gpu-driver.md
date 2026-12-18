@@ -163,6 +163,19 @@ with the user's agreement to the licence it comes with:
   redistributed and no licence record is needed on disk yet). Whether to
   remember the acceptance and keep a copy on an installed system is decided
   with the Settings page (step 3c), with a new legal review.
+- Who accepts (step 3c): only the user, by a click in Settings > About >
+  Graphics card. init gives the driver's capability to the shell, which
+  passes it on to Settings and to no other program: not to claude-d or
+  Claude's tools (which can open apps but not click in them), not to the
+  web panel or any script. Claude may explain the licence but never
+  accepts it. The page shows the licence whole, in English as published
+  (a line in the user's language says so), with Decline and Accept;
+  Accept stays disabled until the text has been scrolled to its end, and
+  sends the SHA-256 of the bytes on screen. Before the first contact the
+  page says that showing the licence connects to gitlab.com; next to the
+  buttons it gives the size of the download for the chip, says that it
+  repeats at every start while no copy is kept, and that the licence has
+  US export restrictions and California law.
 - Test: under the network boot test devmgr starts the driver without a card
   (a stand-in GA104) against a stand-in server in `tools/nethelper.py`
   (port 8450) that serves random files and a stand-in licence made at build

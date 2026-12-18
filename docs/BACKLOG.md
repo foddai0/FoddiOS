@@ -125,10 +125,11 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 - His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).
 
-## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18)
+## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18; done in step 3c except where noted)
 
 - HIGH: the Settings page shows the whole licence text unchanged in English (a localized line may name it), with Accept and Decline, neither preselected; Accept only after the text is fully shown, from a direct click, with the hash of the bytes shown.
 - HIGH: only Settings gets the `nvgpu` capability (not claude-d, agent tools, webadmin or scripting); ADR-0049 states that acceptance needs a local user action and that the AI may not accept.
 - MEDIUM: "Show licence" says it connects to gitlab.com; the Accept screen gives the size per chip (about 64 MB Ampere, about 29 MB Turing) and says the download repeats at every boot while no copy is kept.
-- MEDIUM: if a copy is kept on disk: LICENCE.nvidia next to it, a record of the accepted hash and date, never in ISO/update/mirror outputs, ask again when the pinned licence hash changes; new legal review.
+- Open: a boot test for the Graphics card page (keys and screenshots), which needs a boot where gpu-check does not run first.
+- MEDIUM (open, only if a copy is ever kept): if a copy is kept on disk: LICENCE.nvidia next to it, a record of the accepted hash and date, never in ISO/update/mirror outputs, ask again when the pinned licence hash changes; new legal review.
 - LOW: optional line on the Accept screen about US export restrictions and California law.

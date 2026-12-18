@@ -364,9 +364,11 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-gfx",
  "foddi-lan",
  "foddi-locale",
+ "foddi-nvgpu",
  "foddi-scan",
  "libfoddi",
 ]

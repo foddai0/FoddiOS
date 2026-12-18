@@ -20,6 +20,11 @@ release moves it under its version when `develop` is merged into `main`.
 - `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
   chip needs (version 570.144, pinned linux-firmware commit, sizes and
   SHA-256) and an ELF section reader for the GSP image.
+- Settings > About > Graphics card, G1 step 3c (ADR-0049): with an NVIDIA
+  card, the page explains that the firmware is NVIDIA's, shows NVIDIA's
+  licence whole (in English, as published) when asked, and downloads the
+  firmware only after Accept, which works once the text has been read to
+  its end. Only Settings can accept; the download shows its progress.
 - `nvgpu` firmware download, G1 step 3b (ADR-0049): on request the driver
   downloads NVIDIA's firmware licence from linux-firmware and checks it by
   SHA-256; only after the licence is accepted does it download the GSP

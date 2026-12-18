@@ -581,6 +581,8 @@ fn main() -> i32 {
             // SAFETY: the worker thread does not exist yet; nothing else
             // reads SETUP before this write.
             unsafe { *core::ptr::addr_of_mut!(SETUP) = Some((m, server)) };
+            // Settings tells the user how much accepting downloads.
+            TOTAL.store(m.files.iter().map(|f| f.size).sum(), Ordering::Relaxed);
             set_state(State::NeedsLicence);
             let started = ipc::mem_create(WORKER_STACK_SIZE)
                 .and_then(|mem| ipc::mem_map(mem, WORKER_STACK).map(|_| mem))

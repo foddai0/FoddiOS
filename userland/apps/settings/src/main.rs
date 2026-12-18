@@ -7,7 +7,9 @@
 //! web administration panel's state), 3 = the update service's endpoint
 //! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
 //! 6 = netd endpoint (SEND, administrator badge, so it may change the
-//! firewall), 7 = the time service `timed` (SEND).
+//! firewall), 7 = the time service `timed` (SEND), 8 = the optimization
+//! service, 9 = the Security Center, 10 = the NVIDIA driver (SEND and
+//! GRANT; see `graphics`).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
@@ -24,6 +26,7 @@
 mod appearance;
 mod datetime;
 mod devices;
+mod graphics;
 mod health;
 mod security;
 mod storage;
@@ -93,6 +96,9 @@ const NAV_ABOUT: usize = 10;
 const OPTIMIZE: libfoddi::ipc::Handle = 7;
 /// The display notification's bit for the timer that follows a run.
 const OPT_TICK: u64 = 1 << 5;
+/// The display notification's bit for the timer that follows an NVIDIA
+/// driver download.
+const GPU_TICK: u64 = 1 << 6;
 /// The Optimization page: status card and its button, the switches, the
 /// schedule card and its two choices.
 const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
@@ -269,6 +275,8 @@ enum Page {
     Health,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
+    /// About > Graphics card: an NVIDIA card's firmware (ADR-0049).
+    Graphics,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -324,6 +332,12 @@ enum Target {
     HealthRule(usize, usize),
     /// The Health page's switch for Claude's diagnosis of incidents.
     HealthDiagnose,
+    /// The graphics card's button on About, and the Graphics page's
+    /// buttons.
+    AboutGpu,
+    GpuShow,
+    GpuAccept,
+    GpuDecline,
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
@@ -458,6 +472,7 @@ struct Settings<'a> {
     /// newer run has finished.
     opt_waiting: Option<u64>,
     health: health::Page,
+    gpu: graphics::Page,
     devices: devices::Page,
     security: security::Page,
 }
@@ -546,6 +561,7 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
+            Page::Graphics => NAV_ABOUT,
             _ => NAV_SYSTEM,
         }
     }
@@ -701,6 +717,12 @@ impl Settings<'_> {
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Graphics => self
+                .graphics_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_ABOUT) => (self.gpu.card().is_some()
+                && graphics::about_button(&self.f.medium14, self.lang).contains(x, y))
+            .then_some(Target::AboutGpu),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
@@ -774,6 +796,7 @@ impl Settings<'_> {
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
+            Page::Graphics => self.draw_graphics(c),
         }
     }
 
@@ -792,6 +815,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
+            Page::Graphics => NAV_ABOUT,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -1972,6 +1996,7 @@ impl Settings<'_> {
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),
         ];
+        self.draw_about_gpu(c);
         let card = Rect::new(CONTENT_X, 184, CONTENT_W, rows.len() as i32 * 44 + 8);
         Self::card(c, card, State::Normal);
         for (i, (label, value)) in rows.iter().enumerate() {
@@ -2165,7 +2190,14 @@ impl Settings<'_> {
                 self.show_zone();
                 "time zones"
             }
-            Page::Section(NAV_ABOUT) => "about",
+            Page::Section(NAV_ABOUT) => {
+                self.gpu.reload();
+                "about"
+            }
+            Page::Graphics => {
+                self.graphics_refresh();
+                "graphics"
+            }
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
                 "updates"
@@ -2355,6 +2387,8 @@ impl Settings<'_> {
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
+            Target::AboutGpu => self.open(Page::Graphics),
+            Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)
@@ -2503,7 +2537,11 @@ impl Settings<'_> {
             return self.key_event(e.code) || self.port_key(e.code) || self.manual_key(e.code);
         }
         if e.is(EventKind::Scroll) {
-            return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
+            return match self.page {
+                Page::TimeZones => self.scroll_zones(e.code as i32),
+                Page::Graphics => self.gpu.scroll_by(e.code as i32),
+                _ => false,
+            };
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -2624,6 +2662,7 @@ fn main() -> i32 {
         opt_status: None,
         opt_waiting: None,
         health: health::Page::new(),
+        gpu: graphics::Page::new(),
         devices: devices::Page::new(),
         security: security::Page::new(),
         update_status: None,
@@ -2672,6 +2711,10 @@ fn main() -> i32 {
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
             dirty = true;
         }
+        if bits & GPU_TICK != 0 && s.page == Page::Graphics {
+            s.graphics_refresh();
+            dirty = true;
+        }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
             dirty = true;
@@ -2698,6 +2741,10 @@ fn main() -> i32 {
                 continue;
             }
             dirty |= s.event(&mut d, e);
+        }
+        // While the NVIDIA driver downloads, look again twice a second.
+        if s.page == Page::Graphics && s.gpu.busy() && (dirty || bits & GPU_TICK != 0) {
+            let _ = libfoddi::ipc::notify_after(d.notification, GPU_TICK, 500);
         }
         if dirty {
             redraw(&s, &mut win, &d);

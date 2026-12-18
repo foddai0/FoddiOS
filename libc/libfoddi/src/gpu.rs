@@ -137,7 +137,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(ep: Handle) -> Gpu {
+    pub const fn new(ep: Handle) -> Gpu {
         Gpu { ep }
     }
 

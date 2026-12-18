@@ -553,6 +553,9 @@ fn main() -> i32 {
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
+                // The NVIDIA driver, passed on to Settings only: only the
+                // user accepts NVIDIA's licence there (ADR-0049).
+                Grant::only(nvgpu_client, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
