@@ -2,7 +2,7 @@
 //! the last three bytes of MAC addresses (the maker's OUI stays), the
 //! user's name, and paths outside the `FoddiOS` folder quoted in log
 //! lines. Diagnoses and the system tools' results (`system_events`,
-//! `system_health`, `security_status`, `network_devices`) pass through
+//! `system_health`, `security_status`, `backup_status`, `network_devices`) pass through
 //! [`redact`] in claude-d.
 
 /// What a removed path or name becomes.

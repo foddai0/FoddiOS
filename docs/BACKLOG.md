@@ -126,4 +126,5 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 
 ## S7: Settings > Backup (from the legal review of step 2)
+- Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
