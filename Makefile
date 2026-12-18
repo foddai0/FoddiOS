@@ -391,8 +391,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # the window with a key after it ends. Then a Windows GUI program: the last
 # file of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
-# line, save it with Ctrl+S, open the font dialog (Ctrl+Shift+F) and the
-# colour dialog (Ctrl+Shift+K) and accept both with Enter, open the File menu (on the
+# line, save it with Ctrl+S, open the font dialog (Ctrl+T) and the
+# colour dialog (Ctrl+K) and accept both with Enter, open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
@@ -417,8 +417,8 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
   move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
-  ctrl-shift-f until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
-  ctrl-shift-k until:window_'Colore' wait:1 dump:build/screen-colour-$$fw.ppm ret until:xnote.exe:_text_colour wait:0.5 \
+  ctrl-t until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
+  ctrl-k until:window_'Colore' wait:1 dump:build/screen-colour-$$fw.ppm ret until:xnote.exe:_text_colour wait:0.5 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
   move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
   ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
