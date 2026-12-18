@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
 - Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
   `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
   repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
@@ -73,7 +77,7 @@ release moves it under its version when `develop` is merged into `main`.
   (`.claude/agents/security-watch.md`) reads public vulnerability sources
   twice a week, maps them to FoddiOS components and audits the matching
   code; public reports in `docs/security/reports/`, serious findings in
-  private advisories (ADR-0060).
+  private advisories (ADR-0074).
 - Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
