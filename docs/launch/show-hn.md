@@ -23,8 +23,8 @@ and you can read every request that was sent on your behalf.
 
 Other things that work today: a firewall that denies inbound by default, TLS 1.3/1.2 written
 from the RFCs, USB, NAS shares, mirrored disks, and a Windows subsystem written from
-Microsoft's public documentation that runs a growing set of unmodified Win32 console and GUI
-programs (list: <link>). What is
+Microsoft's public documentation that runs unmodified Win32 console and GUI test programs so far
+(list: <link>). What is
 still being built: <list from the release notes: e.g. the Security Center, the home network
 map, local models, Claude Desktop for Windows>.
 
@@ -32,7 +32,11 @@ Download the ISO (no sign-up): <release URL>. `make test` boots every image in Q
 UEFI, and drives the desktop with scripted clicks and screenshot checks; that is how the
 project is tested.
 
-FoddiOS is an independent project, not affiliated with Anthropic. MIT licensed. Much of the
+MIT licensed. Much of the
 code was written with Claude Code working as the project's lead developer; I review and
 steer. Happy to answer anything about the design, the testing, or what it is like to build an
 OS this way.
+
+_FoddiOS is an independent project, not affiliated with or endorsed by Anthropic. Claude is a
+trademark of Anthropic, PBC. Windows is a trademark of Microsoft; FoddiOS is not affiliated with
+Microsoft._

@@ -17,3 +17,6 @@ Some things that may interest Rust people:
 - <one or two concrete, true numbers from the release, e.g. lines of code, test count>.
 
 ISO and source: <release URL>. MIT licensed; independent project.
+
+_FoddiOS is an independent project, not affiliated with or endorsed by Anthropic. Claude is a
+trademark of Anthropic, PBC._

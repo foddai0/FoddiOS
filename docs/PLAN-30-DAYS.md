@@ -103,7 +103,7 @@ day's items forward.
 | 1 | Fri 18 Dec | Land open work | Release-prep PR, OTA redirect PR, date/time PR merged after the gate; W9–W10; vision page on the website branch |
 | 2 | Sat 19 Dec | 1.0 release candidate | `1.0.0-rc` ISO built with `make release`; OTA from a test GitHub-style redirect passes in `make test`; A1 structured posts; W11 |
 | 3 | Sun 20 Dec | Release hardening | Install + update + rollback run on the PC (QEMU and VirtualBox); demo video final; release notes; W12 |
-| 4 | Mon 21 Dec | **v1.0.0 (quiet)** | Tag `v1.0.0` on `main`, GitHub release with ISO, SHA-256, OTA files; website download box released with the vision page (one grouped Vercel deploy); W13 |
+| 4 | Mon 21 Dec | **v1.0.0 (quiet)** | Target date, not guaranteed: the tag waits for the new onboarding and look, the time-server PR and updates from GitHub Releases. Tag `v1.0.0` on `main`, GitHub release with ISO, SHA-256, OTA files; website download box released with the vision page (one grouped Vercel deploy); W13 |
 | 5 | Tue 22 Dec | Self-healing complete | A3: Claude's diagnosis in the user's language, daily report viewer in Settings; disk manager report plugged in; W14 |
 | 6 | Wed 23 Dec | Journal complete | A1: panic record kept for next boot, Settings > Events viewer; A2 network and restart-loop incidents; W15 |
 | 7 | Thu 24 Dec | Week review | Week 1 report; backlog re-ordered from tester feedback; 10 good first issues drafted in `docs/good-first-issues.md`; W16 |

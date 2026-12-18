@@ -16,13 +16,17 @@ Design in brief:
   TLS 1.3 and 1.2 with X.509 checks, all written from the RFCs.
 - Boot via Limine (our own UEFI loader is on the roadmap), BIOS and UEFI.
 - `winrun`: PE32+ loader and kernel32/msvcrt/UCRT/user32/gdi32 written from Microsoft Learn
-  only (no Wine/ReactOS code read or copied).
+  only (no Wine/ReactOS code read or copied); it runs test
+  programs so far.
 - An event bus and journal that every service reports to; a health service that finds
-  incidents; optional diagnosis and repair by Claude under rules the user sets (independent
-  project, not affiliated with Anthropic).
+  incidents; optional diagnosis and repair by Claude under rules the user sets.
 
 Testing: `make test` boots about a dozen images in QEMU under BIOS and UEFI and drives the
 desktop through the QEMU monitor (clicks, typing, screenshot checks).
 
 Architecture notes are in ARCHITECTURE.md and docs/decisions (ADRs). Feedback on the IPC and
 capability design especially welcome.
+
+_FoddiOS is an independent project, not affiliated with or endorsed by Anthropic. Claude is a
+trademark of Anthropic, PBC. Windows is a trademark of Microsoft; FoddiOS is not affiliated with
+Microsoft._

@@ -29,5 +29,5 @@ capabilities its tools need.
 
 <Close with what is in the current release and a link to the ISO.>
 
-_FoddiOS is an independent open-source project and is not affiliated with or endorsed by
-Anthropic._
+_FoddiOS is an independent project, not affiliated with or endorsed by Anthropic. Claude is a
+trademark of Anthropic, PBC._

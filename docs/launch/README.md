@@ -5,7 +5,9 @@ marketing plan"). They are **drafts for Valerio**: he edits and posts them himse
 accounts, if and when he wants. Nobody posts them for him.
 
 Before posting, check each claim against the release that is out (status words `today`,
-`building`, `next`), fill the placeholders in `<angle brackets>` and read the community's rules.
+`building`, `next`), fill the placeholders in `<angle brackets>` and read the community's rules. Every post ends with the
+non-affiliation line (in Italian: "FoddiOS è un progetto indipendente, non affiliato ad Anthropic
+né approvato da Anthropic. Claude è un marchio di Anthropic, PBC.").
 
 | File | Where | Planned day |
 |------|-------|-------------|
