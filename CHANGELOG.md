@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
+  default) and Currents are animated, Glow and Plain stand still; all take
+  their colours from the theme and the mode. Settings > Appearance >
+  Background picks one; the lock and sign-in screens show it too. A moving
+  wallpaper never uses more than about an eighth of one processor.
 - FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
   and cross-built, not yet tried on a Windows computer): `clients/windows`
   builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
