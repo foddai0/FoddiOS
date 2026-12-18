@@ -33,6 +33,7 @@ use crate::profile;
 use crate::setup::Name;
 use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
 use libfoddi::fs::Mount;
+use libfoddi::health;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -140,6 +141,8 @@ struct Running {
     process: Handle,
     client: u64,
     app: usize,
+    /// What healthd was last told: a window of it is on the screen.
+    shown: Option<bool>,
 }
 
 /// An open window, from the display server's list.
@@ -148,6 +151,8 @@ struct Task {
     id: u32,
     focused: bool,
     visible: bool,
+    /// The owner's client id.
+    client: u64,
     title: [u8; 32],
     title_len: usize,
 }
@@ -888,6 +893,7 @@ impl<'a> Desktop<'a> {
                 id: w.id,
                 focused: w.focused,
                 visible: w.visible,
+                client: w.client,
                 title,
                 title_len: t.len(),
             });
@@ -896,6 +902,25 @@ impl<'a> Desktop<'a> {
         self.draw_bar(d);
         let open = self.tasks.iter().flatten().count();
         println!("shell: {open} window(s) open");
+        self.report_windows();
+    }
+
+    /// Tells healthd which desktop programs have a window on the screen,
+    /// so it can tell when one is kept out of sight (ADR-0061).
+    fn report_windows(&mut self) {
+        // The installer is never a candidate: ending it could leave a
+        // half-written installation.
+        for r in self.running.iter_mut().flatten().filter(|r| r.app != INSTALLER) {
+            let client = r.client & 0xffff_ffff;
+            let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
+            if r.shown != Some(shown) {
+                let pid = process::pid(r.process);
+                match health::app_window(crate::HEALTH, pid, shown) {
+                    Ok(()) => r.shown = Some(shown),
+                    Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
+                }
+            }
+        }
     }
 
     fn log_bar(&self) {
@@ -997,7 +1022,7 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: index });
+                self.running[slot] = Some(Running { process: p, client, app: index, shown: None });
             }
             Err(e) => {
                 println!("shell: cannot start {}: error {e}", app.program);
@@ -1027,7 +1052,8 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started winrun (pid {})", process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: WINDOWS_PROGRAM });
+                self.running[slot] =
+                    Some(Running { process: p, client, app: WINDOWS_PROGRAM, shown: None });
                 Ok(())
             }
             Err(e) => {
@@ -1062,7 +1088,8 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started installer (pid {})", process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: INSTALLER });
+                self.running[slot] =
+                    Some(Running { process: p, client, app: INSTALLER, shown: None });
                 Ok(())
             }
             Err(e) => {

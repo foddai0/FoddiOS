@@ -17,8 +17,12 @@
 //! day's report. healthd never calls claude-d, so the two cannot wait on
 //! each other.
 //!
+//! The shell tells it which desktop programs have a window on the screen
+//! (`HEALTH_APP_WINDOW`), so a program kept out of sight while it holds a
+//! lot of memory becomes an `idle-memory` incident (ADR-0061).
+//!
 //! Capabilities: 0 = system control, 1 = vfs (SEND), 2 = its endpoint
-//! (RECV).
+//! (RECV). Start argument 0 = 1 selects the short test limits.
 
 #![no_std]
 #![no_main]
@@ -59,6 +63,16 @@ const MIB: u64 = 1 << 20;
 const MAX_PROPOSALS: usize = 4;
 /// Incidents waiting for Claude's diagnosis at once.
 const MAX_DIAGNOSES: usize = 4;
+/// Desktop programs followed for idle memory.
+const MAX_APPS: usize = 16;
+
+/// A desktop program, as the shell reports it.
+#[derive(Clone, Copy)]
+struct App {
+    pid: u64,
+    /// Since when (uptime) no window of it is shown; `None` while one is.
+    hidden_since: Option<u64>,
+}
 
 /// An incident kept for Claude: its description, what was done about it.
 #[derive(Clone, Copy)]
@@ -95,6 +109,7 @@ struct State {
     diagnoses: [Option<Diagnosis>; MAX_DIAGNOSES],
     /// claude-d's notification and bits, signalled when one waits.
     diagnosis_watcher: Option<(Handle, u64)>,
+    apps: [Option<App>; MAX_APPS],
 }
 
 static mut STATE: State = State {
@@ -122,6 +137,7 @@ static mut STATE: State = State {
     watcher: None,
     diagnoses: [None; MAX_DIAGNOSES],
     diagnosis_watcher: None,
+    apps: [None; MAX_APPS],
 };
 
 /// The rules as one line, for the log: ` memory-growth=ask ... diagnose=off`.
@@ -191,6 +207,15 @@ impl State {
         let n = self.count.min(procs.len());
         for (p, s) in procs.iter_mut().zip(&self.procs[..n]) {
             *p = Proc::new(s.pid, s.name(), s.memory, s.cpu_us);
+            if let Some(a) = self.apps.iter().flatten().find(|a| a.pid == s.pid) {
+                p.hidden_ms = Some(a.hidden_since.map_or(0, |t| now.saturating_sub(t)));
+            }
+        }
+        // Programs that ended are no longer followed.
+        for slot in self.apps.iter_mut() {
+            if slot.is_some_and(|a| !self.procs[..self.count].iter().any(|q| q.pid == a.pid)) {
+                *slot = None;
+            }
         }
         let sample = Sample {
             t_ms: now,
@@ -590,6 +615,28 @@ impl State {
                     reply.data[1] = d.family;
                 }
             }
+            HEALTH_APP_WINDOW => {
+                if badge != BADGE_SETTINGS {
+                    return Err(EPERM);
+                }
+                let (pid, shown) = (msg.data[0], msg.data[1] == 1);
+                let now = syscall::uptime_ms();
+                let slot = match self.apps.iter().position(|a| a.is_some_and(|a| a.pid == pid)) {
+                    Some(i) => i,
+                    None => self.apps.iter().position(|a| a.is_none()).ok_or(syscall::ENOMEM)?,
+                };
+                let before = self.apps[slot].map(|a| a.hidden_since);
+                let hidden_since = match before {
+                    Some(Some(t)) if !shown => Some(t),
+                    _ if shown => None,
+                    _ => Some(now),
+                };
+                if before.is_none_or(|b| b.is_some() != hidden_since.is_some()) {
+                    let state = if shown { "shown" } else { "out of sight" };
+                    println!("healthd: desktop program pid {pid}: {state}");
+                }
+                self.apps[slot] = Some(App { pid, hidden_since });
+            }
             HEALTH_SET_RULES => {
                 if badge != BADGE_SETTINGS {
                     return Err(EPERM);
@@ -623,6 +670,10 @@ impl State {
 fn main() -> i32 {
     // SAFETY: the only reference to STATE, taken once (single thread).
     let s = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if libfoddi::start_args()[0] == 1 {
+        s.monitor.limits = Limits::TEST;
+        println!("healthd: test limits (idle programs after 20 s)");
+    }
     let timer = match ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n)) {
         Ok(n) => n,
         Err(e) => {

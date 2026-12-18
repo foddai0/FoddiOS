@@ -19,16 +19,17 @@ use libfoddi::syscall::ENOENT;
 pub const HEALTH: Handle = 5;
 
 /// The families shown, as in `foddi_health::FAMILIES`.
-pub const FAMILIES: [(&str, &str); 4] = [
+pub const FAMILIES: [(&str, &str); 5] = [
     ("memory-growth", "settings.health.memory_growth"),
     ("cpu-hog", "settings.health.cpu_hog"),
     ("low-memory", "settings.health.low_memory"),
     ("low-disk", "settings.health.low_disk"),
+    ("idle-memory", "settings.health.idle_memory"),
 ];
 
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
 const RULES_Y: i32 = 200;
-const RULE_H: i32 = 60;
+const RULE_H: i32 = 52;
 const SEG_W: i32 = 252;
 
 pub struct Page {
@@ -159,7 +160,15 @@ impl Settings<'_> {
         for (i, (_, key)) in FAMILIES.iter().enumerate() {
             let r = rule_rect(i);
             Self::card(c, r, State::Normal);
-            f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::foreground());
+            // A family whose repair can lose work says so under its name.
+            let note =
+                (FAMILIES[i].0 == "idle-memory").then(|| tr(l, "settings.health.idle_memory.note"));
+            if let Some(note) = note {
+                f.medium14.draw(c, r.x + 20, r.y + 18, tr(l, key), color::foreground());
+                f.regular14.draw(c, r.x + 20, r.y + 36, note, color::muted());
+            } else {
+                f.medium14.draw_centered_v(c, r.x + 20, r.y, r.h, tr(l, key), color::foreground());
+            }
             let hover = (0..3).find(|&k| self.hover == Some(Target::HealthRule(i, k)));
             let selected = modes[i].min(2) as usize;
             ui::segmented(c, &f.medium14, seg_rect(i), labels, selected, hover);

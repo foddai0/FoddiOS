@@ -58,6 +58,9 @@ release moves it under its version when `develop` is merged into `main`.
   refusing paths that would leave it.
 - History of automatic repairs (ADR-0061): healthd writes each fix to
   `FoddiOS/actions.log`; Settings > System > Health > History lists them.
+- Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
+  minutes while it holds 128 MiB or more is proposed for ending (or ended,
+  under the Automatic rule).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in

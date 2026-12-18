@@ -53,6 +53,16 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    whose fixes can be undone exactly (step 4: restore from quarantine, put a firewall rule back).
 2. Notifications from healthd through the notification centre (after D8 lands).
 3. `idle-memory` (healthd knows memory per process; the display knows which have visible windows).
+   Done: the display's `WINDOW_LIST` names each window's owner; the shell tells healthd
+   (`HEALTH_APP_WINDOW`) whenever one of its programs gets or loses its last window on the
+   screen, so only programs the shell started are ever candidates. healthd times how long each
+   stays out of sight; 15 minutes and 128 MiB start the incident (20 s and 2 MiB in the
+   `healthtest` boot). It ends when a window is shown again or half the memory is given back.
+   The installer is never reported. The family defaults to Ask; its Settings row and its card
+   say that unsaved work in the program is lost. FoddiOS
+   cannot yet tell whether a program has unsaved work, so the rule's Automatic setting is the
+   user's explicit choice. Programs with long-running work (a Windows program in the middle of a
+   job) are a known gap until programs can say they are busy or have unsaved work.
 4. `suspicious-file` and `exposed-service` (securityd proposes, healthd applies under the rules).
 5. Claude's one-line explanations of notices, and the Security page's "Last fix" line.
 
