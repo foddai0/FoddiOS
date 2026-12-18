@@ -294,6 +294,16 @@ fn main() -> i32 {
     let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
     const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
     let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
+    const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
+    let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
+    const COM_EXE: &[u8] = b"/boot/com.exe";
+    let com_exe = text_object(COM_EXE, 0x5001_b000);
+    const COMCTL_EXE: &[u8] = b"/boot/comctl.exe";
+    let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
+    const VIEWS_EXE: &[u8] = b"/boot/views.exe";
+    let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
+    const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
+    let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -747,6 +757,41 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(locales_exe, rights::READ)],
             [LOCALES_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Time zones, system information, the known folders.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
+            [SYSINFO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The COM runtime with an in-process server, BSTR, VARIANT, SAFEARRAY.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(com_exe, rights::READ)],
+            [COM_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls: toolbar, status bar, tooltips and others.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl_exe, rights::READ)],
+            [COMCTL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls, part 2: list views, tree view, tab control.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
+            [VIEWS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Window positions, states, z order, monitors, DPI and DWM.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
+            [WINPOS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
