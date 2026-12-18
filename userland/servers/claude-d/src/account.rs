@@ -1,0 +1,169 @@
+//! What the AI work costs (ADR-0064): the usage ledger, the budget of the
+//! system's own work, and the agents configuration.
+//!
+//! Every request claude-d sends is recorded here with the tokens the API
+//! reported, under the feature that asked for it. The ledger is saved in
+//! `FoddiOS/ai-usage.txt` after each request; the caps live in
+//! `FoddiOS/agents.conf`. Before the system starts work of its own (a
+//! diagnosis, an optimization), `allowed` says whether the budget still
+//! has room. Neither file ever holds a key, and no key is logged.
+
+use core::fmt::Write;
+use foddi_agents::budget::{self, Caps, Verdict};
+use foddi_agents::route::Config;
+use foddi_agents::usage::{Feature, Ledger, Usage};
+
+use foddi_agents::{Out, Provider, write_money};
+use foddi_locale::time;
+use libfoddi::fs::Mount;
+use libfoddi::println;
+use libfoddi::syscall::{self, ENODEV, ENOENT};
+
+use crate::{BODY, ensure_dir};
+
+pub const LEDGER_PATH: &str = "FoddiOS/ai-usage.txt";
+pub const CONFIG_PATH: &str = "FoddiOS/agents.conf";
+
+static mut LEDGER: Ledger = Ledger::new();
+static mut CONFIG: Option<Config> = None;
+
+fn ledger() -> &'static mut Ledger {
+    // SAFETY: one thread; each caller uses the reference for one call.
+    unsafe { &mut *core::ptr::addr_of_mut!(LEDGER) }
+}
+
+fn config() -> &'static mut Config {
+    // SAFETY: one thread; each caller uses the reference for one call.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(CONFIG) };
+    slot.get_or_insert_with(Config::new)
+}
+
+/// Today and the first day of this month, as days since 1970 in local time.
+pub fn today() -> (u32, u32) {
+    let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+    let day = foddi_events::day_number(t.year as u32, t.month, t.day);
+    let first = foddi_events::day_number(t.year as u32, t.month, 1);
+    (day.max(0) as u32, first.max(0) as u32)
+}
+
+/// Reads a whole file into `out`; the length read (0 when it is missing).
+fn read_file(disk: &mut Mount, path: &str, out: &mut [u8]) -> usize {
+    let Ok(f) = disk.open(path) else { return 0 };
+    let mut n = 0;
+    while n < out.len() {
+        match disk.read(&f, n as u64, &mut out[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    disk.close(f);
+    n
+}
+
+/// Loads the ledger and the configuration at start.
+pub fn load(disk: &mut Mount) {
+    // SAFETY: one thread; no request is being built yet, BODY is free.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(BODY) };
+    let n = read_file(disk, CONFIG_PATH, &mut scratch[..4096]);
+    *config() = Config::parse(core::str::from_utf8(&scratch[..n]).unwrap_or(""));
+    let (day, _) = today();
+    let n = read_file(disk, LEDGER_PATH, &mut scratch[..]);
+    // A file cut in the middle of a line still gives its whole lines.
+    let text = match core::str::from_utf8(&scratch[..n]) {
+        Ok(t) => t,
+        Err(e) => core::str::from_utf8(&scratch[..e.valid_up_to()]).unwrap_or(""),
+    };
+    ledger().load(text, day);
+    let caps = caps();
+    let mut line = [0u8; 96];
+    let mut out = Out::new(&mut line);
+    for (cap, unit) in [(caps.daily, " a day, "), (caps.monthly, " a month")] {
+        let _ = if cap == 0 { out.write_str("no limit") } else { write_money(&mut out, cap) };
+        let _ = out.write_str(unit);
+    }
+    let n = out.len;
+    println!(
+        "claude-d: budget of the system's AI work: {}, {} row(s) of usage loaded",
+        core::str::from_utf8(&line[..n]).unwrap_or("?"),
+        ledger().rows().count()
+    );
+}
+
+pub fn caps() -> Caps {
+    config().caps
+}
+
+/// Changes the caps and saves the configuration.
+pub fn set_caps(disk: &mut Mount, caps: Caps) -> Result<(), i64> {
+    config().caps = Caps { daily: caps.daily.min(Caps::MAX), monthly: caps.monthly.min(Caps::MAX) };
+    let mut text = [0u8; 2048];
+    let n = config().write(&mut text).ok_or(syscall::EINVAL)?;
+    match ensure_dir(disk).and_then(|()| disk.save(CONFIG_PATH, &text[..n])) {
+        // Without a disk the caps hold until the next start.
+        Ok(()) | Err(ENODEV) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the system may start AI work of its own now.
+pub fn verdict() -> Verdict {
+    let (day, first) = today();
+    budget::check(ledger(), day, first, &caps())
+}
+
+/// Like `verdict`, logging why not when the budget is used up.
+pub fn allowed(what: &str) -> bool {
+    match verdict() {
+        Verdict::Allowed => true,
+        Verdict::DailyCap => {
+            println!("claude-d: the AI budget for today is used up: {what} is not sent");
+            false
+        }
+        Verdict::MonthlyCap => {
+            println!("claude-d: the AI budget for this month is used up: {what} is not sent");
+            false
+        }
+    }
+}
+
+/// Records the tokens of one request and saves the ledger.
+pub fn record(disk: &mut Mount, feature: Feature, model: &str, u: foddi_claude::Usage) {
+    let usage = Usage {
+        input: u.input,
+        cache_write: u.cache_write,
+        cache_read: u.cache_read,
+        output: u.output,
+    };
+    if usage.total() == 0 {
+        return;
+    }
+    let (day, _) = today();
+    let cost = ledger().record(day, feature, Provider::Anthropic, model, &usage);
+    let mut money = [0u8; 24];
+    let mut out = Out::new(&mut money);
+    let _ = write_money(&mut out, cost);
+    let n = out.len;
+    println!(
+        "claude-d: usage {} {model}: {} input ({} cached, {} written to the cache), {} output, about {}",
+        feature.word(),
+        usage.prompt(),
+        usage.cache_read,
+        usage.cache_write,
+        usage.output,
+        core::str::from_utf8(&money[..n]).unwrap_or("?")
+    );
+    // SAFETY: one thread; the request was sent and its answer read, so
+    // BODY is free until the next request is built.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(BODY) };
+    let Some(n) = ledger().write(scratch) else { return };
+    match ensure_dir(disk).and_then(|()| disk.save(LEDGER_PATH, &scratch[..n])) {
+        Ok(()) | Err(ENODEV) => {}
+        Err(ENOENT) => {}
+        Err(e) => println!("claude-d: cannot save the usage ledger: error {e}"),
+    }
+}
+
+/// Writes the ledger as text into a client's buffer; its length.
+pub fn write_ledger(out: &mut [u8]) -> usize {
+    ledger().write(out).unwrap_or(0)
+}

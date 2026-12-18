@@ -502,7 +502,13 @@ impl Optimizer {
             self.log("Claude is not connected: using the built-in rules");
             return Ok(false);
         }
-        c.optimize(report)?;
+        match c.optimize(report) {
+            Err(libfoddi::syscall::EDQUOT) => {
+                self.log("the budget for AI work is used up: using the built-in rules");
+                return Ok(false);
+            }
+            r => r?,
+        }
         let mut calls = 0;
         loop {
             let mut name = Buf::<64>::new();

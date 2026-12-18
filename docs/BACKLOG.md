@@ -95,6 +95,11 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 
 Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V6, ADR-0015 virtual machines) keep the order and criteria given in `ROADMAP.md`. Notes for the security tier: the web panel (S2) must sit behind SEC1 (its port is opened by a rule, local network only by default) and move to HTTPS in S6; file sharing (S3) opens its ports only while a share is enabled; the virtual switch (V4) applies the firewall to FoddiOS's own address, not to guests on an external switch.
 
+## Legal review follow-ups for A14 step 2 (ADR-0064)
+
+- When another provider becomes usable: name OpenAI and Moonshot AI in About (`about.trademarks`, with "Other names are trademarks of their owners"), in the README Trademarks section and in the website footer, and extend "not affiliated with" to them.
+- Before the first send to a new provider, show its company, country and terms (Moonshot AI is a Chinese company; a custom host can be anyone). Read each provider's API terms and brand guidelines then, and add its prices only with the exact source page.
+
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
