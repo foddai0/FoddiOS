@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Security watch: a `security-watch` agent for Claude Code
+  (`.claude/agents/security-watch.md`) reads public vulnerability sources
+  twice a week, maps them to FoddiOS components and audits the matching
+  code; public reports in `docs/security/reports/`, serious findings in
+  private advisories (ADR-0060).
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
