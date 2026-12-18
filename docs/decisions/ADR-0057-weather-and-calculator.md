@@ -22,7 +22,7 @@ Valerio asked for the classic apps a desktop is expected to have: a calculator (
 - *A port of a C math library*: the project writes everything from scratch; the functions needed are few and well documented.
 
 ## Consequences
-- **Commercial use.** If FoddiOS is ever sold or used commercially, Open-Meteo's terms require a paid plan (or a self-hosted Open-Meteo, which is open source under AGPL-3.0, as a server only). BACKLOG LEG7 records it for Valerio. Organisations that use the Weather app commercially need their own Open-Meteo plan; THIRD_PARTY.md says so. Open-Meteo's sources (national weather services such as DWD, ECMWF and MeteoSwiss, some under CC BY-SA) may need their own credits; settle that with a lawyer before any commercial step.
+- **Commercial use.** If FoddiOS is ever sold or used commercially, Open-Meteo's terms require a paid plan (or a self-hosted Open-Meteo, which is open source under AGPL-3.0, as a server only). BACKLOG LEG8 records it for Valerio. Organisations that use the Weather app commercially need their own Open-Meteo plan; THIRD_PARTY.md says so. Open-Meteo's sources (national weather services such as DWD, ECMWF and MeteoSwiss, some under CC BY-SA) may need their own credits; settle that with a lawyer before any commercial step.
 - The boot test uses stand-in Open-Meteo answers from `tools/nethelper.py` (made-up numbers, gzip), switched on by `/disk/weather-test-server`.
 - The map has no radar or satellite pictures and no model choice; those need sources whose terms allow them.
 - The calculator has no programmer mode (hex, bit operations) and no graphing yet.
