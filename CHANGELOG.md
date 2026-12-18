@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- The FoddiOS design system (ADR-0060): Maestrale blue in dark mode is the
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
   default look; a shared motion module (`foddi_gfx::anim`: durations,
   easing curves, timelines) that follows a new "animations" setting saved
   in `FoddiOS/appearance`; chart series colours (`ui::color::series`).

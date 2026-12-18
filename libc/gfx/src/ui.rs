@@ -69,7 +69,7 @@ pub mod color {
 
     /// Chart series colour `i` (wrapping after [`SERIES`]): the accent
     /// first, then cyan, green, amber, violet and rose, each at least 3:1
-    /// against `canvas` and `surface` (ADR-0060).
+    /// against `canvas` and `surface` (ADR-0062).
     pub fn series(i: usize) -> Color {
         let i = i % SERIES;
         if i == 0 {

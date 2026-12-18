@@ -1,5 +1,5 @@
 //! Motion: the durations, easing curves and timelines every program uses
-//! (ADR-0060, section 5).
+//! (ADR-0062, section 5).
 //!
 //! Everything is integer arithmetic. Progress is a fraction in 1/1024
 //! steps ([`ONE`] is the end), so `t * distance / ONE` moves a thing along.

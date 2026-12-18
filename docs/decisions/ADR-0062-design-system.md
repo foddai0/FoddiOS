@@ -1,4 +1,4 @@
-# ADR-0060: The FoddiOS design system ("Aurora")
+# ADR-0062: The FoddiOS design system ("Aurora")
 
 - Status: accepted (2026-12-18)
 - Extends: ADR-0008 (graphics foundation), ADR-0014 (UI refresh and taskbar),

@@ -110,13 +110,13 @@ pub struct Appearance {
     pub mode: Mode,
     /// False when the user turned animations off (Settings > Appearance):
     /// every transition is then instant and the wallpaper stands still
-    /// (ADR-0060).
+    /// (ADR-0062).
     pub motion: bool,
 }
 
 impl Appearance {
     /// What FoddiOS looks like until the user picks something else:
-    /// Maestrale blue in dark mode (Valerio, ADR-0060).
+    /// Maestrale blue in dark mode (Valerio, ADR-0062).
     pub const DEFAULT: Appearance =
         Appearance { theme: Theme::Maestrale, mode: Mode::Dark, motion: true };
 
