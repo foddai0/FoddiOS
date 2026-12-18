@@ -9,17 +9,18 @@
 //! client's keys and pointer.
 //!
 //! Off unless the file `FoddiOS/remote-desktop` exists on the disk.
-//! Signing in with the accounts of the machine is not written yet, so for
-//! now the server only runs when that file holds `test <password>`: one
-//! account named `test` with a password the boot tests make up for each
-//! run.
+//! People sign in as the machine's administrator (`accounts.rs`). When
+//! that file holds `test <password>` there is also an account named
+//! `test`, with a password the boot tests make up for each run.
 
 #![no_std]
 #![no_main]
 
+mod accounts;
+mod identity;
 mod screens;
 
-use foddi_crypto::ct_eq;
+use accounts::{Accounts, SignIn};
 use foddi_frd::control::{self, Control, Monitor, bye, result};
 use foddi_frd::input::{self, Input};
 use foddi_frd::layout::{self, Layout};
@@ -27,8 +28,8 @@ use foddi_frd::screen::{self, Message as Picture, TILE, encoding};
 use foddi_frd::{HEADER, Header, MAX_MONITORS, channel};
 use foddi_keymap::mods;
 use foddi_netfilter::{Proto, Rule, Scope};
-use foddi_tls::cert::{self, Params};
-use foddi_tls::server::{Identity, Server as Tls};
+use foddi_tls::server::Server as Tls;
+use identity::Keys;
 use libfoddi::display::MAX_OUTPUTS;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
@@ -47,7 +48,6 @@ const FS_BUF: u64 = 0x2000_0000;
 
 const SWITCH_FILE: &str = "FoddiOS/remote-desktop";
 const TEST_PREFIX: &[u8] = b"test ";
-const TEST_USER: &str = "test";
 const SERVER_NAME: &str = "FoddiOS";
 
 /// Bytes received and not yet handled; the largest message a client sends
@@ -70,7 +70,6 @@ const PING_MS: u64 = 10_000;
 const SILENT_MS: u64 = 30_000;
 /// Sign-in attempts on one connection.
 const ATTEMPTS: u8 = 5;
-const MAX_CERT: usize = 1024;
 /// Tiles per side of a tile bitmap (room for the largest screen, 7680
 /// pixels, rounded up to a power of two), and its words.
 const GRID: usize = 128;
@@ -308,11 +307,9 @@ static mut TLS: Tls = Tls::new();
 struct Server {
     net: Net,
     screens: Screens,
-    cert: [u8; MAX_CERT],
-    cert_len: usize,
-    key: [u8; 32],
-    password: [u8; 64],
-    password_len: usize,
+    disk: Mount,
+    keys: Keys,
+    accounts: Accounts,
 }
 
 /// Sends what TLS has ready, as far as the socket takes it.
@@ -378,7 +375,7 @@ impl Server {
 
     /// Receives into the session's input. `Ok(0)`: the peer closed.
     fn receive(&mut self, s: &mut Session, t: &mut Tls) -> Result<usize, i64> {
-        let id = Identity { cert: &self.cert[..self.cert_len], key: self.key };
+        let id = self.keys.identity();
         loop {
             let r = t.process(&id, syscall::random);
             let n = t.read(&mut s.inbuf[s.in_len..]);
@@ -500,31 +497,36 @@ impl Server {
             }
             (Phase::SignIn, Control::SignIn { user, password }) => {
                 s.attempts += 1;
-                // Both comparisons always run, each in constant time for
-                // inputs of the expected length.
-                let user_ok = ct_eq(user.as_bytes(), TEST_USER.as_bytes());
-                let password_ok = ct_eq(password, &self.password[..self.password_len]);
-                if user_ok & password_ok {
-                    let user = clean(user, &mut name_buf);
-                    println!("remoted: {}: '{user}' signed in", s.peer);
-                    s.phase = Phase::Monitors;
-                    return Ok(s.control(&Control::SignedIn {
-                        result: result::WELCOME,
-                        wait_seconds: 0,
-                        max_screens: MAX_OUTPUTS as u8,
-                    }));
-                }
-                // The name is not logged: people type passwords into the
-                // name field by mistake.
-                println!("remoted: {}: wrong name or password", s.peer);
-                let more = s.attempts < ATTEMPTS;
-                let sent = s.control(&Control::SignedIn {
-                    result: result::WRONG,
-                    wait_seconds: 0,
-                    max_screens: 0,
-                });
+                let answer = self.accounts.sign_in(&mut self.disk, user, password, uptime_ms());
+                let (result, wait_seconds) = match answer {
+                    SignIn::Ok(account) => {
+                        println!("remoted: {}: '{account}' signed in", s.peer);
+                        s.phase = Phase::Monitors;
+                        return Ok(s.control(&Control::SignedIn {
+                            result: result::WELCOME,
+                            wait_seconds: 0,
+                            max_screens: MAX_OUTPUTS as u8,
+                        }));
+                    }
+                    // The name is not logged: people type passwords into
+                    // the name field by mistake.
+                    SignIn::Wrong => {
+                        println!("remoted: {}: wrong name or password", s.peer);
+                        (result::WRONG, 0)
+                    }
+                    SignIn::Wait(seconds) => {
+                        println!("remoted: {}: sign-in is paused for {seconds} s", s.peer);
+                        (result::WAIT, seconds)
+                    }
+                    SignIn::Off => {
+                        println!("remoted: {}: no administrator password is set yet", s.peer);
+                        (result::OFF, 0)
+                    }
+                };
+                let more = s.attempts < ATTEMPTS && result != result::OFF;
+                let sent = s.control(&Control::SignedIn { result, wait_seconds, max_screens: 0 });
                 if !more {
-                    s.bye(bye::PROTOCOL, "too many attempts");
+                    s.bye(bye::PROTOCOL, "no more attempts");
                 }
                 Ok(sent && more)
             }
@@ -751,7 +753,7 @@ impl Server {
 }
 
 /// Reads the switch file: `None` if remote desktop is off, otherwise the
-/// test account's password (empty if the file does not name one).
+/// test account's password (empty outside the boot tests).
 fn switched_on(disk: &mut Mount) -> Option<([u8; 64], usize)> {
     let f = disk.open(SWITCH_FILE).ok()?;
     let mut text = [0u8; 96];
@@ -777,10 +779,6 @@ fn main() -> i32 {
         println!("remoted: remote desktop is off");
         return 0;
     };
-    if password_len == 0 {
-        println!("remoted: remote desktop needs sign-in, which is not available yet: off");
-        return 0;
-    }
     let mut net = match Net::connect(NETD, NET_BUF) {
         Ok(n) => n,
         Err(e) => {
@@ -803,27 +801,7 @@ fn main() -> i32 {
         println!("remoted: no network address, not starting");
         return 0;
     };
-    // A key and a self-signed certificate for this run; the sign-in work
-    // keeps them on the disk, so clients can remember the fingerprint.
-    let mut key = [0u8; 32];
-    loop {
-        syscall::random(&mut key);
-        if foddi_crypto::p256::valid_secret(&key) {
-            break;
-        }
-    }
-    let mut serial = [0u8; 16];
-    syscall::random(&mut serial);
-    let params = Params {
-        name: "FoddiOS Remote Desktop",
-        ips: &[address.octets()],
-        dns: &["foddios.local"],
-        not_before: (syscall::time_now_ms() / 1000).saturating_sub(86_400),
-        days: 3650,
-        serial,
-    };
-    let mut cert_der = [0u8; MAX_CERT];
-    let Some(cert_len) = cert::self_signed(&key, &params, &mut cert_der) else {
+    let Some(keys) = Keys::load_or_make(&mut disk) else {
         println!("remoted: cannot make a certificate");
         return 1;
     };
@@ -840,23 +818,13 @@ fn main() -> i32 {
     if let Err(e) = net.firewall_allow(&rule) {
         println!("remoted: cannot open the firewall: error {e}");
     }
-    let mut hex = [0u8; 64];
-    for (i, b) in cert::fingerprint(&cert_der[..cert_len]).iter().enumerate() {
-        hex[i * 2] = b"0123456789abcdef"[(b >> 4) as usize];
-        hex[i * 2 + 1] = b"0123456789abcdef"[(b & 15) as usize];
-    }
+    let hex = keys.fingerprint();
     println!("remoted: fingerprint {}", core::str::from_utf8(&hex).unwrap_or(""));
-    println!("remoted: ready at {address}:{port} (test account only)");
+    let accounts = Accounts::new(&password[..password_len]);
+    let note = if accounts.has_test_account() { " (with the test account)" } else { "" };
+    println!("remoted: ready at {address}:{port}{note}");
 
-    let mut server = Server {
-        net,
-        screens: Screens::new(DISPLAY),
-        cert: cert_der,
-        cert_len,
-        key,
-        password,
-        password_len,
-    };
+    let mut server = Server { net, screens: Screens::new(DISPLAY), disk, keys, accounts };
     // SAFETY: single-threaded; the only references to the session state.
     let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
     // SAFETY: as above.

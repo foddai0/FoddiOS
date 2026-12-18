@@ -13,6 +13,9 @@ Waits for remoted in the serial log, then through the QEMU port forward on
 - a wrong password is refused, the right one accepted (the test account
   whose password the Makefile made up for this run, read from
   `switch-file`);
+- the administrator signs in with the password the web panel's check set
+  (`FODDIOS_TEST_PASSWORD`, also made up for the run), and after five
+  wrong passwords sign-in pauses for everybody;
 - PING is answered, a message of an unknown kind is skipped;
 - three monitors with a gap and negative coordinates become three screens
   that touch, and each arrives whole and is acknowledged;
@@ -25,6 +28,7 @@ The screens are saved as `<out-prefix>-<n>.ppm`.
 Usage: frd-check.py <serial-log> <port> <switch-file> <out-prefix> [<line to wait for first>]
 """
 import hashlib
+import os
 import re
 import socket
 import ssl
@@ -283,6 +287,53 @@ def refused(port):
     c.close()
 
 
+def gone(c):
+    """Waits until the server closed the connection: it serves one client at a time."""
+    end = time.time() + 30
+    while c.recv(30) is not None:
+        check(time.time() < end, "the server kept the connection")
+    c.close()
+
+
+def leave(c):
+    c.send(CONTROL, BYE, bytes([0, 0]))
+    gone(c)
+
+
+def signed_in(c, user, password):
+    c.send(CONTROL, SIGN_IN, sign_in(user, password))
+    return struct.unpack("<BHB", c.expect(CONTROL, SIGNED_IN, 120))
+
+
+def administrator(port, password):
+    """The machine's administrator signs in; then wrong passwords pause sign-in."""
+    c = Client(port)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    check(signed_in(c, b"admin", password + b"x")[0] == 1, "a wrong administrator password was not refused")
+    check(signed_in(c, b"admin", password)[0] == 0, "the administrator could not sign in")
+    leave(c)
+    print("frd-check: the administrator signed in")
+
+    c = Client(port)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    for _ in range(4):
+        check(signed_in(c, b"admin", b"guess")[0] == 1, "a guess was not refused")
+    result, wait, _ = signed_in(c, b"admin", b"guess")
+    check(result == 2 and 0 < wait <= 60, f"after five guesses: result {result}, wait {wait}")
+    check(c.expect(CONTROL, BYE, 30)[0] == 1, "no goodbye after the fifth refusal")
+    gone(c)
+    # The pause holds for a new connection and for the right password too.
+    c = Client(port)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    result, wait, _ = signed_in(c, b"admin", password)
+    check(result == 2 and 0 < wait <= 60, f"during the pause: result {result}, wait {wait}")
+    c.close()
+    print("frd-check: five wrong passwords pause sign-in for everybody")
+
+
 def run(log, port, switch, prefix, first):
     if first:
         wait_log(log, re.escape(first.encode()))
@@ -370,11 +421,11 @@ def run(log, port, switch, prefix, first):
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the two new screens whole")
     print("frd-check: new layout with two screens received whole")
 
-    c.send(CONTROL, BYE, bytes([0, 0]))
-    end = time.time() + 30
-    while c.recv(30) is not None:
-        check(time.time() < end, "the server kept the connection after BYE")
-    c.close()
+    leave(c)
+
+    admin = os.environ.get("FODDIOS_TEST_PASSWORD")
+    if admin:
+        administrator(port, admin.encode())
     print("frd-check: done")
 
 

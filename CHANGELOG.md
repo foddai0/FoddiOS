@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop sign-in (ADR-0063, day 3): the machine's
+  administrator signs in, wrong passwords pause sign-in, and the server
+  keeps its key and certificate so its fingerprint stays the same.
 - FoddiOS Remote Desktop, first working server (ADR-0063, day 2):
   `remoted` shares the desktop over TLS with the protocol of
   `docs/abi/frd.md` (crate `foddi-frd`), one screen per monitor of the

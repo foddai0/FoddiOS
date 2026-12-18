@@ -18,6 +18,13 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
+# The administrator password the host-side checks set on the test machine
+# and sign in with: made up for each run, so none is kept in the repository.
+ifndef FODDIOS_TEST_PASSWORD
+FODDIOS_TEST_PASSWORD := $(shell head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+endif
+export FODDIOS_TEST_PASSWORD
+
 HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/frd
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
@@ -767,9 +774,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
 	      "display: remote screens gone" "remote-check: done" \
-	      "remoted: ready at 10.0.2.15:5791 (test account only)" "remoted: 10.0.2.2: unexpected message, closing" \
+	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: unexpected message, closing" \
 	      "remoted: 10.0.2.2: 'frd-check' connected, protocol 0" "remoted: 10.0.2.2: wrong name or password" \
-	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
+	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: 'admin' signed in" "remoted: 10.0.2.2: sign-in is paused for 60 s" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
 	      "remoted: 10.0.2.2: session on 2 screen(s), desktop 1664x768" "remoted: 10.0.2.2: the client left (reason 0)" \
 	      "storaged: ready, 3 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \

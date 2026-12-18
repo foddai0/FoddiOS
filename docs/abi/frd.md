@@ -39,9 +39,9 @@ SHA-256 fingerprint of the certificate (of its DER bytes) the first time,
 the user compares it with the one the server's Settings show, and the
 client stores it; a different certificate on a later connection is
 refused until the user accepts the new fingerprint explicitly. The server
-keeps its key and certificate on its disk so the fingerprint stays the
-same. (Until the sign-in work of ADR-0063's plan is done the server makes
-a new certificate at every start and has a single test account.)
+makes its key and certificate once and keeps them on its disk, so the
+fingerprint stays the same; the certificate names no address and clients
+do not go by its dates.
 
 ## Messages
 
@@ -89,7 +89,19 @@ from waiting behind pictures.
 Order: `HELLO`, `WELCOME`, `SIGN_IN`, `SIGNED_IN` (the last two repeat
 after results 1 and 2, on the same connection, at most five times),
 `MONITORS`, `SCREENS`, then everything else. The server sends nothing
-about the desktop before result 0. A password-authenticated key exchange
+about the desktop before result 0. 
+
+The account is the machine's administrator: the name `admin` and the
+password set in the web administration panel. Result 4 means nobody can
+sign in because that password was never set; the server then ends the
+connection. Wrong passwords are counted over all connections: after five
+the server answers result 2 with the seconds to wait, to everybody and
+whatever the password, for one minute, then twice as long after each
+further five, up to an hour, until someone signs in. The server ends a
+connection after its fifth refused attempt. It does not log the names of
+refused attempts.
+
+A password-authenticated key exchange
 will later be offered as `auth` 2 with its own messages (kinds 16–19 are
 reserved for it).
 
