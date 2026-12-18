@@ -1,7 +1,7 @@
 //! Bundled apps that update on their own (ADR-0052).
 //!
 //! The system image carries a copy of every bundled app (listed in
-//! `/boot/apps.txt`, one `<id> <version name>` per line); its build is the
+//! `/boot/bundled-apps.txt`, one `<id> <version name>` per line); its build is the
 //! system's. A newer copy from a manifest's `app` line is installed on the
 //! boot partition as `/system/foddios/apps/<id>/<build>.elf`, and
 //! `/system/foddios/apps/<id>/current` names it (`<version name> <build>`).
@@ -32,14 +32,14 @@ pub struct Bundled {
     pub installed: Option<Version>,
 }
 
-/// Reads `/boot/apps.txt` and what is installed on the boot partition.
+/// Reads `/boot/bundled-apps.txt` and what is installed on the boot partition.
 pub fn load(
     boot: Option<&mut Mount>,
     sys: Option<&mut Mount>,
     system_build: u64,
 ) -> [Option<Bundled>; MAX] {
     let mut out = [const { None }; MAX];
-    let Some(text) = boot.and_then(|b| read_text::<512>(b, "apps.txt").ok()) else {
+    let Some(text) = boot.and_then(|b| read_text::<512>(b, "bundled-apps.txt").ok()) else {
         return out;
     };
     let mut sys = sys;

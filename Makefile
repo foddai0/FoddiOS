@@ -54,10 +54,10 @@ userland: $(TEST_KEYS)
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt apps.txt
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt bundled-apps.txt
 
 # Bundled apps (ADR-0052): each apps/<id>/app.txt names the app and its
-# version; /boot/apps.txt lists them for updated ("<id> <version>").
+# version; /boot/bundled-apps.txt lists them for updated ("<id> <version>").
 BUNDLED_APPS := $(patsubst apps/%/app.txt,%,$(wildcard apps/*/app.txt))
 app_version = $(shell sed -n 's/^version //p' apps/$(1)/app.txt)
 
@@ -75,8 +75,8 @@ initrd: userland kernel limine $(WIN_FIXTURES)
 	tools/mkbootcode.sh build/initrd >/dev/null
 	tools/version.sh > build/initrd/version
 	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
-	printf '' > build/initrd/apps.txt; for a in $(BUNDLED_APPS); do \
-	  printf '%s %s\n' "$$a" "$$(sed -n 's/^version //p' apps/$$a/app.txt)" >> build/initrd/apps.txt; done
+	printf '' > build/initrd/bundled-apps.txt; for a in $(BUNDLED_APPS); do \
+	  printf '%s %s\n' "$$a" "$$(sed -n 's/^version //p' apps/$$a/app.txt)" >> build/initrd/bundled-apps.txt; done
 	tools/mknotices.sh build/initrd/notices.txt
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 

@@ -10,7 +10,7 @@ version 1.0.0
 
 `id` is the program name and the app's id in update manifests; `version` is
 the app's own version, raised when the app changes. The system image carries
-a copy of every app listed here (in `/boot/apps.txt`), and `make release`
+a copy of every app listed here (in `/boot/bundled-apps.txt`), and `make release`
 publishes each one as its own signed package, so an installed FoddiOS can
 update an app without a system update.
 
