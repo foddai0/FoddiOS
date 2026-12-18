@@ -236,7 +236,7 @@ extern "win64" fn colour_proc(h: u64, msg: u32, wparam: u64, _lparam: u64) -> i6
 fn run_colour(owner: u64, colour: u32, custom: [u32; 16]) -> Option<(u32, [u32; 16])> {
     let lang = lang();
     let (cw, ch) = (452, 330);
-    let h = controls::code_dialog(
+    let h = controls::code_dialog_centred(
         owner,
         tr(lang, "winrun.colour"),
         cw,
@@ -512,7 +512,7 @@ fn run_font(
 ) -> Option<FontChoice> {
     let lang = lang();
     let (cw, ch) = (480, 330);
-    let h = controls::code_dialog(
+    let h = controls::code_dialog_centred(
         owner,
         tr(lang, "winrun.font_dialog"),
         cw,
