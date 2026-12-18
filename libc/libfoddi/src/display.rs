@@ -103,6 +103,29 @@ pub const INPUT_KEY: u64 = 32;
 /// clicks does not turn them into two single clicks.
 pub const INPUT_MOUSE: u64 = 33;
 
+/// Remote desktop server: start a list of remote screens (ADR-0063).
+/// `cap` = 4 KiB of memory holding a [`remote::Damage`] ring, in which
+/// the display server then notes every rectangle it changes on a remote
+/// screen. Any list started earlier and not committed is dropped.
+pub const REMOTE_BEGIN: u64 = 34;
+/// Remote desktop server: add a screen to the list. `cap` = memory of
+/// `w * h * 4` bytes that becomes the screen's picture (`0x00RRGGBB`,
+/// rows of `w` pixels); `data[0]` = x, y and `data[1]` = w, h (packed),
+/// `data[2]` bit 0 = primary. At most [`MAX_OUTPUTS`] screens.
+pub const REMOTE_OUTPUT: u64 = 35;
+/// Remote desktop server: the desktop moves to the listed screens. The
+/// machine's own screens keep their last picture and get the desktop
+/// back with [`REMOTE_END`]. `EINVAL` if the screens overlap or do not
+/// touch; the list is then dropped and nothing changes.
+pub const REMOTE_COMMIT: u64 = 36;
+/// Remote desktop server: the session ended; the remote screens go away.
+pub const REMOTE_END: u64 = 37;
+/// Remote desktop server: the pointer is at `data[0]` (x, y packed,
+/// desktop coordinates) with buttons `data[1]` (as [`INPUT_MOUSE`]) and
+/// `data[2]` wheel steps; `data[4]` as for [`INPUT_MOUSE`]. The remote
+/// server may also send [`INPUT_KEY`].
+pub const INPUT_POINTER: u64 = 38;
+
 /// Badge of the input driver's capability.
 pub const BADGE_INPUT: u64 = 1;
 /// Badge of the desktop shell's capability.
@@ -111,6 +134,8 @@ pub const BADGE_SHELL: u64 = 2;
 pub const BADGE_SYSTEM: u64 = 1 << 32;
 /// Badge of the GPU driver's capability.
 pub const BADGE_GPU: u64 = 3;
+/// Badge of the remote desktop server's capability.
+pub const BADGE_REMOTE: u64 = 4;
 
 /// Surface layers, bottom to top.
 pub const LAYER_BACKGROUND: u64 = 0;
@@ -699,6 +724,82 @@ pub mod gpu {
     /// Push rectangle `data[1..5]` (x, y, w, h) of output `data[0]`'s buffer
     /// to the screen.
     pub const GPU_FLUSH: u64 = 3;
+}
+
+/// What the display server and the remote desktop server share
+/// (ADR-0063): the list of rectangles that changed on remote screens.
+pub mod remote {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// Rectangles the ring holds.
+    pub const RING_SIZE: usize = 254;
+
+    /// A changed rectangle of remote screen `output` (its number in the
+    /// committed list), in that screen's own coordinates.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    #[repr(C)]
+    pub struct Dirty {
+        pub output: u32,
+        pub x: u16,
+        pub y: u16,
+        pub w: u16,
+        pub h: u16,
+        _reserved: u32,
+    }
+
+    impl Dirty {
+        pub const fn new(output: u32, x: u16, y: u16, w: u16, h: u16) -> Dirty {
+            Dirty { output, x, y, w, h, _reserved: 0 }
+        }
+    }
+
+    /// Single producer (the display server), single consumer (the remote
+    /// desktop server). When the ring is full the producer sets `lost`
+    /// instead of waiting: the consumer then sends every screen whole.
+    #[repr(C)]
+    pub struct Damage {
+        /// Next slot the display server writes.
+        pub head: AtomicU32,
+        /// Next slot the remote desktop server reads.
+        pub tail: AtomicU32,
+        /// Set when a rectangle did not fit.
+        pub lost: AtomicU32,
+        _reserved: u32,
+        pub rects: [Dirty; RING_SIZE],
+    }
+
+    const _: () = assert!(core::mem::size_of::<Damage>() <= 4096);
+
+    impl Damage {
+        /// Display server: notes a rectangle.
+        pub fn push(&mut self, d: Dirty) {
+            let head = self.head.load(Ordering::Relaxed);
+            let tail = self.tail.load(Ordering::Acquire);
+            if head.wrapping_sub(tail) as usize >= RING_SIZE {
+                self.lost.store(1, Ordering::Release);
+                return;
+            }
+            self.rects[head as usize % RING_SIZE] = d;
+            self.head.store(head.wrapping_add(1), Ordering::Release);
+        }
+
+        /// Remote desktop server: takes the oldest rectangle.
+        pub fn pop(&mut self) -> Option<Dirty> {
+            let tail = self.tail.load(Ordering::Relaxed);
+            let head = self.head.load(Ordering::Acquire);
+            if tail == head {
+                return None;
+            }
+            let d = self.rects[tail as usize % RING_SIZE];
+            self.tail.store(tail.wrapping_add(1), Ordering::Release);
+            Some(d)
+        }
+
+        /// Remote desktop server: true (once) if rectangles were lost.
+        pub fn take_lost(&mut self) -> bool {
+            self.lost.swap(0, Ordering::AcqRel) != 0
+        }
+    }
 }
 
 /// A window as the shell sees it.

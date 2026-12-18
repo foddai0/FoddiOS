@@ -4,7 +4,7 @@
 //! scanout buffer, so moving it needs no recomposition.
 
 use foddi_gfx::{Color, Rect};
-use libfoddi::display::gpu;
+use libfoddi::display::{gpu, remote};
 use libfoddi::ipc::{self, Handle, Message};
 
 use crate::pointer::{self, Shape};
@@ -25,6 +25,9 @@ pub struct Output {
     pub shifts: (u32, u32, u32),
     /// GPU driver to tell about changes, if the scanout belongs to one.
     pub gpu: Option<Handle>,
+    /// For a remote screen (ADR-0063): where the damage ring shared with
+    /// the remote desktop server is mapped. 0 for other screens.
+    pub damage: u64,
 }
 
 impl Output {
@@ -112,6 +115,20 @@ impl Output {
                 local.h as u64,
             ]);
             let _ = ipc::call(g, &mut msg);
+        }
+        if self.damage != 0 && !local.is_empty() {
+            // SAFETY: `damage` is where the server mapped 4 KiB of memory
+            // for this session's ring, which stays mapped as long as an
+            // output refers to it; only this single-threaded server
+            // writes the producer side.
+            let ring = unsafe { &mut *(self.damage as *mut remote::Damage) };
+            ring.push(remote::Dirty::new(
+                self.index as u32,
+                local.x as u16,
+                local.y as u16,
+                local.w as u16,
+                local.h as u16,
+            ));
         }
     }
 }
