@@ -419,14 +419,14 @@ extern "win64" fn GetTextMetricsW(dc: u64, out: u64) -> BOOL {
 
 fn text_face(dc: u64, cap: i32, out: u64, unicode: bool) -> i32 {
     let Some(d) = gdi::dc(dc) else { return 0 };
-    let name = match gdi::get(d.font) {
-        Some(Object::Font { log, .. }) => face_name(log),
-        _ => "Geist".into(),
-    };
+    // As Windows names the face it drew with when the requested one is
+    // missing, this is the bundled family the font was matched to.
+    let fixed = gdi::face_style(d.face()).is_some_and(|s| s.1);
+    let name = if fixed { "Geist Mono" } else { "Geist" };
     if out == 0 {
-        return user::text_len(&name, unicode) as i32 + 1;
+        return user::text_len(name, unicode) as i32 + 1;
     }
-    user::write_text(&name, out, cap.max(0) as usize, unicode) as i32
+    user::write_text(name, out, cap.max(0) as usize, unicode) as i32
 }
 
 extern "win64" fn GetTextFaceA(dc: u64, cap: i32, out: u64) -> i32 {

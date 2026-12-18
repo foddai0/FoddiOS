@@ -299,6 +299,8 @@ fn main() -> i32 {
     let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
     const ICONS_EXE: &[u8] = b"/boot/icons.exe";
     let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
+    const FONTS_EXE: &[u8] = b"/boot/fonts.exe";
+    let fonts_exe = text_object(FONTS_EXE, 0x5002_0000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -773,6 +775,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(icons_exe, rights::READ)],
             [ICONS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Fonts and the colour, font and print dialogs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(fonts_exe, rights::READ)],
+            [FONTS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(

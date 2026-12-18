@@ -252,6 +252,22 @@ winrun.all_files = All files
 winrun.file_not_found = {}: the file was not found. Check the name and try again.
 winrun.path_not_found = The folder {} does not exist.
 winrun.replace_file = {} already exists. Do you want to replace it?
+winrun.colour = Colour
+winrun.basic_colours = Basic colours:
+winrun.custom_colours = Custom colours:
+winrun.red = Red:
+winrun.green = Green:
+winrun.blue = Blue:
+winrun.add_custom = Add to custom colours
+winrun.font_dialog = Font
+winrun.font = Font:
+winrun.font_style = Font style:
+winrun.font_size = Size:
+winrun.sample = Sample
+winrun.sample_text = AaBbYyZz
+winrun.style_regular = Regular
+winrun.style_medium = Medium
+winrun.style_semibold = SemiBold
 
 # Claude app
 app.claude = Claude

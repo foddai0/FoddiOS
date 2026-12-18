@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -115,6 +115,11 @@ build/win/views.exe: userland/win/fixtures/mingw/views.c
 build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -ldwmapi -lgdi32 -luser32
+
+# Fonts, the colour, font and print dialogs and the Common Item Dialog.
+build/win/fonts.exe: userland/win/fixtures/mingw/fonts.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lole32 -luuid -lshell32 -lgdi32 -luser32
 
 # Icons, cursors and bitmap images; the pictures are made by
 # tools/mkicons.py.
@@ -386,7 +391,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # the window with a key after it ends. Then a Windows GUI program: the last
 # file of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
-# line, save it with Ctrl+S, open the File menu (on the
+# line, save it with Ctrl+S, open the font dialog (Ctrl+Shift+F) and the
+# colour dialog (Ctrl+Shift+K) and accept both with Enter, open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
@@ -411,6 +417,8 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
   move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
+  ctrl-shift-f until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
+  ctrl-shift-k until:window_'Colore' wait:1 dump:build/screen-colour-$$fw.ppm ret until:xnote.exe:_text_colour wait:0.5 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
   move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
   ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
@@ -750,8 +758,16 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "icons.exe: bitmap resource and .bmp file, 8x4" \
 	      "icons.exe: CreateIconIndirect with alpha, CopyImage 64x64, CopyIcon, CreateCursor, image lists" \
 	      "icons.exe: WM_SETCURSOR: class cursor, the parent first, the I-beam over an edit; SetCursor, ShowCursor, window icons" \
-	      "icons.exe: All icon and cursor checks passed" "winrun: icons.exe exited with code 65" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "icons.exe: All icon and cursor checks passed" "winrun: icons.exe exited with code 65" \
+	      "fonts.exe: 2 families, Geist in 3 styles, Geist Mono fixed pitch" \
+	      "fonts.exe: Segoe UI drawn with 'Geist'" "widths agree" "fonts.exe: colour #123456 and custom colours, fonts Geist SemiBold 12pt and Geist Mono 12pt" \
+	      "winrun: fonts.exe colour dialog: #123456" "winrun: fonts.exe font dialog: Geist semibold 12pt" \
+	      "winrun: fonts.exe font dialog: Geist Mono regular 12pt" "winrun: fonts.exe print dialog: no printer" \
+	      "fonts.exe: printing dialogs: no printer" "winrun: font file 'C:\\Fonts\\Extra.ttf' accepted" \
+	      "fonts.exe: item dialog saved as C:\\FontTest\\note.txt" "fonts.exe: item dialog opened note.txt in C:\\FontTest" \
+	      "winrun: fonts.exe file dialog 'Open a note': C:\\FontTest\\note.txt" "winrun: fonts.exe file dialog 'Open a note': cancelled" \
+	      "fonts.exe: All font and dialog checks passed" "winrun: fonts.exe exited with code 66" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -798,6 +814,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
+	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \

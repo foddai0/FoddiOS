@@ -236,7 +236,7 @@ fn dc_face(dc: u64) -> Option<usize> {
 
 /// Advance of `c` in 1/64 pixels (0 for characters the face lacks).
 fn advance(face: usize, c: char) -> i32 {
-    gdi::face(face).glyph(c).map_or(0, |g| g.advance)
+    gdi::char_advance(face, c)
 }
 
 /// `GetTextExtentExPoint`: the extent of the string, how many characters
@@ -262,7 +262,7 @@ fn extent_ex(
     let mut i = 0u64;
     for c in s.chars() {
         pen += advance(face, c);
-        let px = (pen + 63) / 64;
+        let px = pen;
         if px <= max || fit == 0 {
             fits += 1;
         }
@@ -280,7 +280,7 @@ fn extent_ex(
     }
     if size != 0 {
         let f = gdi::face(face);
-        wr32(size, 0, ((pen + 63) / 64) as u32);
+        wr32(size, 0, pen as u32);
         wr32(size, 4, f.line_height as u32);
     }
     TRUE
@@ -322,7 +322,7 @@ fn char_widths(dc: u64, first: u32, last: u32, out: u64) -> BOOL {
         return FALSE;
     }
     for (i, c) in char_range(first, last).enumerate() {
-        wr32(out, i as u64 * 4, ((advance(face, c) + 32) / 64) as u32);
+        wr32(out, i as u64 * 4, advance(face, c) as u32);
     }
     TRUE
 }
@@ -383,7 +383,7 @@ fn glyph_indices(dc: u64, text: u64, n: i32, out: u64, flags: u32, unicode: bool
     let s = text_arg(text, n, unicode);
     let mut i = 0u64;
     for c in s.chars() {
-        let present = gdi::face(face).glyph(c).is_some();
+        let present = gdi::face(face).has_glyph(c);
         let index = if present {
             (c as u32).min(0xfffe) as u16
         } else if flags & 1 != 0 {

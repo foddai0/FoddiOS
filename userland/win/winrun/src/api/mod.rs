@@ -5,6 +5,7 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod choose;
 pub mod com;
 pub mod comctl32;
 pub mod comdlg32;
@@ -15,6 +16,7 @@ pub mod cxx;
 pub mod dwm;
 pub mod envapi;
 pub mod fileapi;
+pub mod filedialog;
 pub mod fileinfo;
 pub mod filemap;
 pub mod folders;
@@ -72,7 +74,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "user32.dll", lookup: user32_lookup },
     Dll { name: "gdi32.dll", lookup: gdi32_lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
-    Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
+    Dll { name: "comdlg32.dll", lookup: comdlg32_lookup },
     Dll { name: "shell32.dll", lookup: shell32_lookup },
     Dll { name: "ole32.dll", lookup: ole32_lookup },
     Dll { name: "combase.dll", lookup: ole32_lookup },
@@ -99,6 +101,11 @@ fn gdi32_lookup(name: &[u8]) -> Option<usize> {
     gdi32::lookup(name).or_else(|| fonts::lookup(name))
 }
 
+/// COMDLG32.dll: file dialogs, then the colour, font and print dialogs.
+fn comdlg32_lookup(name: &[u8]) -> Option<usize> {
+    comdlg32::lookup(name).or_else(|| choose::lookup(name))
+}
+
 /// USER32.dll: windows, their placement, icons and cursors.
 fn user32_lookup(name: &[u8]) -> Option<usize> {
     user32::lookup(name).or_else(|| winposapi::lookup(name)).or_else(|| iconapi::lookup(name))
@@ -106,7 +113,7 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
 
 /// SHELL32.dll: command lines and the known folders.
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
-    shell32::lookup(name).or_else(|| folders::lookup(name))
+    shell32::lookup(name).or_else(|| folders::lookup(name)).or_else(|| filedialog::lookup(name))
 }
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
