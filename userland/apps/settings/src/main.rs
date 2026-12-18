@@ -1693,7 +1693,7 @@ impl Settings<'_> {
             );
         }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 248);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 268);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,

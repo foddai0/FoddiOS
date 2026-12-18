@@ -49,6 +49,9 @@ const STABLE_MS: u64 = 60_000;
 /// `PROC_SPAWN`).
 const MAX_GRANTS: usize = 16;
 
+/// The badge of `updated`'s capability to init's supervisor endpoint.
+const UPDATED_BADGE: u64 = 1;
+
 struct Service {
     name: &'static str,
     grants: [Option<Grant>; MAX_GRANTS],
@@ -219,7 +222,8 @@ fn main() -> i32 {
     // images (ADR-0053). Nobody else gets a capability to it.
     let supervisor_ep = ipc::endpoint_create().expect("init: endpoint");
     let supervisor_updated =
-        ipc::cap_mint(supervisor_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+        ipc::cap_mint(supervisor_ep, rights::SEND | rights::GRANT, UPDATED_BADGE)
+            .expect("init: mint");
     // The health monitor (A2): claude-d and Settings ask it for reports.
     let healthd_ep = ipc::endpoint_create().expect("init: endpoint");
     let health_claude =
@@ -934,10 +938,17 @@ fn main() -> i32 {
     }
     let mut msg = ipc::Message::new(0);
     loop {
-        let Ok(token) = ipc::recv(supervisor_ep, &mut msg) else { return 1 };
+        let Ok((token, badge)) = ipc::recv_badged(supervisor_ep, &mut msg) else { return 1 };
         if msg.label != ipc::NOTIFICATION {
             let mut reply = ipc::Message::new(0);
             let result = match msg.label {
+                // Only `updated` may ask.
+                _ if badge != UPDATED_BADGE => {
+                    if msg.cap != ipc::NO_CAP {
+                        let _ = ipc::cap_close(msg.cap as Handle);
+                    }
+                    Err(EINVAL)
+                }
                 supervisor::RESTART_SERVICE => restart_request(&mut services, events, &msg),
                 _ => Err(EINVAL),
             };
