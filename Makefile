@@ -910,9 +910,15 @@ test-boot: test-deps
 	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" \
 	      "disk-check: disk 2: 'FoddiOS scratch', 256 MiB, Hdd" "disk-check: disk 3: 'FoddiOS scratch 2', 256 MiB, Ssd, TRIM" \
 	      "disk-check: mirror trimmed: " "disk-check: defragmented: " "disk-check: defragmented files intact" \
-	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" || exit 1; \
+	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" \
+	      "eventd: security event: sign-in (" "eventd: security event: denied (smbd)" || exit 1; \
 	  du -k build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/security.log > build/security-$$fw.log; \
+	  grep -q " sign-in webadmin: wrong user name or password" build/security-$$fw.log || exit 1; \
+	  grep -q " sign-in smbd: " build/security-$$fw.log || exit 1; \
+	  grep -q " refused nfsd: connection from 10.0.2.2 refused" build/security-$$fw.log || exit 1; \
+	  grep -q " denied smbd: 'anna' may not open share 'Disk'" build/security-$$fw.log || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
 	  ! sgdisk -p build/scratch-$$fw.img | grep -q "Beta" || exit 1; \
@@ -998,6 +1004,8 @@ test-boot: test-deps
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
 	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "netd: warning: port scan from 10.0.2.2: 10 or more ports tried in" \
+	      "netd: firewall: rule change refused: no administrator capability" "eventd: security event: denied (netd)" \
+	      "eventd: security event: refused (netd)" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
@@ -1225,7 +1233,7 @@ test-install: $(TEST_KEYS)
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" "eventd: security event: update (updated)" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \

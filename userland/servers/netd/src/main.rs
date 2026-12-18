@@ -1007,7 +1007,11 @@ impl Stack {
                 }
                 reply_ok(pending, &[n as u64, uptime_ms()]);
             }
-            _ if !admin => reply_err(pending, EPERM),
+            _ if !admin => {
+                // A security event (SEC6): eventd copies it to security.log.
+                println!("netd: firewall: rule change refused: no administrator capability");
+                reply_err(pending, EPERM)
+            }
             proto::FW_ALLOW => {
                 let len = msg.data[3] as usize;
                 let rule = (|| {
