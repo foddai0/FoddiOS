@@ -106,6 +106,7 @@ const KING_STEPS: [i32; 8] = [1, -1, 16, -16, 17, 15, -17, -15];
 const BISHOP_STEPS: [i32; 4] = [17, 15, -17, -15];
 const ROOK_STEPS: [i32; 4] = [1, -1, 16, -16];
 
+// The SplitMix64 finalizer (a published, public-domain mixing function).
 const fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -720,6 +721,7 @@ impl Game {
 
 // ---- the computer player ----------------------------------------------
 
+// Conventional piece values in hundredths of a pawn, as commonly published.
 const VALUE: [i32; 7] = [0, 100, 320, 330, 500, 900, 0];
 const MATE: i32 = 30_000;
 const INFINITE: i32 = 32_000;
