@@ -456,8 +456,9 @@ impl Settings<'_> {
             buf.clear();
             code
         });
-        // The passphrase is not kept by Settings.
-        b.fields[2] = Text::new();
+        // Settings does not keep the passphrase in memory.
+        req.wipe();
+        b.fields[2].wipe();
         match result {
             Ok(code) => {
                 println!("settings: backup: set up to {dest}");

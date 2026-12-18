@@ -414,6 +414,9 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 # opens the stick ("USB drive", below System), then the stick is pulled
 # out, plugged in again and opened again, and the keyboard is unplugged
 # and plugged in again before Ctrl+Space opens Claude.
+# A passphrase made for each run (ten hex digits, typed key by key): the
+# repository it protects is a throwaway test image.
+BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
 USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
@@ -424,7 +427,7 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
   move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 dump:build/screen-backup-setup-$$fw.ppm \
-  f o d d i 2 0 2 6 ret until:settings:_backup:_set_up_to wait:2 dump:build/screen-backup-code-$$fw.ppm \
+  $(BACKUP_TEST_KEYS) ret until:settings:_backup:_set_up_to wait:2 dump:build/screen-backup-code-$$fw.ppm \
   ret wait:1 ret until:settings:_backup:_done wait:2 dump:build/screen-backup-$$fw.ppm \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \

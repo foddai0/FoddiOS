@@ -91,6 +91,16 @@ impl<const N: usize> Text<N> {
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
+
+    /// Overwrites the text with zeros and empties it (for passphrases);
+    /// volatile writes, so the compiler keeps them.
+    pub fn wipe(&mut self) {
+        for b in self.buf.iter_mut() {
+            // SAFETY: `b` is a valid, aligned, exclusive reference.
+            unsafe { core::ptr::write_volatile(b, 0) };
+        }
+        self.len = 0;
+    }
 }
 
 impl<const N: usize> Default for Text<N> {
