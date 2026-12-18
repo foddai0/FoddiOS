@@ -20,7 +20,8 @@ NAME="$(basename "$ISO" .iso)-$FIRMWARE"
 LOG="$(dirname "$ISO")/$NAME.log"
 TIMEOUT="${QEMU_TIMEOUT:-60}"
 # "timeout" runs: QEMU_IDLE_TIMEOUT is the most they may last; they end
-# early once the expected lines are all in the log.
+# early once the expected lines are all in the log, QEMU_SETTLE seconds
+# later (default 1; more when the guest must still write to its disk).
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
 QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}"
@@ -213,7 +214,7 @@ if [[ "$EXPECT" == "timeout" ]]; then
             grep -qF -- "$text" "$LOG" 2>/dev/null || { all=0; break; }
         done
         if [[ $all -eq 1 ]]; then
-            sleep 1
+            sleep "${QEMU_SETTLE:-1}"
             EARLY=1
             kill "$QEMU_PID" 2>/dev/null
             break

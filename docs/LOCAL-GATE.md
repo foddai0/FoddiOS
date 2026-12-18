@@ -62,11 +62,13 @@ when the container can use `/dev/kvm`, the script passes it in and sets `QEMU_AC
 test must contain the `QEMU_ACCEL` support in `tools/qemu-test.sh`; older commits still run with
 TCG.
 
-KVM is not the default because some boot tests still race when the guest runs that fast: the
-crash test sometimes stops the guest before its journal reaches the disk (`docs/BACKLOG.md` H7),
-and the first boot of the system installed on the emulated R710 shows nothing on an AMD host
-(H6, so `QEMU_R710` always stays on TCG). Use KVM to look for such races, not to gate a merge,
-until they are fixed.
+KVM is not the default: the gate should give the verdict the cloud gives, and on an AMD host the
+first boot of the system installed on the emulated R710 shows nothing under KVM
+(`docs/BACKLOG.md` H6, so `QEMU_R710` always stays on TCG). Use KVM to look for timing races.
+
+Tests that stop the guest early must give it time to finish what it writes to its disk: the
+crash test waits 5 s (`QEMU_SETTLE=5`) after its last expected line, because the journal line
+of the crash reached the disk too late under load, with KVM and with TCG.
 
 Docker Desktop's VM has nested virtualization on Windows 11 (the CPU flags show `svm` or `vmx`),
 but it does not load the KVM module at start. After each restart of Docker Desktop or Windows,

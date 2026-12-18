@@ -38,8 +38,8 @@ export MSYS_NO_PATHCONV=1
 
 docker build -q -t "$IMAGE" tools/docker >/dev/null
 
-# KVM only when asked (FODDIOS_GATE_KVM=1): some boot tests still race under
-# it (docs/BACKLOG.md H6, H7), and the gate must give the cloud's verdict.
+# KVM only when asked (FODDIOS_GATE_KVM=1): the gate must give the cloud's
+# verdict, and the R710 test fails under KVM on AMD (docs/BACKLOG.md H6).
 ACCEL_ARGS=()
 if [[ "${FODDIOS_GATE_KVM:-0}" == 1 ]] \
     && docker run --rm --device /dev/kvm "$IMAGE" test -w /dev/kvm 2>/dev/null; then
