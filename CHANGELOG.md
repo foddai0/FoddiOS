@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Task Manager Performance view (ADR-0066): live animated charts of the
+  processor (per core), memory, each disk, the network, graphics and the
+  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
+  system calls, transfer rates and up time; new `sys_perf` system call and
+  I/O counters in the block drivers, netd and the display server.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

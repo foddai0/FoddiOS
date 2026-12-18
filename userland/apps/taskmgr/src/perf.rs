@@ -413,6 +413,32 @@ fn detail_rect(area: Rect) -> Rect {
 
 // ---- drawing ----------------------------------------------------------------
 
+/// What a call to [`draw`] does: the whole view, or only the moving
+/// charts between two samples (then it lists what it redrew, so only
+/// those rectangles are presented).
+pub struct Frame {
+    pub full: bool,
+    pub rects: [Rect; 16],
+    pub count: usize,
+}
+
+impl Frame {
+    pub fn new(full: bool) -> Frame {
+        Frame { full, rects: [Rect::new(0, 0, 0, 0); 16], count: 0 }
+    }
+
+    fn redrew(&mut self, r: Rect) {
+        if self.count < self.rects.len() {
+            self.rects[self.count] = r;
+            self.count += 1;
+        }
+    }
+
+    pub fn redrawn(&self) -> &[Rect] {
+        &self.rects[..self.count]
+    }
+}
+
 /// One line of the sidebar: the page's name, its value and a small chart.
 struct Entry<'a> {
     glyph: icon::Icon,
@@ -475,26 +501,34 @@ impl Strings {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_entry(
     c: &mut Canvas,
     f: &Fonts,
+    fr: &mut Frame,
     r: Rect,
     e: &Entry,
     selected: bool,
     hover: bool,
     phase: u32,
 ) {
+    let line = chart::series(e.series);
+    let spark = Rect::new(r.right() - 70, r.y + 10, 60, r.h - 20);
+    // Inside the rounded corners, so it can be redrawn on its own.
+    let inner = spark.inset(3);
+    if !fr.full {
+        c.fill_rect(inner, color::canvas());
+        chart::draw(c, inner, e.hist, SAMPLES, e.max, phase, Style::small(line));
+        fr.redrew(inner);
+        return;
+    }
     if selected {
         c.fill_round_rect(r, 10, color::nav_active());
     } else if hover {
         c.fill_round_rect(r, 10, color::nav_hover());
     }
-    let line = chart::series(e.series);
-    let spark = Rect::new(r.right() - 84, r.y + 10, 74, r.h - 20);
     c.fill_round_rect(spark, 6, color::canvas());
-    let old = c.set_clip(spark.inset(1).intersect(&c.clip()));
-    chart::draw(c, spark.inset(1), e.hist, SAMPLES, e.max, phase, Style::small(line));
-    c.set_clip(old);
+    chart::draw(c, inner, e.hist, SAMPLES, e.max, phase, Style::small(line));
     icon::draw(c, e.glyph, r.x + 10, r.y + 10, 16, line);
     let title = if selected { color::nav_active_text() } else { color::foreground() };
     let clip = Rect::new(r.x, r.y, spark.x - r.x - 6, r.h);
@@ -522,12 +556,45 @@ fn draw_facts<const N: usize>(c: &mut Canvas, f: &Fonts, r: Rect, facts: &Facts<
 fn chart_card(
     c: &mut Canvas,
     f: &Fonts,
+    fr: &mut Frame,
     r: Rect,
     caption: &str,
     scale: &str,
     lines: &[(&Hist, usize, &str)],
     max: u32,
     phase: u32,
+) {
+    let plot = Rect::new(r.x, r.y + 22, r.w, r.h - 22);
+    // Inside the rounded corners, so it can be redrawn on its own.
+    let inner = plot.inset(4);
+    if fr.full {
+        draw_caption(c, f, r, caption, scale, lines);
+        c.fill_round_rect(plot, 10, color::canvas());
+        c.stroke_round_rect(plot, 10, 1, color::border());
+    } else {
+        c.fill_rect(inner, color::canvas());
+        fr.redrew(inner);
+    }
+    for (k, &(h, s, _)) in lines.iter().enumerate() {
+        let mut style = Style::large(chart::series(s));
+        if k > 0 {
+            // The second line: less fill, so the first stays readable.
+            style.fill_top = 50;
+            style.fill_bottom = 6;
+            style.grid_y = 0;
+            style.grid_x = 0;
+        }
+        chart::draw(c, inner, h, SAMPLES, max, phase, style);
+    }
+}
+
+fn draw_caption(
+    c: &mut Canvas,
+    f: &Fonts,
+    r: Rect,
+    caption: &str,
+    scale: &str,
+    lines: &[(&Hist, usize, &str)],
 ) {
     f.regular14.draw(c, r.x, r.y + 14, caption, color::muted());
     let sw = f.regular14.width(scale);
@@ -541,21 +608,18 @@ fn chart_card(
             x += 13 + f.regular14.width(name) + 16;
         }
     }
-    let plot = Rect::new(r.x, r.y + 22, r.w, r.h - 22);
-    c.fill_round_rect(plot, 10, color::canvas());
-    c.stroke_round_rect(plot, 10, 1, color::border());
-    let inner = plot.inset(2);
-    for (k, &(h, s, _)) in lines.iter().enumerate() {
-        let mut style = Style::large(chart::series(s));
-        if k > 0 {
-            // The second line: less fill, so the first stays readable.
-            style.fill_top = 50;
-            style.fill_bottom = 6;
-            style.grid_y = 0;
-            style.grid_x = 0;
-        }
-        chart::draw(c, inner, h, SAMPLES, max, phase, style);
-    }
+}
+
+fn draw_title(c: &mut Canvas, f: &Fonts, inner: Rect, title: &str, subtitle: &str) {
+    f.medium28.draw(c, inner.x, inner.y + 28, title, color::foreground());
+    let tw = f.medium28.width(title);
+    let old = c.set_clip(
+        Rect::new(inner.x + tw + 16, inner.y, inner.w - tw - 16, 40).intersect(&c.clip()),
+    );
+    let sw = f.regular16.width(subtitle);
+    let x = (inner.right() - sw).max(inner.x + tw + 16);
+    f.regular16.draw(c, x, inner.y + 26, subtitle, color::muted());
+    c.set_clip(old);
 }
 
 /// A two-line rate chart's top: a nice round rate above both lines.
@@ -573,10 +637,13 @@ pub fn draw(
     page: Page,
     hover: Option<usize>,
     phase: u32,
+    fr: &mut Frame,
 ) {
     let s = Strings::new();
     let side = sidebar_rect(area);
-    ui::panel(c, side);
+    if fr.full {
+        ui::panel(c, side);
+    }
     let (pages, n) = m.pages();
     let info = &m.info;
     let used = info.total_ram.saturating_sub(info.free_ram);
@@ -603,12 +670,9 @@ pub fn draw(
             }
             Page::Memory => {
                 let mut v = Text::<40>::new();
-                let _ = write!(
-                    v,
-                    "{} / {}",
-                    memory_text(used).as_str(),
-                    memory_text(info.total_ram).as_str()
-                );
+                let share = (used * 1000 / info.total_ram.max(1)) as u32;
+                let _ =
+                    write!(v, "{} · {}", memory_text(used).as_str(), percent_text(share).as_str());
                 Entry {
                     glyph: icons::MEMORY_STICK,
                     title: tr(lang, "taskmgr.perf.memory"),
@@ -623,12 +687,7 @@ pub fn draw(
                 let _ = write!(num, "{k}");
                 let title = s.keep(tr_fmt(lang, "taskmgr.perf.disk", num.as_str(), &mut fmt1));
                 let mut v = Text::<40>::new();
-                let _ = write!(
-                    v,
-                    "{} · {}",
-                    tr(lang, media_key(m.disks[k].media)),
-                    percent_text(m.disk_active[k]).as_str()
-                );
+                let _ = write!(v, "{}", percent_text(m.disk_active[k]).as_str());
                 Entry {
                     glyph: icons::HARD_DRIVE,
                     title,
@@ -662,7 +721,7 @@ pub fn draw(
             }
             Page::Gpu => {
                 let mut v = Text::<40>::new();
-                let _ = write!(v, "{}  {} fps", percent_text(m.gpu_load).as_str(), m.fps);
+                let _ = write!(v, "{}", percent_text(m.gpu_load).as_str());
                 Entry {
                     glyph: icons::MONITOR,
                     title: tr(lang, "taskmgr.perf.gpu"),
@@ -689,12 +748,14 @@ pub fn draw(
                 }
             }
         };
-        draw_entry(c, f, r, &e, p == page, hover == Some(i), phase);
+        draw_entry(c, f, fr, r, &e, p == page, hover == Some(i), phase);
     }
 
     // Detail panel.
     let d = detail_rect(area);
-    ui::panel(c, d);
+    if fr.full {
+        ui::panel(c, d);
+    }
     let inner = Rect::new(d.x + 20, d.y + 16, d.w - 40, d.h - 32);
     let (title, subtitle) = match page {
         Page::Cpu => (tr(lang, "taskmgr.perf.cpu"), m.cpu_name()),
@@ -720,21 +781,9 @@ pub fn draw(
         ),
         Page::Sensors => (tr(lang, "taskmgr.perf.sensors"), m.cpu_name()),
     };
-    f.medium28.draw(c, inner.x, inner.y + 28, title, color::foreground());
-    let tw = f.medium28.width(title);
-    let old = c.set_clip(
-        Rect::new(inner.x + tw + 16, inner.y, inner.w - tw - 16, 40).intersect(&c.clip()),
-    );
-    let sw = f.regular16.width(subtitle);
-    f.regular16.draw(
-        c,
-        (inner.right() - sw).max(inner.x + tw + 16),
-        inner.y + 26,
-        subtitle,
-        color::muted(),
-    );
-    c.set_clip(old);
-
+    if fr.full {
+        draw_title(c, f, inner, title, subtitle);
+    }
     let body = Rect::new(inner.x, inner.y + 48, inner.w, inner.h - 48);
     let facts_h = 3 * 50;
     let charts = Rect::new(body.x, body.y, body.w, body.h - facts_h - 14);
@@ -746,7 +795,7 @@ pub fn draw(
             let cores = m.perf.cpus.max(1);
             if cores == 1 {
                 let caption = tr(lang, "taskmgr.chart.utilization");
-                chart_card(c, f, charts, caption, pct, &[(&m.h_cpu, 0, "")], 1000, phase);
+                chart_card(c, f, fr, charts, caption, pct, &[(&m.h_cpu, 0, "")], 1000, phase);
             } else {
                 // One small chart per core.
                 let cols = if cores <= 4 { 2 } else { 4 };
@@ -763,7 +812,7 @@ pub fn draw(
                     let _ = write!(num, "{k}");
                     let mut buf = [0u8; 32];
                     let cap = tr_fmt(lang, "taskmgr.chart.core", num.as_str(), &mut buf);
-                    chart_card(c, f, r, cap, "", &[(&m.h_cores[k], 0, "")], 1000, phase);
+                    chart_card(c, f, fr, r, cap, "", &[(&m.h_cores[k], 0, "")], 1000, phase);
                 }
             }
             facts.add(tr(lang, "taskmgr.stat.utilization"), s.keep(percent_text(m.cpu).as_str()));
@@ -795,7 +844,7 @@ pub fn draw(
         Page::Memory => {
             let caption = tr(lang, "taskmgr.chart.memory");
             let total = s.keep(memory_text(info.total_ram).as_str());
-            chart_card(c, f, charts, caption, total, &[(&m.h_mem, 4, "")], 1000, phase);
+            chart_card(c, f, fr, charts, caption, total, &[(&m.h_mem, 4, "")], 1000, phase);
             facts.add(tr(lang, "taskmgr.stat.in_use"), s.keep(memory_text(used).as_str()));
             facts.add(
                 tr(lang, "taskmgr.stat.available"),
@@ -817,7 +866,7 @@ pub fn draw(
             let top = Rect::new(charts.x, charts.y, charts.w, charts.h * 55 / 100);
             let bottom = Rect::new(charts.x, top.bottom() + 12, charts.w, charts.h - top.h - 12);
             let caption = tr(lang, "taskmgr.chart.active");
-            chart_card(c, f, top, caption, pct, &[(&m.h_disk[k], 2, "")], 1000, phase);
+            chart_card(c, f, fr, top, caption, pct, &[(&m.h_disk[k], 2, "")], 1000, phase);
             let max = rate_max(&m.h_read[k], &m.h_write[k]);
             let scale = s.keep(rate_text(max as u64).as_str());
             let lines = [
@@ -825,7 +874,7 @@ pub fn draw(
                 (&m.h_write[k], 3, tr(lang, "taskmgr.legend.write")),
             ];
             let caption = tr(lang, "taskmgr.chart.transfer");
-            chart_card(c, f, bottom, caption, scale, &lines, max, phase);
+            chart_card(c, f, fr, bottom, caption, scale, &lines, max, phase);
             facts.add(
                 tr(lang, "taskmgr.stat.active"),
                 s.keep(percent_text(m.disk_active[k]).as_str()),
@@ -856,7 +905,7 @@ pub fn draw(
                 (&m.h_tx, 5, tr(lang, "taskmgr.legend.send")),
             ];
             let caption = tr(lang, "taskmgr.chart.throughput");
-            chart_card(c, f, charts, caption, scale, &lines, max, phase);
+            chart_card(c, f, fr, charts, caption, scale, &lines, max, phase);
             if m.net_is_there() {
                 facts.add(tr(lang, "taskmgr.stat.receive"), s.keep(rate_text(m.net_rx).as_str()));
                 facts.add(tr(lang, "taskmgr.stat.send"), s.keep(rate_text(m.net_tx).as_str()));
@@ -901,7 +950,7 @@ pub fn draw(
         }
         Page::Gpu => {
             let caption = tr(lang, "taskmgr.chart.composition");
-            chart_card(c, f, charts, caption, pct, &[(&m.h_gpu, 3, "")], 1000, phase);
+            chart_card(c, f, fr, charts, caption, pct, &[(&m.h_gpu, 3, "")], 1000, phase);
             facts.add(tr(lang, "taskmgr.stat.load"), s.keep(percent_text(m.gpu_load).as_str()));
             facts.add(tr(lang, "taskmgr.stat.fps"), s.keep(count_text(m.fps).as_str()));
             let mut px = Text::<24>::new();
@@ -914,14 +963,23 @@ pub fn draw(
             let mut res = Text::<24>::new();
             let _ = write!(res, "{} × {}", m.resolution.0, m.resolution.1);
             facts.add(tr(lang, "taskmgr.stat.resolution"), s.keep(res.as_str()));
-            facts.add(tr(lang, "taskmgr.stat.dedicated"), tr(lang, "taskmgr.value.next"));
         }
         Page::Sensors => {
             let caption = tr(lang, "taskmgr.chart.temperature");
             let mut top = Text::<16>::new();
             let _ = write!(top, "{} °C", m.temp_max() / 10);
             let scale = s.keep(top.as_str());
-            chart_card(c, f, charts, caption, scale, &[(&m.h_temp, 5, "")], m.temp_max(), phase);
+            chart_card(
+                c,
+                f,
+                fr,
+                charts,
+                caption,
+                scale,
+                &[(&m.h_temp, 5, "")],
+                m.temp_max(),
+                phase,
+            );
             let p = &m.perf;
             let na = tr(lang, "taskmgr.value.na");
             let t = |mc: u64| if mc > 0 { s.keep(temp_text(mc).as_str()) } else { na };
@@ -933,10 +991,10 @@ pub fn draw(
             facts.add(tr(lang, "taskmgr.stat.throttling"), throttling);
             facts.add(tr(lang, "taskmgr.stat.fans"), tr(lang, "taskmgr.value.next"));
             facts.add(tr(lang, "taskmgr.stat.board"), tr(lang, "taskmgr.value.next"));
-            if p.max_mhz > 0 {
-                facts.add(tr(lang, "taskmgr.stat.max_speed"), s.keep(mhz_text(p.max_mhz).as_str()));
-            }
         }
+    }
+    if !fr.full {
+        return;
     }
     draw_facts(c, f, facts_r, &facts);
     // A note under some pages: what is not measured yet, and why.

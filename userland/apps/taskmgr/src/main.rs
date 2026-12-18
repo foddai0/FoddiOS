@@ -114,16 +114,16 @@ struct App {
     /// The Performance page shown, and the sidebar entry under the pointer.
     page: usize,
     hover_page: Option<usize>,
-    monitor: perf::Monitor,
+    monitor: &'static mut perf::Monitor,
     /// When the last sample was taken (ms since boot), for the animation.
     sampled_at: u64,
     info: Info,
     /// Processor use over the last interval, in tenths of a percent.
     cpu: u32,
-    rows: [Row; MAX_PROCESSES],
+    rows: &'static mut [Row; MAX_PROCESSES],
     count: usize,
     /// The previous sample: (pid, CPU time), and when it was taken.
-    last: [(u64, u64); MAX_PROCESSES],
+    last: &'static mut [(u64, u64); MAX_PROCESSES],
     last_count: usize,
     last_uptime: u64,
     last_idle: u64,
@@ -370,8 +370,16 @@ fn page_rect() -> Rect {
     Rect::new(PAD, PAGE_Y, W - 2 * PAD, H - PAGE_Y - PAD)
 }
 
-fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
+fn draw(c: &mut Canvas, f: &Fonts, app: &App, fr: &mut perf::Frame) {
     let lang = app.lang;
+    let phase = phase(app);
+    if !fr.full {
+        // Between two samples only the Performance charts move.
+        let (pages, _) = app.monitor.pages();
+        let page = pages[app.page];
+        perf::draw(c, f, lang, page_rect(), app.monitor, page, app.hover_page, phase, fr);
+        return;
+    }
     c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
     let selected = match app.tab {
         Tab::Processes => 0,
@@ -385,21 +393,12 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     let up = tr_fmt(lang, "taskmgr.uptime", up.as_str(), &mut buf);
     let uw = f.regular14.width(up);
     f.regular14.draw_centered_v(c, W - PAD - uw, TABS.y, TABS.h, up, color::muted());
-    let phase = phase(app);
     match app.tab {
         Tab::Processes => draw_processes(c, f, app, phase),
         Tab::Performance => {
             let (pages, _) = app.monitor.pages();
-            perf::draw(
-                c,
-                f,
-                lang,
-                page_rect(),
-                &app.monitor,
-                pages[app.page],
-                app.hover_page,
-                phase,
-            )
+            let page = pages[app.page];
+            perf::draw(c, f, lang, page_rect(), app.monitor, page, app.hover_page, phase, fr)
         }
     }
 }
@@ -558,6 +557,10 @@ impl App {
     }
 }
 
+static mut MONITOR: Option<perf::Monitor> = None;
+static mut ROWS: [Row; MAX_PROCESSES] = [Row { p: Process::EMPTY, cpu: 0 }; MAX_PROCESSES];
+static mut LAST: [(u64, u64); MAX_PROCESSES] = [(0, 0); MAX_PROCESSES];
+
 fn main() -> i32 {
     let args = libfoddi::start_args();
     let lang = Lang::from_index(args[0] & 0xff);
@@ -578,7 +581,17 @@ fn main() -> i32 {
     ) else {
         return 1;
     };
-    let monitor = perf::Monitor::new(&d, net, storage);
+    // The big parts of the state live in statics: the user stack is 64 KiB.
+    // SAFETY: the only references to these statics, taken once here in
+    // this single-threaded program.
+    let (monitor, rows, last) = unsafe {
+        let m = &mut *core::ptr::addr_of_mut!(MONITOR);
+        (
+            m.insert(perf::Monitor::new(&d, net, storage)),
+            &mut *core::ptr::addr_of_mut!(ROWS),
+            &mut *core::ptr::addr_of_mut!(LAST),
+        )
+    };
     let mut app = App {
         lang,
         tab: Tab::Processes,
@@ -589,9 +602,9 @@ fn main() -> i32 {
         sampled_at: 0,
         info: system::info(),
         cpu: 0,
-        rows: [Row { p: Process::EMPTY, cpu: 0 }; MAX_PROCESSES],
+        rows,
         count: 0,
-        last: [(0, 0); MAX_PROCESSES],
+        last,
         last_count: 0,
         last_uptime: 0,
         last_idle: 0,
@@ -608,12 +621,19 @@ fn main() -> i32 {
     app.sample();
     app.monitor.sample(&d);
     app.sampled_at = libfoddi::syscall::uptime_ms();
-    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, app: &App| {
+    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, app: &App, full: bool| {
+        let mut fr = perf::Frame::new(full);
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-        draw(&mut c, &f, app);
-        let _ = d.present_all(win);
+        draw(&mut c, &f, app, &mut fr);
+        if full {
+            let _ = d.present_all(win);
+        } else {
+            for r in fr.redrawn() {
+                let _ = d.present(win, r.x, r.y, r.w, r.h);
+            }
+        }
     };
-    redraw(&mut win, &d, &app);
+    redraw(&mut win, &d, &app, true);
     let _ = d.show(&win, true);
     let _ = ipc::notify_after(d.notification, TICK, REFRESH_MS);
     println!(
@@ -743,10 +763,12 @@ fn main() -> i32 {
         }
         if bits & FRAME != 0 {
             frame_armed = false;
-            dirty |= app.tab == Tab::Performance;
+            if !dirty && app.tab == Tab::Performance {
+                redraw(&mut win, &d, &app, false);
+            }
         }
         if dirty {
-            redraw(&mut win, &d, &app);
+            redraw(&mut win, &d, &app, true);
         }
     }
 }

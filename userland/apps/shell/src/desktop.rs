@@ -966,10 +966,11 @@ impl<'a> Desktop<'a> {
                 net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
                     .inspect_err(|e| println!("shell: no network capability for taskmgr: {e}"))
                     .ok();
-                storage_cap =
-                    ipc::cap_mint(crate::STORAGE, rights::SEND, libfoddi::storage::MONITOR_BADGE)
-                        .inspect_err(|e| println!("shell: no storage capability for taskmgr: {e}"))
-                        .ok();
+                // GRANT too: spawning passes only capabilities that have it.
+                let monitor = libfoddi::storage::MONITOR_BADGE;
+                storage_cap = ipc::cap_mint(crate::STORAGE, rights::SEND | rights::GRANT, monitor)
+                    .inspect_err(|e| println!("shell: no storage capability for taskmgr: {e}"))
+                    .ok();
                 // Handle 2 is netd and handle 3 storaged; bits 16 and 17
                 // of argument 0 say which were given.
                 let mut n = 2;
