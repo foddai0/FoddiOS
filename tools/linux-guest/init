@@ -1,0 +1,11 @@
+#!/bin/busybox sh
+# /init of the Linux test guest (V3, ADR-0015): sets up the usual
+# filesystems and starts a shell on the serial console.
+/bin/busybox --install -s /bin
+mkdir -p /proc /sys /dev /tmp /mnt
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo "FoddiOS test guest: Linux $(uname -r) is up"
+export PS1='linux# ' HOME=/ PATH=/bin
+exec setsid cttyhack sh

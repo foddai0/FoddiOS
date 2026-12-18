@@ -7,7 +7,8 @@
 //! web administration panel's state), 3 = the update service's endpoint
 //! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
 //! 6 = netd endpoint (SEND, administrator badge, so it may change the
-//! firewall), 7 = the time service `timed` (SEND).
+//! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
+//! time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
@@ -35,7 +36,7 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect};
-use foddi_locale::{Lang, Text, tr, tr_fmt};
+use foddi_locale::{Lang, Text, tr, tr_dyn, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MAX_OUTPUTS, Output,
@@ -109,6 +110,8 @@ const OPT_DAYS: [u8; 3] = [1, 3, 7];
 const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
+/// The Updates page's "restart by itself at night" switch (for servers).
+const UPDATE_AUTO: Rect = Rect::new(CONTENT_X, 80 + 108 + 16, CONTENT_W, 72);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
 /// The update service's endpoint.
 const UPDATES: libfoddi::ipc::Handle = 3;
@@ -313,6 +316,8 @@ enum Target {
     RemoveRule(usize),
     /// "Check now" or "Restart now" on the Updates page.
     UpdateButton,
+    /// The Updates page's switch for restarting by itself at night.
+    AutoRestart,
     /// The Optimization page: "Run now", switch n, how often, what to do.
     OptRun,
     OptSwitch(usize),
@@ -439,6 +444,8 @@ struct Settings<'a> {
     updates: Updates,
     /// The update service's last answer; `None` when it did not answer.
     update_status: Option<update::Status>,
+    /// The bundled apps and their versions (ADR-0052).
+    update_apps: [Option<update::AppInfo>; 8],
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
@@ -712,9 +719,14 @@ impl Settings<'_> {
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Background => self.background_target(x, y),
-            Page::Section(NAV_UPDATES) => (self.update_action().is_some()
-                && UPDATE_BUTTON.contains(x, y))
-            .then_some(Target::UpdateButton),
+            Page::Section(NAV_UPDATES) => {
+                if self.update_action().is_some() && UPDATE_BUTTON.contains(x, y) {
+                    Some(Target::UpdateButton)
+                } else {
+                    (self.update_status.is_some() && UPDATE_AUTO.contains(x, y))
+                        .then_some(Target::AutoRestart)
+                }
+            }
             Page::Section(_) => None,
         }
     }
@@ -1669,8 +1681,21 @@ impl Settings<'_> {
                 self.state(Target::UpdateButton),
             );
         }
+        // Restarting by itself at night: off unless turned on (servers).
+        if let Some(s) = self.update_status {
+            Self::card(c, UPDATE_AUTO, State::Normal);
+            self.toggle_row(
+                c,
+                UPDATE_AUTO,
+                "settings.updates.auto",
+                "settings.updates.auto.desc",
+                s.auto_restart,
+                Target::AutoRestart,
+                false,
+            );
+        }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 148);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 208);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,
@@ -1688,6 +1713,34 @@ impl Settings<'_> {
             tr(l, "settings.updates.how.text"),
             color::muted(),
         );
+        // The bundled apps, which also update on their own (ADR-0052).
+        let count = self.update_apps.iter().flatten().count() as i32;
+        if count == 0 {
+            return;
+        }
+        let apps = Rect::new(CONTENT_X, info.bottom() + 16, CONTENT_W, 50 + count * 26);
+        Self::card(c, apps, State::Normal);
+        f.semibold16.draw(
+            c,
+            apps.x + 20,
+            apps.y + 34,
+            tr(l, "settings.updates.apps"),
+            color::foreground(),
+        );
+        for (i, a) in self.update_apps.iter().flatten().enumerate() {
+            let y = apps.y + 60 + i as i32 * 26;
+            let mut key = Text::<32>::new();
+            let _ = write!(key, "app.{}", a.id());
+            f.regular14.draw(c, apps.x + 20, y, tr_dyn(l, key.as_str()), color::foreground());
+            let how = if a.updated {
+                "settings.updates.app_updated"
+            } else {
+                "settings.updates.app_system"
+            };
+            let mut buf = [0u8; 64];
+            let text = tr_fmt(l, how, a.name(), &mut buf);
+            f.regular14.draw(c, apps.x + 200, y, text, color::muted());
+        }
     }
 
     /// Switch `i` of the Optimization page.
@@ -1862,6 +1915,22 @@ impl Settings<'_> {
         match self.update_status {
             Some(s) => println!("settings: updates: {:?}, {} build {}", s.state, s.name(), s.build),
             None => println!("settings: the update service did not answer"),
+        }
+        self.update_apps = [None; 8];
+        for i in 0..self.update_apps.len() {
+            match self.updates.app_info(i as u64) {
+                Ok(Some(a)) => {
+                    println!(
+                        "settings: updates: app {} {} build {} ({})",
+                        a.id(),
+                        a.name(),
+                        a.build,
+                        if a.updated { "updated on its own" } else { "with the system" }
+                    );
+                    self.update_apps[i] = Some(a);
+                }
+                _ => break,
+            }
         }
     }
 
@@ -2268,9 +2337,11 @@ impl Settings<'_> {
                 self.security.reload();
                 match self.security.summary {
                     Some(s) => println!(
-                        "settings: security: score {}, {} finding(s)",
+                        "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
                         foddi_scan::score::score(&s),
-                        s.findings()
+                        s.findings(),
+                        s.listening,
+                        s.exposed
                     ),
                     None => println!("settings: security: securityd not reachable"),
                 }
@@ -2447,6 +2518,19 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the ping policy: error {e}"),
                     }
                     self.load_network();
+                }
+            }
+            Target::AutoRestart => {
+                let on = !self.update_status.is_some_and(|s| s.auto_restart);
+                match self.updates.set_auto_restart(on) {
+                    Ok(s) => {
+                        println!(
+                            "settings: updates: restart at night {}",
+                            if on { "on" } else { "off" }
+                        );
+                        self.update_status = Some(s);
+                    }
+                    Err(e) => println!("settings: cannot change the restart setting: error {e}"),
                 }
             }
             Target::UpdateButton => match self.update_status.map(|s| s.state) {
@@ -2639,6 +2723,7 @@ fn main() -> i32 {
         devices: devices::Page::new(),
         security: security::Page::new(),
         update_status: None,
+        update_apps: [None; 8],
         checking: false,
         remote: read_remote(),
         sharing,

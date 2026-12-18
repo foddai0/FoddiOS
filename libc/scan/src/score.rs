@@ -27,6 +27,10 @@ pub struct Summary {
     pub nvd_critical: u16,
     /// Firewall ports open to anyone.
     pub open_anyone: u16,
+    /// TCP ports this computer listens on, and how many of them the
+    /// firewall lets other devices reach (not findings: shown as a fact).
+    pub listening: u16,
+    pub exposed: u16,
     /// Whether the disk was scanned once and the home network probed.
     pub scanned: bool,
     pub probed: bool,
@@ -137,7 +141,7 @@ impl Summary {
         [
             w(self.known, self.disguised, self.script, self.intrusion),
             w(self.lan_high, self.lan_medium, self.kev, self.nvd_critical),
-            w(self.open_anyone, flags, 0, 0),
+            w(self.open_anyone, flags, self.listening, self.exposed),
         ]
     }
 
@@ -154,6 +158,8 @@ impl Summary {
             kev: f(words[1], 2),
             nvd_critical: f(words[1], 3),
             open_anyone: f(words[2], 0),
+            listening: f(words[2], 2),
+            exposed: f(words[2], 3),
             scanned: flags & 1 != 0,
             probed: flags & 2 != 0,
         }
@@ -223,6 +229,8 @@ mod tests {
             kev: 9,
             nvd_critical: 9,
             open_anyone: 9,
+            listening: 9,
+            exposed: 9,
             scanned: true,
             probed: true,
         };
@@ -241,6 +249,8 @@ mod tests {
             kev: 7,
             nvd_critical: 8,
             open_anyone: 9,
+            listening: 10,
+            exposed: 11,
             scanned: true,
             probed: false,
         };
