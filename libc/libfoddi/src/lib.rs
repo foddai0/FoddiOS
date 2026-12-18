@@ -21,6 +21,7 @@ pub mod net;
 pub mod optimize;
 pub mod process;
 pub mod security;
+pub mod sharing;
 pub mod shell;
 pub mod storage;
 pub mod syscall;

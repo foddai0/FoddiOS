@@ -3,7 +3,7 @@
 //! shares (`smbclient -L`, the Windows network view, macOS's "Connect to
 //! Server").
 
-use crate::shares::Shares;
+use crate::shares::{Shares, Who};
 use foddi_smb::{le, util};
 
 const BIND: u8 = 11;
@@ -86,14 +86,14 @@ fn header(out: &mut [u8], kind: u8, len: usize, call_id: u32) {
 
 /// Handles one PDU written to the pipe; the answer goes to `out`.
 /// Returns its length (0: nothing to answer).
-pub fn transact(shares: &Shares, input: &[u8], out: &mut [u8]) -> usize {
+pub fn transact(shares: &Shares, who: &Who, input: &[u8], out: &mut [u8]) -> usize {
     if input.len() < 16 || input[0] != 5 || out.len() < 512 {
         return 0;
     }
     let call_id = le::u32(input, 12);
     match input[2] {
         BIND => bind(input, out, call_id),
-        REQUEST => request(shares, input, out, call_id),
+        REQUEST => request(shares, who, input, out, call_id),
         _ => 0,
     }
 }
@@ -146,7 +146,7 @@ fn fault(out: &mut [u8], call_id: u32, status: u32) -> usize {
     32
 }
 
-fn request(shares: &Shares, input: &[u8], out: &mut [u8], call_id: u32) -> usize {
+fn request(shares: &Shares, who: &Who, input: &[u8], out: &mut [u8], call_id: u32) -> usize {
     if input.len() < 24 {
         return 0;
     }
@@ -187,7 +187,7 @@ fn request(shares: &Shares, input: &[u8], out: &mut [u8], call_id: u32) -> usize
         w.u32(level);
         w.u32(0x0002_0000); // container
         // The disk shares, then IPC$.
-        let count = shares.count() as u32 + 1;
+        let count = shares.count(who) as u32 + 1;
         w.u32(count);
         w.u32(0x0002_0004); // array
         w.u32(count);
@@ -201,7 +201,7 @@ fn request(shares: &Shares, input: &[u8], out: &mut [u8], call_id: u32) -> usize
                 referent += 4;
             }
         };
-        shares.each(|_, _| entry(&mut w, DISKTREE));
+        shares.each(who, |_, _| entry(&mut w, DISKTREE));
         entry(&mut w, IPC);
         let strings = |w: &mut Ndr, name: &str, comment: &str| {
             w.string(name);
@@ -209,7 +209,7 @@ fn request(shares: &Shares, input: &[u8], out: &mut [u8], call_id: u32) -> usize
                 w.string(comment);
             }
         };
-        shares.each(|name, comment| strings(&mut w, name, comment));
+        shares.each(who, |name, comment| strings(&mut w, name, comment));
         strings(&mut w, "IPC$", "IPC Service");
         w.u32(count);
         w.u32(0x0002_1000); // resume handle

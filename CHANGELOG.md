@@ -24,7 +24,39 @@ release moves it under its version when `develop` is merged into `main`.
   NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
   HTTPS; checked in the network boot test against stand-in servers, not yet
   tried against the real services.
-- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it; a Linux kernel NFS mount reads and
+  writes them (S3 done).
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
+- Weekly research of Windows user feedback (ADR-0066): first report in
+  `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
+  answer, and backlog tier W (WF1-WF11).
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
+  default look; a shared motion module (`foddi_gfx::anim`: durations,
+  easing curves, timelines) that follows a new "animations" setting saved
+  in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
+- Plan for a remote desktop with several screens (ADR-0063, roadmap
+  milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
+  client for Windows and for FoddiOS, so a FoddiOS machine without a
+  monitor is used from a PC, with one FoddiOS screen per monitor of the
+  client.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0048):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
   disks; Settings > Optimization runs it on a schedule, with Claude or
@@ -225,8 +257,21 @@ release moves it under its version when `develop` is merged into `main`.
   placement, deferred positions, the z order of child and top-level
   windows, windows under a point, the monitor, DPI awareness, DWMAPI
   and UXTHEME basics.
+- Windows programs, day 14: icons, cursors and bitmap images. `LoadIcon`,
+  `LoadCursor`, `LoadImage` and `LoadBitmap` read group resources (8-bit,
+  32-bit with alpha and PNG pictures), `.ico`, `.cur` and `.bmp` files;
+  `CreateIconIndirect`, `CreateIcon`, `CreateCursor`, `CopyImage`,
+  `GetIconInfo` and `DrawIconEx`; the cursor is chosen through
+  `WM_SETCURSOR` and shown by the display server, which has new pointer
+  shapes (text, wait, cross, hand, move, not allowed) that programs pick
+  per window (`SURFACE_CURSOR`).
 
 ### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
 - The update test could fail when the installed system restarted into the
   update within a second of printing its last expected line;
   `tools/qemu-test.sh` now accepts a system that ends by itself once every

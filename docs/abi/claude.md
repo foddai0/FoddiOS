@@ -23,7 +23,7 @@ success or a negative error code.
 | 6 | `CLAUDE_NEXT` | – | `data[0]` piece kind, `data[1]` text length in the buffer or stop code |
 | 7 | `CLAUDE_CONFIRM` | `data[0]` = 1 to allow the pending action, 0 to refuse it | – (`EINVAL` when nothing is pending) |
 | 8 | `CLAUDE_SET_FULL_CONTROL` | `data[0]` = 1 on, 0 off | – (`EPERM` except from Settings' badge 2) |
-| 9 | `CLAUDE_OPTIMIZE` | disk report in the buffer, `data[0]` length | – (an optimization session, ADR-0031; `EAGAIN` while another client's answer streams) |
+| 9 | `CLAUDE_OPTIMIZE` | disk report in the buffer, `data[0]` length | – (an optimization session, ADR-0048; `EAGAIN` while another client's answer streams) |
 | 10 | `CLAUDE_TOOL_RESULT` | result text in the buffer, `data[0]` length, `data[1]` = 1 for an error | – (answers the last `PIECE_TOOL`; the next `NEXT` goes on) |
 
 `CLAUDE_STATUS` also replies `data[1]` = 1 when full control is on.
