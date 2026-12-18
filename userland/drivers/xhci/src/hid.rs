@@ -1,11 +1,13 @@
 //! USB keyboards and mice in the HID boot protocol (Device Class
 //! Definition for HID 1.11, appendix B; usages from the HID Usage Tables,
 //! keyboard page 0x07). Keys and motion go to the display server like the
-//! PS/2 driver's. USB keyboards do not repeat keys themselves, so the
+//! PS/2 driver's: key positions (usages) with the modifiers held, which
+//! the display server turns into key codes with the keyboard layout. USB keyboards do not repeat keys themselves, so the
 //! driver does (500 ms delay, then 30 keys a second).
 
 use crate::usb::{EpKind, Usb};
-use libfoddi::display::{INPUT_KEY, INPUT_MOUSE, key};
+use foddi_keymap::mods;
+use libfoddi::display::{INPUT_KEY, INPUT_MOUSE};
 use libfoddi::ipc::{self, Message};
 use libfoddi::println;
 use libfoddi::syscall;
@@ -13,21 +15,19 @@ use libfoddi::syscall;
 const REPEAT_DELAY_MS: u64 = 500;
 const REPEAT_EVERY_MS: u64 = 33;
 
-/// Usages 4..=56 of the keyboard page, US layout, without and with Shift.
-const NORMAL: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\x08\t -=[]\\\\;'`,./";
-const SHIFTED: &[u8; 53] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\x1b\x08\t _+{}||:\"~<>?";
-/// Keypad usages 84..=99.
-const KEYPAD: &[u8; 16] = b"/*-+\n1234567890.";
-
 const USAGE_CAPS_LOCK: u8 = 57;
 const MOD_CTRL: u8 = 0x11;
 const MOD_SHIFT: u8 = 0x22;
+/// The right Alt key (AltGr).
+const MOD_RIGHT_ALT: u8 = 0x40;
+/// Usages from here on are the modifier keys themselves.
+const FIRST_MODIFIER: u8 = 0xe0;
 
 #[derive(Clone, Copy)]
 struct Repeat {
     slot: usize,
     usage: u8,
-    code: u32,
+    mods: u8,
     next_ms: u64,
 }
 
@@ -49,45 +49,23 @@ impl KeyState {
     }
 }
 
-/// The key code of a usage, or `None` for keys we do not report.
-fn translate(usage: u8, mods: u8, caps: bool) -> Option<u32> {
-    let shift = mods & MOD_SHIFT != 0;
-    let ctrl = mods & MOD_CTRL != 0;
-    let c = match usage {
-        4..=56 => {
-            let i = (usage - 4) as usize;
-            let mut c = if shift { SHIFTED[i] } else { NORMAL[i] };
-            if caps && c.is_ascii_alphabetic() {
-                c ^= 0x20;
-            }
-            c
-        }
-        84..=99 => KEYPAD[(usage - 84) as usize],
-        _ => {
-            let nav = match usage {
-                59 => key::F2,
-                74 => key::HOME,
-                75 => key::PAGE_UP,
-                76 => key::DELETE,
-                77 => key::END,
-                78 => key::PAGE_DOWN,
-                79 => key::RIGHT,
-                80 => key::LEFT,
-                81 => key::DOWN,
-                82 => key::UP,
-                _ => return None,
-            };
-            // Navigation keys carry the modifiers (Shift selects, Ctrl
-            // moves by words or to the ends).
-            let mods = (if shift { key::SHIFT } else { 0 }) | if ctrl { key::CTRL } else { 0 };
-            return Some(nav | mods);
-        }
-    };
-    Some(match c {
-        b'\t' if shift => key::TAB | key::SHIFT,
-        c if ctrl && c >= b' ' => c.to_ascii_lowercase() as u32 | key::CTRL,
-        c => c as u32,
-    })
+/// The modifier bits of the display protocol ([`mods`]) for the
+/// modifier byte of a boot report.
+fn key_mods(report: u8, caps: bool) -> u8 {
+    let mut m = 0;
+    if report & MOD_SHIFT != 0 {
+        m |= mods::SHIFT;
+    }
+    if report & MOD_CTRL != 0 {
+        m |= mods::CTRL;
+    }
+    if report & MOD_RIGHT_ALT != 0 {
+        m |= mods::ALTGR;
+    }
+    if caps {
+        m |= mods::CAPS;
+    }
+    m
 }
 
 fn send(display: ipc::Handle, label: u64, data: &[u64]) {
@@ -148,10 +126,11 @@ impl Usb {
                 self.kbd.leds_dirty = true;
                 continue;
             }
-            if let Some(code) = translate(usage, mods, self.kbd.caps) {
-                send(self.display, INPUT_KEY, &[code as u64]);
+            if usage < FIRST_MODIFIER {
+                let m = key_mods(mods, self.kbd.caps);
+                send(self.display, INPUT_KEY, &[usage as u64, m as u64]);
                 let next_ms = syscall::uptime_ms() + REPEAT_DELAY_MS;
-                self.kbd.repeat = Some(Repeat { slot, usage, code, next_ms });
+                self.kbd.repeat = Some(Repeat { slot, usage, mods: m, next_ms });
             }
         }
     }
@@ -183,8 +162,8 @@ impl Usb {
         let now = syscall::uptime_ms();
         if now >= rep.next_ms {
             rep.next_ms = now + REPEAT_EVERY_MS;
-            let code = rep.code;
-            send(self.display, INPUT_KEY, &[code as u64]);
+            let (usage, m) = (rep.usage as u64, rep.mods as u64);
+            send(self.display, INPUT_KEY, &[usage, m]);
         }
         Some(rep.next_ms.saturating_sub(now).max(1))
     }

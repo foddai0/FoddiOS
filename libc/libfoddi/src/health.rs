@@ -1,0 +1,223 @@
+//! The protocol of `healthd`, the health monitor (A2). init gives it an
+//! endpoint to receive on; `claude-d` (badge [`BADGE_CLAUDE`]) and Settings
+//! (through the shell, badge [`BADGE_SETTINGS`]) call it. A reply's label
+//! is 0 or a negative error code.
+
+use crate::ipc::{self, Handle, Message};
+
+pub const BADGE_CLAUDE: u64 = 1;
+pub const BADGE_SETTINGS: u64 = 2;
+
+/// Gives healthd a memory object (`cap`, at least [`REPORT_SIZE`] bytes)
+/// to write reports into, one per badge.
+pub const HEALTH_ATTACH: u64 = 1;
+/// Writes the current report (English text, for Claude and the journal)
+/// into the attached buffer. Reply: `data[0]` its length.
+pub const HEALTH_REPORT: u64 = 2;
+/// The numbers of the moment. Reply: see [`Status`].
+pub const HEALTH_STATUS: u64 = 3;
+
+/// Signals `data[0]` bits on the notification `cap` whenever the
+/// proposals change (one watcher: the desktop).
+pub const HEALTH_WATCH: u64 = 4;
+/// The first repair waiting for the user's answer. Reply: see
+/// [`Proposal`]; `data[0]` = 0 when none waits.
+pub const HEALTH_PROPOSAL: u64 = 5;
+/// Answers proposal `data[0]`: `data[1]` = 1 to repair, 0 to leave it.
+pub const HEALTH_DECIDE: u64 = 6;
+/// The repair rules, `data[i]` = 0 off, 1 ask, 2 auto for the families of
+/// `foddi_health::FAMILIES`, and `data[DIAGNOSE]` = 1 when Claude explains
+/// incidents.
+pub const HEALTH_RULES: u64 = 7;
+/// Sets the rules (same layout) and saves them (Settings' badge only).
+pub const HEALTH_SET_RULES: u64 = 8;
+/// Signals `data[0]` bits on the notification `cap` whenever an incident
+/// waits for Claude's diagnosis (claude-d's badge only, ADR-0034).
+pub const HEALTH_WATCH_DIAGNOSIS: u64 = 9;
+/// Takes the oldest incident waiting for a diagnosis: its description
+/// goes into the attached buffer. Reply: `data[0]` its length, 0 when
+/// none waits; `data[1]` the family (index into `FAMILIES`).
+pub const HEALTH_NEXT_DIAGNOSIS: u64 = 10;
+
+/// The word of [`HEALTH_RULES`] that holds the diagnosis switch.
+pub const DIAGNOSE: usize = 4;
+
+/// A repair that waits for the user: end process `pid` (named `name`)
+/// after an incident of family `family` (an index into
+/// `foddi_health::FAMILIES`).
+#[derive(Clone, Copy, Debug)]
+pub struct Proposal {
+    pub id: u64,
+    pub pid: u64,
+    pub family: u64,
+    name: [u8; 24],
+}
+
+impl Proposal {
+    pub fn new(id: u64, pid: u64, family: u64, name: &str) -> Proposal {
+        let mut n = [0u8; 24];
+        let len = name.len().min(24);
+        n[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Proposal { id, pid, family, name: n }
+    }
+
+    pub fn name(&self) -> &str {
+        let n = self.name.iter().position(|&c| c == 0).unwrap_or(24);
+        core::str::from_utf8(&self.name[..n]).unwrap_or("?")
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.id;
+        msg.data[1] = self.pid;
+        msg.data[2] = self.family;
+        for (i, w) in msg.data[3..6].iter_mut().enumerate() {
+            *w = u64::from_le_bytes(self.name[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+    }
+
+    fn decode(msg: &Message) -> Proposal {
+        let mut name = [0u8; 24];
+        for i in 0..3 {
+            name[i * 8..i * 8 + 8].copy_from_slice(&msg.data[3 + i].to_le_bytes());
+        }
+        Proposal { id: msg.data[0], pid: msg.data[1], family: msg.data[2], name }
+    }
+}
+
+/// Size of a report buffer.
+pub const REPORT_SIZE: usize = 8 * 1024;
+
+/// The system at a glance.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Status {
+    /// Processor use over the last sample, in thousandths.
+    pub cpu_permille: u64,
+    pub free_ram: u64,
+    pub total_ram: u64,
+    /// Disk space (0 and 0 without a disk).
+    pub disk_free: u64,
+    pub disk_total: u64,
+    /// Incidents going on now.
+    pub incidents: u64,
+}
+
+impl Status {
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data = [
+            self.cpu_permille,
+            self.free_ram,
+            self.total_ram,
+            self.disk_free,
+            self.disk_total,
+            self.incidents,
+        ];
+    }
+
+    pub fn decode(msg: &Message) -> Status {
+        let d = msg.data;
+        Status {
+            cpu_permille: d[0],
+            free_ram: d[1],
+            total_ram: d[2],
+            disk_free: d[3],
+            disk_total: d[4],
+            incidents: d[5],
+        }
+    }
+}
+
+fn check(msg: &Message) -> Result<(), i64> {
+    if (msg.label as i64) < 0 { Err(msg.label as i64) } else { Ok(()) }
+}
+
+/// Attaches a report buffer: creates [`REPORT_SIZE`] bytes, maps them at
+/// `addr` (page aligned) and hands them to healthd.
+pub fn attach(healthd: Handle, addr: u64) -> Result<&'static mut [u8], i64> {
+    let mem = ipc::mem_create(REPORT_SIZE as u64)?;
+    ipc::mem_map(mem, addr)?;
+    let mut msg = Message::new(HEALTH_ATTACH);
+    msg.cap = mem as u64;
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    // SAFETY: the object was just mapped there, writable, REPORT_SIZE bytes,
+    // and nothing else in this process uses that range.
+    Ok(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, REPORT_SIZE) })
+}
+
+/// Asks for a report in the attached buffer; returns its length.
+pub fn report(healthd: Handle) -> Result<usize, i64> {
+    let mut msg = Message::new(HEALTH_REPORT);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok((msg.data[0] as usize).min(REPORT_SIZE))
+}
+
+pub fn status(healthd: Handle) -> Result<Status, i64> {
+    let mut msg = Message::new(HEALTH_STATUS);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok(Status::decode(&msg))
+}
+
+/// Signals `bits` on `notification` when the proposals change.
+pub fn watch(healthd: Handle, notification: Handle, bits: u64) -> Result<(), i64> {
+    let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+    let mut msg = Message::new(HEALTH_WATCH);
+    msg.cap = send as u64;
+    msg.data[0] = bits;
+    let r = ipc::call(healthd, &mut msg).and_then(|_| check(&msg));
+    let _ = ipc::cap_close(send);
+    r
+}
+
+/// The first proposal waiting, if any.
+pub fn proposal(healthd: Handle) -> Result<Option<Proposal>, i64> {
+    let mut msg = Message::new(HEALTH_PROPOSAL);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok((msg.data[0] != 0).then(|| Proposal::decode(&msg)))
+}
+
+/// Answers a proposal: `repair` true ends the program.
+pub fn decide(healthd: Handle, id: u64, repair: bool) -> Result<(), i64> {
+    let mut msg = Message::new(HEALTH_DECIDE);
+    msg.data[0] = id;
+    msg.data[1] = u64::from(repair);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
+}
+
+/// The repair rules: 0 off, 1 ask, 2 auto, per family.
+pub fn rules(healthd: Handle) -> Result<[u64; 6], i64> {
+    let mut msg = Message::new(HEALTH_RULES);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok(msg.data)
+}
+
+/// Signals `bits` on `notification` when an incident waits for a diagnosis.
+pub fn watch_diagnosis(healthd: Handle, notification: Handle, bits: u64) -> Result<(), i64> {
+    let send = ipc::cap_dup(notification, ipc::rights::SEND | ipc::rights::GRANT)?;
+    let mut msg = Message::new(HEALTH_WATCH_DIAGNOSIS);
+    msg.cap = send as u64;
+    msg.data[0] = bits;
+    let r = ipc::call(healthd, &mut msg).and_then(|_| check(&msg));
+    let _ = ipc::cap_close(send);
+    r
+}
+
+/// Takes the next incident to diagnose into the attached buffer: its
+/// length (0 when none waits) and its family.
+pub fn next_diagnosis(healthd: Handle) -> Result<(usize, u64), i64> {
+    let mut msg = Message::new(HEALTH_NEXT_DIAGNOSIS);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok(((msg.data[0] as usize).min(REPORT_SIZE), msg.data[1]))
+}
+
+pub fn set_rules(healthd: Handle, modes: [u64; 6]) -> Result<(), i64> {
+    let mut msg = Message::new(HEALTH_SET_RULES);
+    msg.data = modes;
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
+}

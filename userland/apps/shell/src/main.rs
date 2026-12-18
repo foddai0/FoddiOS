@@ -14,8 +14,11 @@
 //! to Settings and About), 9 = netd's endpoint without a badge (SEND and
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
-//! notification card, passed on to Settings. Start argument 0: the system slot (0 when running live from
-//! the ISO, which offers the installer).
+//! notification card, passed on to Settings, 11 = the health monitor
+//! (passed on to Settings), 12 = the optimization service `optimd`
+//! (passed on to Settings), 13 = the time service `timed` (SEND and
+//! GRANT, passed on to Settings). Start argument 0: the system slot (0
+//! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
 //! them; later boots start on the lock screen (see `lock`). Then it
@@ -26,7 +29,9 @@
 #![no_std]
 #![no_main]
 
+mod calendar;
 mod desktop;
+mod health_card;
 mod lock;
 mod notice;
 mod profile;
@@ -60,6 +65,14 @@ pub const UPDATES: ipc::Handle = 8;
 pub const NET: ipc::Handle = 9;
 /// Disk management (`storaged`), passed on to Settings.
 pub const STORAGE: ipc::Handle = 10;
+/// The health monitor (A2/A3): repair proposals; passed on to Settings.
+pub const HEALTH: ipc::Handle = 11;
+/// The optimization service (`optimd`), passed on to Settings.
+pub const OPTIMIZE: ipc::Handle = 12;
+/// The time service (`timed`), passed on to Settings.
+pub const TIME: ipc::Handle = 13;
+/// The Security Center (`securityd`), passed on to Settings.
+pub const SECURITY: ipc::Handle = 14;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -71,6 +84,10 @@ pub const TIMER_CARET: u64 = 1 << 1;
 pub const TIMER_CLOCK: u64 = 1 << 2;
 /// storaged signals it when the disk alerts change.
 pub const TIMER_DISKS: u64 = 1 << 3;
+/// healthd signals it when its repair proposals change.
+pub const TIMER_HEALTH: u64 = 1 << 4;
+/// The kernel signals it when the power button is pressed.
+pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 
@@ -86,6 +103,13 @@ fn main() -> i32 {
     // With a saved profile, start on the lock screen; otherwise run the
     // first-boot setup and save what the user chose.
     let mut disk = profile::open();
+    // The saved theme and mode, for every program from now on.
+    let look = profile::load_appearance(&mut disk);
+    foddi_gfx::theme::set(look);
+    match display.set_appearance(look.code()) {
+        Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
+        Err(e) => println!("shell: cannot set the appearance: error {e}"),
+    }
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
             println!("shell: ready");
@@ -100,7 +124,7 @@ fn main() -> i32 {
             (lang, name)
         }
     };
-    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name) {
+    let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name, disk) {
         Ok(d) => d,
         Err(e) => {
             println!("shell: cannot create the desktop: error {e}");

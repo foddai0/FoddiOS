@@ -44,6 +44,14 @@ pub const STDERR: u64 = 0x18;
 pub const CURRENT_PROCESS: u64 = u64::MAX;
 pub const CURRENT_THREAD: u64 = u64::MAX - 1;
 
+/// What the parent asked of the program's window (`STARTUPINFO`).
+#[derive(Default, Clone)]
+pub struct Startup {
+    pub flags: u32,
+    pub show: u16,
+    pub title: Option<String>,
+}
+
 pub struct Process {
     /// File name of the program ("hello.exe").
     pub name: String,
@@ -83,6 +91,7 @@ pub struct Process {
     /// Standard input, output and error when they are not the console:
     /// a file or pipe handle (`SetStdHandle`, or passed on by the parent).
     pub std: [Option<u64>; 3],
+    pub startup: Startup,
 }
 
 struct Global(UnsafeCell<Option<Process>>);
@@ -104,7 +113,7 @@ pub fn get() -> &'static mut Process {
 /// `command_line` is the one `CreateProcess` passed; without it, the
 /// program's name.
 pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
-    let mut console = Console::new();
+    let mut console = Console::new(name);
     console.set_prefix(name);
     let line = command_line.unwrap_or(name);
     let mut command_line: Vec<u8> = Vec::new();
@@ -132,6 +141,7 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         mounts: Vec::new(),
         handles: Vec::new(),
         std: [None; 3],
+        startup: Startup::default(),
         dlls: Vec::new(),
         dll_order: Vec::new(),
     };
@@ -188,6 +198,7 @@ pub fn tls_set(slot: usize, value: u64) {
 /// process exits.
 pub fn exit(code: u32) -> ! {
     crate::threads::ensure_locked();
+    crate::api::procapi::drain_console(None);
     let p = get();
     p.console.finish();
     // Pipe ends close, so the processes at their other ends see it.
@@ -197,8 +208,9 @@ pub fn exit(code: u32) -> ! {
         }
     }
     println!("winrun: {} exited with code {}", p.name, code);
+    crate::files::detach_all();
     if let Some(w) = crate::window::get() {
-        w.ended(code);
+        w.ended(&mut p.console.screen, code);
     }
     syscall::exit(code as i32)
 }

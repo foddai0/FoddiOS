@@ -6,4 +6,5 @@ description = "FoddiOS system library: syscall wrappers and program runtime"
 publish = false
 
 [dependencies]
+foddi-keymap = { path = "../keymap" }
 foddi-netfilter = { path = "../netfilter" }

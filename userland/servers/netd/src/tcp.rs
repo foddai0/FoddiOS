@@ -694,6 +694,21 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: Addr, port: u16, timeout: u
     }
 }
 
+/// Writes the ports TCP listens on into `out` (two bytes each, little
+/// endian, each port once); returns how many.
+pub fn listening(st: &Stack, out: &mut [u8]) -> usize {
+    let mut n = 0;
+    for s in st.tcp.list.iter().filter(|s| s.state == State::Listen) {
+        let seen = out[..n * 2].chunks(2).any(|c| c == s.local_port.to_le_bytes());
+        if seen || out.len() < (n + 1) * 2 {
+            continue;
+        }
+        out[n * 2..n * 2 + 2].copy_from_slice(&s.local_port.to_le_bytes());
+        n += 1;
+    }
+    n
+}
+
 /// Starts listening on `port`. Reply: the listener's socket id.
 pub fn listen(st: &mut Stack, pending: Pending, port: u16) {
     if port == 0 {

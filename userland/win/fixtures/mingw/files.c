@@ -86,6 +86,13 @@ int main(void) {
               INVALID_HANDLE_VALUE,
           "Z: is read-only");
 
+    /* FoddiOS's own system files (the API key, password hashes, keys) are
+       out of reach; only the registry hives are visible. */
+    check(CreateFileA("C:\\FoddiOS\\claude-key", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) ==
+                  INVALID_HANDLE_VALUE &&
+              GetLastError() == ERROR_ACCESS_DENIED,
+          "system folder is private");
+
     if (failures) return 1;
     printf("All file checks passed\n");
     return 0;

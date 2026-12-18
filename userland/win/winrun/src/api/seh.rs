@@ -33,7 +33,7 @@ use crate::threads::{self, call_out};
 crate::api::exports! {
     RaiseException, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind, RtlUnwindEx,
     RtlUnwind, RtlRestoreContext, SetUnhandledExceptionFilter, UnhandledExceptionFilter,
-    __C_specific_handler,
+    __C_specific_handler, RaiseFailFastException,
 }
 
 // ---- Structures ------------------------------------------------------------
@@ -102,7 +102,7 @@ pub struct DispatcherContext {
     pub image_base: u64,
     pub function_entry: u64,
     establisher_frame: u64,
-    target_ip: u64,
+    pub target_ip: u64,
     context: *mut Context,
     language_handler: u64,
     pub handler_data: u64,
@@ -130,6 +130,10 @@ pub(super) const CONTINUE_SEARCH: u32 = 1;
 const FILTER_CONTINUE_EXECUTION: i32 = -1;
 
 const STATUS_UNWIND: u32 = 0xc000_0027;
+/// The unwind `longjmp` starts; its parameter is the jump buffer.
+const STATUS_LONGJUMP: u32 = 0x8000_0026;
+/// The exit code of `RaiseFailFastException` without a record.
+const STATUS_FAIL_FAST_EXCEPTION: u32 = 0xc000_0602;
 const STATUS_NONCONTINUABLE_EXCEPTION: u32 = 0xc000_0025;
 const STATUS_INVALID_DISPOSITION: u32 = 0xc000_0026;
 /// An unwind whose record carries a callback (`ExceptionInformation[0]`),
@@ -373,6 +377,63 @@ core::arch::global_asm!(
     "call {unwind}",
     "ud2",
     //
+    // `winrun_local_unwind(frame, ip)`: `_local_unwind`, an `RtlUnwind`
+    // without record or value. A jump keeps the caller's return address.
+    ".global winrun_local_unwind",
+    "winrun_local_unwind:",
+    "xor r8d, r8d",
+    "xor r9d, r9d",
+    "jmp winrun_RtlUnwind",
+    //
+    // `winrun_setjmp(buffer, frame)`: `_setjmp`, `_setjmpex` and Visual
+    // C++'s `__intrinsic_setjmp(ex)`. Fills the documented `_JUMP_BUFFER`:
+    // the frame, the non-volatile registers, the caller's RSP after the
+    // return, the return address, MXCSR, the x87 control word and
+    // XMM6..XMM15. Called directly (no thunk), so [RSP] is the program's
+    // return address.
+    ".global winrun_setjmp",
+    "winrun_setjmp:",
+    "mov [rcx], rdx",
+    "mov [rcx + 0x08], rbx",
+    "lea rax, [rsp + 8]",
+    "mov [rcx + 0x10], rax",
+    "mov [rcx + 0x18], rbp",
+    "mov [rcx + 0x20], rsi",
+    "mov [rcx + 0x28], rdi",
+    "mov [rcx + 0x30], r12",
+    "mov [rcx + 0x38], r13",
+    "mov [rcx + 0x40], r14",
+    "mov [rcx + 0x48], r15",
+    "mov rax, [rsp]",
+    "mov [rcx + 0x50], rax",
+    "stmxcsr [rcx + 0x58]",
+    "fnstcw [rcx + 0x5c]",
+    "movdqu [rcx + 0x60], xmm6",
+    "movdqu [rcx + 0x70], xmm7",
+    "movdqu [rcx + 0x80], xmm8",
+    "movdqu [rcx + 0x90], xmm9",
+    "movdqu [rcx + 0xa0], xmm10",
+    "movdqu [rcx + 0xb0], xmm11",
+    "movdqu [rcx + 0xc0], xmm12",
+    "movdqu [rcx + 0xd0], xmm13",
+    "movdqu [rcx + 0xe0], xmm14",
+    "movdqu [rcx + 0xf0], xmm15",
+    "xor eax, eax",
+    "ret",
+    //
+    // `winrun_longjmp(buffer, value)`: captures the caller and calls
+    // `long_jump` with the context.
+    ".global winrun_longjmp",
+    "winrun_longjmp:",
+    "sub rsp, 0x518",
+    "lea rax, [rsp + 0x40]",
+    "lea r11, [rsp + 0x520]",
+    "mov r10, [rsp + 0x518]",
+    "call winrun_seh_capture",
+    "lea r8, [rsp + 0x40]",
+    "call {long_jump}",
+    "ud2",
+    //
     // `winrun_fault_entry(record)`: the kernel resumes the thread here after
     // a CPU exception, with RCX pointing at its fault record and the x87/SSE
     // state untouched. Saves that state into a CONTEXT on the stack and calls
@@ -411,6 +472,7 @@ core::arch::global_asm!(
     raise = sym raise_exception,
     unwind = sym unwind,
     fault = sym fault_exception,
+    long_jump = sym long_jump,
 );
 
 unsafe extern "win64" {
@@ -424,6 +486,14 @@ unsafe extern "win64" {
     fn RtlUnwind();
     #[link_name = "winrun_RtlRestoreContext"]
     fn restore_context(ctx: *const Context, record: u64) -> !;
+    #[link_name = "winrun_local_unwind"]
+    pub(super) fn _local_unwind();
+    #[link_name = "winrun_setjmp"]
+    pub(super) fn _setjmp();
+    #[link_name = "winrun_setjmp"]
+    pub(super) fn _setjmpex();
+    #[link_name = "winrun_longjmp"]
+    pub(super) fn longjmp();
     #[link_name = "winrun_fault_entry"]
     fn fault_entry();
 }
@@ -708,6 +778,13 @@ const STATUS_FLOAT_INEXACT_RESULT: u32 = 0xc000_008f;
 const STATUS_FLOAT_INVALID_OPERATION: u32 = 0xc000_0090;
 const STATUS_FLOAT_OVERFLOW: u32 = 0xc000_0091;
 const STATUS_FLOAT_UNDERFLOW: u32 = 0xc000_0093;
+/// The exit code of a program ended by `__fastfail` (named after its most
+/// common cause, a /GS stack cookie check).
+pub const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xc000_0409;
+/// `__fastfail` is `int 0x29`. The kernel's gate for vector 0x29 is not
+/// open to user mode, so the instruction raises a general protection
+/// fault whose error code names that IDT entry: (0x29 << 3) | 2.
+const FAST_FAIL_ERROR: u64 = (0x29 << 3) | 2;
 
 /// The kernel's fault record (see `docs/abi/syscalls.md`): vector, error
 /// code, fault address, RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
@@ -724,6 +801,17 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
     let held = threads::locked_by_me();
     threads::ensure_locked();
     let (vector, error, address, rip) = (f[0], f[1], f[2], f[3]);
+    if vector == 13 && error == FAST_FAIL_ERROR {
+        // `__fastfail(code)`: the program found its own state corrupt. As
+        // on Windows no handler runs; the process ends at once.
+        let p = process::get();
+        libfoddi::println!(
+            "winrun: {}: fast fail (code {}) at {rip:#x}: the program ended itself",
+            p.name,
+            f[6 + 2]
+        );
+        process::exit(STATUS_STACK_BUFFER_OVERRUN)
+    }
     ctx.0[CTX_RIP / 8] = rip;
     ctx.set_rsp(f[5]);
     for (i, &reg) in FAULT_REGS.iter().enumerate() {
@@ -939,6 +1027,13 @@ pub(super) extern "win64" fn unwind(
     // SAFETY: the program passed an EXCEPTION_RECORD, or none.
     let record = if record.is_null() { &mut own } else { unsafe { &mut *record } };
     record.flags |= UNWINDING;
+    // A `longjmp` ends in the frame that called `setjmp`: the first one
+    // whose stack pointer reaches the one in the jump buffer. Compilers
+    // disagree on what they pass as its frame (MinGW passes the frame
+    // pointer), so the frame value only says that an unwind is wanted.
+    let jump = (record.code == STATUS_LONGJUMP && record.count >= 1).then(|| record.info[0]);
+    let jump_rsp = jump.map(|b| read::<u64>(b + 0x10));
+    let mut target_frame = target_frame;
     if target_frame == 0 {
         record.flags |= EXIT_UNWIND;
     }
@@ -963,6 +1058,9 @@ pub(super) extern "win64" fn unwind(
         let (mut data, mut frame) = (0, 0);
         let handler =
             virtual_unwind(UNW_FLAG_UHANDLER, base, pc, entry, &mut next, &mut data, &mut frame);
+        if let Some(rsp) = jump_rsp {
+            target_frame = if cur.rsp() >= rsp { frame } else { u64::MAX };
+        }
         if !on_stack(frame) || (target_frame != 0 && frame > target_frame) {
             break;
         }
@@ -997,6 +1095,9 @@ pub(super) extern "win64" fn unwind(
         if frame == target_frame {
             cur.set_gpr(0, value);
             cur.set_rip(target_ip);
+            if let Some(buffer) = jump {
+                load_jump_buffer(&mut cur, buffer);
+            }
             if record.code == STATUS_UNWIND_CONSOLIDATE && record.count > 0 {
                 // The callback runs on this stack, above the abandoned frames
                 // (they stay intact for it). A walk that leaves its code
@@ -1029,6 +1130,65 @@ pub(super) extern "win64" fn unwind(
     // The target frame is not on the stack: Windows raises an exception
     // here; the program cannot go on.
     fatal(STATUS_INVALID_DISPOSITION, record.address)
+}
+
+// ---- setjmp and longjmp ----------------------------------------------------
+
+/// Puts the registers `setjmp` saved in `buffer` into `ctx`.
+fn load_jump_buffer(ctx: &mut Context, buffer: u64) {
+    // RBX, RSP, RBP, RSI, RDI, R12..R15 at 8, 0x10, ... 0x48.
+    for (i, reg) in [3u8, 4, 5, 6, 7, 12, 13, 14, 15].into_iter().enumerate() {
+        ctx.set_gpr(reg, read(buffer + 8 + 8 * i as u64));
+    }
+    ctx.set_rip(read(buffer + 0x50));
+    let mxcsr = read::<u32>(buffer + 0x58) as u64;
+    let w = &mut ctx.0[0x30 / 8];
+    *w = (*w & 0xffff_ffff) | mxcsr << 32;
+    // The FXSAVE area's MXCSR (0x118), which the restore loads.
+    let w = &mut ctx.0[0x118 / 8];
+    *w = (*w & !0xffff_ffff) | mxcsr;
+    for n in 6..16u8 {
+        let at = buffer + 0x60 + 16 * (n as u64 - 6);
+        ctx.set_xmm(n, [read(at), read(at + 8)]);
+    }
+}
+
+/// The body of `longjmp`: `ctx` holds the caller's registers. With a frame
+/// in the buffer (Visual C++ and MinGW always store one) the frames in
+/// between are unwound as Windows does, running their `__finally` blocks
+/// and C++ destructors; without one it only loads the registers.
+extern "win64" fn long_jump(buffer: u64, value: i32, ctx: *mut Context) -> ! {
+    threads::ensure_locked();
+    let value = if value == 0 { 1 } else { value as u32 as u64 };
+    // SAFETY: the context captured by the entry stub, on this stack.
+    let ctx = unsafe { &mut *ctx };
+    let frame = read::<u64>(buffer);
+    if frame == 0 {
+        load_jump_buffer(ctx, buffer);
+        ctx.set_gpr(0, value);
+        resume_at(ctx.rsp());
+        restore(ctx)
+    }
+    let mut info = [0; 15];
+    info[0] = buffer;
+    let mut record = ExceptionRecord::new(STATUS_LONGJUMP, 0, 1, info);
+    record.address = ctx.rip();
+    let target_ip = read::<u64>(buffer + 0x50);
+    unwind(frame, target_ip, &mut record, value, ctx, ctx)
+}
+
+/// Ends the process at once, without exception handlers (the program
+/// found its own state corrupt).
+extern "win64" fn RaiseFailFastException(record: *const ExceptionRecord, _ctx: u64, _flags: u32) {
+    let code = if record.is_null() {
+        STATUS_FAIL_FAST_EXCEPTION
+    } else {
+        // SAFETY: the program passed an EXCEPTION_RECORD.
+        unsafe { (*record).code }
+    };
+    let p = process::get();
+    libfoddi::println!("winrun: {}: fail fast with exception {code:#010x}", p.name);
+    process::exit(code)
 }
 
 // ---- Language handler for C (__try / __except / __finally) -----------------

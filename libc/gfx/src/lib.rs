@@ -6,12 +6,14 @@
 //! [`ui`] holds the Maestrale design tokens and widget drawing helpers.
 //! No heap is needed.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
+pub mod anim;
 pub mod font;
 pub mod fonts;
 pub mod icon;
 pub mod icons;
+pub mod theme;
 pub mod ui;
 
 pub use font::Font;

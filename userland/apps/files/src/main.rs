@@ -28,7 +28,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
-use foddi_locale::{Lang, Text, tr};
+use foddi_locale::{Lang, Text, tr, tr_fmt};
 use fsutil::{Entry, MAX_ENTRIES, Path};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
@@ -989,12 +989,12 @@ impl Explorer<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(Rect::new(0, 0, self.w, self.h), color::CANVAS);
+        c.fill_rect(Rect::new(0, 0, self.w, self.h), color::canvas());
         self.draw_toolbar(c);
         self.draw_commands(c);
-        c.fill_rect(Rect::new(0, BODY_Y - 1, self.w, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(0, BODY_Y - 1, self.w, 1), color::separator());
         self.draw_sidebar(c);
-        c.fill_rect(Rect::new(SIDEBAR_W, BODY_Y, 1, self.h - BODY_Y), color::SEPARATOR);
+        c.fill_rect(Rect::new(SIDEBAR_W, BODY_Y, 1, self.h - BODY_Y), color::separator());
         self.draw_list(c);
         self.draw_status(c);
         if self.confirm.is_some() {
@@ -1005,8 +1005,8 @@ impl Explorer<'_> {
     /// A flat icon button: fill on hover, glyph drawn by `glyph`.
     fn flat(c: &mut Canvas, r: Rect, state: State) {
         match state {
-            State::Hover => c.fill_round_rect(r, 6, color::NAV_HOVER),
-            State::Pressed => c.fill_round_rect(r, 6, color::CONTROL_PRESSED),
+            State::Hover => c.fill_round_rect(r, 6, color::nav_hover()),
+            State::Pressed => c.fill_round_rect(r, 6, color::control_pressed()),
             _ => {}
         }
     }
@@ -1017,24 +1017,24 @@ impl Explorer<'_> {
             let r = Self::nav_button(i as i32);
             let state = self.state(t, enabled[i]);
             Self::flat(c, r, state);
-            let col = if enabled[i] { color::FOREGROUND } else { color::TILE_DISABLED };
+            let col = if enabled[i] { color::foreground() } else { color::tile_disabled() };
             let glyph = [icons::ARROW_LEFT, icons::ARROW_RIGHT, icons::ARROW_UP][i];
             icon::draw(c, glyph, r.x + 7, r.y + 7, 18, col);
         }
         let bar = self.address_rect();
-        c.fill_round_rect(bar, 6, color::CONTROL_BORDER);
-        c.fill_round_rect(bar.inset(1), 5, color::SURFACE);
+        c.fill_round_rect(bar, 6, color::control_border());
+        c.fill_round_rect(bar.inset(1), 5, color::surface());
         let old = c.set_clip(bar.inset(2));
         let last = self.here.path.depth();
         let font = &self.f.regular14;
         self.crumbs(|i, r, label| {
             if self.hover == Some(Target::Crumb(i)) {
-                c.fill_round_rect(r, 4, color::NAV_HOVER);
+                c.fill_round_rect(r, 4, color::nav_hover());
             }
-            let col = if i == last { color::FOREGROUND } else { color::MUTED };
+            let col = if i == last { color::foreground() } else { color::muted() };
             font.draw_centered_v(c, r.x + 6, r.y, r.h, label, col);
             if i < last {
-                ui::chevron(c, r.right() + 4, r.y + (r.h - 11) / 2, color::MUTED);
+                ui::chevron(c, r.right() + 4, r.y + (r.h - 11) / 2, color::muted());
             }
         });
         c.set_clip(old);
@@ -1049,18 +1049,18 @@ impl Explorer<'_> {
             Self::flat(c, r, state);
             let tile = Rect::new(r.x + 8, r.y + (r.h - 20) / 2, 20, 20);
             let tint = match cmd {
-                Command::NewFolder => Color::hex(0xf5bd52),
-                Command::NewFile => Color::hex(0x8fb4ff),
-                Command::Rename => color::FOREGROUND,
-                Command::Delete => Color::hex(0xff7b7f),
-                Command::Cut | Command::Copy | Command::Paste => color::FOREGROUND,
+                Command::NewFolder => color::by_mode(0xf5bd52, 0xc98a12),
+                Command::NewFile => color::by_mode(0x8fb4ff, 0x3f6fd8),
+                Command::Rename => color::foreground(),
+                Command::Delete => color::by_mode(0xff7b7f, 0xc9343a),
+                Command::Cut | Command::Copy | Command::Paste => color::foreground(),
             };
-            let tint = if enabled { tint } else { color::TILE_DISABLED };
+            let tint = if enabled { tint } else { color::tile_disabled() };
             icon::draw(c, *glyph, tile.x + 1, tile.y + 1, 18, tint);
             if i >= FIRST_ICON_COMMAND {
                 continue;
             }
-            let text = if enabled { color::FOREGROUND } else { color::MUTED };
+            let text = if enabled { color::foreground() } else { color::muted() };
             self.f.regular14.draw_centered_v(
                 c,
                 tile.right() + 8,
@@ -1070,7 +1070,7 @@ impl Explorer<'_> {
                 text,
             );
             if i == 1 || i + 1 == FIRST_ICON_COMMAND {
-                c.fill_rect(Rect::new(r.right() + 9, r.y + 6, 1, r.h - 12), color::SEPARATOR);
+                c.fill_rect(Rect::new(r.right() + 9, r.y + 6, 1, r.h - 12), color::separator());
             }
         }
     }
@@ -1087,29 +1087,29 @@ impl Explorer<'_> {
         let ext = e.extension();
         let is = |list: &[&str]| list.iter().any(|x| ext.eq_ignore_ascii_case(x));
         let (glyph, tint) = if is(&["txt", "md", "log", "csv"]) {
-            (icons::FILE_TEXT, Color::hex(0xe9e7ee))
+            (icons::FILE_TEXT, color::by_mode(0xe9e7ee, 0x5d5b65))
         } else if is(&["png", "jpg", "jpeg", "gif", "bmp", "ppm", "svg"]) {
-            (icons::FILE_IMAGE, Color::hex(0x8fb4ff))
+            (icons::FILE_IMAGE, color::by_mode(0x8fb4ff, 0x3f6fd8))
         } else if is(&["rs", "c", "h", "py", "js", "json", "html", "toml", "sh"]) {
-            (icons::FILE_CODE, Color::hex(0x6fd3b8))
+            (icons::FILE_CODE, color::by_mode(0x6fd3b8, 0x168a6e))
         } else if is(&["zip", "tar", "gz", "7z", "iso"]) {
-            (icons::FILE_ARCHIVE, Color::hex(0xc9a0ff))
+            (icons::FILE_ARCHIVE, color::by_mode(0xc9a0ff, 0x7c4fd0))
         } else if is(&["exe", "dll"]) {
-            (icons::APP_WINDOW, color::NAV_ACTIVE_TEXT)
+            (icons::APP_WINDOW, color::nav_active_text())
         } else {
-            (icons::FILE, Color::hex(0xb9b6c0))
+            (icons::FILE, color::by_mode(0xb9b6c0, 0x7a7882))
         };
         icon::draw(c, glyph, x + 1, y, 18, tint);
     }
 
     fn drive_icon(c: &mut Canvas, x: i32, y: i32, system: bool) {
         let glyph = if system { icons::DISC } else { icons::HARD_DRIVE };
-        icon::draw(c, glyph, x + 1, y, 18, color::FOREGROUND);
+        icon::draw(c, glyph, x + 1, y, 18, color::foreground());
     }
 
     fn draw_sidebar(&self, c: &mut Canvas) {
         let f = self.f;
-        f.medium14.draw(c, 20, BODY_Y + 24, tr(self.lang, "files.side.this_pc"), color::MUTED);
+        f.medium14.draw(c, 20, BODY_Y + 24, tr(self.lang, "files.side.this_pc"), color::muted());
         let current = match self.here.place {
             Place::System => Some(self.side_rows() - 2),
             Place::Usb => Some(self.side_rows() - 1),
@@ -1126,9 +1126,9 @@ impl Explorer<'_> {
         for i in 0..self.side_rows() {
             let r = Self::side_rect(i);
             if current == Some(i) {
-                c.fill_round_rect(r, r.h / 2, color::NAV_ACTIVE);
+                c.fill_round_rect(r, r.h / 2, color::nav_active());
             } else if self.hover == Some(Target::Side(i)) {
-                c.fill_round_rect(r, r.h / 2, color::NAV_HOVER);
+                c.fill_round_rect(r, r.h / 2, color::nav_hover());
             }
             let (label, indent) = if i == 0 {
                 Self::drive_icon(c, r.x + 12, r.y + 6, false);
@@ -1147,7 +1147,8 @@ impl Explorer<'_> {
                 Self::icon(c, r.x + 30, r.y + 6, e);
                 (e.name(), 18)
             };
-            let col = if current == Some(i) { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+            let col =
+                if current == Some(i) { color::nav_active_text() } else { color::foreground() };
             let old = c.set_clip(r);
             f.regular14.draw_centered_v(c, r.x + 42 + indent, r.y, r.h, label, col);
             c.set_clip(old);
@@ -1164,13 +1165,18 @@ impl Explorer<'_> {
             let _ = out.write_str(tr(self.lang, "files.type.exe"));
             return;
         }
-        let _ = out.write_str(tr(self.lang, "files.type.file"));
-        if !ext.is_empty() && ext.len() <= 8 {
-            let _ = out.write_str(" ");
-            for ch in ext.chars() {
-                let _ = out.write_char(ch.to_ascii_uppercase());
-            }
+        if ext.is_empty() || ext.len() > 8 || !ext.is_ascii() {
+            let _ = out.write_str(tr(self.lang, "files.type.file"));
+            return;
         }
+        // "TXT File" in English, "File TXT" in Italian.
+        let mut upper = [0u8; 8];
+        for (u, b) in upper.iter_mut().zip(ext.bytes()) {
+            *u = b.to_ascii_uppercase();
+        }
+        let upper = core::str::from_utf8(&upper[..ext.len()]).unwrap_or("");
+        let mut buf = [0u8; 24];
+        let _ = out.write_str(tr_fmt(self.lang, "files.type.ext", upper, &mut buf));
     }
 
     fn draw_list(&self, c: &mut Canvas) {
@@ -1183,21 +1189,28 @@ impl Explorer<'_> {
             (self.col_type(), "files.col.type"),
         ];
         for (x, key) in heads {
-            f.regular14.draw_centered_v(c, x, hy, HEADER_H, tr(self.lang, key), color::MUTED);
+            f.regular14.draw_centered_v(c, x, hy, HEADER_H, tr(self.lang, key), color::muted());
         }
         let size = tr(self.lang, "files.col.size");
         let sw = f.regular14.width(size);
-        f.regular14.draw_centered_v(c, self.col_size_end() - sw, hy, HEADER_H, size, color::MUTED);
+        f.regular14.draw_centered_v(
+            c,
+            self.col_size_end() - sw,
+            hy,
+            HEADER_H,
+            size,
+            color::muted(),
+        );
         for x in [self.col_date() - 12, self.col_type() - 12, self.col_size_end() - 96] {
-            c.fill_rect(Rect::new(x, hy + 8, 1, HEADER_H - 16), color::SEPARATOR);
+            c.fill_rect(Rect::new(x, hy + 8, 1, HEADER_H - 16), color::separator());
         }
-        c.fill_rect(Rect::new(LIST_X + 8, LIST_Y - 1, self.w - LIST_X - 16, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(LIST_X + 8, LIST_Y - 1, self.w - LIST_X - 16, 1), color::separator());
 
         if self.count == 0 {
             let empty = tr(self.lang, "files.empty");
             let w = f.regular14.width(empty);
             let x = LIST_X + (self.w - LIST_X - w) / 2;
-            f.regular14.draw(c, x, LIST_Y + 60, empty, color::MUTED);
+            f.regular14.draw(c, x, LIST_Y + 60, empty, color::muted());
         }
         let old =
             c.set_clip(Rect::new(LIST_X, LIST_Y, self.w - LIST_X, self.list_bottom() - LIST_Y));
@@ -1205,9 +1218,9 @@ impl Explorer<'_> {
             let Some(r) = self.row_rect(i) else { continue };
             let e = &entries()[i];
             if self.selected == Some(i) {
-                c.fill_round_rect(r, 5, color::NAV_ACTIVE);
+                c.fill_round_rect(r, 5, color::nav_active());
             } else if self.hover == Some(Target::Row(i)) {
-                c.fill_round_rect(r, 5, color::NAV_HOVER);
+                c.fill_round_rect(r, 5, color::nav_hover());
             }
             Self::icon(c, r.x + 12, r.y + 5, e);
             let name_box = Rect::new(r.x + 40, r.y, self.col_date() - 24 - (r.x + 40), r.h);
@@ -1221,17 +1234,31 @@ impl Explorer<'_> {
                         r.y,
                         r.h,
                         e.name(),
-                        color::FOREGROUND,
+                        color::foreground(),
                     );
                     c.set_clip(clip);
                 }
             }
             let mut date = Text::<24>::new();
             format_date(self.lang, e.modified, &mut date);
-            f.regular14.draw_centered_v(c, self.col_date(), r.y, r.h, date.as_str(), color::MUTED);
+            f.regular14.draw_centered_v(
+                c,
+                self.col_date(),
+                r.y,
+                r.h,
+                date.as_str(),
+                color::muted(),
+            );
             let mut kind = Text::<24>::new();
             self.type_name(e, &mut kind);
-            f.regular14.draw_centered_v(c, self.col_type(), r.y, r.h, kind.as_str(), color::MUTED);
+            f.regular14.draw_centered_v(
+                c,
+                self.col_type(),
+                r.y,
+                r.h,
+                kind.as_str(),
+                color::muted(),
+            );
             if !e.is_dir {
                 let mut size = Text::<24>::new();
                 format_size(e.size, &mut size);
@@ -1242,7 +1269,7 @@ impl Explorer<'_> {
                     r.y,
                     r.h,
                     size.as_str(),
-                    color::MUTED,
+                    color::muted(),
                 );
             }
         }
@@ -1250,36 +1277,36 @@ impl Explorer<'_> {
         // Scroll bar.
         if self.count > self.rows() {
             let track = Rect::new(self.w - 8, LIST_Y + 2, 4, self.list_bottom() - LIST_Y - 4);
-            c.fill_round_rect(track, 2, color::SEPARATOR);
+            c.fill_round_rect(track, 2, color::separator());
             let h = (track.h * self.rows() as i32 / self.count as i32).max(20);
             let max = (self.count - self.rows()) as i32;
             let y = track.y + (track.h - h) * self.scroll as i32 / max;
-            c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::MUTED);
+            c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::muted());
         }
     }
 
     fn draw_edit(&self, c: &mut Canvas, r: Rect, edit: &Edit) {
         let field = Rect::new(r.x - 6, r.y + 2, r.w, r.h - 4);
-        c.fill_round_rect(field, 4, color::PRIMARY);
-        c.fill_round_rect(field.inset(1), 3, color::SURFACE);
+        c.fill_round_rect(field, 4, color::primary());
+        c.fill_round_rect(field.inset(1), 3, color::surface());
         let old = c.set_clip(field.inset(2).intersect(&c.clip()));
         let font = &self.f.regular14;
         let text = edit.text();
         if edit.selected > 0 {
             let w = font.width(&text[..edit.selected]);
-            c.fill_rect(Rect::new(r.x - 1, field.y + 4, w + 2, field.h - 8), Color::hex(0x8a4a22));
+            c.fill_rect(Rect::new(r.x - 1, field.y + 4, w + 2, field.h - 8), color::selection());
         }
-        font.draw_centered_v(c, r.x, field.y, field.h, text, color::FOREGROUND);
+        font.draw_centered_v(c, r.x, field.y, field.h, text, color::foreground());
         if edit.selected == 0 {
             let x = r.x + font.width(&text[..edit.caret]);
-            c.fill_rect(Rect::new(x, field.y + 5, 1, field.h - 10), color::FOREGROUND);
+            c.fill_rect(Rect::new(x, field.y + 5, 1, field.h - 10), color::foreground());
         }
         c.set_clip(old);
     }
 
     fn draw_status(&self, c: &mut Canvas) {
         let y = self.list_bottom();
-        c.fill_rect(Rect::new(LIST_X, y, self.w - LIST_X, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(LIST_X, y, self.w - LIST_X, 1), color::separator());
         let f = self.f;
         let mut text = Text::<160>::new();
         let hint = match self.hover {
@@ -1310,9 +1337,9 @@ impl Explorer<'_> {
             }
         }
         let col = if hint.is_some() || self.status.as_str().is_empty() || self.status_ok {
-            color::MUTED
+            color::muted()
         } else {
-            color::WARNING
+            color::warning()
         };
         f.regular14.draw_centered_v(c, LIST_X + 16, y, STATUS_H, text.as_str(), col);
     }
@@ -1332,7 +1359,7 @@ impl Explorer<'_> {
             self.dialog().x + 24,
             self.dialog().y + 40,
             title.as_str(),
-            color::FOREGROUND,
+            color::foreground(),
         );
         c.set_clip(old);
         let key = if e.is_dir { "files.confirm.folder" } else { "files.confirm.file" };
@@ -1343,7 +1370,7 @@ impl Explorer<'_> {
             self.dialog().w - 48,
             20,
             tr(self.lang, key),
-            color::MUTED,
+            color::muted(),
         );
         let (ok, cancel) = self.dialog_buttons();
         let ok_state = self.state(Target::DialogOk, true);
@@ -1551,6 +1578,7 @@ fn main() -> i32 {
     let args = libfoddi::start_args();
     let lang = Lang::from_index(args[0] & 0xff);
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let disk = Mount::connect(VFS, "disk", DISK_BUF);
     if let Err(e) = &disk {
@@ -1643,6 +1671,12 @@ fn main() -> i32 {
         let mut dirty = false;
         let mut viewer_dirty = false;
         while let Some(e) = d.next_event() {
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                dirty = true;
+                viewer_dirty = true;
+                continue;
+            }
             if x.viewer.id() == Some(e.surface) {
                 if e.is(EventKind::Resize) {
                     x.viewer.resize(&mut d, &f, e.x.max(320), e.y.max(200));

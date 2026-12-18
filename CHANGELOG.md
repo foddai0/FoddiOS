@@ -8,6 +8,369 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
+### Added
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
+  `https://github.com/foddai0/foddios/releases/latest/download` by default,
+  and the updater follows HTTPS redirects.
+- Bundled apps that update on their own (ADR-0052): the browser lives in
+  `apps/browser` with its own version (1.0.0) and package; installed
+  systems install newer apps from the release without a system update, the
+  shell starts the newest copy, and Settings > Updates lists the apps. New
+  system call `proc_spawn_image` (56).
+- The app registry (ADR-0054): every app has an `app.txt` (names in
+  English and Italian, icon, colour, service, order, pinned); the Start
+  menu and the taskbar are built from them, and apps can keep their own
+  string catalogs. The Start menu searches as you type, and Ctrl+Escape
+  opens it from anywhere. Boot tests open apps with `app:<id>`.
+- Settings > Updates: "Restart by itself at night", for servers (off by
+  default).
+
+- The power button (ADR-0071): pressing it, or an "ACPI shutdown" from a
+  hypervisor, shuts FoddiOS down like Start > Shut down; machines with
+  hardware-reduced ACPI can power off through the sleep control register
+  (not yet tried on such a machine).
+- Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
+  a Linux kernel directly (64-bit boot protocol) and emulates a 16550
+  serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS
+  clock, a PCI bus, a virtio disk backed by an image file, a virtio
+  network card on the virtual switch, both with interrupts, and an
+  800x600 framebuffer. The boot test starts a small Linux with BusyBox in
+  a VM: it reaches its shell, reads and writes its disk, gets an address
+  by DHCP, pings the gateway and draws its console on the screen.
+- Internal and NAT virtual switches (V4, ADR-0015): besides the external
+  switch, a virtual machine can join an internal network with FoddiOS
+  only (192.168.138.0/24) or the NAT network (192.168.137.0/24), where
+  FoddiOS gives addresses by DHCP and carries the machines' TCP, UDP and
+  ping traffic out from its own address. The boot tests ping between
+  machines and FoddiOS on every switch, and the Linux guest reaches a
+  server on the host through the NAT switch.
+- Security watch: a `security-watch` agent for Claude Code
+  (`.claude/agents/security-watch.md`) reads public vulnerability sources
+  twice a week, maps them to FoddiOS components and audits the matching
+  code; public reports in `docs/security/reports/`, serious findings in
+  private advisories (ADR-0074).
+- Containers, step 1 (ADR-0056, milestone V7): `foddi-oci` reads OCI image
+  references, digests, image indexes, manifests and configurations, registry
+  token challenges, and applies tar layers with whiteouts onto a file tree,
+  refusing paths that would leave it.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
+  per-user and per-group read or read-write access; the web panel signs in
+  by user name and manages users, groups and shared folders; every user can
+  change their password; an "HTTPS only" switch sends HTTP to HTTPS. SMB
+  signs in every user and opens only the folders they may use; NFS exports
+  the shared folders marked for it; a Linux kernel NFS mount reads and
+  writes them (S3 done).
+- Server console (S2): the ISO's "FoddiOS Server" entry starts `srvcon`
+  instead of the desktop; the screen shows how to reach the web panel, the
+  setup code, the shares and the certificate fingerprint.
+- Weekly research of Windows user feedback (ADR-0066): first report in
+  `docs/research/windows-feedback/`, an index of complaints with the FoddiOS
+  answer, and backlog tier W (WF1-WF11).
+- Release image (ADR-0050): `make release-iso` builds
+  `build/release/foddios-<version>-x86_64.iso` and its SHA-256 sum, the
+  file attached to each GitHub release. It starts none of the boot checks
+  (`fs-check`, `disk-check`, `sys-check`, the Windows test programs,
+  `net-check`), so it leaves the user's disk as it was; `make
+  test-release` boots it in BIOS and UEFI and checks that.
+- Remote administration and sharing switch on Settings > System
+  (ADR-0051): the web panel, SMB and NFS start only when it is on. It is
+  off on a fresh disk, so a new machine listens on nothing; a change takes
+  effect at the next restart.
+- The FoddiOS design system (ADR-0062): Maestrale blue in dark mode is the
+  default look; a shared motion module (`foddi_gfx::anim`: durations,
+  easing curves, timelines) that follows a new "animations" setting saved
+  in `FoddiOS/appearance`; chart series colours (`ui::color::series`).
+- Plan for a remote desktop with several screens (ADR-0063, roadmap
+  milestone S8): FoddiOS Remote Desktop, a protocol of our own with a
+  client for Windows and for FoddiOS, so a FoddiOS machine without a
+  monitor is used from a PC, with one FoddiOS screen per monitor of the
+  client.
+- Disk Manager app and automatic disk optimization with Claude (ADR-0048):
+  disk kind, temperature, wear and usage per disk, safe eject, RAID 1
+  creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
+  disks; Settings > Optimization runs it on a schedule, with Claude or
+  built-in rules, within the user's rules.
+- Legal review: a `legal-reviewer` agent for Claude Code
+  (`.claude/agents/legal-reviewer.md`) checks every change before it is
+  pushed for licences, copyright, trademarks, privacy and the legal side of
+  security (ADR-0043). After its first full audit: `NOTICES.txt` with every
+  licence text in the ISO and the update package, `SECURITY.md`, privacy,
+  security and trademark sections in the README, a trademark notice in the
+  About window and a privacy note on the Claude connect screen.
+- `tools/check-private.sh`, run by `tools/pre-push` and `tools/local-gate.sh`:
+  a push is refused if a new commit uses any identity other than the GitHub
+  noreply address, or the changes hold a key, a token or a personal e-mail
+  address (ADR-0043).
+- A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
+  health and self-repair with Claude, a security center, a home network
+  manager, activity memory and voice.
+- System journal (A1, ADR-0032): the kernel keeps its log in a 64 KiB ring
+  (`log_read`, system call 52); the new `eventd` service writes every line to
+  `FoddiOS/journal/<date>.log` and the events that matter (crashes,
+  restarts, errors, warnings) to `FoddiOS/journal/events.log`, kept 14 days,
+  and reports at start what the previous boot recorded. Claude reads them
+  with its new `system_events` tool.
+- Health monitor (A2, ADR-0033): `healthd` samples processor, memory, disk
+  and every program, and reports incidents (memory that only grows, a
+  program hogging the processor, low memory, a full disk) to the journal.
+  Claude reads it with the `system_health` tool.
+- Repair rules (A3 step 1): Off, Ask or Automatic per family in
+  `FoddiOS/repair-rules`; with Automatic a leaking program is ended. System
+  services are never ended automatically.
+- Under "Ask" a card on the desktop offers "End program" or "Ignore"; Settings >
+  System > Health shows the processor, memory and disk and sets the rules
+  (it replaces the "Power" placeholder row).
+- Claude explains incidents (A3 step 3, ADR-0034): an opt-in switch in
+  Settings > Health; each incident, the health report and recent warnings go
+  to Claude (at most 12 a day) and the explanation is kept in
+  `FoddiOS/reports/<date>.txt`.
+- Security Center, step 1 (A4, ADR-0035): the firewall recognises port scans
+  (10 or more ports from one sender within 10 s) and netd reports each one as
+  a warning in the journal.
+- Security Center, step 2: the new `securityd` scans downloads folders every
+  15 s and the disk every 10 minutes; known malicious files (for now the EICAR
+  test file) go to `FoddiOS/quarantine` with an index, disguised programs
+  (`fattura.pdf.exe`) and scripts in downloads folders are reported.
+- Claude's new `security_status` tool reads the Security Center's report:
+  findings, quarantine, the firewall's open ports and recent port scans.
+- Home network map, step 1 (A5, ADR-0036): with the user's consent
+  (`FoddiOS/network-discovery`), netd asks every address of its own private
+  network who is there (ARP) every 10 minutes and remembers the devices with
+  their maker; programs read them with `NET_DEVICES`.
+- Settings > Network & internet > Devices: a switch to allow network
+  discovery and the list of devices found (address, maker, MAC). Claude's
+  new `network_devices` tool reads the same list.
+- Home network map, step 2: the Security Center tries 12 common ports on
+  each device found (Telnet, FTP, SSH, web panels, camera streams...),
+  reads their banners and flags risks such as an open Telnet or an old
+  camera web server; the map is saved in `FoddiOS/network-map` and Claude
+  sees it.
+- Security Center: the TCP ports this computer listens on, the service
+  behind each (web panel, file sharing) and whether the firewall lets other
+  devices reach it, in Claude's security report and on the Security page.
+- Settings > Security: a score from 0 to 100 and the Security Center's
+  findings (malicious and disguised files, port scans, risks and known
+  vulnerabilities on the home network, ports open to anyone), each with
+  what to do about it; Claude's security report starts with the same
+  score (ADR-0044).
+- Security Center: after CISA's catalog it searches the NVD for the makers
+  and programs of the home network's devices and warns about critical
+  vulnerabilities. This product uses the NVD API but is not endorsed or
+  certified by the NVD.
+- Security Center: once a day it reads CISA's catalog of known exploited
+  vulnerabilities and warns when one is about a device on the home
+  network (its maker or the product its banner names).
+- Privacy (ADR-0042): before system data goes to Claude, MAC addresses
+  are masked (the maker part stays), the user's name and the paths of
+  personal files are removed; the Settings switches say what is sent.
+- Devices on the home network can be named by asking Claude ("call the
+  camera Ingresso"); Settings > Devices shows the names, the open ports and
+  the risk of each device.
+- Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
+  (Windows with Docker Desktop too), with the parts of `make test` side
+  by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see
+  docs/LOCAL-GATE.md. The
+  Dockerfile now has every package the tests need.
+- Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
+  PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
+  log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
+  report entry uses it), `make test-r710` on an emulated R710, and an
+  installation guide in `docs/hardware/dell-poweredge-r710.md`.
+- Date and time: the clock is set automatically from internet time
+  servers (SNTP, IPv4 and IPv6, by the new `timed` service, every hour),
+  and the CMOS clock is corrected too; 52 time zones with their daylight
+  saving rules (Europe/Rome by default); Settings > Date & time shows the
+  last sync, syncs now, turns the automatic time off and picks the server
+  and the zone; a click on the taskbar clock opens a calendar with a
+  button to those settings (ADR-0045).
+- Appearance: Settings > Appearance picks light or dark mode and a colour
+  theme (Orange, Maestrale, Violet); every app, the taskbar, the wallpaper
+  and the window frames follow at once, and the choice is saved
+  (ADR-0031). The interface now draws with semantic design tokens built on
+  primitive colour ramps, and a host test checks WCAG AA contrast for
+  every theme in both modes.
+- Windows programs: the 30-day Windows compatibility program
+  (`docs/WINDOWS_COMPAT_PLAN.md`, ADR-0040). Day 1: a real console screen
+  buffer with text attributes, the console cell functions of kernel32
+  (`SetConsoleTextAttribute`, `SetConsoleCursorPosition`,
+  `GetConsoleScreenBufferInfo(Ex)`, `Fill/Write/ReadConsoleOutput*`,
+  `ScrollConsoleScreenBuffer`, cursor info, titles, `CONOUT$`) and virtual
+  terminal sequences (cursor movement, erasing, SGR colours, the title);
+  the console window shows the 16 console colours.
+- Windows programs, day 2: console input. Key records with virtual keys and
+  scan codes (`ReadConsoleInput`, `PeekConsoleInput`, `WriteConsoleInput`,
+  `GetNumberOfConsoleInputEvents`, `FlushConsoleInputBuffer`), character and
+  line input modes with or without echo, Ctrl+C handlers
+  (`SetConsoleCtrlHandler`, `GenerateConsoleCtrlEvent`) and `_getch`,
+  `_kbhit` and friends of the C runtimes.
+- Windows programs, day 3: the C++ exception tables of Visual C++ 2019 and
+  later (`__CxxFrameHandler4` in `vcruntime140_1.dll`), `__fastfail` and
+  `RaiseFailFastException` (the way `/GS` failures end a program),
+  `setjmp`/`longjmp` with unwinding through C++ destructors, the exception
+  state of the C++ library (`__current_exception`, `__uncaught_exceptions`,
+  `_set_se_translator`) and the interlocked singly linked lists.
+- Keyboard: the Italian layout (`è à ò ù ì`, AltGr for `@ # [ ] { } €`)
+  next to US English. The `ENG` / `ITA` indicator next to the clock
+  switches the layout with a click and the choice is kept on the disk
+  (ADR-0041, backlog item D3). Keyboard drivers now report key positions
+  and the display server applies the layout.
+
+- Desktop: windows that can be maximized can also be resized by dragging
+  their edges and corners, with double-arrow pointers over them; programs
+  keep their own minimum size (backlog item UI2).
+- Network: a manual IPv4 address (address and prefix, gateway, DNS server)
+  in Settings > Network & internet > Connection, next to Automatic
+  (DHCP). netd keeps it on the disk and uses it from the next start;
+  Settings pings the gateway after saving (backlog item NET5).
+
+- Windows programs, day 4: environment variables (the variables of a
+  Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
+  `GetEnvironmentStrings`, `ExpandEnvironmentStrings`, `getenv`, `_putenv`),
+  environment blocks and `STARTUPINFO` passed to child processes, child
+  processes writing into their parent's console, files as inherited
+  standard handles, `GetStartupInfo`, `CommandLineToArgvW`, temporary files
+  (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
+  `GetComputerName`.
+
+- Windows programs, day 5: sharing modes (`ERROR_SHARING_VIOLATION`, kept
+  by the FAT server's new `FS_SHARE` request), byte-range locks
+  (`LockFile(Ex)`, `UnlockFile(Ex)`, `FS_LOCK`), file mappings of files and
+  of memory (`CreateFileMapping`, `OpenFileMapping`, `MapViewOfFile`,
+  copy-on-write views, `FlushViewOfFile`, coherence with `ReadFile` and
+  `WriteFile`), `FILE_FLAG_DELETE_ON_CLOSE`, `GetFileInformationByHandle(Ex)`,
+  `SetFileInformationByHandle` (rename, delete, end of file),
+  `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
+  `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
+
+- Windows programs, day 6: named events, mutexes, semaphores and file
+  mappings are shared by all Windows programs through the new `winobj`
+  server (single-instance programs see `ERROR_ALREADY_EXISTS`), with
+  `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
+  `WAIT_ABANDONED` for mutexes left by an ended thread or process.
+
+- Windows programs, day 7: FoddiOS reports Windows 10 22H2 (10.0.19045)
+  through `RtlGetVersion`, `GetVersionEx`, `GetVersion`, `VerifyVersionInfo`
+  and the registry, following the manifest rules of Windows; VERSION.dll
+  reads version resources (`GetFileVersionInfo`, `VerQueryValue`); ntdll
+  gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
+  and the process, system and object queries.
+
+- Windows programs, day 8: English and Italian locales following the
+  FoddiOS language, with dates, times, numbers and currency formatted as on
+  Windows (`GetDateFormatEx`, `GetNumberFormatEx`, ...), locale-aware
+  string comparison and case mapping, the code pages 1252, 437 and 850,
+  and `setlocale`/`localeconv` in the C runtimes.
+
+- Task Manager: letters typed in quick succession select the first
+  process whose name starts with all of them, as in Windows lists.
+- Windows programs, day 9: local time and the Central European time zone
+  with daylight saving (`GetLocalTime`, `GetTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`), the C runtime's `localtime`, `mktime`
+  and `strftime`, the real processor count, caches and memory
+  (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
+  profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
+
+- Windows programs, day 10: the COM runtime (`CoInitializeEx`,
+  `CoCreateInstance` with in-process servers registered under
+  `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
+  table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
+  (copies and type conversions) and SAFEARRAY.
+- Windows programs, day 11: the common controls of COMCTL32, part 1:
+  image lists, the toolbar (images, text, check buttons, drop-downs,
+  tooltips), the status bar, tooltips, the progress bar, the trackbar and
+  the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
+- Windows programs, day 12: the common controls of COMCTL32, part 2:
+  the list view (all four views, columns, callbacks, sorting, selection,
+  owner data, check boxes, custom draw), the tree view, the tab control
+  and the header control.
+- Windows programs, day 13: window management: `SetWindowPos` and its
+  messages, tracking sizes, minimizing, maximizing and restoring, window
+  placement, deferred positions, the z order of child and top-level
+  windows, windows under a point, the monitor, DPI awareness, DWMAPI
+  and UXTHEME basics.
+- Windows programs, day 14: icons, cursors and bitmap images. `LoadIcon`,
+  `LoadCursor`, `LoadImage` and `LoadBitmap` read group resources (8-bit,
+  32-bit with alpha and PNG pictures), `.ico`, `.cur` and `.bmp` files;
+  `CreateIconIndirect`, `CreateIcon`, `CreateCursor`, `CopyImage`,
+  `GetIconInfo` and `DrawIconEx`; the cursor is chosen through
+  `WM_SETCURSOR` and shown by the display server, which has new pointer
+  shapes (text, wait, cross, hand, move, not allowed) that programs pick
+  per window (`SURFACE_CURSOR`).
+
+### Fixed
+- The setup screen shows the real version (it said "0.1 preview"), and
+  the welcome window says windows close with the X at the top right, not
+  a red dot. Files names types the English way ("TXT File"; "File TXT"
+  in Italian), and the browser's home page no longer says pictures and
+  forms are missing.
+- The update test could fail when the installed system restarted into the
+  update within a second of printing its last expected line;
+  `tools/qemu-test.sh` now accepts a system that ends by itself once every
+  expected line is in its log.
+- The registry's lock between Windows programs never locked when its
+  mutex was the first named object (id 0 was taken for "none"), and the
+  named-object server let only 32 processes hold one object; with more
+  Windows programs at boot, registry writes were lost.
+- The boot test's check that `mem_unmap` gives memory back measures the
+  test program's own memory instead of the system's free memory, which
+  dozens of Windows test programs change at the same time.
+- Windows programs can no longer read FoddiOS's system folder (the API key,
+  password hashes and the panel's private key); only `C:\FoddiOS\Registry`
+  stays visible to them.
+- The boot tests ran out of memory under UEFI with all the Windows test
+  programs starting at once: the test machines now have 512 MiB (the
+  health test keeps 256 MiB and starts no Windows programs), and the
+  crash test types its sign-in keys once the lock screen is up.
+- With the new services and Windows test programs starting together at
+  boot, a filesystem server could run out of its 32 client slots and
+  refuse a client; servers now take 64.
+- Many programs starting at once could find a filesystem server with no
+  free client slot, and a Windows program then failed to start: winrun
+  now waits for a slot, and a refused connection no longer leaves its
+  buffer mapped.
+- Two Windows programs changing the registry at the same time could lose
+  one of the changes: the hives are now changed in turn, under a named
+  mutex shared by all Windows programs.
+- Filesystem servers ran out of client slots after 32 programs had used
+  them (for example after many Windows programs): the new `FS_DETACH`
+  request frees a client's slot and closes its files, and winrun sends it
+  when a program ends.
+
+### Changed
+- The README shows FoddiOS 1.0.0 in English with its default Maestrale dark
+  look, links an English demo video (`docs/media/`), and describes the AI
+  assistant without tying it to one provider (Claude models through the
+  user's API key today, local models in development).
+- Milestone M25 aims at Chromium and open-source Electron sample apps; the
+  official Claude Desktop app is no longer the benchmark (ADR-0013 update).
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0051).
+- The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
+- The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
+- The Claude app's mark uses its own indigo instead of a colour close to
+  Anthropic's brand; the test API key no longer looks like a real key.
+- The frame allocator keeps memory below 4 GiB for DMA buffers on machines
+  with more memory.
+- Dark mode buttons and accent fills have dark text on the accent (white
+  on the orange was below AA contrast).
+- `CLAUDE.md` keeps only the technical rules for contributors; personal
+  working preferences moved out of the repository.
+- `ROADMAP.md` marks S1 (disks) and S4 (NAS disks) as done; `CLAUDE.md`
+  asks to keep the website's roadmap page in line with it.
+
 ## [0.2.1] — 2026-12-16
 
 ### Changed

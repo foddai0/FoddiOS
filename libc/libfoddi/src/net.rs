@@ -98,12 +98,20 @@ pub const FW_REMOVE: u64 = 36;
 /// netd: choose whose pings are answered: `data[0]` 0 nobody, 1 local
 /// network, 2 anyone. Administrators only.
 pub const FW_SET_PING: u64 = 37;
+/// netd: how the computer gets its IPv4 address. `data[0]` 0 automatic
+/// (DHCP), 1 manual: `data[1]` address, `data[2]` netmask, `data[3]`
+/// gateway (0 = none), `data[4]` DNS server (0 = none). Saved on the
+/// disk. Administrators only.
+pub const NET_IPV4_SET: u64 = 38;
 
 /// Badge bit of the netd capabilities that may change the firewall. netd
 /// keeps one shared buffer per badge, so the shell, which holds netd's
 /// endpoint unbadged, mints a badge with this bit for each start of
 /// Settings; the badges it gives other programs never have it.
 pub const BADGE_ADMIN: u64 = 1 << 63;
+
+/// `Status::dhcp_state` of an IPv4 address set by hand (no DHCP).
+pub const DHCP_MANUAL: u8 = 5;
 
 /// True when a client's badge may change the firewall.
 pub const fn is_admin(badge: u64) -> bool {
@@ -136,6 +144,28 @@ pub const NET_PING6: u64 = 14;
 /// netd: the full configuration of both families, written to the buffer
 /// as described in `docs/abi/net.md`. Reply: `data[0]` its length.
 pub const NET_STATUS: u64 = 15;
+/// netd: the devices of the home network map (A5), written to the buffer
+/// as `foddi_lan` records of 16 bytes (address, MAC, seconds since seen).
+/// Reply: `data[0]` how many, `data[1]` 1 when the user allowed discovery.
+pub const NET_DEVICES: u64 = 19;
+/// netd: allows (`data[0]` = 1) or stops network discovery and saves the
+/// choice (administrators only). Allowing starts a sweep at once.
+pub const NET_SET_DISCOVERY: u64 = 20;
+/// netd: sends one UDP datagram and waits for the answer (ADR-0045). The
+/// buffer holds the 16-byte server address, then the datagram;
+/// `data[0]` its length (at most 512), `data[1]` the server's port,
+/// `data[2]` how long to wait in ms (0 = 2 s, at most 10 s). Only the
+/// server, from that port, can answer, to the random local port the
+/// datagram left from. Reply: `data[0]` length of the answer, copied to
+/// the start of the buffer (`ETIMEDOUT` without one).
+pub const UDP_EXCHANGE: u64 = 21;
+/// netd: the TCP ports this computer listens on (A4 step 3), written to
+/// the buffer as two-byte little-endian ports, each once. Reply:
+/// `data[0]` how many. Whether the firewall lets anyone reach them is in
+/// its rules (`FW_RULES`).
+pub const NET_LISTENING: u64 = 22;
+/// Largest datagram of a `UDP_EXCHANGE`.
+pub const UDP_EXCHANGE_MAX: usize = 512;
 /// Length of the `NET_STATUS` record.
 pub const STATUS_SIZE: usize = 240;
 
@@ -152,6 +182,17 @@ pub const ENETUNREACH: i64 = -101;
 pub struct Ipv4(pub u32);
 
 impl Ipv4 {
+    /// Parses dotted decimal (`192.168.1.10`).
+    pub fn parse(text: &str) -> Option<Ipv4> {
+        parse_v4(text)
+    }
+
+    /// The netmask of a prefix length (`/24` is 255.255.255.0).
+    pub const fn mask(prefix: u32) -> Ipv4 {
+        let p = if prefix > 32 { 32 } else { prefix };
+        Ipv4(if p == 0 { 0 } else { u32::MAX << (32 - p) })
+    }
+
     pub const fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4 {
         Ipv4((a as u32) << 24 | (b as u32) << 16 | (c as u32) << 8 | d as u32)
     }
@@ -374,7 +415,7 @@ pub struct Ipv6Address {
 pub struct Status {
     pub mac: [u8; 6],
     /// DHCPv4: 0 discovering, 1 requesting, 2 bound, 3 renewing,
-    /// 4 rebinding.
+    /// 4 rebinding; [`DHCP_MANUAL`] for an address set by hand.
     pub dhcp_state: u8,
     /// `None` without an IPv4 lease.
     pub ipv4: Option<Config>,
@@ -408,7 +449,11 @@ impl Status {
         let mut ipv6 = [None; 4];
         for (k, slot) in ipv6.iter_mut().enumerate().take((b[25] as usize).min(4)) {
             let at = 64 + 20 * k;
-            *slot = Some(Ipv6Address { address: v6(at), prefix_len: b[at + 16], slaac: b[at + 17] == 1 });
+            *slot = Some(Ipv6Address {
+                address: v6(at),
+                prefix_len: b[at + 16],
+                slaac: b[at + 17] == 1,
+            });
         }
         let mut dns = [None; 6];
         for (k, slot) in dns.iter_mut().enumerate().take((b[24] as usize).min(6)) {
@@ -610,6 +655,35 @@ impl Net {
         Err(last)
     }
 
+    /// Sends `data` to `to`:`port` over UDP and copies the answer into
+    /// `out` (see `UDP_EXCHANGE`); returns its length.
+    pub fn udp_exchange(
+        &mut self,
+        to: IpAddr,
+        port: u16,
+        data: &[u8],
+        timeout_ms: u64,
+        out: &mut [u8],
+    ) -> Result<usize, i64> {
+        if data.len() > UDP_EXCHANGE_MAX {
+            return Err(EINVAL);
+        }
+        let addr = match to {
+            IpAddr::V4(v4) => Ipv6::from_v4(v4).0,
+            IpAddr::V6(v6) => v6.0,
+        };
+        self.buf[..16].copy_from_slice(&addr);
+        self.buf[16..16 + data.len()].copy_from_slice(data);
+        let mut msg = Message::new(UDP_EXCHANGE);
+        msg.data[0] = data.len() as u64;
+        msg.data[1] = port as u64;
+        msg.data[2] = timeout_ms;
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len()).min(UDP_EXCHANGE_MAX);
+        out[..n].copy_from_slice(&self.buf[..n]);
+        Ok(n)
+    }
+
     /// Sends an ICMP or ICMPv6 echo; returns the round trip in ms.
     pub fn ping_addr(&mut self, to: IpAddr) -> Result<u64, i64> {
         let mut msg = match to {
@@ -789,10 +863,53 @@ impl Net {
         call(self.server, &mut msg)
     }
 
+    /// The devices of the home network map, as `foddi_lan` records in the
+    /// buffer: how many, and whether the user allowed discovery.
+    pub fn devices(&mut self) -> Result<(usize, bool, &[u8]), i64> {
+        let mut msg = Message::new(NET_DEVICES);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(self.buf.len() / 16);
+        Ok((n, msg.data[1] == 1, &self.buf[..n * 16]))
+    }
+
+    /// The TCP ports this computer listens on, written into `out`; how many.
+    pub fn listening(&mut self, out: &mut [u16]) -> Result<usize, i64> {
+        let mut msg = Message::new(NET_LISTENING);
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(self.buf.len() / 2).min(out.len());
+        for (i, p) in out.iter_mut().take(n).enumerate() {
+            *p = u16::from_le_bytes([self.buf[2 * i], self.buf[2 * i + 1]]);
+        }
+        Ok(n)
+    }
+
+    /// Allows or stops network discovery (administrators only).
+    pub fn set_discovery(&mut self, on: bool) -> Result<(), i64> {
+        let mut msg = Message::new(NET_SET_DISCOVERY);
+        msg.data[0] = u64::from(on);
+        call(self.server, &mut msg)
+    }
+
     /// Chooses whose pings are answered (administrators only).
     pub fn firewall_set_ping(&mut self, scope: Scope) -> Result<(), i64> {
         let mut msg = Message::new(FW_SET_PING);
         msg.data[0] = scope as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Sets the IPv4 address by hand, or (`None`) goes back to DHCP
+    /// (administrators only).
+    pub fn set_ipv4(&mut self, manual: Option<Config>) -> Result<(), i64> {
+        let mut msg = Message::new(NET_IPV4_SET);
+        if let Some(c) = manual {
+            msg.data[..5].copy_from_slice(&[
+                1,
+                c.address.0 as u64,
+                c.netmask.0 as u64,
+                c.gateway.0 as u64,
+                c.dns.0 as u64,
+            ]);
+        }
         call(self.server, &mut msg)
     }
 }

@@ -7,3 +7,7 @@ EXPORTS
   __std_terminate
   memcpy
   memset
+  __intrinsic_setjmp
+  longjmp
+  __uncaught_exceptions
+  __current_exception

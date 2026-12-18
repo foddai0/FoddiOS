@@ -32,10 +32,14 @@
 mod dhcp6;
 mod dns;
 mod ipv6;
+mod lan;
+mod nat;
 mod switch;
 mod tcp;
+mod udp;
 mod wire;
 
+use core::fmt::Write;
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
 use ipv6::Fmt6;
 use libfoddi::fs::{BUF_SIZE, Clients, Mount};
@@ -54,6 +58,8 @@ const VFS: Handle = 3;
 /// The firewall's saved rules, on the disk.
 const FW_DIR: &str = "FoddiOS";
 const FW_CONF: &str = "FoddiOS/firewall.conf";
+/// The IPv4 address set by hand, if any (`docs/abi/net.md`).
+const NET_CONF: &str = "FoddiOS/network.conf";
 const DISK_BUF_ADDR: u64 = 0x2000_0000;
 /// Rules in force until the user changes them (no `firewall.conf` yet):
 /// the system's own servers, reachable from the local network only. A
@@ -111,6 +117,8 @@ enum DhcpState {
     Bound,
     Renewing,
     Rebinding,
+    /// The address was set by hand (`NET_IPV4_SET`): no DHCP.
+    Manual,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +175,7 @@ pub struct Stack {
     pings: [Option<Ping>; 8],
     ping_seq: u16,
     dns: dns::Resolver,
+    udp: udp::Exchanges,
     pub v6: ipv6::State,
     dhcp6: dhcp6::Client,
     pub fw: Firewall,
@@ -179,6 +188,10 @@ pub struct Stack {
     pub tcp: &'static mut tcp::Sockets,
     /// The virtual switch for virtual machines' network cards.
     sw: &'static mut switch::Switch,
+    /// The gateways' address translation for the NAT switch.
+    nat: nat::Nat,
+    /// The home network map (A5).
+    pub lan: lan::Lan,
 }
 
 impl Stack {
@@ -214,7 +227,9 @@ impl Stack {
     /// Sends the frame in the NIC buffer from the local stack: through the
     /// switch to virtual machines and, unless it is only for them, the wire.
     pub fn send_frame(&mut self, len: usize) {
-        if self.sw.has_ports() && !self.sw.forward(&self.nic[..len], None, false, self.mac).wire {
+        if self.sw.has_ports()
+            && !self.sw.forward(&self.nic[..len], None, false, self.mac, nat::GATEWAYS).wire
+        {
             return;
         }
         self.wire_send(len);
@@ -233,7 +248,7 @@ impl Stack {
         put16(self.nic, 12, ethertype);
     }
 
-    fn arp_request(&mut self, target: u32) {
+    pub fn arp_request(&mut self, target: u32) {
         self.eth_header(BROADCAST_MAC, 0x0806);
         let mac = self.mac;
         let ip = self.ip;
@@ -305,8 +320,11 @@ impl Stack {
         }
     }
 
-    fn has_v4_lease(&self) -> bool {
-        matches!(self.dhcp, DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding)
+    pub fn has_v4_lease(&self) -> bool {
+        matches!(
+            self.dhcp,
+            DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding | DhcpState::Manual
+        )
     }
 
     /// IPv4 UDP datagram from our address (or 0.0.0.0 while DHCP runs).
@@ -608,6 +626,15 @@ impl Stack {
         let packet = Packet { proto, src, src_port, dst_port, broadcast };
         let (verdict, new) = self.fw.inbound(now, &packet);
         let Verdict::Drop(reason) = verdict else { return true };
+        if let Some(scan) = self.fw.take_scan() {
+            // A sign of intrusion (A4): eventd keeps the warning.
+            println!(
+                "netd: warning: port scan from {}: {} or more ports tried in {} s, all blocked",
+                proto::Ipv4(scan.src),
+                scan.ports,
+                scan.over_ms.div_ceil(1000).max(1)
+            );
+        }
         // One line per new sender and port, and only a few per second: a
         // port scan must not flood the log.
         if new {
@@ -643,7 +670,8 @@ impl Stack {
             return;
         }
         let data = &u[8..len];
-        // Answers to our own DHCP requests and DNS questions.
+        // Answers to our own DHCP requests and DNS questions, and to
+        // programs' UDP exchanges.
         if src_port == DHCP_SERVER_PORT && dst_port == DHCP_CLIENT_PORT {
             if self.dhcp != DhcpState::Bound {
                 self.dhcp_input(data);
@@ -653,13 +681,17 @@ impl Stack {
         if let Some((slot, k)) = self.dns_match(&v4_mapped(src), src_port, dst_port) {
             return self.dns_input(slot, k, data);
         }
+        if let Some(slot) = self.udp_match(&v4_mapped(src), src_port, dst_port) {
+            return self.udp_answer(slot, data);
+        }
         // Anything else is unasked. No program receives datagrams yet,
         // so an allowed one still has nowhere to go.
         self.admit(Proto::Udp, src, src_port, dst_port, dst);
     }
 
     /// An IPv6 datagram (checksum checked): only answers to our DHCPv6 and
-    /// DNS questions are taken; nothing else listens on IPv6.
+    /// DNS questions and to programs' exchanges are taken; nothing else
+    /// listens on IPv6.
     pub fn udp_input6(&mut self, src: &Addr, u: &[u8]) {
         let (src_port, dst_port) = (be16(u, 0), be16(u, 2));
         let len = (be16(u, 4) as usize).clamp(8, u.len());
@@ -668,6 +700,8 @@ impl Stack {
             self.dhcp6_input(data);
         } else if let Some((slot, k)) = self.dns_match(src, src_port, dst_port) {
             self.dns_input(slot, k, data);
+        } else if let Some(slot) = self.udp_match(src, src_port, dst_port) {
+            self.udp_answer(slot, data);
         }
     }
 
@@ -711,6 +745,9 @@ impl Stack {
                 // not from what others announce to the whole network.
                 if self.ip != 0 && target_ip == self.ip {
                     self.learn(sender_ip, sender);
+                    if be16(p, 6) == 2 {
+                        self.lan_seen(sender_ip, sender);
+                    }
                 }
                 if be16(p, 6) == 1 && target_ip == self.ip && self.ip != 0 {
                     self.eth_header(sender, 0x0806);
@@ -739,6 +776,9 @@ impl Stack {
                     return;
                 }
                 let payload = &p[ihl..total];
+                if self.sw.has_ports() && self.nat_in(src, dst, p[9], payload) {
+                    return;
+                }
                 match p[9] {
                     PROTO_ICMP => self.icmp_input(src, dst, payload),
                     PROTO_UDP => self.udp_input(src, dst, payload),
@@ -761,7 +801,9 @@ impl Stack {
             }
             let n = (msg.data[0] as usize).min(frame.len());
             frame[..n].copy_from_slice(&self.nic[..n]);
-            if self.sw.has_ports() && !self.sw.forward(&frame[..n], None, true, self.mac).local {
+            if self.sw.has_ports()
+                && !self.sw.forward(&frame[..n], None, true, self.mac, nat::GATEWAYS).local
+            {
                 continue;
             }
             self.frame_input(&frame[..n]);
@@ -786,8 +828,10 @@ impl Stack {
             self.pings[i] = Some(p);
         }
         self.dns_tick(now);
+        self.udp_tick(now);
         self.ipv6_tick(now);
         tcp::tick(self, now);
+        self.lan_tick(now);
         self.check_waits(now);
     }
 
@@ -802,6 +846,99 @@ impl Stack {
                 self.waits[i] = None;
             }
         }
+    }
+
+    // ------------------------------------------------- manual IPv4 address
+
+    /// Uses an address set by hand instead of DHCP.
+    fn set_manual(&mut self, c: proto::Config) {
+        self.ip = c.address.0;
+        self.mask = c.netmask.0;
+        self.gateway = c.gateway.0;
+        self.dns4 = [c.dns.0, 0, 0];
+        self.dhcp = DhcpState::Manual;
+        self.lease = u32::MAX;
+        self.lease_start = uptime_ms();
+        self.fw.set_address(self.ip, self.mask);
+        println!(
+            "netd: manual IPv4 address {}/{}, gateway {}, DNS {}",
+            proto::Ipv4(self.ip),
+            self.mask.count_ones(),
+            proto::Ipv4(self.gateway),
+            proto::Ipv4(self.dns4[0])
+        );
+        if self.gateway != 0 {
+            self.arp_request(self.gateway);
+        }
+    }
+
+    /// The manual address saved on the disk, if there is one. Format:
+    /// `ipv4=manual`, then `address=a.b.c.d/prefix`, `gateway=a.b.c.d` and
+    /// `dns=a.b.c.d` lines (`ipv4=dhcp`, or no file, means DHCP).
+    fn ipv4_load(&mut self) -> Option<proto::Config> {
+        let m = self.disk.as_mut()?;
+        let f = m.open(NET_CONF).ok()?;
+        let mut text = [0u8; 256];
+        let n = m.read(&f, 0, &mut text).unwrap_or(0);
+        m.close(f);
+        parse_ipv4_conf(core::str::from_utf8(&text[..n]).ok()?)
+    }
+
+    fn ipv4_save(&mut self, manual: Option<proto::Config>) {
+        let Some(m) = self.disk.as_mut() else { return };
+        let mut text = Line::new();
+        match manual {
+            Some(c) => {
+                let _ = write!(
+                    text,
+                    "ipv4=manual\naddress={}/{}\ngateway={}\ndns={}\n",
+                    c.address,
+                    c.netmask.0.count_ones(),
+                    c.gateway,
+                    c.dns
+                );
+            }
+            None => {
+                let _ = writeln!(text, "ipv4=dhcp");
+            }
+        }
+        if let Ok(f) = m.create(FW_DIR, true) {
+            m.close(f);
+        }
+        if let Err(e) = m.save(NET_CONF, text.as_bytes()) {
+            println!("netd: cannot save the IPv4 settings: error {e}");
+        }
+    }
+
+    /// `NET_IPV4_SET` (administrators only).
+    fn ipv4_request(&mut self, msg: &Message, pending: Pending) {
+        if !proto::is_admin(pending.badge) {
+            return reply_err(pending, EPERM);
+        }
+        let d = &msg.data;
+        match d[0] {
+            0 => {
+                self.ipv4_save(None);
+                println!("netd: IPv4 address from DHCP again");
+                self.dhcp_restart();
+            }
+            1 => {
+                let word = |v: u64| u32::try_from(v).ok().map(proto::Ipv4);
+                let c = (|| {
+                    Some(proto::Config {
+                        address: word(d[1])?,
+                        netmask: word(d[2])?,
+                        gateway: word(d[3])?,
+                        dns: word(d[4])?,
+                    })
+                })();
+                let Some(c) = c.filter(valid_manual) else { return reply_err(pending, EINVAL) };
+                self.ipv4_save(Some(c));
+                self.set_manual(c);
+            }
+            _ => return reply_err(pending, EINVAL),
+        }
+        reply_ok(pending, &[]);
     }
 
     // ----------------------------------------------------------- firewall
@@ -1022,15 +1159,25 @@ impl Stack {
                 for (i, b) in mac.iter_mut().enumerate() {
                     *b = (msg.data[0] >> (8 * i)) as u8;
                 }
+                let Some(kind) = switch::Kind::from_code(msg.data[1]) else {
+                    return reply_err(pending, EINVAL);
+                };
                 if msg.cap == NO_CAP
                     || mac == self.mac
-                    || !self.sw.open(badge, mac, msg.cap as Handle)
+                    || nat::GATEWAYS.contains(&mac)
+                    || !self.sw.open(badge, kind, mac, msg.cap as Handle)
                 {
                     return reply_err(pending, EINVAL);
                 }
                 println!(
-                    "netd: switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+                    "netd: {} switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    kind.name(),
+                    mac[0],
+                    mac[1],
+                    mac[2],
+                    mac[3],
+                    mac[4],
+                    mac[5]
                 );
                 return reply_ok(pending, &[]);
             }
@@ -1048,7 +1195,8 @@ impl Stack {
                 if self.sw.port(badge).is_some_and(|p| frame[6..12] != p.mac) {
                     return reply_err(pending, EINVAL);
                 }
-                let route = self.sw.forward(&frame[..n], Some(badge), false, self.mac);
+                let route =
+                    self.sw.forward(&frame[..n], Some(badge), false, self.mac, nat::GATEWAYS);
                 reply_ok(pending, &[]);
                 if route.wire {
                     self.nic[..n].copy_from_slice(&frame[..n]);
@@ -1056,6 +1204,9 @@ impl Stack {
                 }
                 if route.local {
                     self.frame_input(&frame[..n]);
+                }
+                if let Some(kind) = route.gateway {
+                    self.gateway_input(kind, &frame[..n]);
                 }
                 return;
             }
@@ -1074,12 +1225,32 @@ impl Stack {
             };
             return reply_ok(pending, &v);
         }
+        if msg.label == proto::NET_SET_DISCOVERY {
+            if !proto::is_admin(pending.badge) {
+                return reply_err(pending, EPERM);
+            }
+            return match self.lan_set_consent(msg.data[0] == 1) {
+                Ok(()) => reply_ok(pending, &[]),
+                Err(e) => reply_err(pending, e),
+            };
+        }
+        if msg.label == proto::NET_DEVICES {
+            let n = self.lan_records(buf);
+            return reply_ok(pending, &[n as u64, self.lan.consent as u64]);
+        }
+        if msg.label == proto::NET_LISTENING {
+            let n = tcp::listening(self, buf);
+            return reply_ok(pending, &[n as u64]);
+        }
         if msg.label == proto::NET_STATUS {
             let n = self.status(buf);
             return reply_ok(pending, &[n as u64]);
         }
         if (proto::FW_STATUS..=proto::FW_SET_PING).contains(&msg.label) {
             return self.firewall_request(msg, pending, buf);
+        }
+        if msg.label == proto::NET_IPV4_SET {
+            return self.ipv4_request(msg, pending);
         }
         // IPv4 (DHCP) or IPv6 (a global address) must be up.
         if !self.has_v4_lease() && self.v6.global().is_none() {
@@ -1100,6 +1271,17 @@ impl Stack {
                 });
                 let legacy = msg.label == proto::NET_RESOLVE;
                 self.resolve(pending, &name[..len], server, legacy, buf)
+            }
+            proto::UDP_EXCHANGE => {
+                let len = d[0] as usize;
+                if len > udp::MAX_DATA || 16 + len > buf.len() {
+                    return reply_err(pending, EINVAL);
+                }
+                let mut to = [0u8; 16];
+                to.copy_from_slice(&buf[..16]);
+                let mut data = [0u8; udp::MAX_DATA];
+                data[..len].copy_from_slice(&buf[16..16 + len]);
+                self.udp_exchange(pending, to, d[1] as u16, &data[..len], d[2], buf)
             }
             proto::NET_PING => self.ping(pending, v4_mapped(d[0] as u32)),
             proto::NET_PING6 => self.ping(pending, addr_from_words(d[0], d[1])),
@@ -1214,6 +1396,7 @@ fn main() -> i32 {
             pings: [None; 8],
             ping_seq: 0,
             dns: dns::Resolver::new(),
+            udp: udp::Exchanges::new(),
             v6: ipv6::State::new(mac),
             dhcp6: dhcp6::Client::new(),
             fw: Firewall::new(),
@@ -1225,6 +1408,8 @@ fn main() -> i32 {
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
             // SAFETY: the only reference to SWITCH, held by the stack.
             sw: &mut *core::ptr::addr_of_mut!(SWITCH),
+            nat: nat::Nat::new(),
+            lan: lan::Lan::new(),
         })
     };
     if ipc::notify_bind(ENDPOINT, EVENTS).is_err() {
@@ -1233,9 +1418,17 @@ fn main() -> i32 {
     }
     // The saved rules apply before the computer has an address.
     stack.firewall_load();
-    println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
+    match stack.ipv4_load() {
+        Some(c) => {
+            println!("netd: ready, firewall on (inbound closed), IPv4 address set by hand");
+            stack.set_manual(c);
+        }
+        None => {
+            println!("netd: ready, firewall on (inbound closed), asking for an address with DHCP");
+            stack.dhcp_send(1);
+        }
+    }
     println!("netd: IPv6 link-local {} (being checked)", Fmt6(&stack.v6.link_local));
-    stack.dhcp_send(1);
     stack.ipv6_start();
     let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);
     // Frames may have arrived before the bind.
@@ -1260,5 +1453,70 @@ fn main() -> i32 {
         stack.request(&mut clients, &msg, Pending { token, badge });
         // A request (a send, a close) can make other sockets ready.
         stack.check_waits(uptime_ms());
+    }
+}
+
+/// A manual IPv4 setting that can work: a unicast address, a netmask of
+/// contiguous ones (/1 to /32), a gateway (if any) inside the network.
+fn valid_manual(c: &proto::Config) -> bool {
+    let (a, m, g) = (c.address.0, c.netmask.0, c.gateway.0);
+    let contiguous = m != 0 && (!m).wrapping_add(1) & !m == 0;
+    let unicast = a != 0 && a >> 28 < 14 && a >> 24 != 127;
+    contiguous && unicast && (g == 0 || (g & m == a & m && g != a))
+}
+
+/// Reads `FoddiOS/network.conf` (see `Stack::ipv4_load`).
+fn parse_ipv4_conf(text: &str) -> Option<proto::Config> {
+    let mut manual = false;
+    let mut c = proto::Config {
+        address: proto::Ipv4(0),
+        netmask: proto::Ipv4(0),
+        gateway: proto::Ipv4(0),
+        dns: proto::Ipv4(0),
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "ipv4" => manual = v == "manual",
+            "address" => {
+                let (a, p) = v.split_once('/')?;
+                c.address = proto::Ipv4::parse(a)?;
+                c.netmask = proto::Ipv4::mask(p.parse().ok().filter(|p| (1..=32).contains(p))?);
+            }
+            "gateway" => c.gateway = proto::Ipv4::parse(v)?,
+            "dns" => c.dns = proto::Ipv4::parse(v)?,
+            _ => {}
+        }
+    }
+    (manual && valid_manual(&c)).then_some(c)
+}
+
+/// A short text line built with `write!`.
+struct Line {
+    buf: [u8; 192],
+    len: usize,
+}
+
+impl Line {
+    fn new() -> Line {
+        Line { buf: [0; 192], len: 0 }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        let end = self.len + b.len();
+        if end > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(b);
+        self.len = end;
+        Ok(())
     }
 }

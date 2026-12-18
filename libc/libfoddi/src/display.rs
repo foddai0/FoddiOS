@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::ipc::{self, Handle, Message, rights};
 
 /// Start a session: `cap` = the client's event ring (one 4 KiB memory
-/// object). Reply: `data[0]` screen width, `data[1]` height.
+/// object). Reply: `data[0]` screen width, `data[1]` height, `data[2]` the
+/// current appearance (see [`APPEARANCE_SET`]).
 pub const DISPLAY_HELLO: u64 = 1;
 /// Give the server a notification (`cap`, `SEND`) to signal with `data[0]`
 /// bits whenever events are queued.
@@ -33,6 +34,24 @@ pub const SURFACE_DESTROY: u64 = 8;
 /// drawn: in the memory it had, or in new memory `cap` when that was too
 /// small. Programs send it to answer [`EventKind::Resize`].
 pub const SURFACE_RESIZE: u64 = 9;
+/// The pointer picture over surface `data[0]`'s content: `data[1]` one of
+/// the `POINTER_*` shapes.
+pub const SURFACE_CURSOR: u64 = 10;
+
+/// Pointer shapes for [`SURFACE_CURSOR`].
+pub const POINTER_ARROW: u64 = 0;
+pub const POINTER_TEXT: u64 = 1;
+pub const POINTER_WAIT: u64 = 2;
+pub const POINTER_CROSS: u64 = 3;
+pub const POINTER_HAND: u64 = 4;
+pub const POINTER_RESIZE_EW: u64 = 5;
+pub const POINTER_RESIZE_NS: u64 = 6;
+pub const POINTER_RESIZE_NWSE: u64 = 7;
+pub const POINTER_RESIZE_NESW: u64 = 8;
+pub const POINTER_MOVE: u64 = 9;
+pub const POINTER_NO: u64 = 10;
+/// No pointer at all (a program hid it over its window).
+pub const POINTER_NONE: u64 = 11;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
@@ -76,10 +95,23 @@ pub const CLIPBOARD_SET: u64 = 25;
 /// text's length in bytes, `data[1]` the sequence number (it grows by one
 /// with every `CLIPBOARD_SET`).
 pub const CLIPBOARD_GET: u64 = 26;
+/// Shell and system clients: change the appearance (theme and light or
+/// dark mode) of every program: `data[0]` = theme | mode << 8 (the code of
+/// `foddi_gfx::theme::Appearance`). Every client gets
+/// [`EventKind::AppearanceChanged`] with the new code.
+pub const APPEARANCE_SET: u64 = 27;
 /// The largest text the clipboard holds, in bytes.
 pub const CLIPBOARD_MAX: u64 = 4 << 20;
 
-/// Input driver: a key press. `data[0]` is a [`key`] code.
+/// System clients: set the keyboard layout (`data[0]` a
+/// [`foddi_keymap::Layout`] index; `u64::MAX` only asks). Reply: `data[0]`
+/// the layout in use.
+pub const KEYBOARD_LAYOUT: u64 = 28;
+
+/// Input driver: a key press. `data[0]` is where the key is (a usage of
+/// the HID keyboard page, see [`foddi_keymap::usage`]), `data[1]` the
+/// modifiers held ([`foddi_keymap::mods`]); the server turns it into a
+/// [`key`] code with the keyboard layout.
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
 /// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
@@ -138,27 +170,17 @@ pub const TITLE_HEIGHT: i32 = 38;
 /// Key codes: Unicode scalar values for text (and `\n`, `\t`, `\x08`
 /// backspace, `\x1b` escape), private-use values for the rest.
 pub mod key {
-    pub const ENTER: u32 = '\n' as u32;
-    pub const TAB: u32 = '\t' as u32;
-    pub const BACKSPACE: u32 = 0x08;
-    pub const ESCAPE: u32 = 0x1b;
-    pub const LEFT: u32 = 0xe000;
-    pub const RIGHT: u32 = 0xe001;
-    pub const UP: u32 = 0xe002;
-    pub const DOWN: u32 = 0xe003;
-    pub const HOME: u32 = 0xe004;
-    pub const END: u32 = 0xe005;
-    pub const DELETE: u32 = 0xe006;
-    pub const PAGE_UP: u32 = 0xe007;
-    pub const PAGE_DOWN: u32 = 0xe008;
-    pub const F2: u32 = 0xe012;
-    /// Shift was held (added to TAB for Shift+Tab).
-    pub const SHIFT: u32 = 0x10_0000;
-    /// Ctrl was held (added to text keys: Ctrl+A is `'a' | CTRL`).
-    pub const CTRL: u32 = 0x20_0000;
+    // The codes are defined with the keyboard layouts.
+    pub use foddi_keymap::code::*;
+
     /// The system shortcut that opens Claude (Ctrl+Space). The display
     /// server sends it to the shell instead of the focused window.
     pub const ASK_CLAUDE: u32 = CTRL | ' ' as u32;
+
+    /// The system shortcut that opens the Start menu (Ctrl+Escape), also
+    /// sent to the shell whatever has the focus. While the Start menu (or
+    /// another popup of the shell) is open, keys go to it.
+    pub const OPEN_START: u32 = CTRL | ESCAPE;
 
     /// A navigation key (arrows, Home, End, Delete, Page Up and Down, F2)
     /// arrives with [`SHIFT`] and [`CTRL`] when those are held. This drops
@@ -185,7 +207,8 @@ pub enum EventKind {
     Leave = 5,
     /// The user clicked the window's close button.
     Close = 6,
-    /// The surface gained (`code` 1) or lost (0) the keyboard focus.
+    /// The surface gained (`code` 1) or lost (0) the keyboard focus, or
+    /// its window was minimized by its caption button (2).
     Focus = 7,
     /// A popup was hidden by a click outside it.
     Dismissed = 8,
@@ -200,6 +223,10 @@ pub enum EventKind {
     /// should redraw it `x` pixels wide and `y` high and answer with
     /// [`SURFACE_RESIZE`] (see [`Display::resize`]).
     Resize = 12,
+    /// The user changed the theme or the light/dark mode (sent to every
+    /// client): `code` is the new appearance code. Apply it and redraw
+    /// everything.
+    AppearanceChanged = 13,
 }
 
 /// One input event.
@@ -280,6 +307,9 @@ pub struct Display {
     /// Signalled (bit [`Display::EVENT_BIT`]) when events arrive. Programs
     /// may arm their own timers on it with other bits.
     pub notification: Handle,
+    /// The appearance code when the program connected
+    /// (`foddi_gfx::theme::Appearance::from_code`).
+    pub appearance: u32,
     next_addr: u64,
 }
 
@@ -333,6 +363,7 @@ impl Display {
         ipc::call(ep, &mut msg)?;
         check(&msg)?;
         let (width, height) = (msg.data[0] as u32, msg.data[1] as u32);
+        let appearance = msg.data[2] as u32;
         let notification = ipc::notify_create()?;
         let send_only = ipc::cap_dup(notification, rights::SEND | rights::GRANT)?;
         let mut msg = Message::new(DISPLAY_EVENTS);
@@ -342,7 +373,7 @@ impl Display {
         let _ = ipc::cap_close(send_only);
         result?;
         check(&msg)?;
-        Ok(Display { ep, width, height, notification, next_addr: SURFACES_ADDR })
+        Ok(Display { ep, width, height, notification, appearance, next_addr: SURFACES_ADDR })
     }
 
     fn call(&self, label: u64, data: &[u64]) -> Result<Message, i64> {
@@ -425,6 +456,12 @@ impl Display {
 
     pub fn move_to(&self, s: &Surface, x: i32, y: i32) -> Result<(), i64> {
         self.call(SURFACE_MOVE, &[s.id as u64, pack(x, y)]).map(|_| ())
+    }
+
+    /// Shows pointer shape `shape` (a `POINTER_*`) while the pointer is
+    /// over the content of `s`.
+    pub fn set_cursor(&self, s: &Surface, shape: u64) -> Result<(), i64> {
+        self.call(SURFACE_CURSOR, &[s.id as u64, shape]).map(|_| ())
     }
 
     /// First half of a resize (see [`EventKind::Resize`]): gives `s` room
@@ -661,6 +698,22 @@ impl Display {
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// (System clients) Sets the keyboard layout.
+    pub fn set_keyboard_layout(&self, layout: foddi_keymap::Layout) -> Result<(), i64> {
+        self.call(KEYBOARD_LAYOUT, &[layout.index()]).map(|_| ())
+    }
+
+    /// The keyboard layout in use.
+    pub fn keyboard_layout(&self) -> Result<foddi_keymap::Layout, i64> {
+        let r = self.call(KEYBOARD_LAYOUT, &[u64::MAX])?;
+        Ok(foddi_keymap::Layout::from_index(r.data[0]).unwrap_or_default())
+    }
+
+    /// Shell and system clients: changes every program's appearance.
+    pub fn set_appearance(&self, code: u32) -> Result<(), i64> {
+        self.call(APPEARANCE_SET, &[code as u64]).map(|_| ())
     }
 }
 

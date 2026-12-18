@@ -13,6 +13,10 @@ pub const SLEEP_MS: u64 = 3;
 pub const GETPID: u64 = 4;
 pub const UPTIME_MS: u64 = 5;
 pub const TIME_NOW: u64 = 6;
+pub const TIME_SET: u64 = 53;
+pub const TIME_ZONE: u64 = 54;
+pub const TIME_ZONE_SET: u64 = 55;
+pub const PROC_SPAWN_IMAGE: u64 = 56;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
 pub const SET_FAULT_HANDLER: u64 = 9;
@@ -102,6 +106,24 @@ pub fn uptime_ms() -> u64 {
 /// Wall-clock time: milliseconds since 1970-01-01 00:00 UTC.
 pub fn time_now_ms() -> u64 {
     syscall0(TIME_NOW) as u64
+}
+
+/// Sets the wall clock (and the CMOS clock) to `unix_ms`. Needs the
+/// system control capability `system`; `EINVAL` outside 2020-2199.
+pub fn time_set(system: crate::ipc::Handle, unix_ms: u64) -> Result<(), i64> {
+    let r = syscall2(TIME_SET, system as u64, unix_ms);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
+/// The system's time zone id (0: not set); see `foddi_locale::time::Zone`.
+pub fn time_zone() -> u64 {
+    syscall0(TIME_ZONE) as u64
+}
+
+/// Sets the system's time zone id. Needs the system control capability.
+pub fn time_zone_set(system: crate::ipc::Handle, zone: u64) -> Result<(), i64> {
+    let r = syscall2(TIME_ZONE_SET, system as u64, zone);
+    if r < 0 { Err(r) } else { Ok(()) }
 }
 
 /// Fills `out` with random bytes from the kernel (any length; the kernel
@@ -204,12 +226,16 @@ pub const PROC_PID: u64 = 43;
 pub const PROC_TERMINATE: u64 = 50;
 /// Claim a PCI device's legacy INTx line (see `device::irq_line`).
 pub const IRQ_LINE: u64 = 51;
+/// Read the kernel log ring (see `system::log_read`).
+pub const LOG_READ: u64 = 52;
 pub const EAGAIN: i64 = -11;
 
 pub const CAP_MINT: u64 = 18;
 pub const MEM_PHYS: u64 = 29;
 pub const PORTS_NARROW: u64 = 34;
 pub const ENOENT: i64 = -2;
+/// The resource is in use (a sharing conflict).
+pub const EBUSY: i64 = -16;
 pub const ENOTDIR: i64 = -20;
 pub const EISDIR: i64 = -21;
 pub const EIO: i64 = -5;
@@ -232,5 +258,6 @@ pub const PROC_LIST: u64 = 46;
 pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
+pub const POWER_BUTTON: u64 = 57;
 /// No such process.
 pub const ESRCH: i64 = -3;

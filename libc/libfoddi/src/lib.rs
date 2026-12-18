@@ -8,22 +8,29 @@
 
 /// The FoddiOS version (semantic versioning; the `VERSION` file at the top
 /// of the repository, checked by `make lint`).
-pub const VERSION: &str = "0.2.1";
+pub const VERSION: &str = "1.0.0";
 
+pub mod apps;
 pub mod claude;
 pub mod device;
 pub mod display;
 pub mod fs;
+pub mod health;
 pub mod ipc;
 pub mod net;
+pub mod optimize;
 pub mod process;
+pub mod security;
+pub mod sharing;
 pub mod shell;
 pub mod storage;
 pub mod syscall;
 pub mod system;
+pub mod timesvc;
 pub mod update;
 pub mod vm;
 pub mod volumes;
+pub mod winobj;
 
 static mut START_ARGS: [u64; 4] = [0; 4];
 

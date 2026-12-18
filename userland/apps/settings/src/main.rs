@@ -5,10 +5,13 @@
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
 //! badge, so it may turn on full control), 2 = vfs (SEND, to read the
 //! web administration panel's state), 3 = the update service's endpoint
-//! (SEND), 4 = `storaged` (SEND), 5 = netd endpoint (SEND,
-//! administrator badge, so it may change the firewall).
+//! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
+//! 6 = netd endpoint (SEND, administrator badge, so it may change the
+//! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
+//! time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
-//! argument 0, the name in arguments 1..3).
+//! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
+//! page to open on (1 = Date & time, from the taskbar calendar).
 //!
 //! Pages: System (with Displays), Network & internet (connection and
 //! firewall), Claude, Updates, About, and placeholders for sections
@@ -19,6 +22,11 @@
 #![no_std]
 #![no_main]
 
+mod appearance;
+mod datetime;
+mod devices;
+mod health;
+mod security;
 mod storage;
 
 use core::fmt::Write;
@@ -27,8 +35,8 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
-use foddi_locale::{Lang, Text, tr, tr_fmt};
+use foddi_gfx::{Canvas, Rect};
+use foddi_locale::{Lang, Text, tr, tr_dyn, tr_fmt};
 use libfoddi::claude::Claude;
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MAX_OUTPUTS, Output,
@@ -59,29 +67,56 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 10] = [
+const NAV: [(&str, Icon); 12] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
-    ("settings.nav.personalization", icons::PAINTBRUSH),
+    ("settings.nav.appearance", icons::PALETTE),
     ("settings.nav.network", icons::WIFI),
     ("settings.nav.apps", icons::LAYOUT_GRID),
     ("settings.nav.accounts", icons::USER),
     ("settings.nav.time", icons::GLOBE),
     ("settings.nav.claude", icons::SPARKLES),
+    ("settings.nav.optimization", icons::SLIDERS_HORIZONTAL),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
+    ("settings.nav.security", icons::LOCK),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
+const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
+const NAV_TIME: usize = 6;
 const NAV_CLAUDE: usize = 7;
-const NAV_UPDATES: usize = 8;
-const NAV_ABOUT: usize = 9;
+const NAV_OPTIMIZE: usize = 8;
+const NAV_UPDATES: usize = 9;
+const NAV_ABOUT: usize = 10;
+/// The optimization service (`optimd`, ADR-0048).
+const OPTIMIZE: libfoddi::ipc::Handle = 7;
+/// The display notification's bit for the timer that follows a run.
+const OPT_TICK: u64 = 1 << 5;
+/// The Optimization page: status card and its button, the switches, the
+/// schedule card and its two choices.
+const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
+const OPT_RUN: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 120, 80 + 29, 120, 34);
+/// The switches' rows: the Claude one has two lines of description (it
+/// says what is sent).
+const OPT_ROW_H: [i32; 4] = [64, 82, 64, 64];
+const OPT_SWITCHES: Rect = Rect::new(CONTENT_X, 184, CONTENT_W, 64 * 3 + 82);
+const OPT_PLAN: Rect = Rect::new(CONTENT_X, OPT_SWITCHES.y + OPT_SWITCHES.h + 12, CONTENT_W, 92);
+const OPT_EVERY: Rect = Rect::new(CONTENT_X + 20, OPT_PLAN.y + 44, 320, 34);
+const OPT_MODE: Rect = Rect::new(CONTENT_X + 360, OPT_PLAN.y + 44, CONTENT_W - 380, 34);
+/// The choices of "How often", in days.
+const OPT_DAYS: [u8; 3] = [1, 3, 7];
+const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
+/// The Updates page's "restart by itself at night" switch (for servers).
+const UPDATE_AUTO: Rect = Rect::new(CONTENT_X, 80 + 108 + 16, CONTENT_W, 72);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
 /// The update service's endpoint.
 const UPDATES: libfoddi::ipc::Handle = 3;
+/// The time service's endpoint.
+const TIME: libfoddi::ipc::Handle = 8;
 /// Rows of the "Recommended settings" card on Home: title key, icon and
 /// the page they open.
 const HOME_ROWS: [(&str, Icon, Page); 3] = [
@@ -101,10 +136,10 @@ const KEY_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 172 + 44, 1
 const KEY_MAX: usize = 256;
 /// Where the buffer shared with claude-d is mapped.
 const CLAUDE_BUF: u64 = 0x1000_0000;
-const VFS: libfoddi::ipc::Handle = 2;
+pub const VFS: libfoddi::ipc::Handle = 2;
 /// Disk management (`storaged`).
 const STORAGE: libfoddi::ipc::Handle = 4;
-const DISK_BUF: u64 = 0x2000_0000;
+pub const DISK_BUF: u64 = 0x2000_0000;
 /// The display notification's bit that storaged signals when disks change.
 const DISKS_CHANGED: u64 = 1 << 4;
 
@@ -139,20 +174,27 @@ fn read_remote() -> Option<Remote> {
     (!r.url.as_str().is_empty()).then_some(r)
 }
 
+/// Where the connection to the disk for the sharing switch keeps its
+/// buffer: its own range, because a mount's buffer stays mapped for as
+/// long as the program runs.
+const SHARING_BUF: u64 = 0x2200_0000;
+
 /// The netd endpoint and where the buffer shared with it is mapped.
-const NETD: libfoddi::ipc::Handle = 5;
+const NETD: libfoddi::ipc::Handle = 6;
 const NET_BUF: u64 = 0x1100_0000;
 /// The Network page: connection, firewall, ping switch, allowed ports
 /// and blocked senders.
 const NET_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
 const FW_HEAD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 76);
 const PING_ROW: Rect = Rect::new(CONTENT_X, 256, CONTENT_W, 72);
-const LIST_ROW_H: i32 = 30;
-const BLOCKED_SHOWN: usize = 5;
+pub const LIST_ROW_H: i32 = 30;
+const BLOCKED_SHOWN: usize = 3;
 /// The row that opens the Firewall page.
 const RULES_ROW: Rect = Rect::new(CONTENT_X, 340, CONTENT_W, ROW_H);
+/// The row that opens the Devices page.
+const DEVICES_ROW: Rect = Rect::new(CONTENT_X, 416, CONTENT_W, ROW_H);
 const BLOCKED_CARD: Rect =
-    Rect::new(CONTENT_X, 416, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 8);
+    Rect::new(CONTENT_X, 488, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 4);
 /// The Firewall page: a card to add a rule, then the list of rules.
 const ADD_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 132);
 const PORT_FIELD: Rect = Rect::new(CONTENT_X + 20, 80 + 48, 110, 34);
@@ -177,9 +219,23 @@ struct NetState {
     status: Option<Status>,
 }
 
-/// The Connection page: an IPv4 card, then an IPv6 card below it.
+/// The Connection page: an IPv4 card, then (manual address) a card with
+/// the address fields, then an IPv6 card.
 const V4_CARD_Y: i32 = 80;
 const V4_ROWS: usize = 5;
+/// Automatic (DHCP) or manual, at the right of the IPv4 card's title.
+const V4_MODE_SEG: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 260, V4_CARD_Y + 10, 260, 30);
+const V4_CARD_H: i32 = 44 + V4_ROWS as i32 * LIST_ROW_H + 8;
+const MANUAL_CARD: Rect = Rect::new(CONTENT_X, V4_CARD_Y + V4_CARD_H + 12, CONTENT_W, 132);
+/// Address with prefix, gateway, DNS server, then the save button.
+const MANUAL_FIELDS: [Rect; 3] = [
+    Rect::new(CONTENT_X + 20, MANUAL_CARD.y + 48, 190, 34),
+    Rect::new(CONTENT_X + 222, MANUAL_CARD.y + 48, 150, 34),
+    Rect::new(CONTENT_X + 384, MANUAL_CARD.y + 48, 150, 34),
+];
+const MANUAL_SAVE: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, MANUAL_CARD.y + 48, 100, 34);
+const MANUAL_PLACEHOLDERS: [&str; 3] =
+    ["settings.net.manual.address", "settings.net.gateway", "settings.net.manual.dns"];
 const V6_ROWS_MAX: usize = 8;
 
 /// Rows of the System page: title and description keys and icon. Only
@@ -188,9 +244,11 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.displays", "settings.displays.desc", icons::MONITOR),
     ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
     ("settings.notifications", "settings.notifications.desc", icons::BELL),
-    ("settings.power", "settings.power.desc", icons::POWER),
+    ("settings.health", "settings.health.desc", icons::CPU),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Health row of the System page.
+const SYSTEM_HEALTH: usize = 3;
 /// The Storage row of the System page.
 const SYSTEM_STORAGE: usize = 4;
 const ROW_H: i32 = 64;
@@ -206,8 +264,14 @@ enum Page {
     Firewall,
     /// Network & internet > Connection: IPv4 and IPv6 in detail.
     Connection,
+    /// Network & internet > Devices: the home network map (A5).
+    Devices,
     /// System > Storage: disks and partitions.
     Storage,
+    /// System > Health: the health monitor and the repair rules.
+    Health,
+    /// Date & time > Time zone: the list of zones.
+    TimeZones,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -229,10 +293,17 @@ enum Target {
     FullControl,
     /// The "answer pings" switch of the Network page.
     Ping,
+    /// The remote administration and sharing switch of the System page.
+    Sharing,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
+    /// The Connection page: automatic (0) or manual (1) IPv4 address, a
+    /// field of the manual address, its save button.
+    V4Mode(usize),
+    V4Field(usize),
+    V4Save,
     PortField,
     /// TCP (0) or UDP (1) for a new rule.
     RuleProto(usize),
@@ -243,10 +314,35 @@ enum Target {
     RemoveRule(usize),
     /// "Check now" or "Restart now" on the Updates page.
     UpdateButton,
+    /// The Updates page's switch for restarting by itself at night.
+    AutoRestart,
+    /// The Optimization page: "Run now", switch n, how often, what to do.
+    OptRun,
+    OptSwitch(usize),
+    OptEvery(usize),
+    OptMode(usize),
     /// The Storage page: a disk tab, an item of its layout, a button.
     DiskTab(usize),
     Item(usize),
     Storage(storage::Action),
+    /// The Health page: family, mode (0 off, 1 ask, 2 auto).
+    HealthRule(usize, usize),
+    /// The Health page's switch for Claude's diagnosis of incidents.
+    HealthDiagnose,
+    /// The row of the Network page that opens the Devices page.
+    Devices,
+    /// The Devices page's switch that allows network discovery.
+    Discovery,
+    /// The Appearance page: light (0) or dark (1), and a theme.
+    Mode(usize),
+    Theme(usize),
+    /// Date & time: "Sync now", the automatic switch, a server, the
+    /// time zone row, and a zone of the list.
+    SyncNow,
+    AutoTime,
+    Server(usize),
+    ZoneRow,
+    Zone(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -329,6 +425,12 @@ struct Settings<'a> {
     net_state: Option<NetState>,
     /// The rule being made on the Firewall page.
     port: Text<5>,
+    /// The Connection page: the manual address form is shown, its fields
+    /// (address/prefix, gateway, DNS), the focused one and a note.
+    v4_manual: bool,
+    v4_fields: [Text<18>; 3],
+    v4_focus: usize,
+    v4_note: Option<(&'static str, bool)>,
     rule_proto: Proto,
     rule_scope: Scope,
     /// What happened to the last rule change (catalog key, is an error).
@@ -336,12 +438,35 @@ struct Settings<'a> {
     updates: Updates,
     /// The update service's last answer; `None` when it did not answer.
     update_status: Option<update::Status>,
+    /// The bundled apps and their versions (ADR-0052).
+    update_apps: [Option<update::AppInfo>; 8],
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
+    /// The time service, what it said last, the first zone shown in the
+    /// zone list, and "Sync now" pressed (asked after the next redraw).
+    time: Option<libfoddi::timesvc::TimeService>,
+    time_info: Option<datetime::TimeInfo>,
+    zone_scroll: usize,
+    syncing: bool,
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
+    /// The remote administration and sharing switch, and its state when
+    /// Settings started (the servers read it at boot: a change needs a
+    /// restart).
+    sharing: bool,
+    sharing_at_start: bool,
+    sharing_disk: Option<libfoddi::fs::Mount>,
     storage: storage::Page,
+    optimizer: libfoddi::optimize::Optimizer,
+    /// optimd's last answer; `None` when it did not answer.
+    opt_status: Option<libfoddi::optimize::Status>,
+    /// "Run now" was pressed: the last run time it had then, until a
+    /// newer run has finished.
+    opt_waiting: Option<u64>,
+    health: health::Page,
+    devices: devices::Page,
+    security: security::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -426,21 +551,22 @@ impl Settings<'_> {
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
         match self.page {
-            Page::Firewall | Page::Connection => NAV_NETWORK,
+            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::TimeZones => NAV_TIME,
             _ => NAV_SYSTEM,
         }
     }
 
-    /// A page title under System, with the breadcrumb: "System > `page`".
+    /// A sub-page's title with the breadcrumb: "System > `page`".
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
-        let system = tr(self.lang, "settings.nav.system");
+        let system = tr(self.lang, NAV[self.parent()].0);
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
     }
 
     fn crumb_rect(&self) -> Rect {
@@ -467,6 +593,9 @@ impl Settings<'_> {
                     .map(Target::HomeRow)
             }
             Page::Section(NAV_SYSTEM) => {
+                if Self::row_rect(SYSTEM_ROWS.len()).contains(x, y) {
+                    return Some(Target::Sharing);
+                }
                 (0..SYSTEM_ROWS.len()).find(|&i| Self::row_rect(i).contains(x, y)).map(Target::Row)
             }
             Page::Displays => {
@@ -495,9 +624,32 @@ impl Settings<'_> {
                 if NET_HEAD.contains(x, y) {
                     return Some(Target::Connection);
                 }
+                if DEVICES_ROW.contains(x, y) {
+                    return Some(Target::Devices);
+                }
                 RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
             }
-            Page::Connection => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::Connection => {
+                if self.crumb_rect().contains(x, y) {
+                    return Some(Target::Crumb);
+                }
+                self.net_state?.status?;
+                if let Some(i) =
+                    ui::segments::<2>(V4_MODE_SEG).iter().position(|r| r.contains(x, y))
+                {
+                    return Some(Target::V4Mode(i));
+                }
+                if !self.v4_manual {
+                    return None;
+                }
+                if MANUAL_SAVE.contains(x, y) {
+                    return Some(Target::V4Save);
+                }
+                MANUAL_FIELDS.iter().position(|r| r.contains(x, y)).map(Target::V4Field)
+            }
+            Page::Devices => self
+                .devices_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
                     return Some(Target::Crumb);
@@ -535,9 +687,38 @@ impl Settings<'_> {
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Storage => self.storage_target(x, y),
-            Page::Section(NAV_UPDATES) => (self.update_action().is_some()
-                && UPDATE_BUTTON.contains(x, y))
-            .then_some(Target::UpdateButton),
+            Page::Section(NAV_OPTIMIZE) => {
+                let st = self.opt_status?;
+                if OPT_RUN.contains(x, y) && !st.running {
+                    return Some(Target::OptRun);
+                }
+                if let Some(i) = (0..4).find(|&i| Self::opt_switch(i).contains(x, y)) {
+                    return Some(Target::OptSwitch(i));
+                }
+                if OPT_EVERY.contains(x, y) {
+                    let i = ((x - OPT_EVERY.x) * 3 / OPT_EVERY.w).clamp(0, 2);
+                    return Some(Target::OptEvery(i as usize));
+                }
+                if OPT_MODE.contains(x, y) {
+                    let i = ((x - OPT_MODE.x) * 2 / OPT_MODE.w).clamp(0, 1);
+                    return Some(Target::OptMode(i as usize));
+                }
+                None
+            }
+            Page::Health => self
+                .health_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
+            Page::Section(NAV_TIME) => self.datetime_target(x, y),
+            Page::TimeZones => self.zones_target(x, y),
+            Page::Section(NAV_UPDATES) => {
+                if self.update_action().is_some() && UPDATE_BUTTON.contains(x, y) {
+                    Some(Target::UpdateButton)
+                } else {
+                    (self.update_status.is_some() && UPDATE_AUTO.contains(x, y))
+                        .then_some(Target::AutoRestart)
+                }
+            }
             Page::Section(_) => None,
         }
     }
@@ -584,48 +765,56 @@ impl Settings<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(c.bounds(), color::CANVAS);
+        c.fill_rect(c.bounds(), color::canvas());
         self.draw_sidebar(c);
         match self.page {
             Page::Section(NAV_HOME) => self.draw_home(c),
             Page::Section(NAV_SYSTEM) => self.draw_system(c),
+            Page::Section(NAV_APPEARANCE) => self.draw_appearance(c),
             Page::Section(NAV_ABOUT) => self.draw_about(c),
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(NAV_NETWORK) => self.draw_network(c),
             Page::Firewall => self.draw_firewall(c),
             Page::Connection => self.draw_connection(c),
+            Page::Devices => self.draw_devices(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
+            Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
+            Page::Section(NAV_TIME) => self.draw_datetime(c),
+            Page::TimeZones => self.draw_zones(c),
+            Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
+            Page::Health => self.draw_health(c),
         }
     }
 
     fn draw_sidebar(&self, c: &mut Canvas) {
         let f = self.f;
         // The user, as on the start of desktop settings apps.
-        c.fill_circle(24 + 28, 24 + 28, 28, color::PRIMARY);
+        c.fill_circle(24 + 28, 24 + 28, 28, color::primary());
         let initial = self.name.as_str().get(..1).unwrap_or("?");
         let iw = f.medium20.width(initial);
-        f.medium20.draw_centered_v(c, 52 - iw / 2, 24, 56, initial, color::ON_PRIMARY);
-        f.semibold16.draw(c, 92, 48, self.name.as_str(), color::FOREGROUND);
-        f.regular14.draw(c, 92, 68, tr(self.lang, "settings.account"), color::MUTED);
+        f.medium20.draw_centered_v(c, 52 - iw / 2, 24, 56, initial, color::on_primary());
+        f.semibold16.draw(c, 92, 48, self.name.as_str(), color::foreground());
+        f.regular14.draw(c, 92, 68, tr(self.lang, "settings.account"), color::muted());
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall | Page::Connection => NAV_NETWORK,
-            Page::Displays | Page::Storage => NAV_SYSTEM,
+            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
+            Page::TimeZones => NAV_TIME,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
             let r = Self::nav_rect(i);
             let state = self.state(Target::Nav(i));
             if i == current {
-                c.fill_round_rect(r, r.h / 2, color::NAV_ACTIVE);
+                c.fill_round_rect(r, r.h / 2, color::nav_active());
             } else if state != State::Normal {
-                c.fill_round_rect(r, r.h / 2, color::NAV_HOVER);
+                c.fill_round_rect(r, r.h / 2, color::nav_hover());
             }
-            let text = if i == current { color::NAV_ACTIVE_TEXT } else { color::FOREGROUND };
+            let text = if i == current { color::nav_active_text() } else { color::foreground() };
             icon::draw(c, *glyph, r.x + 14, r.y + (r.h - 18) / 2, 18, text);
             let font = if i == current { &f.medium14 } else { &f.regular14 };
             font.draw_centered_v(c, r.x + 44, r.y, r.h, tr(self.lang, key), text);
@@ -633,24 +822,24 @@ impl Settings<'_> {
     }
 
     fn title(&self, c: &mut Canvas, text: &str) {
-        self.f.medium28.draw(c, CONTENT_X, 52, text, color::FOREGROUND);
+        self.f.medium28.draw(c, CONTENT_X, 52, text, color::foreground());
     }
 
     fn card(c: &mut Canvas, r: Rect, state: State) {
         let fill = match state {
-            State::Hover => Color::hex(0x2d2c32),
-            State::Pressed => color::CONTROL_HOVER,
-            _ => color::SURFACE,
+            State::Hover => color::card_hover(),
+            State::Pressed => color::control_hover(),
+            _ => color::surface(),
         };
-        c.fill_round_rect(r, CARD_RADIUS, color::SEPARATOR);
+        c.fill_round_rect(r, CARD_RADIUS, color::separator());
         c.fill_round_rect(r.inset(1), CARD_RADIUS - 1, fill);
     }
 
     /// A row icon: the Lucide glyph on a soft rounded tile.
     fn icon(&self, c: &mut Canvas, x: i32, y: i32, glyph: Icon, ready: bool) {
         let t = Rect::new(x, y, 32, 32);
-        c.fill_round_rect(t, 8, if ready { color::NAV_FILL } else { color::CANVAS });
-        let tint = if ready { color::FOREGROUND } else { color::MUTED };
+        c.fill_round_rect(t, 8, if ready { color::nav_fill() } else { color::canvas() });
+        let tint = if ready { color::foreground() } else { color::muted() };
         icon::draw(c, glyph, t.x + 7, t.y + 7, 18, tint);
     }
 
@@ -659,26 +848,22 @@ impl Settings<'_> {
     fn device_header(&self, c: &mut Canvas) {
         let f = self.f;
         let pic = Rect::new(CONTENT_X, 80, 112, 68);
-        c.fill_round_rect(pic, 8, color::CONTROL_BORDER);
+        c.fill_round_rect(pic, 8, color::control_border());
         let inner = pic.inset(2);
-        c.fill_gradient(inner, Color::hex(0x6b3a1c), Color::hex(0x24140e));
-        c.fill_circle(
-            inner.x + inner.w * 3 / 4,
-            inner.y + inner.h * 3 / 4,
-            14,
-            Color::hex(0xb8602a),
-        );
-        c.fill_rect(Rect::new(inner.x, inner.y, inner.w, 5), Color::hex(0x141317));
+        // The wallpaper of the current theme, with the taskbar.
+        ui::wallpaper(c, inner);
+        let bar = Rect::new(inner.x, inner.bottom() - 9, inner.w, 9);
+        c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
         c.fill_round_rect(
-            Rect::new(inner.x + inner.w / 2 - 18, inner.bottom() - 9, 36, 6),
-            3,
-            Color::hex(0x3a3034),
+            Rect::new(inner.x + inner.w / 2 - 4, bar.y + 2, 8, 5),
+            2,
+            color::primary(),
         );
-        f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::FOREGROUND);
+        f.semibold16.draw(c, pic.right() + 16, pic.y + 28, "FoddiOS", color::foreground());
         let mut vbuf = [0u8; 64];
         let version =
             tr_fmt(self.lang, "settings.device.version", self.version_text().as_str(), &mut vbuf);
-        f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::MUTED);
+        f.regular14.draw(c, pic.right() + 16, pic.y + 48, version, color::muted());
         // Quick status on the right: screens and Claude.
         let mut n = Text::<4>::new();
         let _ = write!(n, "{}", self.count());
@@ -697,9 +882,9 @@ impl Settings<'_> {
         for (glyph, title, value) in items.iter().rev() {
             let w = f.medium14.width(title).max(f.regular14.width(value)) + 30;
             x -= w + 12;
-            icon::draw(c, *glyph, x, pic.y + 16, 20, color::PRIMARY);
-            f.medium14.draw(c, x + 30, pic.y + 28, title, color::FOREGROUND);
-            f.regular14.draw(c, x + 30, pic.y + 48, value, color::MUTED);
+            icon::draw(c, *glyph, x, pic.y + 16, 20, color::primary());
+            f.medium14.draw(c, x + 30, pic.y + 28, title, color::foreground());
+            f.regular14.draw(c, x + 30, pic.y + 48, value, color::muted());
         }
     }
 
@@ -714,44 +899,44 @@ impl Settings<'_> {
             HOME_LEFT.x + 20,
             HOME_LEFT.y + 34,
             tr(self.lang, "settings.home.recommended"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         f.regular14.draw(
             c,
             HOME_LEFT.x + 20,
             HOME_LEFT.y + 56,
             tr(self.lang, "settings.home.recommended.desc"),
-            color::MUTED,
+            color::muted(),
         );
         for (i, (key, glyph, _)) in HOME_ROWS.iter().enumerate() {
             let r = Self::home_row(i);
             if self.state(Target::HomeRow(i)) != State::Normal {
-                c.fill_round_rect(r, 8, color::CONTROL_HOVER);
+                c.fill_round_rect(r, 8, color::control_hover());
             }
-            c.fill_rect(Rect::new(r.x + 12, r.y, r.w - 24, 1), color::SEPARATOR);
-            icon::draw(c, *glyph, r.x + 12, r.y + (r.h - 18) / 2, 18, color::FOREGROUND);
+            c.fill_rect(Rect::new(r.x + 12, r.y, r.w - 24, 1), color::separator());
+            icon::draw(c, *glyph, r.x + 12, r.y + (r.h - 18) / 2, 18, color::foreground());
             f.regular14.draw_centered_v(
                 c,
                 r.x + 42,
                 r.y,
                 r.h,
                 tr(self.lang, key),
-                color::FOREGROUND,
+                color::foreground(),
             );
-            ui::chevron(c, r.right() - 20, r.y + r.h / 2 - 5, color::MUTED);
+            ui::chevron(c, r.right() - 20, r.y + r.h / 2 - 5, color::muted());
         }
         // Claude.
         let r = HOME_RIGHT;
         Self::card(c, r, State::Normal);
         let t = Rect::new(r.x + 20, r.y + 20, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         f.semibold16.draw(
             c,
             r.x + 20,
             r.y + 90,
             tr(self.lang, "settings.home.claude"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let text =
             if self.connected() { "settings.home.claude.on" } else { "settings.home.claude.off" };
@@ -762,7 +947,7 @@ impl Settings<'_> {
             r.w - 40,
             20,
             tr(self.lang, text),
-            color::MUTED,
+            color::muted(),
         );
         let b = self.home_button();
         let kind = if self.connected() { ButtonKind::Secondary } else { ButtonKind::Primary };
@@ -782,31 +967,41 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0 || i == SYSTEM_STORAGE;
+            let ready = i == 0 || i == SYSTEM_STORAGE || i == SYSTEM_HEALTH;
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
-            f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, title), color::FOREGROUND);
-            f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, desc), color::MUTED);
+            f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, title), color::foreground());
+            f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, desc), color::muted());
             if ready {
-                ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
+                ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
             } else {
                 let soon = tr(self.lang, "settings.soon");
                 let w = f.regular14.width(soon);
-                f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::MUTED);
+                f.regular14.draw_centered_v(c, r.right() - 20 - w, r.y, r.h, soon, color::muted());
             }
         }
-        // The web administration panel: its address and, until the
-        // password is set, the setup code it asks for.
+        // Remote administration and sharing (ADR-0051): the switch, and
+        // while the web panel runs its address and, until the password is
+        // set, the setup code it asks for.
         let r = Self::row_rect(SYSTEM_ROWS.len());
-        Self::card(c, r, State::Normal);
-        let ready = self.remote.is_some();
-        self.icon(c, r.x + 18, r.y + 16, icons::SERVER, ready);
-        f.medium14.draw(c, r.x + 66, r.y + 28, tr(self.lang, "settings.remote"), color::FOREGROUND);
-        match &self.remote {
-            Some(remote) => {
+        Self::card(c, r, self.state(Target::Sharing));
+        let running = self.sharing && self.sharing == self.sharing_at_start;
+        self.icon(c, r.x + 18, r.y + 16, icons::SERVER, self.sharing);
+        f.medium14.draw(
+            c,
+            r.x + 66,
+            r.y + 28,
+            tr(self.lang, "settings.remote"),
+            color::foreground(),
+        );
+        let (tx, ty) = Self::toggle_at(r);
+        ui::toggle(c, tx, ty, self.sharing, self.state(Target::Sharing));
+        let right_edge = tx - 20;
+        match (&self.remote, running) {
+            (Some(remote), true) => {
                 let desc = tr(self.lang, "settings.remote.open");
-                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
                 let mut code = [0u8; 64];
                 let (right, accent) = if remote.code.as_str().is_empty() {
                     (tr(self.lang, "settings.remote.ready"), false)
@@ -818,14 +1013,20 @@ impl Settings<'_> {
                 };
                 let url = remote.url.as_str();
                 let w = f.medium14.width(url);
-                f.medium14.draw(c, r.right() - 20 - w, r.y + 28, url, color::NAV_ACTIVE_TEXT);
+                f.medium14.draw(c, right_edge - w, r.y + 28, url, color::nav_active_text());
                 let w = f.regular14.width(right);
-                let tint = if accent { color::FOREGROUND } else { color::MUTED };
-                f.regular14.draw(c, r.right() - 20 - w, r.y + 48, right, tint);
+                let tint = if accent { color::foreground() } else { color::muted() };
+                f.regular14.draw(c, right_edge - w, r.y + 48, right, tint);
             }
-            None => {
-                let desc = tr(self.lang, "settings.remote.none");
-                f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
+            _ => {
+                let key = if self.sharing != self.sharing_at_start {
+                    "settings.remote.restart"
+                } else if self.sharing {
+                    "settings.remote.none"
+                } else {
+                    "settings.remote.off"
+                };
+                f.regular14.draw(c, r.x + 66, r.y + 48, tr(self.lang, key), color::muted());
             }
         }
     }
@@ -836,9 +1037,9 @@ impl Settings<'_> {
         Self::card(c, r, State::Normal);
         self.icon(c, r.x + 20, r.y + 20, NAV[section].1, false);
         let f = self.f;
-        f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::FOREGROUND);
+        f.medium16.draw(c, r.x + 68, r.y + 34, tr(self.lang, "settings.soon"), color::foreground());
         let text = tr(self.lang, "settings.soon.text");
-        f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::MUTED);
+        f.regular14.draw_wrapped(c, r.x + 68, r.y + 58, r.w - 92, 20, text, color::muted());
     }
 
     /// A card's head: a tinted icon tile, a title and a description.
@@ -850,10 +1051,10 @@ impl Settings<'_> {
     fn head_in(&self, c: &mut Canvas, r: Rect, state: State, glyph: Icon, title: &str, desc: &str) {
         Self::card(c, r, state);
         let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
-        self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::FOREGROUND);
-        self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::MUTED);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::nav_active_text());
+        self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
+        self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
     }
 
     fn draw_network(&self, c: &mut Canvas) {
@@ -893,7 +1094,7 @@ impl Settings<'_> {
                 self.head_in(c, NET_HEAD, state, icons::WIFI_OFF, title, text);
             }
         }
-        ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::MUTED);
+        ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::muted());
         // Firewall: always on; the number of packets it dropped.
         let (title, text) = (tr(lang, "settings.fw.on"), tr(lang, "settings.fw.on.desc"));
         self.head(c, FW_HEAD, icons::SHIELD_CHECK, title, text);
@@ -908,7 +1109,7 @@ impl Settings<'_> {
             FW_HEAD.y,
             FW_HEAD.h,
             blocked,
-            color::FOREGROUND,
+            color::foreground(),
         );
         // Ping.
         Self::card(c, PING_ROW, State::Normal);
@@ -929,7 +1130,13 @@ impl Settings<'_> {
         let r = RULES_ROW;
         Self::card(c, r, self.state(Target::FirewallRules));
         self.icon(c, r.x + 18, r.y + 16, icons::SHIELD, true);
-        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        f.medium14.draw(
+            c,
+            r.x + 66,
+            r.y + 28,
+            tr(lang, "settings.fw.allowed"),
+            color::foreground(),
+        );
         let mut count = Text::<8>::new();
         let _ = write!(count, "{}", n.firewall.rules);
         let mut buf = [0u8; 96];
@@ -937,15 +1144,22 @@ impl Settings<'_> {
             0 => tr(lang, "settings.fw.allowed.none"),
             _ => tr_fmt(lang, "settings.fw.allowed.count", count.as_str(), &mut buf),
         };
-        f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::MUTED);
-        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::MUTED);
+        f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        // The home network map.
+        let r = DEVICES_ROW;
+        Self::card(c, r, self.state(Target::Devices));
+        self.icon(c, r.x + 18, r.y + 16, icons::NETWORK, true);
+        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.devices"), color::foreground());
+        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.desc"), color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // Blocked senders.
         Self::card(c, BLOCKED_CARD, State::Normal);
         let r = BLOCKED_CARD;
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::FOREGROUND);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::foreground());
         if n.blocked[0].is_none() {
             let none = tr(lang, "settings.fw.recent.none");
-            f.regular14.draw(c, r.x + 20, r.y + 56, none, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 56, none, color::muted());
         }
         for (i, b) in n.blocked.iter().flatten().enumerate() {
             let mut from = Text::<24>::new();
@@ -965,11 +1179,11 @@ impl Settings<'_> {
         let lang = self.lang;
         let crumb = self.crumb_rect();
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
         let page = tr(lang, "settings.net.details");
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::FOREGROUND);
+        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
         let Some(st) = self.net_state.and_then(|n| n.status) else {
             let (title, desc) = (tr(lang, "settings.net.none"), tr(lang, "settings.net.none.desc"));
             return self.head(c, NET_HEAD, icons::WIFI_OFF, title, desc);
@@ -982,9 +1196,12 @@ impl Settings<'_> {
             ui::property_row(c, &f.regular14, &f.medium14, r, label, value);
         };
         // IPv4.
-        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, 44 + V4_ROWS as i32 * LIST_ROW_H + 8);
+        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, V4_CARD_H);
         Self::card(c, v4, State::Normal);
-        f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::FOREGROUND);
+        f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::foreground());
+        let modes = [tr(lang, "settings.net.auto"), tr(lang, "settings.net.manual")];
+        let hover = (0..2).find(|&i| self.hover == Some(Target::V4Mode(i)));
+        ui::segmented(c, &f.medium14, V4_MODE_SEG, modes, usize::from(self.v4_manual), hover);
         let mut v = Text::<64>::new();
         let m = st.mac;
         let _ = write!(
@@ -1025,14 +1242,18 @@ impl Settings<'_> {
             let _ = write!(dns, "{none}");
         }
         prop(c, row(v4, 3), "DNS", dns.as_str());
+        let mut y = v4.bottom() + 12;
+        if self.v4_manual {
+            self.draw_manual(c);
+            y = MANUAL_CARD.bottom() + 12;
+        }
         // IPv6: link-local, the addresses, router, DNS.
         let globals = st.ipv6.iter().flatten().count();
         let rows = 3 + globals.max(1);
-        let y = v4.bottom() + 12;
         let v6 =
             Rect::new(CONTENT_X, y, CONTENT_W, 44 + rows.min(V6_ROWS_MAX) as i32 * LIST_ROW_H + 8);
         Self::card(c, v6, State::Normal);
-        f.medium14.draw(c, v6.x + 20, v6.y + 30, "IPv6", color::FOREGROUND);
+        f.medium14.draw(c, v6.x + 20, v6.y + 30, "IPv6", color::foreground());
         let mut v = Text::<64>::new();
         match st.link_local {
             Some(a) => {
@@ -1076,22 +1297,169 @@ impl Settings<'_> {
         prop(c, row(v6, i + 1), "DNS", dns.as_str());
     }
 
+    /// The manual IPv4 address card of the Connection page.
+    fn draw_manual(&self, c: &mut Canvas) {
+        let (f, lang) = (self.f, self.lang);
+        let r = MANUAL_CARD;
+        Self::card(c, r, State::Normal);
+        let title = tr(lang, "settings.net.manual.title");
+        f.medium14.draw(c, r.x + 20, r.y + 30, title, color::foreground());
+        for (i, field) in MANUAL_FIELDS.iter().enumerate() {
+            let focused = self.v4_focus == i;
+            let text = self.v4_fields[i].as_str();
+            let placeholder = tr(lang, MANUAL_PLACEHOLDERS[i]);
+            ui::text_field(c, &f.regular14, *field, text, placeholder, focused, focused);
+        }
+        let label = tr(lang, "settings.net.manual.save");
+        let state = self.state(Target::V4Save);
+        ui::button(c, &f.medium14, MANUAL_SAVE, label, ButtonKind::Primary, state);
+        let (note, col) = match self.v4_note {
+            Some((k, true)) => (tr(lang, k), color::danger()),
+            Some((k, false)) => (tr(lang, k), color::muted()),
+            None => (tr(lang, "settings.net.manual.hint"), color::muted()),
+        };
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
+    }
+
+    /// Fills the manual address fields from the address in use.
+    fn fill_manual(&mut self) {
+        let Some(cfg) = self.net_state.and_then(|n| n.status).and_then(|s| s.ipv4) else { return };
+        let mut t = [Text::<18>::new(), Text::new(), Text::new()];
+        let _ = write!(t[0], "{}/{}", cfg.address, cfg.netmask.0.count_ones());
+        let _ = write!(t[1], "{}", cfg.gateway);
+        let _ = write!(t[2], "{}", cfg.dns);
+        self.v4_fields = t;
+    }
+
+    /// Automatic (DHCP) or manual IPv4 address on the Connection page.
+    fn set_v4_mode(&mut self, manual: bool) {
+        if manual {
+            if !self.v4_manual {
+                self.v4_manual = true;
+                self.v4_focus = 0;
+                self.v4_note = None;
+                if self.v4_fields[0].as_str().is_empty() {
+                    self.fill_manual();
+                }
+            }
+            return;
+        }
+        self.v4_manual = false;
+        let was_manual = self.net_state.and_then(|n| n.status).map(|s| s.dhcp_state)
+            == Some(libfoddi::net::DHCP_MANUAL);
+        if let (true, Some(net)) = (was_manual, self.net.as_mut()) {
+            match net.set_ipv4(None) {
+                Ok(()) => println!("settings: IPv4 address from DHCP"),
+                Err(e) => println!("settings: cannot switch to DHCP: error {e}"),
+            }
+            self.load_network();
+        }
+    }
+
+    /// Checks the manual address fields and hands them to netd, then
+    /// pings the gateway to tell whether the network answers.
+    fn save_manual(&mut self) {
+        let parsed = (|| {
+            let (a, p) = self.v4_fields[0].as_str().split_once('/')?;
+            let prefix: u32 = p.parse().ok().filter(|p| (1..=32).contains(p))?;
+            let field = |i: usize| {
+                let t = self.v4_fields[i].as_str();
+                if t.is_empty() { Some(Ipv4(0)) } else { Ipv4::parse(t) }
+            };
+            Some(Config {
+                address: Ipv4::parse(a)?,
+                netmask: Ipv4::mask(prefix),
+                gateway: field(1)?,
+                dns: field(2)?,
+            })
+        })();
+        let Some(cfg) = parsed else {
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        };
+        let Some(net) = self.net.as_mut() else { return };
+        if let Err(e) = net.set_ipv4(Some(cfg)) {
+            println!("settings: manual IPv4 address refused: error {e}");
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        }
+        println!(
+            "settings: manual IPv4 address {}/{}, gateway {}, DNS {}",
+            cfg.address,
+            cfg.netmask.0.count_ones(),
+            cfg.gateway,
+            cfg.dns
+        );
+        self.v4_note = if cfg.gateway.0 == 0 {
+            Some(("settings.net.manual.saved", false))
+        } else {
+            match net.ping(cfg.gateway) {
+                Ok(ms) => {
+                    println!("settings: gateway {} answered in {ms} ms", cfg.gateway);
+                    Some(("settings.net.manual.answers", false))
+                }
+                Err(e) => {
+                    println!("settings: gateway {} does not answer: error {e}", cfg.gateway);
+                    Some(("settings.net.manual.silent", true))
+                }
+            }
+        };
+        self.load_network();
+    }
+
+    /// A key typed on the Connection page goes into the focused field of
+    /// the manual address.
+    fn manual_key(&mut self, k: u32) -> bool {
+        if self.page != Page::Connection || !self.v4_manual {
+            return false;
+        }
+        let field = &mut self.v4_fields[self.v4_focus];
+        if k == key::ENTER {
+            self.save_manual();
+        } else if k == key::TAB {
+            self.v4_focus = (self.v4_focus + 1) % MANUAL_FIELDS.len();
+        } else if k == key::TAB | key::SHIFT {
+            self.v4_focus = (self.v4_focus + MANUAL_FIELDS.len() - 1) % MANUAL_FIELDS.len();
+        } else if k == key::BACKSPACE {
+            let len = field.as_str().len();
+            if len == 0 {
+                return false;
+            }
+            let mut shorter = Text::<18>::new();
+            let _ = shorter.write_str(&field.as_str()[..len - 1]);
+            *field = shorter;
+        } else if let Some(ch) =
+            char::from_u32(k).filter(|c| c.is_ascii_digit() || *c == '.' || *c == '/')
+        {
+            if field.as_str().len() >= 18 {
+                return false;
+            }
+            let _ = field.write_char(ch);
+        } else {
+            return false;
+        }
+        if k != key::ENTER {
+            self.v4_note = None;
+        }
+        true
+    }
+
     fn draw_firewall(&self, c: &mut Canvas) {
         let f = self.f;
         let lang = self.lang;
         // Title with breadcrumb: "Network & internet > Firewall".
         let crumb = self.crumb_rect();
         let crumb_color =
-            if self.hover == Some(Target::Crumb) { color::FOREGROUND } else { color::MUTED };
+            if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium28.draw(c, crumb.x, 52, tr(lang, NAV[NAV_NETWORK].0), crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::MUTED);
-        f.medium28.draw(c, crumb.right() + 32, 52, "Firewall", color::FOREGROUND);
+        ui::chevron(c, crumb.right() + 12, 36, color::muted());
+        f.medium28.draw(c, crumb.right() + 32, 52, "Firewall", color::foreground());
         let Some(n) = self.net_state else { return };
 
         // A new rule: port, protocol, who may connect.
         let r = ADD_CARD;
         Self::card(c, r, State::Normal);
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.add"), color::FOREGROUND);
+        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.add"), color::foreground());
         let placeholder = tr(lang, "settings.fw.port");
         ui::text_field(c, &f.regular14, PORT_FIELD, self.port.as_str(), placeholder, true, true);
         let hover = |t: fn(usize) -> Target| (0..2).find(|&i| self.hover == Some(t(i)));
@@ -1108,24 +1476,30 @@ impl Settings<'_> {
         let label = tr(lang, "settings.fw.allow");
         ui::button(c, &f.medium14, ADD_BUTTON, label, ButtonKind::Primary, state);
         let (note, col) = match self.rule_note {
-            Some((k, true)) => (tr(lang, k), color::DANGER),
-            Some((k, false)) => (tr(lang, k), color::MUTED),
-            None => (tr(lang, "settings.fw.add.hint"), color::MUTED),
+            Some((k, true)) => (tr(lang, k), color::danger()),
+            Some((k, false)) => (tr(lang, k), color::muted()),
+            None => (tr(lang, "settings.fw.add.hint"), color::muted()),
         };
         f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
 
         // The rules.
         let r = RULES_CARD;
         Self::card(c, r, State::Normal);
-        f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.allowed"), color::FOREGROUND);
+        f.medium14.draw(
+            c,
+            r.x + 20,
+            r.y + 30,
+            tr(lang, "settings.fw.allowed"),
+            color::foreground(),
+        );
         if n.firewall.rules == 0 {
             let none = tr(lang, "settings.fw.allowed.none");
-            f.regular14.draw(c, r.x + 20, r.y + 60, none, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 60, none, color::muted());
         }
         for (i, rule) in n.rules.iter().flatten().take(RULES_SHOWN).enumerate() {
             let y = r.y + 44 + i as i32 * RULE_ROW_H;
             if i > 0 {
-                c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::SEPARATOR);
+                c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::separator());
             }
             let mut key = Text::<48>::new();
             let name = match rule.name().strip_prefix('@') {
@@ -1137,7 +1511,7 @@ impl Settings<'_> {
                 None if rule.name().is_empty() => "\u{2014}",
                 None => rule.name(),
             };
-            f.regular14.draw_centered_v(c, r.x + 20, y, RULE_ROW_H, name, color::FOREGROUND);
+            f.regular14.draw_centered_v(c, r.x + 20, y, RULE_ROW_H, name, color::foreground());
             let mut value = Text::<48>::new();
             port_text(rule.proto, rule.port, &mut value);
             let scope = if rule.scope == Scope::Local {
@@ -1152,13 +1526,13 @@ impl Settings<'_> {
                 y,
                 RULE_ROW_H,
                 value.as_str(),
-                color::FOREGROUND,
+                color::foreground(),
             );
             let b = Self::remove_rect(i);
             if self.hover == Some(Target::RemoveRule(i)) {
-                c.fill_round_rect(b, 6, color::NAV_HOVER);
+                c.fill_round_rect(b, 6, color::nav_hover());
             }
-            icon::draw(c, icons::TRASH_2, b.x + 6, b.y + 6, 18, color::MUTED);
+            icon::draw(c, icons::TRASH_2, b.x + 6, b.y + 6, 18, color::muted());
         }
     }
 
@@ -1217,11 +1591,15 @@ impl Settings<'_> {
     }
 
     /// Reads the connection and the firewall from netd.
-    fn load_network(&mut self) {
+    fn connect_net(&mut self) {
         if self.net.is_none() {
             // Fails with "no device" when there is no network card.
             self.net = Net::connect(NETD, NET_BUF).ok();
         }
+    }
+
+    fn load_network(&mut self) {
+        self.connect_net();
         self.net_state = self.net.as_mut().and_then(|net| {
             let mut state = NetState {
                 config: net.config().ok()?,
@@ -1245,34 +1623,38 @@ impl Settings<'_> {
         let r = UPDATE_CARD;
         Self::card(c, r, State::Normal);
         let (glyph, tint, title) = match self.update_status.map(|s| s.state) {
-            _ if self.checking => (icons::REFRESH_CW, color::PRIMARY, "settings.updates.checking"),
-            None => (icons::CIRCLE_ALERT, color::MUTED, "settings.updates.unavailable"),
-            Some(Live) => (icons::INFO, color::MUTED, "settings.updates.live"),
-            Some(NoServer) => (icons::INFO, color::MUTED, "settings.updates.no_server"),
-            Some(NotChecked) => (icons::REFRESH_CW, color::MUTED, "settings.updates.not_checked"),
-            Some(UpToDate) => (icons::CIRCLE_CHECK, color::SUCCESS, "settings.updates.up_to_date"),
-            Some(Pending) => (icons::DOWNLOAD, color::PRIMARY, "settings.updates.pending"),
-            Some(Failed) => (icons::CIRCLE_ALERT, color::WARNING, "settings.updates.failed"),
+            _ if self.checking => {
+                (icons::REFRESH_CW, color::primary(), "settings.updates.checking")
+            }
+            None => (icons::CIRCLE_ALERT, color::muted(), "settings.updates.unavailable"),
+            Some(Live) => (icons::INFO, color::muted(), "settings.updates.live"),
+            Some(NoServer) => (icons::INFO, color::muted(), "settings.updates.no_server"),
+            Some(NotChecked) => (icons::REFRESH_CW, color::muted(), "settings.updates.not_checked"),
+            Some(UpToDate) => {
+                (icons::CIRCLE_CHECK, color::success(), "settings.updates.up_to_date")
+            }
+            Some(Pending) => (icons::DOWNLOAD, color::primary(), "settings.updates.pending"),
+            Some(Failed) => (icons::CIRCLE_ALERT, color::warning(), "settings.updates.failed"),
         };
         let t = Rect::new(r.x + 20, r.y + 34, 40, 40);
-        c.fill_round_rect(t, 10, color::NAV_FILL);
+        c.fill_round_rect(t, 10, color::nav_fill());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, tint);
         let mut buf = [0u8; 96];
         let pending = self.update_status.as_ref().map_or("", |s| s.pending_name());
         let title = tr_fmt(l, title, pending, &mut buf);
-        f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::FOREGROUND);
+        f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::foreground());
         // "FoddiOS 0.19.0 (build ...)", then "Last checked at 14:05".
         let mut vbuf = [0u8; 80];
         let version = self.version_text();
         let running = tr_fmt(l, "settings.updates.running", version.as_str(), &mut vbuf);
-        f.regular14.draw(c, r.x + 76, r.y + 64, running, color::MUTED);
+        f.regular14.draw(c, r.x + 76, r.y + 64, running, color::muted());
         if let Some(s) = self.update_status.filter(|s| s.checked_ms != 0) {
-            let at = foddi_locale::time::local(s.checked_ms);
+            let at = foddi_locale::time::local(libfoddi::syscall::time_zone(), s.checked_ms);
             let mut hm = Text::<8>::new();
             let _ = write!(hm, "{:02}:{:02}", at.hour, at.minute);
             let mut cbuf = [0u8; 48];
             let checked = tr_fmt(l, "settings.updates.checked", hm.as_str(), &mut cbuf);
-            f.regular14.draw(c, r.x + 76, r.y + 84, checked, color::MUTED);
+            f.regular14.draw(c, r.x + 76, r.y + 84, checked, color::muted());
         }
         if let Some(label) = self.update_action() {
             let kind = if label == "settings.updates.restart" {
@@ -1289,15 +1671,28 @@ impl Settings<'_> {
                 self.state(Target::UpdateButton),
             );
         }
+        // Restarting by itself at night: off unless turned on (servers).
+        if let Some(s) = self.update_status {
+            Self::card(c, UPDATE_AUTO, State::Normal);
+            self.toggle_row(
+                c,
+                UPDATE_AUTO,
+                "settings.updates.auto",
+                "settings.updates.auto.desc",
+                s.auto_restart,
+                Target::AutoRestart,
+                false,
+            );
+        }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_CARD.bottom() + 16, CONTENT_W, 148);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 208);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,
             info.x + 20,
             info.y + 34,
             tr(l, "settings.updates.how"),
-            color::FOREGROUND,
+            color::foreground(),
         );
         f.regular14.draw_wrapped(
             c,
@@ -1306,8 +1701,201 @@ impl Settings<'_> {
             info.w - 40,
             20,
             tr(l, "settings.updates.how.text"),
-            color::MUTED,
+            color::muted(),
         );
+        // The bundled apps, which also update on their own (ADR-0052).
+        let count = self.update_apps.iter().flatten().count() as i32;
+        if count == 0 {
+            return;
+        }
+        let apps = Rect::new(CONTENT_X, info.bottom() + 16, CONTENT_W, 50 + count * 26);
+        Self::card(c, apps, State::Normal);
+        f.semibold16.draw(
+            c,
+            apps.x + 20,
+            apps.y + 34,
+            tr(l, "settings.updates.apps"),
+            color::foreground(),
+        );
+        for (i, a) in self.update_apps.iter().flatten().enumerate() {
+            let y = apps.y + 60 + i as i32 * 26;
+            let mut key = Text::<32>::new();
+            let _ = write!(key, "app.{}", a.id());
+            f.regular14.draw(c, apps.x + 20, y, tr_dyn(l, key.as_str()), color::foreground());
+            let how = if a.updated {
+                "settings.updates.app_updated"
+            } else {
+                "settings.updates.app_system"
+            };
+            let mut buf = [0u8; 64];
+            let text = tr_fmt(l, how, a.name(), &mut buf);
+            f.regular14.draw(c, apps.x + 200, y, text, color::muted());
+        }
+    }
+
+    /// Switch `i` of the Optimization page.
+    fn opt_switch(i: usize) -> Rect {
+        let y = OPT_SWITCHES.y + OPT_ROW_H[..i].iter().sum::<i32>();
+        Rect::new(OPT_SWITCHES.x, y, OPT_SWITCHES.w, OPT_ROW_H[i])
+    }
+
+    fn draw_optimization(&self, c: &mut Canvas) {
+        let f = self.f;
+        let l = self.lang;
+        self.title(c, tr(l, "settings.nav.optimization"));
+        let r = OPT_HEAD;
+        Self::card(c, r, State::Normal);
+        let t = Rect::new(r.x + 20, r.y + 26, 40, 40);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SLIDERS_HORIZONTAL, t.x + 9, t.y + 9, 22, color::nav_active_text());
+        let Some(st) = self.opt_status else {
+            let title = tr(l, "settings.opt.unavailable");
+            f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
+            let desc = tr(l, "settings.opt.unavailable.desc");
+            f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
+            return;
+        };
+        let rules = st.rules;
+        let title = match (rules.enabled, rules.automatic) {
+            (false, _) => "settings.opt.off",
+            (true, true) => "settings.opt.on",
+            (true, false) => "settings.opt.suggest",
+        };
+        f.medium14.draw(c, r.x + 76, r.y + 34, tr(l, title), color::foreground());
+        // "Running...", "Not run yet" or "Last run 2026-12-17 03:00", then
+        // what that run did.
+        let mut line = Text::<128>::new();
+        let mut counts = Text::<128>::new();
+        if st.running {
+            let _ = line.write_str(tr(l, "settings.opt.running"));
+        } else if st.last_run == 0 {
+            let _ = line.write_str(tr(l, "settings.opt.never"));
+        } else {
+            let at = foddi_locale::time::local(libfoddi::syscall::time_zone(), st.last_run);
+            let mut arg = Text::<64>::new();
+            let _ = write!(
+                arg,
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                at.year, at.month, at.day, at.hour, at.minute
+            );
+            let mut buf = [0u8; 96];
+            let _ = line.write_str(tr_fmt(l, "settings.opt.last", arg.as_str(), &mut buf));
+            let mut n = Text::<16>::new();
+            let _ = write!(n, "{}", st.actions);
+            let _ = counts.write_str(tr_fmt(l, "settings.opt.actions", n.as_str(), &mut buf));
+            let mut n = Text::<16>::new();
+            let _ = write!(n, "{}", st.proposals);
+            let _ = counts.write_str(" \u{2022} ");
+            let _ = counts.write_str(tr_fmt(l, "settings.opt.proposals", n.as_str(), &mut buf));
+        }
+        f.regular14.draw(c, r.x + 76, r.y + 54, line.as_str(), color::muted());
+        f.regular14.draw(c, r.x + 76, r.y + 74, counts.as_str(), color::muted());
+        let state = if st.running { State::Disabled } else { self.state(Target::OptRun) };
+        let label = tr(l, "settings.opt.run");
+        ui::button(c, &f.medium14, OPT_RUN, label, ButtonKind::Secondary, state);
+
+        // The switches.
+        Self::card(c, OPT_SWITCHES, State::Normal);
+        let switches = [
+            ("settings.opt.enabled", "settings.opt.enabled.desc", rules.enabled),
+            ("settings.opt.claude", "settings.opt.claude.desc", rules.claude),
+            ("settings.opt.trim", "settings.opt.trim.desc", rules.trim),
+            ("settings.opt.defrag", "settings.opt.defrag.desc", rules.defrag),
+        ];
+        for (i, (title, desc, on)) in switches.into_iter().enumerate() {
+            let row = Self::opt_switch(i);
+            if i > 0 {
+                c.fill_rect(Rect::new(row.x + 20, row.y, row.w - 40, 1), color::separator());
+            }
+            self.toggle_row(c, row, title, desc, on, Target::OptSwitch(i), i == 1);
+        }
+
+        // How often, and whether to act or only suggest.
+        let r = OPT_PLAN;
+        Self::card(c, r, State::Normal);
+        let every = tr(l, "settings.opt.every");
+        f.medium14.draw(c, OPT_EVERY.x, r.y + 30, every, color::foreground());
+        let mode = tr(l, "settings.opt.mode");
+        f.medium14.draw(c, OPT_MODE.x, r.y + 30, mode, color::foreground());
+        let days = OPT_DAYS.iter().position(|&d| d == rules.every_days).unwrap_or(0);
+        let hover = |t: fn(usize) -> Target, n: usize| (0..n).find(|&i| self.hover == Some(t(i)));
+        let labels = [
+            tr(l, "settings.opt.every.1"),
+            tr(l, "settings.opt.every.3"),
+            tr(l, "settings.opt.every.7"),
+        ];
+        ui::segmented(c, &f.medium14, OPT_EVERY, labels, days, hover(Target::OptEvery, 3));
+        let labels = [tr(l, "settings.opt.mode.auto"), tr(l, "settings.opt.mode.suggest")];
+        let mode = usize::from(!rules.automatic);
+        ui::segmented(c, &f.medium14, OPT_MODE, labels, mode, hover(Target::OptMode, 2));
+        let mut hour = Text::<8>::new();
+        let _ = write!(hour, "{:02}:00", rules.hour);
+        let mut buf = [0u8; 512];
+        let note = tr_fmt(l, "settings.opt.note", hour.as_str(), &mut buf);
+        f.regular14.draw_wrapped(
+            c,
+            CONTENT_X + 4,
+            r.bottom() + 28,
+            CONTENT_W - 8,
+            20,
+            note,
+            color::muted(),
+        );
+    }
+
+    /// Asks optimd for its status; while a run goes on, looks again soon.
+    fn refresh_optimization(&mut self, d: &Display) {
+        self.opt_status = self.optimizer.status().ok();
+        let Some(st) = self.opt_status else {
+            self.opt_waiting = None;
+            return;
+        };
+        if self.opt_waiting.is_some_and(|b| !st.running && st.last_run != b) {
+            self.opt_waiting = None;
+            println!(
+                "settings: optimization finished: {} action(s), {} proposal(s)",
+                st.actions, st.proposals
+            );
+        }
+        if st.running || self.opt_waiting.is_some() {
+            let _ = libfoddi::ipc::notify_after(d.notification, OPT_TICK, 1000);
+        }
+    }
+
+    /// A click on the Optimization page.
+    fn optimization_click(&mut self, d: &Display, t: Target) {
+        let Some(st) = self.opt_status else { return };
+        let mut rules = st.rules;
+        match t {
+            Target::OptRun => {
+                match self.optimizer.run_now() {
+                    Ok(()) => {
+                        println!("settings: optimization started");
+                        self.opt_waiting = Some(st.last_run);
+                    }
+                    Err(e) => println!("settings: optimization not started: error {e}"),
+                }
+                self.refresh_optimization(d);
+                return;
+            }
+            Target::OptSwitch(0) => rules.enabled = !rules.enabled,
+            Target::OptSwitch(1) => rules.claude = !rules.claude,
+            Target::OptSwitch(2) => rules.trim = !rules.trim,
+            Target::OptSwitch(_) => rules.defrag = !rules.defrag,
+            Target::OptEvery(i) => rules.every_days = OPT_DAYS[i.min(2)],
+            Target::OptMode(i) => rules.automatic = i == 0,
+            _ => return,
+        }
+        match self.optimizer.set_rules(rules) {
+            Ok(()) => println!(
+                "settings: optimization {}, {}, every {} day(s)",
+                if rules.enabled { "on" } else { "off" },
+                if rules.automatic { "automatic" } else { "suggestions only" },
+                rules.every_days
+            ),
+            Err(e) => println!("settings: cannot change the optimization rules: error {e}"),
+        }
+        self.refresh_optimization(d);
     }
 
     /// Asks the update service for its status (or to check now).
@@ -1318,6 +1906,22 @@ impl Settings<'_> {
             Some(s) => println!("settings: updates: {:?}, {} build {}", s.state, s.name(), s.build),
             None => println!("settings: the update service did not answer"),
         }
+        self.update_apps = [None; 8];
+        for i in 0..self.update_apps.len() {
+            match self.updates.app_info(i as u64) {
+                Ok(Some(a)) => {
+                    println!(
+                        "settings: updates: app {} {} build {} ({})",
+                        a.id(),
+                        a.name(),
+                        a.build,
+                        if a.updated { "updated on its own" } else { "with the system" }
+                    );
+                    self.update_apps[i] = Some(a);
+                }
+                _ => break,
+            }
+        }
     }
 
     fn draw_claude(&self, c: &mut Canvas) {
@@ -1327,8 +1931,8 @@ impl Settings<'_> {
         let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
         let t = Rect::new(head.x + 20, head.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::BRAND_SOFT);
-        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::NAV_ACTIVE_TEXT);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let (title, desc) = match self.claude_status {
             Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),
             Some((false, _)) => {
@@ -1336,8 +1940,8 @@ impl Settings<'_> {
             }
             None => ("settings.claude.unavailable", "settings.claude.unavailable.desc"),
         };
-        f.medium14.draw(c, head.x + 76, head.y + 32, tr(self.lang, title), color::FOREGROUND);
-        f.regular14.draw(c, head.x + 76, head.y + 52, tr(self.lang, desc), color::MUTED);
+        f.medium14.draw(c, head.x + 76, head.y + 32, tr(self.lang, title), color::foreground());
+        f.regular14.draw(c, head.x + 76, head.y + 52, tr(self.lang, desc), color::muted());
         if self.connected() {
             let label = tr(self.lang, "claude.disconnect");
             let state = self.state(Target::Disconnect);
@@ -1358,7 +1962,7 @@ impl Settings<'_> {
                 r.x + 20,
                 r.y + 30,
                 tr(self.lang, "claude.key.label"),
-                color::FOREGROUND,
+                color::foreground(),
             );
             let mut shown = [0u8; KEY_MAX];
             let n = self.key_len.min(48);
@@ -1385,9 +1989,9 @@ impl Settings<'_> {
                 state,
             );
             let (note, col) = match self.key_note {
-                Some((k, true)) => (tr(self.lang, k), color::DANGER),
-                Some((k, false)) => (tr(self.lang, k), color::MUTED),
-                None => (tr(self.lang, "settings.claude.key.where"), color::MUTED),
+                Some((k, true)) => (tr(self.lang, k), color::danger()),
+                Some((k, false)) => (tr(self.lang, k), color::muted()),
+                None => (tr(self.lang, "settings.claude.key.where"), color::muted()),
             };
             f.regular14.draw_wrapped(c, r.x + 20, r.y + 104, r.w - 40, 19, note, col);
         }
@@ -1412,7 +2016,7 @@ impl Settings<'_> {
             CONTENT_W - 8,
             20,
             note,
-            color::MUTED,
+            color::muted(),
         );
     }
 
@@ -1422,9 +2026,9 @@ impl Settings<'_> {
         let head = Rect::new(CONTENT_X, 80, CONTENT_W, 88);
         Self::card(c, head, State::Normal);
         ui::logo(c, &f.medium28, Rect::new(head.x + 20, head.y + 20, 48, 48));
-        f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::FOREGROUND);
+        f.medium20.draw(c, head.x + 84, head.y + 42, "FoddiOS", color::foreground());
         let version = self.version_text();
-        f.regular14.draw(c, head.x + 84, head.y + 64, version.as_str(), color::MUTED);
+        f.regular14.draw(c, head.x + 84, head.y + 64, version.as_str(), color::muted());
 
         let mut screens = Text::<64>::new();
         for (n, o) in self.outputs.iter().flatten().enumerate() {
@@ -1461,7 +2065,7 @@ impl Settings<'_> {
             ARRANGE.w - 40,
             20,
             tr(self.lang, hint),
-            color::MUTED,
+            color::muted(),
         );
         let view = self.drag.map_or(View::fit(&self.outputs), |d| d.view);
         let old = c.set_clip(ARRANGE.inset(1));
@@ -1488,7 +2092,7 @@ impl Settings<'_> {
         let heading = tr_fmt(self.lang, "settings.display.n", num.as_str(), &mut n);
         let mut heading_buf = Text::<40>::new();
         let _ = heading_buf.write_str(heading);
-        f.medium16.draw(c, CONTENT_X, 328, heading_buf.as_str(), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 328, heading_buf.as_str(), color::foreground());
         let card = self.display_card();
         Self::card(c, card, State::Normal);
         let mut res = Text::<24>::new();
@@ -1498,10 +2102,17 @@ impl Settings<'_> {
         let rows = [("settings.resolution", res.as_str()), ("settings.position", pos.as_str())];
         for (i, (label, value)) in rows.iter().enumerate() {
             let r = Rect::new(card.x + 20, card.y + i as i32 * 44, card.w - 40, 44);
-            f.regular14.draw_centered_v(c, r.x, r.y, r.h, tr(self.lang, label), color::FOREGROUND);
+            f.regular14.draw_centered_v(
+                c,
+                r.x,
+                r.y,
+                r.h,
+                tr(self.lang, label),
+                color::foreground(),
+            );
             let w = f.medium14.width(value);
-            f.medium14.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::MUTED);
-            c.fill_rect(Rect::new(card.x + 1, r.bottom() - 1, card.w - 2, 1), color::SEPARATOR);
+            f.medium14.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::muted());
+            c.fill_rect(Rect::new(card.x + 1, r.bottom() - 1, card.w - 2, 1), color::separator());
         }
         let main = self.main_row();
         self.toggle_row(
@@ -1514,7 +2125,7 @@ impl Settings<'_> {
             false,
         );
 
-        f.medium16.draw(c, CONTENT_X, 524, tr(self.lang, "settings.pointer"), color::FOREGROUND);
+        f.medium16.draw(c, CONTENT_X, 524, tr(self.lang, "settings.pointer"), color::foreground());
         let ease = self.ease_row();
         Self::card(c, ease, State::Normal);
         self.toggle_row(
@@ -1547,13 +2158,21 @@ impl Settings<'_> {
             r.x + 20,
             r.y + 26,
             foddi_locale::tr_dyn(self.lang, title),
-            color::FOREGROUND,
+            color::foreground(),
         );
         let desc = foddi_locale::tr_dyn(self.lang, desc);
         if wrap {
-            f.regular14.draw_wrapped(c, r.x + 20, r.y + 46, tx - r.x - 40, 18, desc, color::MUTED);
+            f.regular14.draw_wrapped(
+                c,
+                r.x + 20,
+                r.y + 46,
+                tx - r.x - 40,
+                18,
+                desc,
+                color::muted(),
+            );
         } else {
-            f.regular14.draw(c, r.x + 20, r.y + 46, desc, color::MUTED);
+            f.regular14.draw(c, r.x + 20, r.y + 46, desc, color::muted());
         }
         ui::toggle(c, tx, ty, on, self.state(t));
     }
@@ -1563,16 +2182,16 @@ impl Settings<'_> {
         let r = r.inset(2);
         let selected = i == self.selected;
         let (fill, text) = if selected {
-            (color::PRIMARY, color::ON_PRIMARY)
+            (color::primary(), color::on_primary())
         } else if self.hover == Some(Target::Monitor(i)) {
-            (color::NAV_ACTIVE, color::NAV_ACTIVE_TEXT)
+            (color::nav_active(), color::nav_active_text())
         } else {
-            (color::NAV_FILL, color::FOREGROUND)
+            (color::nav_fill(), color::foreground())
         };
         c.fill_round_rect(
             r,
             6,
-            if selected { color::PRIMARY_PRESSED } else { color::CONTROL_BORDER },
+            if selected { color::primary_pressed() } else { color::control_border() },
         );
         c.fill_round_rect(r.inset(1), 5, fill);
         let mut n = Text::<4>::new();
@@ -1600,12 +2219,39 @@ impl Settings<'_> {
                 self.storage.reload();
                 "storage"
             }
+            Page::Health => {
+                self.health.reload();
+                "health"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
+            Page::Section(NAV_APPEARANCE) => "appearance",
+            Page::Section(NAV_TIME) => {
+                self.load_time();
+                "time"
+            }
+            Page::TimeZones => {
+                self.show_zone();
+                "time zones"
+            }
             Page::Section(NAV_ABOUT) => "about",
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
                 "updates"
+            }
+            Page::Section(NAV_OPTIMIZE) => {
+                self.opt_status = self.optimizer.status().ok();
+                match self.opt_status {
+                    Some(s) => println!(
+                        "settings: optimization {}, last run {}, {} action(s), {} proposal(s)",
+                        if s.rules.enabled { "on" } else { "off" },
+                        s.last_run,
+                        s.actions,
+                        s.proposals
+                    ),
+                    None => println!("settings: the optimization service did not answer"),
+                }
+                "optimization"
             }
             Page::Section(NAV_CLAUDE) => {
                 // Reach claude-d only when needed: it waits for the disk,
@@ -1631,9 +2277,28 @@ impl Settings<'_> {
                 self.load_network();
                 "firewall"
             }
+            Page::Devices => {
+                self.reload_devices();
+                self.load_device_files();
+                let d = self.devices;
+                println!(
+                    "settings: devices: discovery {}, {} device(s)",
+                    if d.allowed == Some(true) { "on" } else { "off" },
+                    d.total
+                );
+                "devices"
+            }
             Page::Connection => {
                 self.load_network();
-                if let Some(st) = self.net_state.and_then(|n| n.status) {
+                let status = self.net_state.and_then(|n| n.status);
+                self.v4_manual = status.is_some_and(|s| s.dhcp_state == libfoddi::net::DHCP_MANUAL);
+                self.v4_note = None;
+                self.v4_focus = 0;
+                self.v4_fields = [Text::new(), Text::new(), Text::new()];
+                if self.v4_manual {
+                    self.fill_manual();
+                }
+                if let Some(st) = status {
                     let mut v4 = Text::<24>::new();
                     match st.ipv4 {
                         Some(cfg) => {
@@ -1656,6 +2321,20 @@ impl Settings<'_> {
                     }
                 }
                 "connection"
+            }
+            Page::Section(NAV_SECURITY) => {
+                self.security.reload();
+                match self.security.summary {
+                    Some(s) => println!(
+                        "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
+                        foddi_scan::score::score(&s),
+                        s.findings(),
+                        s.listening,
+                        s.exposed
+                    ),
+                    None => println!("settings: security: securityd not reachable"),
+                }
+                "security"
             }
             Page::Section(_) => "soon",
         };
@@ -1733,13 +2412,33 @@ impl Settings<'_> {
                     self.claude_status = cl.status().ok();
                 }
             }
+            Target::SyncNow | Target::AutoTime | Target::Server(_) | Target::Zone(_) => {
+                self.time_activate(t)
+            }
+            Target::ZoneRow => self.open(Page::TimeZones),
+            Target::Mode(_) | Target::Theme(_) => {
+                if let Some(a) = appearance::chosen(t) {
+                    self.set_appearance(d, a);
+                }
+            }
             Target::Row(0) => self.open(Page::Displays),
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
+            Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
+            Target::HealthRule(i, k) => self.health_click(i, k),
+            Target::HealthDiagnose => self.health_diagnose_click(),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
+            Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
+                self.optimization_click(d, t)
+            }
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::Connection => self.open(Page::Connection),
+            Target::Devices => self.open(Page::Devices),
+            Target::Discovery => self.discovery_click(),
+            Target::V4Mode(i) => self.set_v4_mode(i == 1),
+            Target::V4Field(i) => self.v4_focus = i,
+            Target::V4Save => self.save_manual(),
             Target::PortField => {}
             Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
             Target::RuleScope(i) => {
@@ -1781,6 +2480,23 @@ impl Settings<'_> {
                     self.claude_status = cl.status().ok();
                 }
             }
+            Target::Sharing => {
+                let on = !self.sharing;
+                let result = match self.sharing_disk.as_mut() {
+                    Some(m) => libfoddi::sharing::set(m, on),
+                    None => Err(libfoddi::syscall::ENODEV),
+                };
+                match result {
+                    Ok(()) => {
+                        self.sharing = on;
+                        println!(
+                            "settings: remote administration and sharing {}",
+                            if on { "on" } else { "off" }
+                        );
+                    }
+                    Err(e) => println!("settings: cannot change sharing: error {e}"),
+                }
+            }
             Target::Ping => {
                 if let (Some(net), Some(n)) = (self.net.as_mut(), self.net_state) {
                     let scope =
@@ -1790,6 +2506,19 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the ping policy: error {e}"),
                     }
                     self.load_network();
+                }
+            }
+            Target::AutoRestart => {
+                let on = !self.update_status.is_some_and(|s| s.auto_restart);
+                match self.updates.set_auto_restart(on) {
+                    Ok(s) => {
+                        println!(
+                            "settings: updates: restart at night {}",
+                            if on { "on" } else { "off" }
+                        );
+                        self.update_status = Some(s);
+                    }
+                    Err(e) => println!("settings: cannot change the restart setting: error {e}"),
                 }
             }
             Target::UpdateButton => match self.update_status.map(|s| s.state) {
@@ -1855,7 +2584,10 @@ impl Settings<'_> {
             return true;
         }
         if e.is(EventKind::Key) {
-            return self.key_event(e.code) || self.port_key(e.code);
+            return self.key_event(e.code) || self.port_key(e.code) || self.manual_key(e.code);
+        }
+        if e.is(EventKind::Scroll) {
+            return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -1926,11 +2658,12 @@ fn main() -> i32 {
     for (k, w) in args[1..4].iter().enumerate() {
         name_bytes[k * 8..k * 8 + 8].copy_from_slice(&w.to_le_bytes());
     }
-    let len = ((args[0] >> 8) as usize).min(24);
+    let len = ((args[0] >> 8) as usize & 0xff).min(24);
     let mut name = Text::<24>::new();
     let _ = name.write_str(core::str::from_utf8(&name_bytes[..len]).unwrap_or(""));
 
     let Ok(mut d) = Display::connect(0) else { return 1 };
+    foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
     let Ok(mut win) = d.create(
         W,
@@ -1942,6 +2675,8 @@ fn main() -> i32 {
     ) else {
         return 1;
     };
+    let mut sharing_disk = libfoddi::fs::Mount::connect(VFS, "disk", SHARING_BUF).ok();
+    let sharing = sharing_disk.as_mut().is_some_and(libfoddi::sharing::enabled);
     let mut s = Settings {
         f: &f,
         lang,
@@ -1960,14 +2695,32 @@ fn main() -> i32 {
         net: None,
         net_state: None,
         port: Text::new(),
+        v4_manual: false,
+        v4_fields: [Text::new(), Text::new(), Text::new()],
+        v4_focus: 0,
+        v4_note: None,
         rule_proto: Proto::Tcp,
         rule_scope: Scope::Local,
         rule_note: None,
         updates: Updates::new(UPDATES),
         storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
+        optimizer: libfoddi::optimize::Optimizer(OPTIMIZE),
+        opt_status: None,
+        opt_waiting: None,
+        health: health::Page::new(),
+        devices: devices::Page::new(),
+        security: security::Page::new(),
         update_status: None,
+        update_apps: [None; 8],
         checking: false,
         remote: read_remote(),
+        sharing,
+        sharing_at_start: sharing,
+        sharing_disk,
+        time: Some(libfoddi::timesvc::TimeService::new(TIME)),
+        time_info: None,
+        zone_scroll: 0,
+        syncing: false,
     };
     if let Some(r) = &s.remote {
         println!("settings: remote administration at {}", r.url.as_str());
@@ -1978,6 +2731,10 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
+    // Opened from the taskbar calendar: straight to Date & time.
+    if (args[0] >> 24) & 0xff == 1 {
+        s.open(Page::Section(NAV_TIME));
+    }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
         let mut c = Canvas::new(win.pixels(), w, h, w as usize);
@@ -2000,10 +2757,19 @@ fn main() -> i32 {
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
             dirty = true;
         }
+        if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
+            s.refresh_optimization(&d);
+            dirty = true;
+        }
         while let Some(e) = d.next_event() {
             if e.is(EventKind::Close) {
                 println!("settings: closed");
                 return 0;
+            }
+            if e.is(EventKind::AppearanceChanged) {
+                foddi_gfx::theme::apply(e.code);
+                dirty = true;
+                continue;
             }
             if e.is(EventKind::Resize) {
                 // Maximized or restored: draw at the new size, then show it.
@@ -2020,6 +2786,18 @@ fn main() -> i32 {
         }
         if dirty {
             redraw(&s, &mut win, &d);
+        }
+        if s.syncing {
+            s.sync_now();
+            redraw(&s, &mut win, &d);
+        }
+        if s.page == Page::Devices {
+            // netd keeps sweeping: show what it found since.
+            let before = (s.devices.allowed, s.devices.total);
+            s.reload_devices();
+            if (s.devices.allowed, s.devices.total) != before {
+                redraw(&s, &mut win, &d);
+            }
         }
         if s.checking {
             // The page says "Checking..." while the service checks.

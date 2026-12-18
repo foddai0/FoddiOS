@@ -97,17 +97,103 @@ fn fail(s: &Storage, d: usize) -> Result<(), i64> {
     Ok(())
 }
 
+/// Fills a chunk of a test file: byte i of chunk k of file `which`.
+fn pattern(which: u8, k: usize, out: &mut [u8]) {
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = which.wrapping_mul(31).wrapping_add(k as u8).wrapping_add((i % 251) as u8);
+    }
+}
+
+const CHUNKS: usize = 24;
+const CHUNK: usize = 4096;
+
+/// Maintenance (ADR-0048) on `/volN`: two files written in turns are
+/// fragmented; the analysis must see it, defragmentation must make them
+/// whole without changing a byte, and TRIM must run where the disk can.
+fn maintenance(s: &Storage, n: u32, buf: u64) -> Result<(), i64> {
+    let mut name = [0u8; 8];
+    let mut m = Mount::connect(VFS, vol_name(n, &mut name), buf)?;
+    let mut a = m.create("frag-a.bin", false)?;
+    let mut b = m.create("frag-b.bin", false)?;
+    let mut chunk = [0u8; CHUNK];
+    for k in 0..CHUNKS {
+        pattern(1, k, &mut chunk);
+        m.write_all(&mut a, (k * CHUNK) as u64, &chunk)?;
+        pattern(2, k, &mut chunk);
+        m.write_all(&mut b, (k * CHUNK) as u64, &chunk)?;
+    }
+    m.close(a);
+    m.close(b);
+    let before = s.analyze(n)?;
+    println!(
+        "disk-check: /{} analysed: {} files, {} fragmented, {}%",
+        vol_name(n, &mut name),
+        before.files,
+        before.fragmented,
+        before.percent()
+    );
+    if before.fragmented < 2 {
+        println!("disk-check: FAILED: the files written in turns are not fragmented");
+        return Err(-4);
+    }
+    let mut moved = 0;
+    for _ in 0..16 {
+        let step = s.defrag(n, 1)?;
+        moved += step.moved;
+        if step.left == 0 || step.moved == 0 {
+            break;
+        }
+    }
+    let after = s.analyze(n)?;
+    println!("disk-check: defragmented: {moved} moved, {} fragmented left", after.fragmented);
+    if after.fragmented != 0 {
+        return Err(-4);
+    }
+    // Every byte is still where it was.
+    let mut back = [0u8; CHUNK];
+    for (which, file) in [(1u8, "frag-a.bin"), (2, "frag-b.bin")] {
+        let f = m.open(file)?;
+        for k in 0..CHUNKS {
+            pattern(which, k, &mut chunk);
+            let mut got = 0;
+            while got < CHUNK {
+                let r = m.read(&f, (k * CHUNK + got) as u64, &mut back[got..])?;
+                if r == 0 {
+                    break;
+                }
+                got += r;
+            }
+            if got != CHUNK || back != chunk {
+                println!("disk-check: FAILED: {file} changed by defragmentation");
+                return Err(-4);
+            }
+        }
+        m.close(f);
+    }
+    println!("disk-check: defragmented files intact");
+    match s.trim(n) {
+        Ok(sectors) => {
+            println!("disk-check: /{} trimmed: {sectors} sectors", vol_name(n, &mut name))
+        }
+        Err(e) => println!("disk-check: /{} not trimmed: error {e}", vol_name(n, &mut name)),
+    }
+    Ok(())
+}
+
 fn run(s: &Storage) -> Result<bool, i64> {
     let count = s.disks()?;
     let mut scratch = None;
     let mut mirror_disk = None;
     for d in 0..count {
         let disk = s.disk(d)?;
+        let id = s.identify(d).unwrap_or_default();
         println!(
-            "disk-check: disk {}: '{}', {} MiB{}",
+            "disk-check: disk {}: '{}', {} MiB, {:?}{}{}",
             d + 1,
             disk.model(),
             disk.sectors / 2048,
+            id.media,
+            if id.trim() { ", TRIM" } else { "" },
             if disk.flags & stg::DISK_SYSTEM != 0 { ", system" } else { "" }
         );
         if disk.flags & stg::DISK_SYSTEM != 0 && s.new_table(d) != Err(EPERM) {
@@ -211,7 +297,20 @@ fn run(s: &Storage) -> Result<bool, i64> {
         if !degraded || !repaired {
             return Err(-3);
         }
+        // TRIM through the mirror (both members).
+        match s.trim(vm) {
+            Ok(n) => println!("disk-check: mirror trimmed: {n} sectors"),
+            Err(e) => println!("disk-check: mirror not trimmed: error {e}"),
+        }
     }
+    maintenance(s, va, 0x7000_0000)?;
+    let (total, free, vols) = s.usage(d)?;
+    println!(
+        "disk-check: disk {} usage: {vols} volume(s), {} of {} KiB free",
+        d + 1,
+        free / 1024,
+        total / 1024
+    );
     Ok(gone)
 }
 

@@ -6,7 +6,8 @@
 //! icon per app: a short bar under an icon marks a running app, a longer
 //! orange bar the app in front, and a click opens the app or brings its
 //! window to the front. At the right are the system icons (Claude, the
-//! language) and the time and date.
+//! language) and the time and date; a click on the time and date opens
+//! the calendar flyout (`calendar`).
 
 use core::fmt::Write;
 
@@ -14,6 +15,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
+use foddi_keymap::Layout;
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
@@ -24,9 +26,13 @@ use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
+use crate::calendar::{self, Calendar, Part};
+use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
+use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, TIMER_CLOCK, TIMER_DISKS};
+use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
+use libfoddi::fs::Mount;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -70,7 +76,10 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // `Display` is for apps that need no service (none yet)
 enum Service {
+    /// Nothing besides the display (`service none` in `app.txt`).
+    Display,
     /// The vfs (reads and writes files).
     Files,
     /// claude-d (talks to Claude).
@@ -86,6 +95,8 @@ enum Service {
     System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
+    /// Disk management (`storaged`): the Disk Manager.
+    Storage,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -96,71 +107,15 @@ const INSTALLER: usize = usize::MAX - 1;
 /// netd badges for apps start above this (init uses 1 and 2).
 const NET_BADGE_BASE: u64 = 0x1000;
 
-/// The Claude app, opened by the Ctrl+Space shortcut too.
-const CLAUDE_APP: usize = 3;
+/// An app tile in the theme's accent colour instead of its own.
+const BRAND_TILE: Color = Color(1 << 24);
 
-/// The first apps have a button on the taskbar; the rest are only in the
-/// Start menu.
-const PINNED: usize = 6;
+/// The colour of an app's tile.
+fn tile_color(c: Color) -> Color {
+    if c == BRAND_TILE { color::primary() } else { c }
+}
 
-const APPS: [App; 7] = [
-    App {
-        program: "welcome",
-        title: "app.welcome",
-        glyph: icons::HAND,
-        color: Color::hex(0xec7a32),
-        system: false,
-        service: Service::Installer,
-    },
-    App {
-        program: "files",
-        title: "app.files",
-        glyph: icons::FOLDER,
-        color: Color::hex(0x3b82f6),
-        system: false,
-        service: Service::Files,
-    },
-    App {
-        program: "settings",
-        title: "app.settings",
-        glyph: icons::SETTINGS,
-        color: Color::hex(0x6b7280),
-        system: true,
-        service: Service::ClaudeSettings,
-    },
-    App {
-        program: "claude",
-        title: "app.claude",
-        glyph: icons::SPARKLES,
-        color: Color::hex(0xd97757),
-        system: false,
-        service: Service::Claude,
-    },
-    App {
-        program: "about",
-        title: "app.about",
-        glyph: icons::INFO,
-        color: Color::hex(0x14b8a6),
-        system: false,
-        service: Service::Updates,
-    },
-    App {
-        program: "browser",
-        title: "app.browser",
-        glyph: icons::GLOBE,
-        color: Color::hex(0x0ea5e9),
-        system: false,
-        service: Service::Net,
-    },
-    App {
-        program: "taskmgr",
-        title: "app.taskmgr",
-        glyph: icons::CPU,
-        color: Color::hex(0x8b5cf6),
-        system: false,
-        service: Service::System,
-    },
-];
+include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
@@ -170,6 +125,10 @@ enum Target {
     App(usize),
     /// The Claude icon among the system icons.
     TrayClaude,
+    /// The keyboard layout among the system icons (a click switches it).
+    TrayLayout,
+    /// The time and date (a click opens the calendar).
+    TrayClock,
     MenuItem(usize),
     /// The power buttons at the bottom of the Start menu.
     Restart,
@@ -212,6 +171,10 @@ pub struct Desktop<'a> {
     bar: Surface,
     menu: Surface,
     menu_open: bool,
+    /// What the user typed while the Start menu is open: the apps whose
+    /// name or id contains it (ASCII, lower case).
+    query: [u8; 24],
+    query_len: usize,
     tasks: [Option<Task>; MAX_TASKS],
     running: [Option<Running>; MAX_RUNNING],
     hover: Option<Target>,
@@ -222,6 +185,17 @@ pub struct Desktop<'a> {
     net_badge: u64,
     /// The disk alert card, if it could be made.
     notice: Option<Notice>,
+    health: Option<HealthCard>,
+    /// The keyboard layout.
+    layout: Layout,
+    /// The disk, where the appearance (when Settings changes it) and the
+    /// keyboard layout are saved.
+    disk: Option<Mount>,
+    /// The calendar flyout above the clock, if it could be made.
+    calendar: Option<Calendar>,
+    /// The page the next start of Settings opens on (start argument 0,
+    /// bits 24-31; 0 = Home).
+    settings_page: u64,
 }
 
 impl<'a> Desktop<'a> {
@@ -230,7 +204,13 @@ impl<'a> Desktop<'a> {
         fonts: &'a Fonts,
         lang: Lang,
         name: &Name,
+        mut disk: Option<Mount>,
     ) -> Result<Desktop<'a>, i64> {
+        let layout = crate::profile::load_layout(&mut disk);
+        match d.set_keyboard_layout(layout) {
+            Ok(()) => println!("shell: keyboard layout {}", layout.code()),
+            Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+        }
         let outputs = d.outputs();
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
@@ -258,6 +238,8 @@ impl<'a> Desktop<'a> {
             bar,
             menu,
             menu_open: false,
+            query: [0; 24],
+            query_len: 0,
             tasks: [None; MAX_TASKS],
             running: [None; MAX_RUNNING],
             hover: None,
@@ -265,7 +247,15 @@ impl<'a> Desktop<'a> {
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
             notice: None,
+            health: None,
+            layout,
+            disk,
+            calendar: None,
+            settings_page: 0,
         };
+        let (cx, cy) = calendar_origin(p.x, p.y, w, h);
+        desk.calendar =
+            Calendar::new(d, cx, cy).map_err(|e| println!("shell: no calendar: error {e}")).ok();
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
@@ -275,6 +265,16 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no notification card: error {e}"))
             .ok();
         desk.check_disks(d);
+        desk.health = HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, STRIP_H, TIMER_HEALTH)
+            .map_err(|e| println!("shell: no health card: error {e}"))
+            .ok();
+        desk.check_health(d);
+        // The power button shuts down like Start > Shut down (ADR-0071).
+        match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
+            Ok(true) => println!("shell: the power button shuts down the computer"),
+            Ok(false) => println!("shell: this computer has no power button the system can see"),
+            Err(e) => println!("shell: cannot watch the power button: error {e}"),
+        }
         desk.log_bar();
         println!("shell: desktop ready");
         Ok(desk)
@@ -339,6 +339,25 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Settings changed the theme or the mode: redraw everything and save
+    /// it for the next boot.
+    fn restyle(&mut self, d: &mut Display, code: u32) {
+        foddi_gfx::theme::apply(code);
+        for (s, _) in self.walls.iter_mut().flatten() {
+            draw_wallpaper(s);
+            let _ = d.present_all(s);
+        }
+        self.draw_bar(d);
+        self.draw_menu(d);
+        if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
+            cal.draw(d, self.fonts, self.lang);
+        }
+        if let Some(n) = self.notice.as_mut() {
+            n.restyle(d, self.fonts, self.lang);
+        }
+        profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
+    }
+
     /// Screens were added or rearranged: follow the main one.
     fn outputs_changed(&mut self, d: &mut Display) {
         let outputs = d.outputs();
@@ -354,6 +373,11 @@ impl<'a> Desktop<'a> {
         }
         let (mx, my) = menu_origin(p.x, p.y, p.width, p.height, self.menu.height);
         let _ = d.move_to(&self.menu, mx, my);
+        self.set_calendar(d, false);
+        if let Some(cal) = &self.calendar {
+            let (cx, cy) = calendar_origin(p.x, p.y, p.width, p.height);
+            let _ = d.move_to(&cal.surface, cx, cy);
+        }
         let n = outputs.iter().flatten().count();
         println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
         self.log_bar();
@@ -431,25 +455,31 @@ impl<'a> Desktop<'a> {
         let claude = self.claude_rect();
         let claude_state = self.state(Target::TrayClaude);
         let lang_r = self.lang_rect();
+        let layout_state = self.state(Target::TrayLayout);
+        let layout = self.layout;
         let clock = self.clock_rect();
-        let now = time::local(syscall::time_now_ms());
+        let clock_open = self.calendar.as_ref().is_some_and(|c| c.open);
+        let clock_state = if clock_open { State::Hover } else { self.state(Target::TrayClock) };
+        let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         let tip = match self.hover {
             Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
+            Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
         };
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
         // The bar: translucent graphite with a hairline on top.
         let bar = Rect::new(0, BAR_Y, w, BAR_H);
-        c.fill_rect_alpha(bar, Color::hex(0x1a181c), 228);
-        c.fill_rect_alpha(Rect::new(0, BAR_Y, w, 1), Color::hex(0xffffff), 26);
+        c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
+        let edge = Rect::new(0, BAR_Y, w, 1);
+        c.fill_rect_alpha(edge, color::taskbar_edge(), color::taskbar_edge_alpha());
 
         // Start: the FoddiOS mark on an orange tile.
         hover_pill(&mut c, start, if menu_open { State::Hover } else { start_state });
         let tile = centred(start, TILE);
-        c.fill_round_rect(tile, 8, color::PRIMARY);
+        c.fill_round_rect(tile, 8, color::primary());
         let mark = "F";
         let mw = f.semibold18.width(mark);
         f.semibold18.draw_centered_v(
@@ -458,7 +488,7 @@ impl<'a> Desktop<'a> {
             tile.y,
             tile.h,
             mark,
-            color::ON_PRIMARY,
+            color::on_primary(),
         );
 
         // The apps: a coloured tile with a white line icon, and a bar under
@@ -474,12 +504,16 @@ impl<'a> Desktop<'a> {
             let lift = if states[i] == State::Pressed { 1 } else { 0 };
             let t = centred(r, TILE);
             let t = Rect::new(t.x, t.y + lift, t.w, t.h);
-            c.fill_round_rect(t, 8, if ready { app.color } else { color::TILE_DISABLED });
+            c.fill_round_rect(
+                t,
+                8,
+                if ready { tile_color(app.color) } else { color::tile_disabled() },
+            );
             let s = 18;
-            let glyph = if ready { color::ON_PRIMARY } else { color::MUTED };
+            let glyph = if ready { color::on_tile() } else { color::muted() };
             icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, glyph);
             if open[i] {
-                let (iw, col) = if front[i] { (16, color::PRIMARY) } else { (6, color::MUTED) };
+                let (iw, col) = if front[i] { (16, color::primary()) } else { (6, color::muted()) };
                 let line = Rect::new(r.x + (r.w - iw) / 2, r.bottom() - 3, iw, 3);
                 c.fill_round_rect(line, 1, col);
             }
@@ -494,9 +528,10 @@ impl<'a> Desktop<'a> {
             claude.x + (claude.w - s) / 2,
             claude.y + (claude.h - s) / 2,
             s,
-            Color::hex(0xd97757),
+            Color::hex(0x6366f1),
         );
-        let code = tr(lang, "taskbar.lang");
+        hover_pill(&mut c, lang_r, layout_state);
+        let code = tr(lang, layout_label(layout));
         let cw = f.medium14.width(code);
         f.medium14.draw_centered_v(
             &mut c,
@@ -504,8 +539,9 @@ impl<'a> Desktop<'a> {
             lang_r.y,
             lang_r.h,
             code,
-            color::FOREGROUND,
+            color::foreground(),
         );
+        hover_pill(&mut c, clock, clock_state);
         let mut time_text = Text::<8>::new();
         let _ = write!(time_text, "{:02}:{:02}", now.hour, now.minute);
         let days = time::days_from_civil(now.year, now.month, now.day);
@@ -523,20 +559,77 @@ impl<'a> Desktop<'a> {
         );
         let right = clock.right() - 8;
         let tw = f.medium14.width(time_text.as_str());
-        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::FOREGROUND);
+        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::foreground());
         let dw = f.regular14.width(date_text.as_str());
-        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::MUTED);
+        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::muted());
 
         // The name of the button under the pointer, above it.
         if let Some((r, label)) = tip {
             let lw = f.medium14.width(label) + 20;
             let x = (r.x + r.w / 2 - lw / 2).clamp(4, w - 4 - lw);
             let tip = Rect::new(x, BAR_Y - 34, lw, 26);
-            c.fill_round_rect_alpha(tip, 7, Color::hex(0x2a2427), 236);
-            c.stroke_round_rect(tip, 7, 1, Color::hex(0x55494a));
-            f.medium14.draw_centered_v(&mut c, tip.x + 10, tip.y, tip.h, label, color::FOREGROUND);
+            c.fill_round_rect_alpha(tip, 7, color::tooltip(), 236);
+            c.stroke_round_rect(tip, 7, 1, color::tooltip_border());
+            f.medium14.draw_centered_v(
+                &mut c,
+                tip.x + 10,
+                tip.y,
+                tip.h,
+                label,
+                color::foreground(),
+            );
         }
         let _ = d.present_all(&self.bar);
+    }
+
+    fn query(&self) -> &str {
+        core::str::from_utf8(&self.query[..self.query_len]).unwrap_or("")
+    }
+
+    /// True when app `i` matches what was typed in the Start menu.
+    fn matches(&self, i: usize) -> bool {
+        let q = self.query();
+        if q.is_empty() {
+            return true;
+        }
+        let has = |s: &str| {
+            s.as_bytes()
+                .windows(q.len())
+                .any(|w| w.iter().zip(q.bytes()).all(|(a, b)| a.to_ascii_lowercase() == b))
+        };
+        has(APPS[i].program) || has(tr(self.lang, APPS[i].title))
+    }
+
+    /// The app shown in row `row` of the Start menu.
+    fn menu_app(&self, row: usize) -> Option<usize> {
+        (0..APPS.len()).filter(|&i| self.matches(i)).nth(row)
+    }
+
+    /// A key while the Start menu is open: typing searches, Enter opens
+    /// the first app found, Escape closes the menu.
+    fn menu_key(&mut self, d: &Display, code: u32) {
+        match code {
+            key::ESCAPE => return self.set_menu(d, false),
+            key::ENTER => {
+                if let Some(i) = self.menu_app(0).filter(|&i| !APPS[i].program.is_empty()) {
+                    println!(
+                        "shell: start menu search '{}' opens {}",
+                        self.query(),
+                        APPS[i].program
+                    );
+                    self.set_menu(d, false);
+                    self.open_app(d, i);
+                }
+                return;
+            }
+            key::BACKSPACE => self.query_len = self.query_len.saturating_sub(1),
+            c if (0x20..0x7f).contains(&c) && self.query_len < self.query.len() => {
+                self.query[self.query_len] = (c as u8).to_ascii_lowercase();
+                self.query_len += 1;
+            }
+            _ => return,
+        }
+        self.draw_menu(d);
     }
 
     /// Menu rows in menu-surface coordinates.
@@ -558,14 +651,13 @@ impl<'a> Desktop<'a> {
         let f = self.fonts;
         let m = MENU_MARGIN;
         let (w, h) = (self.menu.width, self.menu.height);
-        let states: [State; APPS.len()] = core::array::from_fn(|i| {
-            if APPS[i].program.is_empty() {
-                State::Disabled
-            } else {
-                self.state(Target::MenuItem(i))
-            }
+        let states: [State; APPS.len()] = core::array::from_fn(|row| match self.menu_app(row) {
+            Some(i) if !APPS[i].program.is_empty() => self.state(Target::MenuItem(row)),
+            _ => State::Disabled,
         });
         let rows = self.menu_rows();
+        let visible: [Option<usize>; APPS.len()] = core::array::from_fn(|row| self.menu_app(row));
+        let (query, query_len) = (self.query, self.query_len);
         let power = self.power_rects();
         let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
         let name = self.name;
@@ -573,12 +665,12 @@ impl<'a> Desktop<'a> {
         let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
         c.clear();
         let panel = Rect::new(m, m, MENU_W, h - 2 * m);
-        c.drop_shadow(panel, 12, 14, 4, Color::hex(0x000000), 140);
-        c.fill_round_rect(panel, 12, color::CONTROL_BORDER);
-        c.fill_round_rect(panel.inset(1), 11, color::SURFACE);
+        c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
+        c.fill_round_rect(panel, 12, color::control_border());
+        c.fill_round_rect(panel.inset(1), 11, color::surface());
         // Header: avatar with the initial, name, system name.
         let avatar = Rect::new(m + 16, m + 16, 40, 40);
-        c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::PRIMARY);
+        c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::primary());
         let initial = name.as_str().chars().next().unwrap_or('?');
         let mut buf = [0u8; 4];
         let initial = initial.to_uppercase().next().unwrap_or(initial).encode_utf8(&mut buf);
@@ -589,50 +681,78 @@ impl<'a> Desktop<'a> {
             avatar.y,
             40,
             initial,
-            color::ON_PRIMARY,
+            color::on_primary(),
         );
-        f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::FOREGROUND);
-        f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::MUTED);
-        c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::SEPARATOR);
-        for (i, app) in APPS.iter().enumerate() {
+        f.semibold16.draw(&mut c, m + 68, m + 33, name.as_str(), color::foreground());
+        if query_len == 0 {
+            f.regular14.draw(&mut c, m + 68, m + 52, "FoddiOS", color::muted());
+        } else {
+            let mut buf = [0u8; 64];
+            let q = core::str::from_utf8(&query[..query_len]).unwrap_or("");
+            let text = foddi_locale::tr_fmt(lang, "menu.search", q, &mut buf);
+            f.regular14.draw(&mut c, m + 68, m + 52, text, color::primary());
+        }
+        c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::separator());
+        let mut shown = 0;
+        for (row, i) in visible.iter().enumerate().filter_map(|(r, i)| Some((r, (*i)?))) {
+            shown += 1;
+            let app = &APPS[i];
             let label = tr(lang, app.title);
-            ui::menu_item(&mut c, &f.medium14, rows[i], app.color, app.glyph, label, states[i]);
+            let tile = tile_color(app.color);
+            ui::menu_item(&mut c, &f.medium14, rows[row], tile, app.glyph, label, states[row]);
             if app.program.is_empty() {
                 let soon = tr(lang, "menu.soon");
                 let sw = f.regular14.width(soon);
-                let r = rows[i];
+                let r = rows[row];
                 f.regular14.draw_centered_v(
                     &mut c,
                     r.right() - 10 - sw,
                     r.y,
                     r.h,
                     soon,
-                    color::MUTED,
+                    color::muted(),
                 );
             }
         }
+        if shown == 0 {
+            let r = rows[0];
+            f.regular14.draw_centered_v(
+                &mut c,
+                r.x + 12,
+                r.y,
+                r.h,
+                tr(lang, "menu.no_results"),
+                color::muted(),
+            );
+        }
         // Power: restart and shut down.
-        c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::SEPARATOR);
+        c.fill_rect(Rect::new(m + 12, power[0].y - 10, MENU_W - 24, 1), color::separator());
         let buttons = [
             (power_states[0], icons::ROTATE_CW, "menu.restart"),
             (power_states[1], icons::POWER, "menu.shutdown"),
         ];
         for (r, (state, glyph, label)) in power.into_iter().zip(buttons) {
             if matches!(state, State::Hover | State::Pressed) {
-                c.fill_round_rect(r, 6, color::NAV_HOVER);
+                c.fill_round_rect(r, 6, color::nav_hover());
             }
             let label = tr(lang, label);
             let w = 16 + 8 + f.medium14.width(label);
             let x = r.x + (r.w - w) / 2;
-            icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::FOREGROUND);
-            f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::FOREGROUND);
+            icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::foreground());
+            f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::foreground());
         }
         let _ = d.present_all(&self.menu);
     }
 
     fn redraw_target(&mut self, d: &Display, t: Option<Target>) {
         match t {
-            Some(Target::Start | Target::App(_) | Target::TrayClaude) => self.draw_bar(d),
+            Some(
+                Target::Start
+                | Target::App(_)
+                | Target::TrayClaude
+                | Target::TrayLayout
+                | Target::TrayClock,
+            ) => self.draw_bar(d),
             Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
             None => {}
         }
@@ -644,6 +764,24 @@ impl<'a> Desktop<'a> {
         if let Some(n) = &mut self.notice {
             n.check(d, self.fonts, self.lang);
         }
+    }
+
+    fn check_health(&mut self, d: &Display) {
+        if let Some(h) = &mut self.health {
+            h.check(d, self.fonts, self.lang);
+        }
+    }
+
+    /// A click on the health card's buttons.
+    fn health_click(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(h) = &mut self.health else { return false };
+        if e.surface != h.surface_id() {
+            return false;
+        }
+        if e.is(EventKind::ButtonUp) && e.code == 0 {
+            h.click(d, e.x, e.y);
+        }
+        true
     }
 
     /// A click on the notification card: opens Settings or closes it.
@@ -663,6 +801,67 @@ impl<'a> Desktop<'a> {
                     self.set_menu(d, false);
                     self.open_app(d, i);
                 }
+            }
+        }
+        true
+    }
+
+    // ---- calendar ---------------------------------------------------------
+
+    fn set_calendar(&mut self, d: &Display, open: bool) {
+        let Some(cal) = self.calendar.as_mut() else { return };
+        if cal.open == open {
+            return;
+        }
+        cal.set_open(d, self.fonts, self.lang, open);
+        if open {
+            let (_, y, m) = cal.month();
+            println!("shell: calendar open, {y}-{m:02}");
+        }
+        self.draw_bar(d);
+    }
+
+    /// Input on the calendar flyout. Returns true when it was for it.
+    fn calendar_event(&mut self, d: &Display, e: &Event) -> bool {
+        let (f, lang) = (self.fonts, self.lang);
+        let Some(cal) = self.calendar.as_mut() else { return false };
+        if e.surface != cal.surface.id {
+            return false;
+        }
+        if e.is(EventKind::Dismissed) {
+            cal.open = false;
+            self.draw_bar(d);
+            return true;
+        }
+        if e.is(EventKind::Scroll) {
+            cal.scroll(d, f, lang, e.code as i32);
+            let (view, y, m) = cal.month();
+            println!("shell: calendar scrolled, {y}-{m:02} ({view:?})");
+            return true;
+        }
+        let part = cal.part_at(f, lang, e.x, e.y);
+        if e.is(EventKind::MouseMove) {
+            cal.hover(d, f, lang, part);
+        } else if e.is(EventKind::Leave) {
+            cal.hover(d, f, lang, None);
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            cal.press(d, f, lang, part);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            match cal.release(d, f, lang, part) {
+                Some(Part::Settings) => {
+                    println!("shell: calendar opens Date & time settings");
+                    self.set_calendar(d, false);
+                    if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
+                        self.settings_page = SETTINGS_PAGE_TIME;
+                        self.open_app(d, i);
+                        self.settings_page = 0;
+                    }
+                }
+                Some(p) => {
+                    let (view, y, m) = cal.month();
+                    println!("shell: calendar {p:?}, {y}-{m:02} ({view:?})");
+                }
+                None => {}
             }
         }
         true
@@ -720,6 +919,9 @@ impl<'a> Desktop<'a> {
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
+        if app.program == "settings" {
+            args[0] |= core::mem::take(&mut self.settings_page) << 24;
+        }
         let mut net_cap = None;
         let net_grants;
         let settings_grants;
@@ -729,7 +931,7 @@ impl<'a> Desktop<'a> {
                 args[0] |= 1 << 16;
                 &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
             }
-            Service::Installer => &[Grant::all(cap)],
+            Service::Installer | Service::Display => &[Grant::all(cap)],
             Service::Files => &[
                 Grant::all(cap),
                 Grant::only(crate::VFS, rights::SEND),
@@ -751,7 +953,11 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::only(crate::UPDATES, rights::SEND),
                             Grant::only(crate::STORAGE, rights::SEND),
+                            Grant::only(crate::HEALTH, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(crate::OPTIMIZE, rights::SEND),
+                            Grant::only(crate::TIME, rights::SEND),
+                            Grant::only(crate::SECURITY, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
@@ -763,11 +969,13 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::only(crate::UPDATES, rights::SEND),
                             Grant::only(crate::STORAGE, rights::SEND),
+                            Grant::only(crate::HEALTH, rights::SEND),
                         ][..]
                     }
                 }
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
@@ -785,7 +993,7 @@ impl<'a> Desktop<'a> {
                 }
             }
         };
-        match process::spawn(app.program, grants, args) {
+        match spawn_app(app.program, grants, args) {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
@@ -884,6 +1092,7 @@ impl<'a> Desktop<'a> {
             return;
         }
         self.menu_open = open;
+        self.query_len = 0;
         if open {
             self.draw_menu(d);
         }
@@ -897,6 +1106,10 @@ impl<'a> Desktop<'a> {
                 Some(Target::Start)
             } else if self.claude_rect().contains(e.x, e.y) {
                 Some(Target::TrayClaude)
+            } else if self.lang_rect().contains(e.x, e.y) {
+                Some(Target::TrayLayout)
+            } else if self.clock_rect().contains(e.x, e.y) {
+                Some(Target::TrayClock)
             } else {
                 (0..PINNED).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
             }
@@ -932,15 +1145,34 @@ impl<'a> Desktop<'a> {
         match t {
             Target::Start => {
                 let open = !self.menu_open;
+                self.set_calendar(d, false);
                 self.set_menu(d, open);
+            }
+            Target::TrayClock => {
+                self.set_menu(d, false);
+                let open = !self.calendar.as_ref().is_some_and(|c| c.open);
+                self.set_calendar(d, open);
             }
             Target::App(i) => self.open_app(d, i),
             Target::TrayClaude => {
                 self.set_menu(d, false);
                 self.open_app(d, CLAUDE_APP);
             }
-            Target::MenuItem(i) => {
-                if !APPS[i].program.is_empty() {
+            Target::TrayLayout => {
+                self.set_menu(d, false);
+                let next = self.layout.next();
+                match d.set_keyboard_layout(next) {
+                    Ok(()) => {
+                        self.layout = next;
+                        println!("shell: keyboard layout {}", next.code());
+                        crate::profile::save_layout(&mut self.disk, next);
+                    }
+                    Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+                }
+                self.draw_bar(d);
+            }
+            Target::MenuItem(row) => {
+                if let Some(i) = self.menu_app(row).filter(|&i| !APPS[i].program.is_empty()) {
                     self.set_menu(d, false);
                     self.open_app(d, i);
                 }
@@ -951,13 +1183,16 @@ impl<'a> Desktop<'a> {
                 let e = libfoddi::system::restart(crate::SYSTEM);
                 println!("shell: cannot restart: error {e}");
             }
-            Target::ShutDown => {
-                self.set_menu(d, false);
-                println!("shell: shutting down the computer");
-                let e = libfoddi::system::power_off(crate::SYSTEM);
-                println!("shell: cannot shut down: error {e}");
-            }
+            Target::ShutDown => self.shut_down(d),
         }
+    }
+
+    /// Start > Shut down and the power button.
+    fn shut_down(&mut self, d: &Display) {
+        self.set_menu(d, false);
+        println!("shell: shutting down the computer");
+        let e = libfoddi::system::power_off(crate::SYSTEM);
+        println!("shell: cannot shut down: error {e}");
     }
 
     fn event(&mut self, d: &mut Display, e: Event) {
@@ -967,6 +1202,17 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::OutputsChanged) {
             return self.outputs_changed(d);
         }
+        if e.is(EventKind::AppearanceChanged) {
+            return self.restyle(d, e.code);
+        }
+        if e.is(EventKind::Key) && e.code == key::OPEN_START {
+            println!("shell: Ctrl+Escape, start menu");
+            let open = !self.menu_open;
+            return self.set_menu(d, open);
+        }
+        if e.is(EventKind::Key) && self.menu_open && e.surface == self.menu.id {
+            return self.menu_key(d, e.code);
+        }
         if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
             println!("shell: Ctrl+Space, opening Claude");
             self.set_menu(d, false);
@@ -975,6 +1221,12 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
             self.menu_open = false;
             self.draw_bar(d);
+            return;
+        }
+        if self.calendar_event(d, &e) {
+            return;
+        }
+        if self.health_click(d, &e) {
             return;
         }
         if self.notice_click(d, &e) {
@@ -987,7 +1239,16 @@ impl<'a> Desktop<'a> {
                 let old = core::mem::replace(&mut self.hover, target);
                 self.redraw_target(d, old);
                 let on_bar = |t: Option<Target>| {
-                    matches!(t, Some(Target::Start | Target::App(_) | Target::TrayClaude))
+                    matches!(
+                        t,
+                        Some(
+                            Target::Start
+                                | Target::App(_)
+                                | Target::TrayClaude
+                                | Target::TrayLayout
+                                | Target::TrayClock
+                        )
+                    )
                 };
                 if !(on_bar(old) && on_bar(target)) {
                     self.redraw_target(d, target);
@@ -1099,11 +1360,21 @@ impl<'a> Desktop<'a> {
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
                     self.draw_bar(d);
+                    if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
+                        cal.draw(d, self.fonts, self.lang);
+                    }
                 }
                 self.arm_clock(d);
             }
             if bits & TIMER_DISKS != 0 {
                 self.check_disks(d);
+            }
+            if bits & TIMER_HEALTH != 0 {
+                self.check_health(d);
+            }
+            if bits & POWER_BUTTON != 0 {
+                println!("shell: power button pressed");
+                self.shut_down(d);
             }
             for slot in 0..MAX_RUNNING {
                 if bits & (1 << (APP_EXIT_SHIFT + slot as u32)) != 0 {
@@ -1112,6 +1383,17 @@ impl<'a> Desktop<'a> {
             }
         }
     }
+}
+
+/// Settings' start page for Date & time (start argument 0, bits 24-31).
+const SETTINGS_PAGE_TIME: u64 = 1;
+
+/// Where the calendar surface goes: its panel's right edge lines up with
+/// the clock, above the taskbar of the screen at (x, y) sized `w` x `h`.
+fn calendar_origin(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (sw, sh) = calendar::size();
+    let m = (sw - calendar::PANEL_W) / 2;
+    (x + w - 8 - sw + m, y + h - BAR_H - MENU_GAP - sh + m)
 }
 
 /// Where the Start menu surface goes: centred above the taskbar of the
@@ -1129,60 +1411,106 @@ fn centred(r: Rect, s: i32) -> Rect {
 /// The rounded highlight behind a taskbar button. `Disabled` stands for an
 /// app that runs but is not under the pointer: a faint fill.
 fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
-    let alpha = match state {
+    // Weights relative to the overlay token's own alpha.
+    let weight = match state {
         State::Normal => return,
-        State::Disabled => 12,
-        State::Hover => 26,
-        State::Pressed => 18,
+        State::Disabled => 6,
+        State::Hover => 12,
+        State::Pressed => 8,
     };
-    c.fill_round_rect_alpha(r, 6, Color::hex(0xffffff), alpha);
+    let alpha = color::overlay_alpha() * weight / 10;
+    c.fill_round_rect_alpha(r, 6, color::overlay(), alpha);
 }
 
-/// The default wallpaper: a dark warm gradient lit by a soft orange glow.
+/// The wallpaper: the theme's gradient lit by soft glows of its colour.
 fn draw_wallpaper(s: &mut Surface) {
     let (w, h) = (s.width, s.height);
     let mut c = Canvas::new(s.pixels(), w, h, w as usize);
     paint_wallpaper(&mut c, w, h);
 }
 
-/// Paints the wallpaper on a `w` x `h` canvas: a dark warm gradient lit
-/// by soft orange glows (smooth radial falloff computed per pixel).
+/// Paints the wallpaper on a `w` x `h` canvas (see `ui::wallpaper`).
 pub fn paint_wallpaper(c: &mut Canvas, w: i32, h: i32) {
-    // (centre x, centre y, radius, colour, strength 0..256)
-    let glows = [
-        (w * 3 / 4, h * 19 / 20, h * 11 / 10, 0xc45a22u32, 200i64),
-        (w * 4 / 5, h, h * 9 / 20, 0xf4a25au32, 150),
-        (w / 8, h / 10, h * 3 / 5, 0x4a2418u32, 140),
-    ];
-    let clip = c.clip();
-    let mut row = [0u32; 4096];
-    for y in clip.y.max(0)..clip.bottom().min(h) {
-        // Vertical base gradient: #161012 at the top to #2b1810 at the bottom.
-        let t = y as i64 * 256 / h.max(1) as i64;
-        let lerp = |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * t / 256) as u32;
-        let base = [lerp(0x16, 0x2b), lerp(0x10, 0x18), lerp(0x12, 0x10)];
-        let (x0, x1) = (clip.x.max(0), clip.right().min(w).min(4096));
-        for x in x0..x1 {
-            let mut px = [base[0] as i64, base[1] as i64, base[2] as i64];
-            for &(cx, cy, r, col, strength) in &glows {
-                let (dx, dy) = ((x - cx) as i64, (y - cy) as i64);
-                let (d2, r2) = (dx * dx + dy * dy, r as i64 * r as i64);
-                if d2 >= r2 {
-                    continue;
-                }
-                // Falloff (1 - d²/r²)², in 1/256 steps.
-                let f = 256 - d2 * 256 / r2;
-                let a = f * f / 256 * strength / 256;
-                let rgb = [(col >> 16) as i64 & 0xff, (col >> 8) as i64 & 0xff, col as i64 & 0xff];
-                for k in 0..3 {
-                    px[k] += (rgb[k] - px[k]) * a / 256;
+    ui::wallpaper(c, Rect::new(0, 0, w, h));
+}
+
+/// The catalog keys of the taskbar's layout indicator and its tooltip.
+fn layout_label(l: Layout) -> &'static str {
+    match l {
+        Layout::Us => "taskbar.layout.us",
+        Layout::It => "taskbar.layout.it",
+    }
+}
+
+fn layout_tip(l: Layout) -> &'static str {
+    match l {
+        Layout::Us => "taskbar.layout.us.tip",
+        Layout::It => "taskbar.layout.it.tip",
+    }
+}
+
+/// Buffers of the boot partition and initrd mounts, and where an app
+/// image is mapped while it is read (16 MiB free).
+const SYSTEM_BUF: u64 = 0x1400_0000;
+const BOOT_BUF: u64 = 0x1500_0000;
+const IMAGE_BUF: u64 = 0x1800_0000;
+
+/// The boot partition (when FoddiOS is installed) and the running build.
+struct Installed {
+    system: libfoddi::fs::Mount,
+    build: u64,
+}
+
+static mut INSTALLED: Option<Option<Installed>> = None;
+
+/// Connects once to the boot partition and reads the running build.
+fn installed() -> Option<&'static mut Installed> {
+    // SAFETY: the shell runs one thread; this is the only user.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(INSTALLED) };
+    if slot.is_none() {
+        let build =
+            libfoddi::fs::Mount::connect(crate::VFS, "boot", BOOT_BUF).ok().and_then(|mut b| {
+                let f = b.open("version").ok()?;
+                let mut text = [0u8; 128];
+                let n = b.read(&f, 0, &mut text).unwrap_or(0);
+                b.close(f);
+                libfoddi::apps::build_of(core::str::from_utf8(&text[..n]).ok()?)
+            });
+        let system = if crate::live() {
+            None // a live system runs only its own apps
+        } else {
+            libfoddi::fs::Mount::connect(crate::VFS, "system", SYSTEM_BUF).ok()
+        };
+        *slot = Some(match (system, build) {
+            (Some(system), Some(build)) => Some(Installed { system, build }),
+            _ => None,
+        });
+    }
+    slot.as_mut().and_then(|s| s.as_mut())
+}
+
+/// Starts `program`: a bundled app from the copy `updated` installed when
+/// it is newer than the system's, otherwise (and if that fails) from the
+/// system.
+fn spawn_app(program: &str, grants: &[Grant], args: [u64; 4]) -> Result<ipc::Handle, i64> {
+    if BUNDLED.contains(&program)
+        && let Some(i) = installed()
+    {
+        match libfoddi::apps::image(&mut i.system, program, i.build, IMAGE_BUF) {
+            Ok((image, len, build)) => {
+                let started = process::spawn_image(program, image, len, grants, args);
+                let _ = ipc::cap_close(image);
+                match started {
+                    Ok(p) => {
+                        println!("shell: {program} runs its update (build {build})");
+                        return Ok(p);
+                    }
+                    Err(e) => println!("shell: the update of {program} did not start: error {e}"),
                 }
             }
-            // A little ordered dither hides banding in the dark gradient.
-            let n = [0, 2, 1, 3][((x & 1) + 2 * (y & 1)) as usize] - 1;
-            let ch = |v: i64| (v + n).clamp(0, 255) as u32;
-            row[(x - x0) as usize] = ch(px[0]) << 16 | ch(px[1]) << 8 | ch(px[2]);
+            Err(syscall::ENOENT) => {}
+            Err(e) => println!("shell: cannot read the update of {program}: error {e}"),
         }
-        c.put_row(x0, y, &row[..(x1 - x0) as usize]);
     }
+    process::spawn(program, grants, args)
 }

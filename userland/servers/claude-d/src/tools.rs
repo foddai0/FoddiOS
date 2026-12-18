@@ -12,8 +12,9 @@ use foddi_json as json;
 use libfoddi::claude::*;
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
+use libfoddi::net::IpAddr;
 use libfoddi::shell;
-use libfoddi::syscall::{EEXIST, EIO, ENOENT, ENOTEMPTY};
+use libfoddi::syscall::{EEXIST, EINVAL, EIO, ENOENT, ENOTEMPTY};
 
 /// The tool definitions sent with each request.
 pub const DEFINITIONS: &str = concat!(
@@ -25,7 +26,12 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"delete","description":"Deletes a file, or a folder with everything in it, from the user's disk. Asks the user first unless they gave Claude full control.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#,
     r#"{"name":"open_app","description":"Opens a FoddiOS app, or brings its window to the front.","input_schema":{"type":"object","properties":{"app":{"type":"string","enum":["files","settings","about","welcome"]}},"required":["app"]}},"#,
     r#"{"name":"list_windows","description":"Lists the open windows by title, marking the one in front.","input_schema":{"type":"object","properties":{}}},"#,
-    r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}"#,
+    r#"{"name":"focus_window","description":"Brings the window with this title to the front.","input_schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},"#,
+    r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"name_device","description":"Gives a device of the user's home network the name the user chose (shown in Settings and in the network map), or removes its name when the name is empty. The device is given by its IPv4 address or its MAC address, as network_devices lists them.","input_schema":{"type":"object","properties":{"device":{"type":"string","description":"IPv4 address (e.g. 192.168.1.20) or MAC address (aa:bb:cc:dd:ee:ff)"},"name":{"type":"string","description":"The new name, at most 40 characters; empty to remove the name"}},"required":["device","name"]}},"#,
+    r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen; then the Security Center's probe of common ports: open ports, service banners and risks such as an open Telnet or an old camera web server.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
 
 /// Apps Claude may open.
@@ -67,6 +73,281 @@ impl Path {
         p.len += sep + name.len();
         Some(p)
     }
+}
+
+/// A fixed text as a [`Path`].
+fn text_path(s: &str) -> Path {
+    let mut p = Path { b: [0; 256], len: s.len().min(256) };
+    p.b[..p.len].copy_from_slice(&s.as_bytes()[..p.len]);
+    p
+}
+
+/// The health monitor's endpoint (A2).
+pub const HEALTHD: Handle = 4;
+/// Where its report buffer is mapped.
+const HEALTH_BUF: u64 = 0x3000_0000;
+static mut HEALTH: Option<&'static mut [u8]> = None;
+
+/// The buffer shared with healthd (attached the first time).
+pub fn health_buffer() -> Result<&'static [u8], i64> {
+    // SAFETY: one thread; HEALTH is only used here, and callers read the
+    // buffer between calls to healthd only.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
+    if slot.is_none() {
+        *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
+    }
+    slot.as_deref().ok_or(EIO)
+}
+
+/// Copies healthd's report into `out` (attaching a buffer the first time).
+pub fn system_health(out: &mut Out) -> Result<(), i64> {
+    let buf = health_buffer()?;
+    let n = libfoddi::health::report(HEALTHD).map_err(|_| EIO)?;
+    let _ = out.write_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    Ok(())
+}
+
+/// The Security Center's endpoint (A4).
+const SECURITYD: Handle = 5;
+/// Where its report buffer is mapped.
+const SECURITY_BUF: u64 = 0x3100_0000;
+static mut SECURITY: Option<&'static mut [u8]> = None;
+
+/// Copies securityd's report into `out` (attaching a buffer the first time).
+fn security_status(out: &mut Out) -> Result<(), i64> {
+    // SAFETY: one thread; SECURITY is only used here.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SECURITY) };
+    if slot.is_none() {
+        *slot = Some(libfoddi::security::attach(SECURITYD, SECURITY_BUF).map_err(|_| EIO)?);
+    }
+    let buf = slot.as_deref().ok_or(EIO)?;
+    let n = libfoddi::security::report(SECURITYD).map_err(|_| EIO)?;
+    let _ = out.write_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    Ok(())
+}
+
+/// Writes the home network map (A5) from netd.
+fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
+    let net = crate::net()?;
+    let (n, allowed, records) = net.devices()?;
+    if !allowed {
+        let _ = write!(
+            out,
+            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network & internet > Devices"
+        );
+        return Ok(());
+    }
+    let _ = writeln!(out, "home network map: {n} device(s)");
+    let mut names = [0u8; 2048];
+    let len = match disk.open(foddi_lan::names::PATH) {
+        Ok(f) => {
+            let len = disk.read(&f, 0, &mut names).unwrap_or(0);
+            disk.close(f);
+            len
+        }
+        Err(_) => 0,
+    };
+    let names = core::str::from_utf8(&names[..len]).unwrap_or("");
+    for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
+        let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
+        let m = d.mac;
+        let _ = writeln!(
+            out,
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}{}{}{} (seen {ago} s ago)",
+            libfoddi::net::Ipv4(d.ip),
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            m[4],
+            m[5],
+            foddi_lan::vendor(m).unwrap_or("unknown maker"),
+            if foddi_lan::names::lookup(names, m).is_some() { ", named '" } else { "" },
+            foddi_lan::names::lookup(names, m).unwrap_or(""),
+            if foddi_lan::names::lookup(names, m).is_some() { "'" } else { "" },
+        );
+    }
+    // The Security Center's port probes (A5 step 2): open ports, banners
+    // and risks of each device, written after every pass.
+    let Ok(f) = disk.open(NETWORK_MAP) else {
+        let _ =
+            write!(out, "open ports: not probed yet (the Security Center probes after discovery)");
+        return Ok(());
+    };
+    let _ = writeln!(out, "open ports and risks, from the Security Center:");
+    let room = out.buf.len() - out.len;
+    let mut n = 0;
+    while n < room {
+        let got = disk.read(&f, n as u64, &mut out.buf[out.len + n..])?;
+        if got == 0 {
+            break;
+        }
+        n += got;
+    }
+    disk.close(f);
+    out.len += n;
+    Ok(())
+}
+
+/// Saves the user's name for a device, found by MAC or by IPv4 address in
+/// netd's table (A5 step 3).
+fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Result<(), i64> {
+    let mac = match foddi_lan::names::parse_mac(device) {
+        Some(m) => m,
+        None => {
+            let Some(IpAddr::V4(ip)) = IpAddr::parse(device.trim()) else {
+                return Err(EINVAL);
+            };
+            let net = crate::net()?;
+            let (_, _, records) = net.devices()?;
+            let found = records
+                .chunks_exact(foddi_lan::RECORD_SIZE)
+                .filter_map(foddi_lan::Device::decode)
+                .find(|(d, _)| d.ip == ip.0);
+            let Some((d, _)) = found else { return Err(ENOENT) };
+            d.mac
+        }
+    };
+    let mut old = [0u8; 4096];
+    let n = match disk.open(foddi_lan::names::PATH) {
+        Ok(f) => {
+            let n = disk.read(&f, 0, &mut old).unwrap_or(0);
+            disk.close(f);
+            n
+        }
+        Err(_) => 0,
+    };
+    let text = core::str::from_utf8(&old[..n]).unwrap_or("");
+    let mut new = [0u8; 4096];
+    let len = foddi_lan::names::set(text, mac, name, &mut new).ok_or(EINVAL)?;
+    if let Ok(f) = disk.create("FoddiOS", true) {
+        disk.close(f);
+    }
+    disk.save(foddi_lan::names::PATH, &new[..len])?;
+    let m = mac;
+    let _ = write!(
+        out,
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} is now ",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    );
+    let _ = if name.trim().is_empty() {
+        write!(out, "without a name")
+    } else {
+        write!(out, "named '{}'", name.trim())
+    };
+    Ok(())
+}
+
+/// The user's name from the shell's profile, for [`redact`].
+pub fn user_name(disk: &mut Mount) -> Path {
+    let mut p = Path { b: [0; 256], len: 0 };
+    let Ok(f) = disk.open("FoddiOS/profile") else { return p };
+    let mut buf = [0u8; 128];
+    let n = disk.read(&f, 0, &mut buf).unwrap_or(0);
+    disk.close(f);
+    let name = foddi_events::redact::profile_name(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    p.len = name.len().min(p.b.len());
+    p.b[..p.len].copy_from_slice(&name.as_bytes()[..p.len]);
+    p
+}
+
+/// Scratch for [`redact`]: as large as a tool result.
+static mut REDACTED: [u8; 40 * 1024] = [0; 40 * 1024];
+
+/// Removes from a system tool's result what must not go to Claude: the
+/// last bytes of MAC addresses, the user's name and paths outside the
+/// FoddiOS folder (ADR-0042).
+pub fn redact(disk: &mut Mount, out: &mut Out) {
+    let user = user_name(disk);
+    // SAFETY: one thread; REDACTED is scratch used only here.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(REDACTED) };
+    let raw = &out.buf[..out.len];
+    let text = match core::str::from_utf8(raw) {
+        Ok(t) => t,
+        // A file read may end inside a character: keep what is whole.
+        Err(e) => core::str::from_utf8(&raw[..e.valid_up_to()]).unwrap_or(""),
+    };
+    let n = foddi_events::redact::redact(text, user.as_str(), scratch);
+    let n = n.min(out.buf.len());
+    out.buf[..n].copy_from_slice(&scratch[..n]);
+    out.len = n;
+}
+
+/// The Security Center's network map (securityd, ADR-0036).
+const NETWORK_MAP: &str = "FoddiOS/network-map";
+
+/// The event journal kept by eventd (ADR-0032).
+const EVENTS_PATH: &str = "FoddiOS/journal/events.log";
+/// How much of its end `system_events` reads.
+const EVENTS_TAIL: usize = 24 * 1024;
+
+/// Writes the lines of the event journal at `min` severity or above (and
+/// containing `contains`, if not empty), newest last, as many as fit.
+pub fn system_events(
+    disk: &mut Mount,
+    min: &str,
+    contains: &str,
+    out: &mut Out,
+) -> Result<(), i64> {
+    let min = foddi_events::Severity::from_name(min).unwrap_or(foddi_events::Severity::Notice);
+    let f = match disk.open(EVENTS_PATH) {
+        Ok(f) => f,
+        Err(ENOENT) => {
+            let _ = write!(out, "the system journal is empty (no events recorded yet)");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    // The journal's tail goes at the end of the output buffer; the kept
+    // lines are then copied to its start, which never overtakes them.
+    let cap = out.buf.len();
+    let room = EVENTS_TAIL.min(cap / 2);
+    let tail = cap - room;
+    let from = f.size.saturating_sub(room as u64);
+    let mut n = 0;
+    while n < room {
+        let got = disk.read(&f, from + n as u64, &mut out.buf[tail + n..])?;
+        if got == 0 {
+            break;
+        }
+        n += got;
+    }
+    disk.close(f);
+    let mut start = tail;
+    if from > 0 {
+        // Skip the first, partial line.
+        match out.buf[tail..tail + n].iter().position(|&b| b == b'\n') {
+            Some(i) => start = tail + i + 1,
+            None => start = tail + n,
+        }
+    }
+    let end = tail + n;
+    let mut at = 0;
+    let mut kept = 0;
+    let mut i = start;
+    while i < end {
+        let j = out.buf[i..end].iter().position(|&b| b == b'\n').map_or(end, |k| i + k);
+        let line = &out.buf[i..j];
+        let text = core::str::from_utf8(line).unwrap_or("");
+        let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
+            || text.contains(" notice eventd: boot");
+        let matches = contains.is_empty()
+            || line.windows(contains.len()).any(|w| w.eq_ignore_ascii_case(contains.as_bytes()));
+        let len = line.len();
+        if severe && matches && at + len < i {
+            out.buf.copy_within(i..j, at);
+            at += len;
+            out.buf[at] = b'\n';
+            at += 1;
+            kept += 1;
+        }
+        i = j + 1;
+    }
+    out.len = at;
+    if kept == 0 {
+        let _ = write!(out, "no matching events in the system journal");
+    }
+    Ok(())
 }
 
 /// Reads the path argument `key` of a call.
@@ -175,9 +456,42 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         }
         b"list_windows" => (ACTION_LIST_WINDOWS, none, none),
         b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
+        b"system_health" => (ACTION_SYSTEM_HEALTH, none, none),
+        b"security_status" => (ACTION_SECURITY_STATUS, none, none),
+        b"network_devices" => (ACTION_NETWORK_DEVICES, none, none),
+        b"name_device" => {
+            let name = Path::text(call.input, "name")?;
+            if !foddi_lan::names::valid(name.as_str()) {
+                return Err("the name must be one line of at most 40 characters");
+            }
+            let device = Path::text(call.input, "device")?;
+            let d = device.as_str().trim();
+            let is_v4 = matches!(IpAddr::parse(d), Some(IpAddr::V4(_)));
+            if foddi_lan::names::parse_mac(d).is_none() && !is_v4 {
+                return Err("device must be an IPv4 address or a MAC address");
+            }
+            (ACTION_NAME_DEVICE, device, name)
+        }
+        b"system_events" => {
+            let min =
+                Path::text(call.input, "min_severity").unwrap_or_else(|_| text_path("notice"));
+            if foddi_events::Severity::from_name(min.as_str()).is_none() {
+                return Err("min_severity must be notice, warning, error or critical");
+            }
+            let contains = Path::text(call.input, "contains").unwrap_or(none);
+            (ACTION_SYSTEM_EVENTS, min, contains)
+        }
         _ => return Err("unknown tool"),
     };
-    let needs_target = !matches!(action, ACTION_LIST | ACTION_LIST_WINDOWS);
+    let needs_target = !matches!(
+        action,
+        ACTION_LIST
+            | ACTION_LIST_WINDOWS
+            | ACTION_SYSTEM_EVENTS
+            | ACTION_SYSTEM_HEALTH
+            | ACTION_SECURITY_STATUS
+            | ACTION_NETWORK_DEVICES
+    );
     if needs_target && a.len == 0 {
         return Err("this tool cannot act on the disk root");
     }
@@ -339,8 +653,23 @@ pub fn run(
             })(),
             None => Err(EIO),
         },
+        ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
+        ACTION_SYSTEM_HEALTH => system_health(out),
+        ACTION_SECURITY_STATUS => security_status(out),
+        ACTION_NETWORK_DEVICES => network_devices(disk, out),
+        ACTION_NAME_DEVICE => name_device(disk, a, b, out),
         _ => Ok(()),
     };
+    if matches!(
+        plan.action,
+        ACTION_SYSTEM_EVENTS
+            | ACTION_SYSTEM_HEALTH
+            | ACTION_SECURITY_STATUS
+            | ACTION_NETWORK_DEVICES
+            | ACTION_NAME_DEVICE
+    ) {
+        redact(disk, out);
+    }
     match result {
         Ok(()) => true,
         Err(e) => {

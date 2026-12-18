@@ -2,6 +2,8 @@
 
 ![The FoddiOS desktop](docs/screenshots/desktop.png)
 
+**[Watch the 1.0.0 demo video](docs/media/foddios-1.0.0-demo.mp4)** (1 min 48 s, also attached to the [latest release](https://github.com/foddai0/foddios/releases/latest)).
+
 > I'm Valerio, a product designer with no background in writing code. FoddiOS is
 > my free-time project: an operating system built from scratch together with
 > Claude, to learn how an OS really works and what it becomes when AI is part of
@@ -9,24 +11,61 @@
 > spend more time writing what I want. I'd like an operating system that works
 > the same way: less interface, more writing. You say what you need, it does it.
 
+The project website, with the roadmap and progress, is at
+[foddios.valeriofoddai.com](https://foddios.valeriofoddai.com) (in Italian for now).
+
 ## What it is
 
 FoddiOS is an operating system written from scratch in Rust: a microkernel for
 x86_64 with its own drivers, file system, network stack, TLS, desktop and apps.
-It boots from an ISO in QEMU or VirtualBox. Claude is built in: connect an
-Anthropic API key and Claude can answer, search the web and work with your files
-and apps. The interface is in English and Italian.
+It boots from an ISO in QEMU or VirtualBox. An AI assistant is part of the
+system: it answers, searches the web and works with your files and apps, and it
+can watch over the system's health and security. You choose the model behind it.
+Today it works with Anthropic's Claude models through your own API key; models
+that run locally on your own machine are in development. The interface is in
+English and Italian.
 
 The code is written by Claude through Claude Code. Every feature is asked for,
 directed and tested by me.
 
-| Lock screen | Files |
+| Files | Settings |
 |---|---|
-| ![Lock screen](docs/screenshots/lock-screen.png) | ![Files](docs/screenshots/files.png) |
-| **Claude working on the disk** | **Web browser** |
-| ![Claude agent](docs/screenshots/claude-agent.png) | ![Browser](docs/screenshots/browser.png) |
+| ![Files](docs/screenshots/files.png) | ![Settings](docs/screenshots/settings.png) |
+| **A Windows program (Win32, built with MinGW)** | **Web browser** |
+| ![A Windows program](docs/screenshots/windows-program.png) | ![Browser](docs/screenshots/browser.png) |
+| **Task Manager** | **Signed automatic updates** |
+| ![Task Manager](docs/screenshots/task-manager.png) | ![Updates](docs/screenshots/updates.png) |
 
-## Try it
+The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
+theme in dark mode.
+
+### Themes
+
+Settings > Appearance switches between light and dark mode and three colour
+themes (Orange, Maestrale, Violet), built on design tokens and checked for
+WCAG AA contrast.
+
+| Dark mode | Light mode |
+|---|---|
+| ![Maestrale theme, dark mode](docs/screenshots/appearance-dark.png) | ![Maestrale theme, light mode](docs/screenshots/appearance-light.png) |
+
+## Download
+
+From 1.0.0 every release has a ready-to-boot ISO, with its version in the file name and
+its SHA-256 sum next to it:
+**[latest release](https://github.com/foddai0/foddios/releases/latest)** ·
+[all releases](https://github.com/foddai0/foddios/releases).
+
+```sh
+sha256sum -c foddios-X.Y.Z-x86_64.iso.sha256
+qemu-system-x86_64 -M q35 -m 1G -cdrom foddios-X.Y.Z-x86_64.iso
+```
+
+In VirtualBox: a new VM of type "Other/Unknown (64-bit)" with 1 GB of memory
+and the ISO as its optical drive; see [docs/BUILDING.md](docs/BUILDING.md).
+Try it in a virtual machine, not on a computer you care about.
+
+## Build it
 
 ```sh
 make iso    # build/foddios.iso
@@ -48,6 +87,62 @@ FoddiOS is open source and anyone who wants to take part is welcome: try it,
 open an issue, suggest an idea or send a pull request. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Privacy
+
+FoddiOS has no telemetry. By itself it only asks an internet time server for
+the time, about once an hour: Cloudflare's time.cloudflare.com by default, or
+Google's time.google.com if that does not answer. Like any connection, this
+shows the server your IP address (see Cloudflare's
+[privacy policy](https://www.cloudflare.com/privacypolicy/) and Google's
+[privacy policy](https://policies.google.com/privacy)). You can pick another
+server or turn this off in Settings > Date & time. When you
+connect Claude, what you write to it, and the files and folders Claude reads
+for you, are sent to Anthropic with your own API key and handled under your
+agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
+When Claude searches the web for you, the search is run by Anthropic and its
+search partners.
+To look for updates, an installed FoddiOS downloads a small signed file from
+the project's GitHub Releases (github.com, which redirects to GitHub's storage
+server release-assets.githubusercontent.com) when it starts and then every six
+hours, and then the signed system and bundled-app packages it lists when they
+are newer. It sends no data about you or your computer: each request carries only
+the file name and the program name "FoddiOS". Like any connection, it shows
+GitHub (GitHub, Inc., a Microsoft company in the US) your IP address, handled
+under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+The live system from the ISO does not check. A different update server can be
+set in `/system/foddios/server`, checks are turned off by writing `off` there,
+and an image built with `make UPDATE_URL=` never checks. If you turn on network
+discovery (Settings > Network & internet > Devices), the Security Center
+downloads CISA's public catalog of known exploited vulnerabilities once a day
+and searches the NVD for the makers and programs of your devices: only those
+names are sent, never your devices' addresses; like any web request,
+CISA's and NIST's servers (US government) see your internet address. This
+product uses the NVD API but is not endorsed or certified by the NVD.
+
+## Security
+
+FoddiOS contains its own, unaudited implementations of cryptography (TLS,
+AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+protect real data. Remote administration (the web panel) and file sharing
+(SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md).
+
+The source code, including the cryptography, is publicly available.
+Publicly available open-source encryption is generally excluded from EU
+dual-use export controls (Regulation (EU) 2021/821) and is not subject to the
+US Export Administration Regulations (15 CFR 742.15(b); FoddiOS uses only
+standard, published algorithms, so no notification under 742.15(b)(2) is
+needed). Check your own
+country's rules before redistributing it.
+
+## Trademarks
+
+FoddiOS is an independent project. It is not affiliated with, endorsed or
+sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
+are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
+group of companies. Other names are trademarks of their owners and are used
+only to describe compatibility.
+
 ## Disclaimer
 
 FoddiOS is an experimental learning project. The code can and will have bugs,
@@ -58,4 +153,5 @@ responsibility for any damage or loss that comes from using it.
 ## License
 
 [MIT](LICENSE). Third-party components (bootloader, fonts, icons) keep their own
-licenses, listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+licenses, listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md); every ISO and
+update package carries their notices in `NOTICES.txt`.

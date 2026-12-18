@@ -1,0 +1,9 @@
+[package]
+name = "winobj"
+version = "0.1.0"
+edition = "2024"
+description = "Named objects (events, mutexes, semaphores, file mappings) shared by Windows programs"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

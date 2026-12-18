@@ -67,6 +67,56 @@ pub const STG_TEST_HEALTH: u64 = 14;
 /// `disk-check`).
 pub const TEST_BADGE: u64 = 0x7e57;
 
+/// What the disk is: kind, TRIM, serial number, firmware (ADR-0048).
+/// Reply: as [`crate::fs::Identity::encode`].
+pub const STG_IDENTIFY: u64 = 15;
+/// Space of the volumes on disk `data[0]`. Reply: `data[0]` total bytes,
+/// `data[1]` free bytes, `data[2]` volumes counted.
+pub const STG_USAGE: u64 = 16;
+/// TRIM the free space of volume `data[0]` (0: the system's `/disk`).
+/// Reply: `data[0]` sectors trimmed.
+pub const STG_TRIM: u64 = 17;
+/// Fragmentation of volume `data[0]`. Reply: as
+/// [`crate::fs::Fragmentation::encode`].
+pub const STG_ANALYZE: u64 = 18;
+/// Defragments up to `data[1]` files of volume `data[0]`. Reply:
+/// `data[0]` moved, `data[1]` fragmented files left, `data[2]` files that
+/// found no room.
+pub const STG_DEFRAG: u64 = 19;
+/// Safe removal of disk `data[0]`: `data[1]` = 1 unmounts its volumes and
+/// keeps them unmounted, 0 mounts them again.
+pub const STG_EJECT: u64 = 20;
+/// Space of volume `data[0]` (0: `/disk`). Reply: `data[0]` total bytes,
+/// `data[1]` free bytes.
+pub const STG_VOLUME_SPACE: u64 = 21;
+
+/// The badge of the optimization service's capability: it may look and
+/// run maintenance (TRIM, analysis, defragmentation), never change
+/// partitions, volumes or mirrors (ADR-0048).
+pub const OPTIMIZE_BADGE: u64 = 0x0971;
+
+/// Rights of a storaged client, by badge.
+pub const RIGHT_VIEW: u8 = 1;
+pub const RIGHT_MAINTAIN: u8 = 2;
+pub const RIGHT_MANAGE: u8 = 4;
+
+pub fn rights_of(badge: u64) -> u8 {
+    match badge {
+        OPTIMIZE_BADGE => RIGHT_VIEW | RIGHT_MAINTAIN,
+        _ => RIGHT_VIEW | RIGHT_MAINTAIN | RIGHT_MANAGE,
+    }
+}
+
+/// The right a request needs.
+pub fn right_needed(label: u64) -> u8 {
+    match label {
+        STG_NEW_TABLE | STG_CREATE | STG_DELETE | STG_FORMAT | STG_MIRROR | STG_MIRROR_DETACH
+        | STG_MIRROR_REPAIR | STG_EJECT => RIGHT_MANAGE,
+        STG_TRIM | STG_DEFRAG => RIGHT_MAINTAIN,
+        _ => RIGHT_VIEW,
+    }
+}
+
 /// How storaged judges a disk's self-monitoring report.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Verdict {
@@ -80,11 +130,18 @@ pub enum Verdict {
 /// The temperature from which a disk needs attention (°C).
 pub const HOT: u8 = 60;
 
+/// The wear (percentage of the rated life used) from which an SSD needs
+/// attention, and from which it counts as failing.
+pub const WORN: u8 = 90;
+pub const WORN_OUT: u8 = 100;
+
 pub fn verdict(h: &crate::fs::Health) -> Verdict {
-    if h.failing {
+    if h.failing || h.wear.is_some_and(|w| w >= WORN_OUT) {
         Verdict::Failing
     } else if h.pending.unwrap_or(0) > 0
         || h.reallocated.unwrap_or(0) > 0
+        || h.media_errors.unwrap_or(0) > 0
+        || h.wear.is_some_and(|w| w >= WORN)
         || h.temperature.is_some_and(|t| t >= HOT)
     {
         Verdict::Attention
@@ -109,6 +166,8 @@ pub const DISK_GPT: u64 = 1 << 1;
 pub const DISK_MBR: u64 = 1 << 2;
 /// A removable (USB) disk; its volume is `/usb`.
 pub const DISK_REMOVABLE: u64 = 1 << 3;
+/// Prepared for removal ([`STG_EJECT`]): its volumes are not mounted.
+pub const DISK_EJECTED: u64 = 1 << 4;
 
 /// Item kinds ([`STG_ITEM`]).
 pub const KIND_FREE: u64 = 0;
@@ -125,6 +184,8 @@ pub const ITEM_DEGRADED: u64 = 1 << 1;
 pub const ITEM_SYNCING: u64 = 1 << 2;
 /// A mirror member taken out of its mirror (it can be repaired).
 pub const ITEM_OUT: u64 = 1 << 3;
+/// The system's data volume, `/disk` (maintenance names it as volume 0).
+pub const ITEM_SYSTEM_VOLUME: u64 = 1 << 4;
 
 /// Packs up to 24 bytes of text into three message words.
 pub fn pack24(text: &str, words: &mut [u64]) {
@@ -220,6 +281,48 @@ impl Storage {
         ipc::call(self.0, &mut msg)?;
         crate::fs::check(&msg)?;
         Ok(msg)
+    }
+
+    fn call1(&self, label: u64, a: u64, b: u64) -> Result<Message, i64> {
+        let mut msg = Message::new(label);
+        msg.data[0] = a;
+        msg.data[1] = b;
+        self.call(msg)
+    }
+
+    pub fn identify(&self, disk: usize) -> Result<crate::fs::Identity, i64> {
+        Ok(crate::fs::Identity::decode(&self.call1(STG_IDENTIFY, disk as u64, 0)?))
+    }
+
+    /// (total bytes, free bytes, volumes) of the volumes on `disk`.
+    pub fn usage(&self, disk: usize) -> Result<(u64, u64, u64), i64> {
+        let r = self.call1(STG_USAGE, disk as u64, 0)?;
+        Ok((r.data[0], r.data[1], r.data[2]))
+    }
+
+    /// (total bytes, free bytes) of volume `volume` (0: `/disk`).
+    pub fn volume_space(&self, volume: u32) -> Result<(u64, u64), i64> {
+        let r = self.call1(STG_VOLUME_SPACE, volume as u64, 0)?;
+        Ok((r.data[0], r.data[1]))
+    }
+
+    /// Trims volume `volume` (0: `/disk`); the sectors trimmed.
+    pub fn trim(&self, volume: u32) -> Result<u64, i64> {
+        Ok(self.call1(STG_TRIM, volume as u64, 0)?.data[0])
+    }
+
+    pub fn analyze(&self, volume: u32) -> Result<crate::fs::Fragmentation, i64> {
+        Ok(crate::fs::Fragmentation::decode(&self.call1(STG_ANALYZE, volume as u64, 0)?))
+    }
+
+    pub fn defrag(&self, volume: u32, files: u64) -> Result<crate::fs::DefragStep, i64> {
+        let r = self.call1(STG_DEFRAG, volume as u64, files)?;
+        Ok(crate::fs::DefragStep { moved: r.data[0], left: r.data[1], no_room: r.data[2] })
+    }
+
+    /// Prepares `disk` for removal (`eject`) or mounts it again.
+    pub fn eject(&self, disk: usize, eject: bool) -> Result<(), i64> {
+        self.call1(STG_EJECT, disk as u64, eject as u64).map(|_| ())
     }
 
     pub fn disks(&self) -> Result<usize, i64> {

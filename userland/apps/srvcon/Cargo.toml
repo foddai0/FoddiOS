@@ -1,0 +1,12 @@
+[package]
+name = "srvcon"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS server console: the screen of a server without a desktop"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-gfx = { path = "../../../libc/gfx" }
+foddi-locale = { path = "../../../libc/locale" }
+foddi-accounts = { path = "../../../libc/accounts" }

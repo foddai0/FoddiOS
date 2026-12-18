@@ -63,7 +63,7 @@ fn ask_the_stand_in() {
     let mut bufs = Box::new(Buffers::new());
     assert_eq!(check_key(&mut connect(&mut bufs), "foddios.test", "wrong").unwrap(), 401);
     assert_eq!(
-        check_key(&mut connect(&mut bufs), "foddios.test", "sk-ant-api03-foddios-test").unwrap(),
+        check_key(&mut connect(&mut bufs), "foddios.test", "foddios-test-key-not-real").unwrap(),
         200
     );
 
@@ -79,7 +79,7 @@ fn ask_the_stand_in() {
     let mut err = [0u8; 256];
     let mut answer = Box::new(Answer::new());
     answer
-        .start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
+        .start(&mut tls, "foddios.test", "foddios-test-key-not-real", &body[..n], &mut err)
         .unwrap()
         .unwrap_or_else(|_| panic!("refused"));
     let mut text = String::new();
@@ -116,7 +116,7 @@ fn ask_the_stand_in() {
         let n = build_request(&turns, "sys", false, tools, &tail, &mut body).unwrap();
         let mut tls = connect(&mut bufs);
         answer
-            .start(&mut tls, "foddios.test", "sk-ant-api03-foddios-test", &body[..n], &mut err)
+            .start(&mut tls, "foddios.test", "foddios-test-key-not-real", &body[..n], &mut err)
             .unwrap()
             .unwrap_or_else(|(s, l)| panic!("{s}: {}", std::str::from_utf8(&err[..l]).unwrap()));
         let mut text = String::new();

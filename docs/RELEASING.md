@@ -3,8 +3,8 @@
 Installed FoddiOS systems update themselves (ADR-0018): every six hours
 `updated` fetches `<server>/manifest`, and when it names a newer build it
 downloads the package, checks its size, SHA-256 and the Ed25519 signature of
-the manifest, installs it into the spare system slot and restarts into it at
-night. A version that does not start is rolled back automatically.
+the manifest, installs it into the spare system slot; the user restarts into it from
+Settings > Updates (servers can turn on a restart at night there). A version that does not start is rolled back automatically.
 
 FoddiOS trusts the signature, not the server: any static HTTPS host works
 (a web server, an object store, Vercel, GitHub Pages...).
@@ -16,12 +16,19 @@ FoddiOS looks for it in this order:
 
 1. `/system/foddios/server` on the installed system (the boot partition),
    to point one machine somewhere else;
-2. `/boot/update-server`, built into the image with `make UPDATE_URL=...`.
-   Every update carries it, so it can be changed by publishing an update
-   built with a new address.
+2. `/boot/update-server`, built into the image. By default (ADR-0051) it is
+   `https://github.com/foddai0/foddios/releases/latest/download`, the
+   newest GitHub Release; `make UPDATE_URL=...` builds another one in, and
+   `make UPDATE_URL=` none. Every update carries it, so it can be changed
+   by publishing an update built with a new address.
 
 Without either, installed systems do not check for updates (Settings >
-Updates says "No update server is set").
+Updates says "No update server is set"). FoddiOS follows up to five HTTPS
+redirects for each file, so the address may point at a server that
+redirects to where the files are stored. Each check is a plain HTTPS GET
+with the User-Agent `FoddiOS` and no identifier of the machine; the hosts on
+the way see its IP address (see Privacy in README.md). Writing `off` to
+`/system/foddios/server` stops all update checks on that machine.
 
 ## Making a release
 
@@ -49,6 +56,32 @@ Updates says "No update server is set").
 4. `build/release/foddios.iso` is the matching installation image, with the
    same built-in address.
 
+### Bundled apps
+
+`make release` also writes `app-<id>-<build>.elf` for every bundled app
+(`apps/*/app.txt`, ADR-0052) and lists it in the manifest; upload those
+files too. To update only an app, raise its `version` in `apps/<id>/app.txt`,
+build, and sign a manifest that keeps the current system:
+
+```sh
+tools/release.py build/initrd.tar /path/to/release-update.key build/release/stable \
+  --check-key tools/keys/release-update.pub --keep-system <the published manifest> \
+  --app browser=userland/target/x86_64-unknown-none/release/browser:1.0.1 --app-build $(date +%s)
+```
+
+Publish it as a new release with the new manifest, the app file and the
+current system package again (GitHub's `latest/download` only serves the
+newest release's files).
+
+### On GitHub Releases (the default address)
+
+Attach `build/release/stable/manifest` and `build/release/stable/initrd-<build>.tar`
+as assets of the GitHub Release `vX.Y.Z`, next to the ISO, and publish it as
+a normal release, not a pre-release: GitHub's `releases/latest` skips
+pre-releases and drafts, so those never reach installed machines. Upload
+both files before publishing the release, so the manifest and its package
+appear together.
+
 ### On Vercel
 
 Vercel serves a folder of static files over HTTPS on a domain of your
@@ -61,6 +94,31 @@ npx vercel deploy build/release --prod
 Then in the Vercel project settings add the domain (for example
 `updates.example.org`) and follow the DNS records Vercel shows. The update
 address is then `https://updates.example.org/stable`.
+
+## Publishing the ISO on GitHub Releases
+
+The ISO people download is a release build (ADR-0050): it starts none of
+the boot checks, so it never writes test files to their disk.
+
+1. From the tagged commit on `main`:
+
+   ```sh
+   make release-iso    # build/release/foddios-X.Y.Z-x86_64.iso and .sha256
+   make test-release   # boots it in BIOS and UEFI: desktop up, no checks, disk untouched
+   ```
+
+2. Create the release for tag `vX.Y.Z` on GitHub, titled `FoddiOS X.Y.Z`,
+   with that version's `CHANGELOG.md` section as its notes and how to try
+   it (QEMU and VirtualBox, see `docs/BUILDING.md`) and the warning that it
+   is experimental and provided as is, without warranty (see the README
+   disclaimer), ending with the README's "Trademarks" paragraph. Do not mark
+   it as a pre-release: GitHub's "latest
+   release" skips pre-releases, and the website links there. Attach `foddios-X.Y.Z-x86_64.iso`, its `.sha256`, and
+   `build/initrd/notices.txt` as `NOTICES.txt` (the licences of the
+   third-party parts, also inside the ISO).
+3. The website's download button reads the newest release from the GitHub
+   API and links to `https://github.com/foddai0/foddios/releases/latest`,
+   so nothing needs to change there.
 
 ## Testing locally
 

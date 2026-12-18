@@ -9,42 +9,87 @@
 use crate::icon::{self, Icon};
 use crate::{Canvas, Color, Font, Rect};
 
-/// Colour tokens of the FoddiOS theme: dark graphite surfaces with a warm
-/// orange accent (chosen by Valerio, 2026-12-10). The names are semantic, so
-/// a light theme can come back as another set of values.
+/// Semantic colour tokens of the current appearance (see [`crate::theme`]).
+/// Each is a function because the user can change theme and mode while a
+/// program runs.
 pub mod color {
     use crate::Color;
+    use crate::theme::{self, Brand, Mode, Neutral};
 
-    /// Accent: default buttons, selection, switches.
-    pub const PRIMARY: Color = Color::hex(0xec7a32);
-    pub const PRIMARY_HOVER: Color = Color::hex(0xf38c4a);
-    pub const PRIMARY_PRESSED: Color = Color::hex(0xd0662a);
-    pub const PRIMARY_DISABLED: Color = Color::hex(0x5c3e2c);
-    pub const ON_PRIMARY: Color = Color::hex(0xffffff);
-    /// Window background.
-    pub const CANVAS: Color = Color::hex(0x1c1b1f);
-    /// Cards, fields and menus on the window background.
-    pub const SURFACE: Color = Color::hex(0x27262b);
-    pub const FOREGROUND: Color = Color::hex(0xf2f1f4);
-    pub const MUTED: Color = Color::hex(0x9d9ba3);
-    pub const BORDER: Color = Color::hex(0x3a393f);
-    /// Selected row in a list or sidebar.
-    pub const NAV_ACTIVE: Color = Color::hex(0x3f2b20);
-    pub const NAV_ACTIVE_TEXT: Color = Color::hex(0xffb27c);
-    pub const NAV_FILL: Color = Color::hex(0x2c2b30);
-    pub const NAV_HOVER: Color = Color::hex(0x323137);
-    /// Soft accent halo (focus rings).
-    pub const BRAND_SOFT: Color = Color::hex(0x5a3520);
-    pub const SUCCESS: Color = Color::hex(0x3fb950);
-    pub const WARNING: Color = Color::hex(0xf0a030);
-    pub const DANGER: Color = Color::hex(0xe5484d);
-    /// Outline of buttons and fields.
-    pub const CONTROL_BORDER: Color = Color::hex(0x46454c);
-    pub const CONTROL_HOVER: Color = Color::hex(0x34333a);
-    pub const CONTROL_PRESSED: Color = Color::hex(0x3d3c43);
-    pub const SEPARATOR: Color = Color::hex(0x333238);
-    /// Icon tiles of features that do not exist yet.
-    pub const TILE_DISABLED: Color = Color::hex(0x4a4950);
+    fn n() -> &'static Neutral {
+        theme::get().tokens().0
+    }
+
+    fn b() -> &'static Brand {
+        theme::get().tokens().1
+    }
+
+    macro_rules! tokens {
+        ($set:ident: $($name:ident),* $(,)?) => {
+            $(
+                #[inline]
+                pub fn $name() -> Color {
+                    $set().$name
+                }
+            )*
+        };
+    }
+
+    tokens!(n: canvas, surface, foreground, muted, border, nav_fill, nav_hover, control_border,
+        control_hover, control_pressed, separator, tile_disabled, success, warning, danger,
+        on_tile, desktop, title_focused, title_unfocused, frame_border,
+        title_separator, title_text, title_muted, caption_hover, caption_pressed,
+        caption_disabled, close_hover, close_pressed, shadow, taskbar, taskbar_edge, overlay,
+        tooltip, tooltip_border, card_hover);
+    tokens!(b: primary, primary_hover, primary_pressed, primary_disabled, on_primary,
+        nav_active, nav_active_text, brand_soft, selection, wall_top, wall_bottom);
+
+    /// The alpha (0-255) of the window shadow, the taskbar, its top edge
+    /// and the hover overlay.
+    pub fn shadow_alpha() -> u32 {
+        n().shadow_alpha
+    }
+    pub fn taskbar_alpha() -> u32 {
+        n().taskbar_alpha
+    }
+    pub fn taskbar_edge_alpha() -> u32 {
+        n().taskbar_edge_alpha
+    }
+    pub fn overlay_alpha() -> u32 {
+        n().overlay_alpha
+    }
+
+    /// The wallpaper's glows.
+    pub fn wall_glows() -> [Color; 3] {
+        b().wall_glows
+    }
+
+    /// The number of chart series colours.
+    pub const SERIES: usize = 6;
+
+    /// Chart series colour `i` (wrapping after [`SERIES`]): the accent
+    /// first, then cyan, green, amber, violet and rose, each at least 3:1
+    /// against `canvas` and `surface` (ADR-0062).
+    pub fn series(i: usize) -> Color {
+        let i = i % SERIES;
+        if i == 0 {
+            return b().primary;
+        }
+        const DARK: [u32; SERIES - 1] = [0x4cc9e0, 0x4fc27a, 0xf0b44a, 0xa98cf0, 0xf27a9a];
+        const LIGHT: [u32; SERIES - 1] = [0x0e7490, 0x15803d, 0xa16207, 0x6d4fc4, 0xbe185d];
+        Color::hex(if is_light() { LIGHT[i - 1] } else { DARK[i - 1] })
+    }
+
+    /// True in light mode.
+    pub fn is_light() -> bool {
+        theme::get().mode == Mode::Light
+    }
+
+    /// A colour with no token of its own (file type tints, say), given
+    /// for each mode.
+    pub fn by_mode(dark: u32, light: u32) -> Color {
+        Color::hex(if is_light() { light } else { dark })
+    }
 }
 
 /// Sizes in pixels.
@@ -91,23 +136,23 @@ pub fn button(c: &mut Canvas, font: &Font, r: Rect, label: &str, kind: ButtonKin
     match kind {
         ButtonKind::Primary => {
             let fill = match state {
-                State::Normal => color::PRIMARY,
-                State::Hover => color::PRIMARY_HOVER,
-                State::Pressed => color::PRIMARY_PRESSED,
-                State::Disabled => color::PRIMARY_DISABLED,
+                State::Normal => color::primary(),
+                State::Hover => color::primary_hover(),
+                State::Pressed => color::primary_pressed(),
+                State::Disabled => color::primary_disabled(),
             };
             c.fill_round_rect(r, rad, fill);
-            centered_label(c, font, r, label, color::ON_PRIMARY);
+            centered_label(c, font, r, label, color::on_primary());
         }
         ButtonKind::Secondary => {
             let fill = match state {
-                State::Hover => color::CONTROL_HOVER,
-                State::Pressed => color::CONTROL_PRESSED,
-                _ => color::SURFACE,
+                State::Hover => color::control_hover(),
+                State::Pressed => color::control_pressed(),
+                _ => color::surface(),
             };
-            c.fill_round_rect(r, rad, color::CONTROL_BORDER);
+            c.fill_round_rect(r, rad, color::control_border());
             c.fill_round_rect(r.inset(1), rad - 1, fill);
-            let text = if state == State::Disabled { color::MUTED } else { color::FOREGROUND };
+            let text = if state == State::Disabled { color::muted() } else { color::foreground() };
             centered_label(c, font, r, label, text);
         }
     }
@@ -129,15 +174,15 @@ pub fn segmented<const N: usize>(
     selected: usize,
     hover: Option<usize>,
 ) {
-    c.fill_round_rect(r, size::CONTROL_RADIUS + 1, color::NAV_FILL);
+    c.fill_round_rect(r, size::CONTROL_RADIUS + 1, color::nav_fill());
     for (i, seg) in segments::<N>(r).into_iter().enumerate() {
         if i == selected {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::CONTROL_BORDER);
-            c.fill_round_rect(seg.inset(1), size::CONTROL_RADIUS - 2, color::SURFACE);
+            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::control_border());
+            c.fill_round_rect(seg.inset(1), size::CONTROL_RADIUS - 2, color::surface());
         } else if hover == Some(i) {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::NAV_HOVER);
+            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::nav_hover());
         }
-        let text = if i == selected { color::FOREGROUND } else { color::MUTED };
+        let text = if i == selected { color::foreground() } else { color::muted() };
         centered_label(c, font, seg, labels[i], text);
     }
 }
@@ -156,37 +201,37 @@ pub fn text_field(
     let rad = size::CONTROL_RADIUS;
     if focused {
         // Focus ring: primary outline plus a soft halo.
-        c.fill_round_rect(r.inset(-3), rad + 3, color::BRAND_SOFT);
-        c.fill_round_rect(r, rad, color::PRIMARY);
-        c.fill_round_rect(r.inset(2), rad - 2, color::SURFACE);
+        c.fill_round_rect(r.inset(-3), rad + 3, color::brand_soft());
+        c.fill_round_rect(r, rad, color::primary());
+        c.fill_round_rect(r.inset(2), rad - 2, color::surface());
     } else {
-        c.fill_round_rect(r, rad, color::CONTROL_BORDER);
-        c.fill_round_rect(r.inset(1), rad - 1, color::SURFACE);
+        c.fill_round_rect(r, rad, color::control_border());
+        c.fill_round_rect(r.inset(1), rad - 1, color::surface());
     }
     let pad = 10;
     let old = c.set_clip(r.inset(2).intersect(&c.clip()));
     let end = if text.is_empty() {
-        font.draw_centered_v(c, r.x + pad, r.y, r.h, placeholder, color::MUTED);
+        font.draw_centered_v(c, r.x + pad, r.y, r.h, placeholder, color::muted());
         r.x + pad - 2
     } else {
-        font.draw_centered_v(c, r.x + pad, r.y, r.h, text, color::FOREGROUND)
+        font.draw_centered_v(c, r.x + pad, r.y, r.h, text, color::foreground())
     };
     if focused && caret {
         let h = font.size + 2;
-        c.fill_rect(Rect::new(end + 1, r.y + (r.h - h) / 2, 1, h), color::FOREGROUND);
+        c.fill_rect(Rect::new(end + 1, r.y + (r.h - h) / 2, 1, h), color::foreground());
     }
     c.set_clip(old);
 }
 
 /// A content panel: surface on canvas, no border or shadow.
 pub fn panel(c: &mut Canvas, r: Rect) {
-    c.fill_round_rect(r, size::PANEL_RADIUS, color::SURFACE);
+    c.fill_round_rect(r, size::PANEL_RADIUS, color::surface());
 }
 
 /// The background of a popup menu.
 pub fn menu_background(c: &mut Canvas, r: Rect) {
-    c.fill_round_rect(r, size::MENU_RADIUS, color::CONTROL_BORDER);
-    c.fill_round_rect(r.inset(1), size::MENU_RADIUS - 1, color::SURFACE);
+    c.fill_round_rect(r, size::MENU_RADIUS, color::control_border());
+    c.fill_round_rect(r.inset(1), size::MENU_RADIUS - 1, color::surface());
 }
 
 /// A menu row with a coloured icon tile and a label.
@@ -200,21 +245,21 @@ pub fn menu_item(
     state: State,
 ) {
     if matches!(state, State::Hover | State::Pressed) {
-        c.fill_round_rect(r, size::CONTROL_RADIUS, color::NAV_HOVER);
+        c.fill_round_rect(r, size::CONTROL_RADIUS, color::nav_hover());
     }
     let tile = Rect::new(r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
-    let tile_color = if state == State::Disabled { color::TILE_DISABLED } else { tile_color };
+    let tile_color = if state == State::Disabled { color::tile_disabled() } else { tile_color };
     c.fill_round_rect(tile, 6, tile_color);
-    icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::ON_PRIMARY);
-    let text = if state == State::Disabled { color::MUTED } else { color::FOREGROUND };
+    icon::draw(c, glyph, tile.x + 4, tile.y + 4, 16, color::on_tile());
+    let text = if state == State::Disabled { color::muted() } else { color::foreground() };
     font.draw_centered_v(c, tile.right() + 10, r.y, r.h, label, text);
 }
 
 /// The FoddiOS mark: a primary rounded square with a white "F".
 pub fn logo(c: &mut Canvas, font: &Font, r: Rect) {
-    c.fill_round_rect(r, r.w * 3 / 10, color::PRIMARY);
+    c.fill_round_rect(r, r.w * 3 / 10, color::primary());
     let x = r.x + (r.w - font.width("F")) / 2;
-    font.draw_centered_v(c, x, r.y, r.h, "F", color::ON_PRIMARY);
+    font.draw_centered_v(c, x, r.y, r.h, "F", color::on_primary());
 }
 
 /// A label on the left and a value on the right, with a separator below
@@ -227,10 +272,10 @@ pub fn property_row(
     label: &str,
     value: &str,
 ) {
-    label_font.draw_centered_v(c, r.x, r.y, r.h, label, color::MUTED);
+    label_font.draw_centered_v(c, r.x, r.y, r.h, label, color::muted());
     let w = value_font.width(value);
-    value_font.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::FOREGROUND);
-    c.fill_rect(Rect::new(r.x, r.bottom() - 1, r.w, 1), color::SEPARATOR);
+    value_font.draw_centered_v(c, r.right() - w, r.y, r.h, value, color::foreground());
+    c.fill_rect(Rect::new(r.x, r.bottom() - 1, r.w, 1), color::separator());
 }
 
 /// The size of a [`toggle`] switch.
@@ -242,18 +287,68 @@ pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
     let r = Rect::new(x, y, TOGGLE_W, TOGGLE_H);
     let rad = TOGGLE_H / 2;
     let knob = if on {
-        let fill = if state == State::Hover { color::PRIMARY_HOVER } else { color::PRIMARY };
+        let fill = if state == State::Hover { color::primary_hover() } else { color::primary() };
         c.fill_round_rect(r, rad, fill);
-        color::ON_PRIMARY
+        color::on_primary()
     } else {
-        let fill = if state == State::Hover { color::CONTROL_HOVER } else { color::SURFACE };
-        c.fill_round_rect(r, rad, color::MUTED);
+        let fill = if state == State::Hover { color::control_hover() } else { color::surface() };
+        c.fill_round_rect(r, rad, color::muted());
         c.fill_round_rect(r.inset(1), rad - 1, fill);
-        color::MUTED
+        color::muted()
     };
     let d = if state == State::Hover { 14 } else { 12 };
     let cx = if on { r.right() - rad } else { r.x + rad };
     c.fill_circle(cx, r.y + rad, d / 2, knob);
+}
+
+/// Paints the desktop wallpaper into `r`: a vertical gradient lit by soft
+/// glows (smooth radial falloff computed per pixel), all from the theme's
+/// wallpaper tokens. The same picture at any size, so Settings can show
+/// it small.
+pub fn wallpaper(c: &mut Canvas, r: Rect) {
+    let (w, h) = (r.w, r.h);
+    let [g0, g1, g2] = color::wall_glows();
+    let (top, bottom) = (color::wall_top(), color::wall_bottom());
+    // (centre x, centre y, radius, colour, strength 0..256)
+    let glows = [
+        (w * 3 / 4, h * 19 / 20, h * 11 / 10, g0.0, 200i64),
+        (w * 4 / 5, h, h * 9 / 20, g1.0, 150),
+        (w / 8, h / 10, h * 3 / 5, g2.0, 140),
+    ];
+    let area = c.clip().intersect(&r);
+    let mut row = [0u32; 4096];
+    for cy in area.y..area.bottom() {
+        let y = cy - r.y;
+        // Vertical base gradient from `top` to `bottom`.
+        let t = y as i64 * 256 / h.max(1) as i64;
+        let lerp = |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * t / 256) as u32;
+        let base =
+            [lerp(top.r(), bottom.r()), lerp(top.g(), bottom.g()), lerp(top.b(), bottom.b())];
+        let (x0, x1) = (area.x, area.right().min(area.x + 4096));
+        for cx in x0..x1 {
+            let x = cx - r.x;
+            let mut px = [base[0] as i64, base[1] as i64, base[2] as i64];
+            for &(gx, gy, rad, col, strength) in &glows {
+                let (dx, dy) = ((x - gx) as i64, (y - gy) as i64);
+                let (d2, r2) = (dx * dx + dy * dy, rad as i64 * rad as i64);
+                if d2 >= r2 {
+                    continue;
+                }
+                // Falloff (1 - d²/r²)², in 1/256 steps.
+                let f = 256 - d2 * 256 / r2;
+                let a = f * f / 256 * strength / 256;
+                let rgb = [(col >> 16) as i64 & 0xff, (col >> 8) as i64 & 0xff, col as i64 & 0xff];
+                for k in 0..3 {
+                    px[k] += (rgb[k] - px[k]) * a / 256;
+                }
+            }
+            // A little ordered dither hides banding in the dark gradient.
+            let n = [0, 2, 1, 3][((x & 1) + 2 * (y & 1)) as usize] - 1;
+            let ch = |v: i64| (v + n).clamp(0, 255) as u32;
+            row[(cx - x0) as usize] = ch(px[0]) << 16 | ch(px[1]) << 8 | ch(px[2]);
+        }
+        c.put_row(x0, cy, &row[..(x1 - x0) as usize]);
+    }
 }
 
 /// A small chevron pointing right, about 6 x 11 pixels, at (x, y).

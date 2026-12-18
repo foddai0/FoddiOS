@@ -183,10 +183,18 @@ impl Viewer {
         let (w, h) = (self.w, self.h);
         let Some(s) = self.surface.as_mut() else { return };
         let mut c = Canvas::new(s.pixels(), w, h, w as usize);
-        c.fill_rect(Rect::new(0, 0, w, h), color::CANVAS);
+        c.fill_rect(Rect::new(0, 0, w, h), color::canvas());
         if binary {
             let msg = tr(lang, "files.viewer.binary");
-            f.regular14.draw_wrapped(&mut c, PAD, PAD + 16, w - 2 * PAD, LINE_H, msg, color::MUTED);
+            f.regular14.draw_wrapped(
+                &mut c,
+                PAD,
+                PAD + 16,
+                w - 2 * PAD,
+                LINE_H,
+                msg,
+                color::muted(),
+            );
         } else {
             let text = core::str::from_utf8(&text_buf()[..len]).unwrap_or("");
             let mut n = 0;
@@ -202,22 +210,22 @@ impl Viewer {
                 f.regular14.wrap(line, w - 2 * PAD - 12, |part| {
                     if n >= top && n < top + page {
                         let y = PAD + 15 + (n - top) * LINE_H;
-                        f.regular14.draw(&mut c, PAD, y, part, color::FOREGROUND);
+                        f.regular14.draw(&mut c, PAD, y, part, color::foreground());
                     }
                     n += 1;
                 });
             }
             if cut && top + page >= lines {
                 let y = PAD + 15 + (lines - top) * LINE_H;
-                f.regular14.draw(&mut c, PAD, y, tr(lang, "files.viewer.cut"), color::MUTED);
+                f.regular14.draw(&mut c, PAD, y, tr(lang, "files.viewer.cut"), color::muted());
             }
             // Scroll bar.
             if lines > page {
                 let track = Rect::new(w - 10, 6, 4, h - 12);
-                c.fill_round_rect(track, 2, color::SEPARATOR);
+                c.fill_round_rect(track, 2, color::separator());
                 let h = (track.h * page / lines).max(24);
                 let y = track.y + (track.h - h) * top.min(lines - page) / (lines - page).max(1);
-                c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::MUTED);
+                c.fill_round_rect(Rect::new(track.x, y, 4, h), 2, color::muted());
             }
         }
     }

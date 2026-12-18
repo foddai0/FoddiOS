@@ -1,0 +1,9 @@
+[package]
+name = "foddi-scan"
+version = "0.1.0"
+edition = "2024"
+description = "The Security Center's file judgement: known malicious hashes, disguised and suspicious files, the quarantine index (A4)"
+publish = false
+
+[dependencies]
+foddi-json = { path = "../json" }

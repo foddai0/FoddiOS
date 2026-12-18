@@ -1,0 +1,8 @@
+id welcome
+name.en Welcome
+name.it Benvenuto
+icon HAND
+color brand
+service installer
+order 10
+pinned yes

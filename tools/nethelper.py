@@ -9,7 +9,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8449: the update server of the update test
-  (ADR-0018): files from build/updates/ under /stable/. The first request
+  (ADR-0018): files from build/updates/ under /stable/, also reached
+  through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
@@ -25,6 +26,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
+  2) whose clock runs 300 seconds ahead of the host's, so the boot test
+  sees the time service move the clock by +300 s (ADR-0045).
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -40,6 +44,7 @@ import time
 import os
 import ssl
 import signal
+import re
 import socket
 import struct
 import subprocess
@@ -73,7 +78,7 @@ BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
 
-TEST_KEY = "sk-ant-api03-foddios-test"
+TEST_KEY = "foddios-test-key-not-real"
 
 def test_png():
     """A 160x40 PNG for the browser test: violet with a teal band on the
@@ -122,6 +127,48 @@ def echo_page(method, data, cookie):
     return (f"<!doctype html><title>{h.escape(title)}</title><body style='margin:0'>"
             f"<form method='post' action='echo'><input type='hidden' name='n' value='42'>"
             f"<button name='b' value='1'>Manda</button></form><p>{h.escape(title)}</p>").encode()
+
+def kev_catalog():
+    """A stand-in for CISA's Known Exploited Vulnerabilities catalog (A4,
+    ADR-0035): 200 unrelated entries, a Hikvision one and one about the
+    pretend camera on port 2323, long enough to arrive in many pieces."""
+    vulns = [{"cveID": f"CVE-2020-{1000 + i}", "vendorProject": "Example Vendor", "product": f"Product {i}",
+              "vulnerabilityName": f"Example flaw {i}", "dateAdded": "2022-01-01",
+              "shortDescription": "Padding {with braces} and \"quotes\" to test the reader.",
+              "requiredAction": "Apply updates.", "dueDate": "2022-02-01",
+              "knownRansomwareCampaignUse": "Unknown", "notes": "", "cwes": ["CWE-20"]} for i in range(200)]
+    vulns.insert(17, {"cveID": "CVE-2021-36260", "vendorProject": "Hikvision", "product": "Various Products",
+                      "vulnerabilityName": "Hikvision Improper Input Validation", "dateAdded": "2022-01-10",
+                      "knownRansomwareCampaignUse": "Unknown", "cwes": ["CWE-20"]})
+    vulns.insert(150, {"cveID": "CVE-2099-0001", "vendorProject": "FoddiCam", "product": "FoddiCam Firmware",
+                       "vulnerabilityName": "FoddiCam Telnet Default Password", "dateAdded": "2026-12-01",
+                       "knownRansomwareCampaignUse": "Known", "cwes": []})
+    return json.dumps({"title": "CISA Catalog of Known Exploited Vulnerabilities (stand-in)",
+                       "catalogVersion": "2026.12.17", "count": len(vulns), "vulnerabilities": vulns}).encode()
+
+
+
+def nvd_answer(path):
+    """A stand-in for the NVD CVE API 2.0 keyword search (A4, ADR-0035):
+    two records for the pretend camera's maker, none for anything else."""
+    import urllib.parse
+    query = urllib.parse.parse_qs(path.partition("?")[2])
+    vulns = []
+    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["20"]:
+        vulns = [
+            {"cve": {"id": "CVE-2099-0003", "vulnStatus": "Analyzed",
+                     "descriptions": [{"lang": "en", "value": "A minor flaw in the FoddiCam web page."}],
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]}}},
+            {"cve": {"id": "CVE-2099-0002", "vulnStatus": "Analyzed",
+                     "descriptions": [{"lang": "es", "value": "Clave fija."},
+                                      {"lang": "en", "value": "FoddiCam firmware before 2.0 ships a fixed Telnet password."}],
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+                     "references": [{"url": "https://example.com/{advisory}"}]}},
+        ]
+    return json.dumps({"resultsPerPage": len(vulns), "startIndex": 0, "totalResults": len(vulns),
+                       "format": "NVD_CVE", "version": "2.0", "vulnerabilities": vulns}).encode()
+
+
 WEB = {
     "/web/": ("text/html; charset=utf-8", """<!doctype html>
 <html><head><meta charset="utf-8"><title>Pagina di prova</title>
@@ -153,6 +200,7 @@ WEB = {
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
         + b"<p id=fine>Fine.</p>"),
 }
+WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -193,6 +241,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/web/echo"):
             query = self.path.partition("?")[2]
             self.send_page(echo_page("GET", query, self.headers.get("Cookie", "")))
+            return
+        if self.path.startswith("/nvd/rest/json/cves/2.0?"):
+            self.send_page(nvd_answer(self.path), ctype="application/json")
             return
         if self.path in WEB:
             ctype, body = WEB[self.path]
@@ -252,10 +303,29 @@ AGENT_STEPS = [
 
 # Asked to open something: it opens About, lists the windows and brings
 # Claude's window back to the front.
+# Then it reads the system's events (ADR-0032) and the health report (A2):
+# the results must hold the boot mark eventd wrote and the report title.
 APP_STEPS = [
     ("open_app", {"app": "about"}),
     ("list_windows", {}),
+    ("system_events", {"min_severity": "warning"}),
+    ("system_health", {}),
+    ("security_status", {}),
+    ("network_devices", {}),
+    ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
     ("focus_window", {"title": "Claude"}),
+]
+
+
+# An optimization session (ADR-0048): optimd sends its disk report with the
+# maintenance tools. The stand-in analyses and trims the system volume,
+# asks to defragment it (optimd must refuse: it is on a TRIM-capable
+# disk) and records a finding.
+OPT_STEPS = [
+    ("analyze_volume", {"volume": 0}),
+    ("trim_volume", {"volume": 0}),
+    ("defragment_volume", {"volume": 0}),
+    ("report_finding", {"severity": "info", "text": "Disco di sistema in buono stato."}),
 ]
 
 
@@ -318,6 +388,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                 and messages[-1 - 2 * k]["content"] and messages[-1 - 2 * k]["content"][0].get("type") == "tool_result":
             k += 1
         question = str(messages[-1 - 2 * k]["content"]).lower()
+        if "trim_volume" in tools:
+            return self.agent(messages, k, OPT_STEPS)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(messages, k, APP_STEPS if "apri" in question else AGENT_STEPS)
         question = messages[-1]["content"]
@@ -346,6 +418,14 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             index = 2
         answer = (f"Ciao! Questa è la risposta di prova al messaggio {turns}: \"{question}\". "
                   "Le risposte arrivano a pezzi, come dal vero Claude.")
+        if "diagnosis service" in str(request.get("system", "")):
+            # A3 diagnosis (ADR-0034): one question, no tools, with the
+            # incident, the health report and the journal's warnings.
+            ok = (turns == 1 and not tools and "Incident found by the health monitor" in question
+                  and "FoddiOS health report" in question and "Recent warnings and errors" in question
+                  and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
+            answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
+                      "a leak; ending it was right." if ok else "Diagnosis request malformed.")
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,
@@ -370,6 +450,22 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             if ids != [f"toolu_{j}"]:
                 return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
                                        "message": f"round {j}: tool results for {ids}"}})
+            want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
+                    "security_status": "FoddiOS security report",
+                    "network_devices": "network discovery is off",
+                    "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
+            if steps[j][0] in want:
+                content = result["content"][0].get("content")
+                if isinstance(content, list):
+                    content = " ".join(b.get("text", "") for b in content)
+                # The user's name and whole MAC addresses never reach Claude
+                # through the system tools (ADR-0042).
+                if "Valerio" in (content or "") or "52:55:0a:00:02" in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"{steps[j][0]} leaked personal data: {content!r}"}})
+                if want[steps[j][0]] not in (content or ""):
+                    return self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": f"{steps[j][0]} returned {content!r}"}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -426,7 +522,24 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        name = self.path.removeprefix("/stable/")
+        # GitHub Releases' layout (ADR-0051): /releases/latest/download/<file>
+        # redirects (relative) to the newest release, which redirects
+        # (absolute, with a long signed query) to the file's storage.
+        path = self.path
+        for prefix, target in (
+            ("/releases/latest/download/", "/releases/download/v-test/"),
+            ("/releases/download/v-test/", "https://foddios.test:8449/stable/"),
+        ):
+            if path.startswith(prefix):
+                location = target + path.removeprefix(prefix)
+                if target.startswith("https://"):
+                    location += "?sig=" + "a" * 900 + "&response-content-type=application%2Foctet-stream"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        name = path.split("?", 1)[0].removeprefix("/stable/")
         path = os.path.join(UPDATES, name)
         if "/" in name or name.startswith(".") or not os.path.isfile(path):
             self.send_response(404)
@@ -480,6 +593,31 @@ openssl_server(8451, "ec", ["-tls1_3", "-ciphersuites", "TLS_AES_256_GCM_SHA384"
 openssl_server(8452, "ec", ["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384", "-groups", "P-256"])
 
 
+NTP_AHEAD = 300.0
+NTP_UNIX = 2208988800
+
+
+def ntp_stamp(t):
+    secs = int(t)
+    frac = int((t - secs) * (1 << 32)) & 0xFFFFFFFF
+    return struct.pack(">II", (secs + NTP_UNIX) & 0xFFFFFFFF, frac)
+
+
+def ntp_server():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 10123))
+    while True:
+        req, addr = s.recvfrom(512)
+        rx = time.time() + NTP_AHEAD
+        if len(req) < 48 or req[0] & 7 != 3:
+            continue
+        head = bytes([(4 << 3) | 4, 2, 6, 0xEC]) + b"\0" * 8 + b"GPS\0"
+        tx = time.time() + NTP_AHEAD
+        reply = head + ntp_stamp(tx - 16) + req[40:48] + ntp_stamp(rx) + ntp_stamp(tx)
+        s.sendto(reply, addr)
+
+
 def firewall_probes():
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     while True:
@@ -496,8 +634,44 @@ def firewall_probes():
         time.sleep(0.5)
 
 
+def port_scan():
+    # A slow sweep of 12 ports (forwarded only in the network boot test):
+    # netd must report it as a port scan (A4, ADR-0035).
+    while True:
+        for port in range(15101, 15113):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                pass
+            time.sleep(0.5)
+        time.sleep(4)
+
+
+def old_camera():
+    # A pretend old IP camera with Telnet open on 2323 (QEMU's user network
+    # reaches it at 10.0.2.2): the Security Center's port probes must flag
+    # it as a high risk (A5, ADR-0036).
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 2323))
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            # IAC DO TERMINAL-TYPE, then the login prompt.
+            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.settimeout(3)
+            conn.recv(64)
+        except OSError:
+            pass
+        conn.close()
+
+
+threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=ntp_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
+threading.Thread(target=port_scan, daemon=True).start()
 threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()

@@ -4,7 +4,17 @@
 //! is saved and every boot starts with the setup.
 //!
 //! Format: `lang=<code>` and `name=<name>` lines.
+//!
+//! The appearance (theme and light/dark mode, ADR-0031) is saved apart in
+//! `FoddiOS/appearance` as `theme=<id>`, `mode=<id>` and `animations=on|off`
+//! lines (see `Appearance::write`), whenever
+//! Settings changes it.
+//!
+//! The keyboard layout chosen on the taskbar is kept apart too, in
+//! `FoddiOS/keyboard` (the layout's code, such as `it`).
 
+use foddi_gfx::theme::Appearance;
+use foddi_keymap::Layout;
 use foddi_locale::Lang;
 use libfoddi::fs::Mount;
 use libfoddi::println;
@@ -14,6 +24,8 @@ use crate::setup::Name;
 
 const DIR: &str = "FoddiOS";
 const PATH: &str = "FoddiOS/profile";
+const APPEARANCE: &str = "FoddiOS/appearance";
+const KEYBOARD: &str = "FoddiOS/keyboard";
 /// Where the buffer shared with the disk server is mapped.
 const BUF: u64 = 0x1000_0000;
 
@@ -65,7 +77,59 @@ pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
     }
 }
 
+/// The saved appearance, or the default one.
+pub fn load_appearance(disk: &mut Option<Mount>) -> Appearance {
+    let Some(m) = disk.as_mut() else { return Appearance::DEFAULT };
+    let Ok(f) = m.open(APPEARANCE) else { return Appearance::DEFAULT };
+    let mut buf = [0u8; 64];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    core::str::from_utf8(&buf[..n]).map_or(Appearance::DEFAULT, Appearance::parse)
+}
+
+/// Saves the appearance; quietly does nothing without a disk.
+pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
+    let Some(m) = disk.as_mut() else { return };
+    if let Ok(f) = m.create(DIR, true) {
+        m.close(f);
+    }
+    let mut buf = [0u8; 64];
+    let len = a.write(&mut buf);
+    match m.save(APPEARANCE, &buf[..len]) {
+        Ok(()) => println!("shell: appearance saved ({} {})", a.theme.id(), a.mode.id()),
+        Err(e) => println!("shell: appearance not saved: error {e}"),
+    }
+}
+
 /// Connects to the disk (None without one).
 pub fn open() -> Option<Mount> {
     disk()
+}
+
+/// The saved keyboard layout (US English when none was saved).
+pub fn load_layout(disk: &mut Option<Mount>) -> Layout {
+    let Some(m) = disk.as_mut() else { return Layout::Us };
+    let Ok(f) = m.open(KEYBOARD) else { return Layout::Us };
+    let mut buf = [0u8; 16];
+    let n = m.read(&f, 0, &mut buf).unwrap_or(0);
+    m.close(f);
+    core::str::from_utf8(&buf[..n])
+        .ok()
+        .and_then(|t| Layout::from_code(t.trim()))
+        .unwrap_or_default()
+}
+
+/// Saves the keyboard layout; quietly does nothing without a disk.
+pub fn save_layout(disk: &mut Option<Mount>, layout: Layout) {
+    let Some(m) = disk.as_mut() else { return };
+    if let Ok(f) = m.create(DIR, true) {
+        m.close(f);
+    }
+    let mut buf = [0u8; 8];
+    let code = layout.code().as_bytes();
+    buf[..code.len()].copy_from_slice(code);
+    buf[code.len()] = b'\n';
+    if let Err(e) = m.save(KEYBOARD, &buf[..code.len() + 1]) {
+        println!("shell: keyboard layout not saved: error {e}");
+    }
 }
