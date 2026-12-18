@@ -8,11 +8,23 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
 ### Added
 - An animated first start (ADR-0075): the welcome screen sits on the
   moving wallpaper, its panel rises into place, and after the name a
   greeting ("Hello, <name>") rises over the wallpaper before the desktop
   opens. With animations off both are skipped.
+- Settings has a Home of its own: a greeting, a "This computer" card with
+  one status line each for displays, Claude and updates, and four shortcut
+  tiles. The sidebar shows FoddiOS and its version (two lines) on top and
+  the user at the foot; "Network & internet" is now "Network". The Home
+  page has its own layout and wording.
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >
@@ -351,6 +363,12 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- The README shows FoddiOS 1.0.0 in English with its default Maestrale dark
+  look, links an English demo video (`docs/media/`), and describes the AI
+  assistant without tying it to one provider (Claude models through the
+  user's API key today, local models in development).
+- Milestone M25 aims at Chromium and open-source Electron sample apps; the
+  official Claude Desktop app is no longer the benchmark (ADR-0013 update).
 - FoddiOS no longer restarts into an update by itself at night: it waits
   for the user to restart from Settings > Updates, unless the new switch
   is on (ADR-0051).

@@ -26,7 +26,7 @@ from the RFCs, USB, NAS shares, mirrored disks, and a Windows subsystem written 
 Microsoft's public documentation that runs unmodified Win32 console and GUI test programs so far
 (list: <link>). What is
 still being built: <list from the release notes: e.g. the Security Center, the home network
-map, local models, Claude Desktop for Windows>.
+map, local models, Chromium and Electron apps on the Windows layer>.
 
 Download the ISO (no sign-up): <release URL>. `make test` boots every image in QEMU, BIOS and
 UEFI, and drives the desktop with scripted clicks and screenshot checks; that is how the
