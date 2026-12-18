@@ -11,6 +11,7 @@ use super::conio::{_cputs, _getch, _getche, _getwch, _getwche, _kbhit, _ungetch,
 use super::printf::{self, VaList, variadic};
 use super::seh::__C_specific_handler;
 use super::seh::{_setjmp, _setjmpex, longjmp};
+use super::ucrt::vfwprintf;
 use super::{cstr, exports, nls, wstr};
 use crate::memory::HEAP;
 use crate::process;
@@ -21,7 +22,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, _wsetlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, time, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, fputwc, fputws, putwc, putwchar, vwprintf, vfwprintf, wprintf, fwprintf, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, _wsetlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
     data: __initenv, __mb_cur_max, __winitenv, _environ, _wenviron, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
@@ -358,7 +359,7 @@ const LC_ALL: i32 = 0;
 const LC_NUMERIC: i32 = 4;
 const LC_MAX: i32 = 5;
 
-fn category_locale(cat: usize) -> Option<nls::Locale> {
+pub(super) fn category_locale(cat: usize) -> Option<nls::Locale> {
     match CATEGORIES[cat].load(Ordering::Relaxed) {
         1 => Some(nls::Locale::EnUs),
         2 => Some(nls::Locale::ItIt),
@@ -1104,13 +1105,6 @@ extern "win64" fn srand(seed: u32) {
     unsafe { *RAND.ptr() = seed };
 }
 
-extern "win64" fn time(out: *mut i64) -> i64 {
-    let t = (syscall::time_now_ms() / 1000) as i64;
-    // SAFETY: optional out pointer.
-    unsafe { put(out, t) };
-    t
-}
-
 /// CLOCKS_PER_SEC is 1000.
 extern "win64" fn clock() -> i32 {
     syscall::uptime_ms() as i32
@@ -1139,6 +1133,31 @@ extern "win64" fn fwrite(data: *const u8, size: usize, n: usize, file: *const Io
 
 extern "win64" fn fputc(c: i32, file: *const IoBuf) -> i32 {
     if write_stream(file, &[c as u8]) { c & 0xff } else { EOF }
+}
+
+/// Wide characters go to the stream as UTF-8, like the wide printf.
+extern "win64" fn fputwc(c: u16, file: *const IoBuf) -> u16 {
+    let ch = char::from_u32(c.into()).unwrap_or(char::REPLACEMENT_CHARACTER);
+    let mut b = [0u8; 4];
+    if write_stream(file, ch.encode_utf8(&mut b).as_bytes()) { c } else { 0xffff }
+}
+
+extern "win64" fn putwc(c: u16, file: *const IoBuf) -> u16 {
+    fputwc(c, file)
+}
+
+extern "win64" fn putwchar(c: u16) -> u16 {
+    fputwc(c, stdout())
+}
+
+extern "win64" fn fputws(s: *const u16, file: *const IoBuf) -> i32 {
+    // SAFETY: a NUL-terminated UTF-16 string.
+    let text = super::utf16_to_string(unsafe { wstr(s) });
+    if write_stream(file, text.as_bytes()) { 0 } else { EOF }
+}
+
+extern "win64" fn vwprintf(fmt: *const u16, args: *const u64) -> i32 {
+    super::ucrt::vfwprintf(stdout(), fmt, args)
 }
 
 extern "win64" fn putc(c: i32, file: *const IoBuf) -> i32 {
@@ -1706,6 +1725,8 @@ extern "win64" fn _vsnprintf(dst: *mut u8, cap: usize, fmt: *const u8, args: *co
 
 variadic!(printf, 1, vprintf);
 variadic!(fprintf, 2, vfprintf);
+variadic!(wprintf, 1, vwprintf);
+variadic!(fwprintf, 2, vfwprintf);
 variadic!(sprintf, 2, vsprintf);
 variadic!(snprintf, 3, vsnprintf);
 variadic!(_snprintf, 3, _vsnprintf);

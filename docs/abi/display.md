@@ -44,12 +44,12 @@ notification after queueing.
 | 3 ButtonDown / 4 ButtonUp | Button on the surface (moves and the release follow the press even outside) | 0 left, 1 right, 2 middle | surface coordinates |
 | 5 Leave | The pointer left the surface | – | – |
 | 6 Close | The window's close button was clicked | – | – |
-| 7 Focus | Keyboard focus gained (1) or lost (0) | 1 / 0 | – |
+| 7 Focus | Keyboard focus gained (1) or lost (0); 2: the window was minimized by its caption button (it also loses the focus) | 1 / 0 / 2 | – |
 | 8 Dismissed | A popup was hidden by a click outside it | – | – |
 | 9 WindowsChanged | (shell) windows were added, removed, focused, hidden or retitled | – | – |
 | 10 OutputsChanged | (every client) screens were added or rearranged, or a pointer option changed | – | – |
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
-| 12 Resize | The user maximized, restored or resized (by its edges) a resizable window: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 | new width, height |
+| 12 Resize | The user maximized or restored a resizable window, or resized it by its edges: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 for maximize and restore, else the edges being dragged (1 left, 2 right, 4 top, 8 bottom) | new width, height |
 | 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
