@@ -515,6 +515,11 @@ impl<'f> App<'f> {
                     self.present(d);
                     false
                 }
+                // Only optimization sessions get tool calls to run.
+                Ok(Piece::Tool(..)) => {
+                    self.chat.fail(tr(self.lang, "claude.error.api"));
+                    true
+                }
                 Ok(Piece::Error(t)) => {
                     println!("claude: the API reported an error: {t}");
                     self.chat.fail(tr(self.lang, "claude.error.api"));

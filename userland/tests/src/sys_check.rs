@@ -25,7 +25,7 @@ fn fail(what: &str) -> i32 {
 }
 
 fn find(pid: u64) -> Option<Process> {
-    let mut list = [Process::EMPTY; 64];
+    let mut list = [Process::EMPTY; 128];
     let n = system::processes(CONTROL, &mut list).ok()?;
     list[..n].iter().copied().find(|p| p.pid == pid)
 }
@@ -97,7 +97,13 @@ fn main() -> i32 {
 
     // Memory comes back after mem_unmap: 200 rounds of 1 MiB would use
     // 200 MiB if it did not.
-    let free_before = system::info().free_ram;
+    // Measured on this process's own memory: other programs (dozens of
+    // Windows test programs at boot) allocate and free meanwhile, so the
+    // free memory of the whole system says little.
+    let me = syscall::getpid();
+    let Some(mine_before) = find(me).map(|p| p.memory) else {
+        return fail("sys-check missing from the process list");
+    };
     for round in 0..200u64 {
         let Ok(mem) = ipc::mem_create(1 << 20) else { return fail("mem_create") };
         if ipc::mem_map(mem, SCRATCH) != Ok(1 << 20) {
@@ -115,16 +121,17 @@ fn main() -> i32 {
     if ipc::mem_unmap(SCRATCH).is_ok() {
         return fail("mem_unmap of nothing must fail");
     }
-    // Other programs allocate memory meanwhile, so only a large loss counts.
-    let lost = free_before.saturating_sub(system::info().free_ram);
-    if lost > 100 << 20 {
+    let Some(mine_after) = find(me).map(|p| p.memory) else {
+        return fail("sys-check missing from the process list");
+    };
+    let lost = mine_after.saturating_sub(mine_before);
+    if lost > 16 << 20 {
         return fail("mem_unmap does not give the memory back");
     }
     println!("sys-check: 200 MiB mapped and unmapped, {} KiB lost", lost >> 10);
 
-    let mut list = [Process::EMPTY; 64];
+    let mut list = [Process::EMPTY; 128];
     let Ok(n) = system::processes(CONTROL, &mut list) else { return fail("proc_list") };
-    let me = syscall::getpid();
     if !list[..n].iter().any(|p| p.pid == 1 && p.name() == "init")
         || !list[..n].iter().any(|p| p.pid == me && p.name() == "sys-check")
     {

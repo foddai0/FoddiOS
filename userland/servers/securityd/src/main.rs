@@ -31,6 +31,7 @@ use core::fmt::{self, Write};
 
 use foddi_crypto::hash::{Hash, Sha256};
 use foddi_locale::time;
+use foddi_scan::score::Summary;
 use foddi_scan::{Entry, Hex, Level};
 use libfoddi::fs::{BUF_SIZE, FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
@@ -142,6 +143,8 @@ struct Scanner {
     next_seen: usize,
     files: u32,
     found: u32,
+    /// Findings since start by level: known, disguised, script.
+    levels: [u16; 3],
     findings: [Option<Found>; FINDINGS],
     next_finding: usize,
     /// Local time and length of the last full scan.
@@ -170,7 +173,7 @@ impl Scanner {
 
     /// Keeps a finding for the report.
     fn remember(&mut self, args: fmt::Arguments) {
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let mut f = Found { line: [0; 300], len: 0 };
         let mut o = Out { buf: &mut f.line, len: 0 };
         let _ = write!(o, "{:02}-{:02} {:02}:{:02} {args}", t.month, t.day, t.hour, t.minute);
@@ -223,11 +226,18 @@ impl Scanner {
             && let Some(what) = foddi_scan::known(&h)
         {
             self.found += 1;
+            self.levels[0] = self.levels[0].saturating_add(1);
             return self.quarantine(path, &h, what);
         }
         let in_downloads = foddi_scan::is_downloads(path.parent());
         if let Some(finding) = foddi_scan::judge(path.name(), &head[..n], in_downloads) {
             self.found += 1;
+            let i = match finding.level {
+                Level::Known => 0,
+                Level::Disguised => 1,
+                Level::Script => 2,
+            };
+            self.levels[i] = self.levels[i].saturating_add(1);
             let tag = if finding.level >= Level::Disguised { "warning" } else { "notice" };
             println!(
                 "securityd: {tag}: suspicious file '{}': {} ({})",
@@ -275,7 +285,7 @@ impl Scanner {
 
     /// Moves a known malicious file into the quarantine and lists it.
     fn quarantine(&mut self, path: &Path, hash: &[u8; 32], what: &str) -> bool {
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let mut stored = [0u8; 200];
         let mut o = Out { buf: &mut stored, len: 0 };
         let _ = write!(
@@ -358,7 +368,7 @@ impl Scanner {
         let start = syscall::uptime_ms();
         self.walk(&Path::ROOT, 0);
         let took = syscall::uptime_ms() - start;
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         self.last_full = Some(((t.hour, t.minute), took));
         println!(
             "securityd: disk scanned in {took} ms: {} new or changed files, {} findings",
@@ -382,6 +392,58 @@ impl Scanner {
         n
     }
 
+    /// The firewall's rules, as saved by Settings, and whether they were.
+    fn firewall(&mut self) -> (foddi_netfilter::Firewall, bool) {
+        let mut buf = [0u8; 2048];
+        let n = self.read_small(FW_CONF, &mut buf, false);
+        let mut fw = foddi_netfilter::Firewall::new();
+        if n > 0 {
+            fw.load(&buf[..n]);
+        }
+        (fw, n > 0)
+    }
+
+    /// Calls `each` with the port scans in the journal's tail; their number.
+    fn scans(&mut self, mut each: impl FnMut(&str)) -> u16 {
+        let mut ev = [0u8; 4096];
+        let n = self.read_small(EVENTS, &mut ev, true);
+        let text = core::str::from_utf8(&ev[..n]).unwrap_or("");
+        let mut scans = 0u16;
+        for line in text.lines().filter(|l| l.contains("port scan from")) {
+            each(line);
+            scans = scans.saturating_add(1);
+        }
+        scans
+    }
+
+    /// The counts for the Security page's score.
+    fn summary(&mut self) -> Summary {
+        // SAFETY: MAP and FEEDS are only used from this single thread, and
+        // not borrowed elsewhere while the summary is made.
+        let (map, feeds) = unsafe { (&*core::ptr::addr_of!(MAP), &*core::ptr::addr_of!(FEEDS)) };
+        let (lan_high, lan_medium) = map.risks();
+        let (kev, nvd_critical) = feeds.counts();
+        let mut s = Summary {
+            known: self.levels[0],
+            disguised: self.levels[1],
+            script: self.levels[2],
+            lan_high,
+            lan_medium,
+            kev,
+            nvd_critical,
+            scanned: self.last_full.is_some(),
+            probed: map.probed(),
+            ..Summary::default()
+        };
+        if self.disk.is_some() {
+            s.intrusion = self.scans(|_| {});
+            let (fw, _) = self.firewall();
+            let anyone = fw.rules().filter(|r| r.scope == foddi_netfilter::Scope::Anyone).count();
+            s.open_anyone = anyone.min(usize::from(u16::MAX)) as u16;
+        }
+        s
+    }
+
     /// The report for Claude.
     fn report(&mut self, out: &mut Out) {
         let _ = writeln!(out, "FoddiOS security report");
@@ -390,6 +452,14 @@ impl Scanner {
             let _ = writeln!(out, "disk: not available, files are not scanned");
             return;
         }
+        let sum = self.summary();
+        let points = foddi_scan::score::score(&sum);
+        let _ = writeln!(
+            out,
+            "score shown to the user in Settings > Security: {points}/100 ({}), {} finding(s)",
+            foddi_scan::score::band(points).name(),
+            sum.findings()
+        );
         let _ = writeln!(
             out,
             "file scanner: {} known malicious files on the list; downloads folders every {} s, the whole disk every {} min",
@@ -431,12 +501,10 @@ impl Scanner {
             );
         }
         // The firewall's open ports.
-        let n = self.read_small(FW_CONF, &mut buf, false);
-        let mut fw = foddi_netfilter::Firewall::new();
-        if n == 0 {
+        let (fw, saved) = self.firewall();
+        if !saved {
             let _ = writeln!(out, "firewall: on, default rules (nothing comes in unasked)");
         } else {
-            fw.load(&buf[..n]);
             let _ = writeln!(out, "firewall: on, pings answered for {:?}", fw.ping());
         }
         let mut open = 0;
@@ -455,14 +523,9 @@ impl Scanner {
             let _ = writeln!(out, "open ports: none");
         }
         // Signs of intrusion in the journal's tail.
-        let mut ev = [0u8; 4096];
-        let n = self.read_small(EVENTS, &mut ev, true);
-        let text = core::str::from_utf8(&ev[..n]).unwrap_or("");
-        let mut scans = 0;
-        for line in text.lines().filter(|l| l.contains("port scan from")) {
+        let scans = self.scans(|line| {
             let _ = writeln!(out, "intrusion sign: {line}");
-            scans += 1;
-        }
+        });
         if scans == 0 {
             let _ = writeln!(out, "intrusion signs: no port scans in the recent journal");
         }
@@ -515,6 +578,10 @@ impl Scanner {
                 }
                 reply.data[0] = n as u64;
             }
+            SECURITY_SUMMARY => {
+                let words = self.summary().pack();
+                reply.data[..3].copy_from_slice(&words);
+            }
             _ => return Err(EINVAL),
         }
         Ok(reply)
@@ -554,6 +621,7 @@ static mut SCANNER: Scanner = Scanner {
     next_seen: 0,
     files: 0,
     found: 0,
+    levels: [0; 3],
     findings: [None; FINDINGS],
     next_finding: 0,
     last_full: None,

@@ -406,6 +406,31 @@ fn start_nvme(bus: u8, dev: u8, func: u8, endpoint: Handle) {
     start_mmio_disk(bus, dev, func, 0, "nvme", endpoint);
 }
 
+/// Starts the MegaRAID driver for the RAID controller at bus/dev/func,
+/// serving `endpoint`. Its registers are in the first memory BAR: BAR0 on
+/// the SAS1078 (PERC 6), BAR1 on the SAS2108 (PERC H700), whose BAR0 is
+/// an I/O port range.
+fn start_megaraid(bus: u8, dev: u8, func: u8, endpoint: Handle) {
+    let bar = if read(bus, dev, func, 0x10) & 1 != 0 { 1 } else { 0 };
+    start_mmio_disk(bus, dev, func, bar, "megaraid", endpoint);
+}
+
+/// LSI MegaRAID SAS controllers that speak MFI frames through the inbound
+/// queue port (megaraid driver): SAS1078 and SAS1078DE (Dell PERC 6/i,
+/// 6/E; LSI 8888ELP), SAS2108 (Dell PERC H700, H800; LSI 9260, 9280).
+/// The "skinny" low-end models (SAS2008 MegaRAID, Verde ZCR) post frames
+/// another way, and the "Fusion" controllers (SAS2208 and up: PERC H710
+/// and later) use another interface: not supported yet.
+fn is_megaraid_mfi(vendor: u32, device: u32) -> bool {
+    vendor == 0x1000 && matches!(device, 0x0060 | 0x007c | 0x0078 | 0x0079)
+}
+
+/// Broadcom NetXtreme II (bnx2) gigabit cards: BCM5706, 5708, 5709, 5716,
+/// the built-in ports of Dell's 11th generation servers.
+fn is_netxtreme2(vendor: u32, device: u32) -> bool {
+    vendor == 0x14e4 && matches!(device, 0x164a | 0x164c | 0x1639 | 0x163b | 0x16aa | 0x16ac)
+}
+
 /// Starts disk driver `program` for a controller whose registers are in
 /// memory BAR `bar`; its start argument 0 is the register window's size.
 fn start_mmio_disk(bus: u8, dev: u8, func: u8, bar: u8, program: &str, endpoint: Handle) {
@@ -653,6 +678,7 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
         _ if vendor == VIRTIO_VENDOR => "",
         (0x01, 0x06) if interface == 0x01 => " (AHCI: supported)",
         (0x01, 0x08) if interface == 0x02 => " (NVMe: supported)",
+        (0x01, _) if is_megaraid_mfi(vendor, device) => " (MegaRAID / Dell PERC: supported)",
         (0x01, 0x06) => {
             " (not in AHCI mode: no driver yet; switch the controller to AHCI in the firmware setup)"
         }
@@ -666,12 +692,15 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
         (0x02, 0x00) if vendor == 0x10ec && is_realtek_gigabit(device) => {
             " (Realtek: supported, not yet tried on real hardware)"
         }
+        (0x02, _) if is_netxtreme2(vendor, device) => {
+            " (Broadcom NetXtreme II: no driver yet; use an Intel gigabit card)"
+        }
         (0x02, _) => " (no driver yet)",
         (0x0c, 0x03) => match interface {
             0x00 => " (UHCI, USB 1: no driver yet)",
             0x10 => " (OHCI, USB 1: no driver yet)",
             0x20 => " (EHCI, USB 2: no driver yet)",
-            0x30 => " (xHCI, USB 3: no driver yet)",
+            0x30 => " (xHCI, USB 3: supported)",
             _ => " (no driver yet)",
         },
         _ => "",
@@ -731,6 +760,9 @@ fn main() -> i32 {
                 // NVMe: mass storage, non-volatile memory, NVM Express.
                 if (c, sc, interface) == (0x01, 0x08, 0x02) {
                     add_disk(DiskController::Nvme(bus, dev, func));
+                }
+                if is_megaraid_mfi(id & 0xffff, id >> 16) {
+                    add_disk(DiskController::Megaraid(bus, dev, func));
                 }
                 // AHCI: mass storage, SATA, programming interface 1.
                 if (c, sc, (class >> 8) as u8) == (0x01, 0x06, 0x01) && ahci.is_none() {
@@ -803,6 +835,7 @@ enum DiskController {
     Virtio(u8, u8, u8),
     Ahci(u8, u8, u8),
     Nvme(u8, u8, u8),
+    Megaraid(u8, u8, u8),
 }
 
 const MAX_DISK_CONTROLLERS: usize = 4;
@@ -819,6 +852,7 @@ fn start_disks(controllers: &[Option<DiskController>]) {
         DiskController::Virtio(b, d, f) => start_virtio_blk(b, d, f, ep),
         DiskController::Ahci(b, d, f) => start_ahci(b, d, f, ep),
         DiskController::Nvme(b, d, f) => start_nvme(b, d, f, ep),
+        DiskController::Megaraid(b, d, f) => start_megaraid(b, d, f, ep),
     };
     if n <= 1 {
         if let Some(c) = list().next() {

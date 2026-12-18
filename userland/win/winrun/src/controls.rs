@@ -169,24 +169,7 @@ pub fn ensure_registered() {
         return;
     }
     s.registered = true;
-    let reg = |name: &str, f: u64, extra: usize, style: u32| {
-        let Some(proc_) = crate::threads::thunk(f) else { return };
-        user::register_class(Class {
-            name: name.into(),
-            atom: 0,
-            style,
-            wndproc: proc_,
-            cls_extra: Vec::new(),
-            wnd_extra: extra,
-            instance: 0,
-            icon: 0,
-            icon_small: 0,
-            cursor: 0,
-            background: 0,
-            menu_name: 0,
-            unicode: true,
-        });
-    };
+    let reg = register_builtin;
     reg("Button", button_proc as *const () as u64, 0, user::CS_DBLCLKS);
     reg("Static", static_proc as *const () as u64, 0, 0);
     reg("Edit", edit_proc as *const () as u64, 0, user::CS_DBLCLKS);
@@ -194,6 +177,27 @@ pub fn ensure_registered() {
     reg("ScrollBar", crate::scroll::scrollbar_proc as *const () as u64, 0, 0);
     reg("ListBox", crate::lists::listbox_proc as *const () as u64, 0, user::CS_DBLCLKS);
     reg("ComboBox", crate::lists::combobox_proc as *const () as u64, 0, user::CS_DBLCLKS);
+    crate::comctl::register();
+}
+
+/// Registers a class whose procedure `f` is one of winrun's own.
+pub(crate) fn register_builtin(name: &str, f: u64, extra: usize, style: u32) {
+    let Some(proc_) = crate::threads::thunk(f) else { return };
+    user::register_class(Class {
+        name: name.into(),
+        atom: 0,
+        style,
+        wndproc: proc_,
+        cls_extra: Vec::new(),
+        wnd_extra: extra,
+        instance: 0,
+        icon: 0,
+        icon_small: 0,
+        cursor: 0,
+        background: 0,
+        menu_name: 0,
+        unicode: true,
+    });
 }
 
 // ---- Helpers ---------------------------------------------------------------

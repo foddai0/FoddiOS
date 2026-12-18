@@ -16,12 +16,14 @@ use crate::process;
 use crate::resources::{self, Id};
 use crate::scroll;
 use crate::user::{self, Class, Create, Filter, Msg, read_text, wm, ws};
+use crate::winpos;
 use alloc::string::String;
 use alloc::vec::Vec;
 use foddi_gfx::Rect;
 use libfoddi::println;
 
 exports! {
+    TrackMouseEvent,
     EnableScrollBar, GetScrollInfo, GetScrollPos, GetScrollRange, ScrollWindow, ScrollWindowEx,
     SetScrollInfo, SetScrollPos, SetScrollRange, ShowScrollBar,
     AppendMenuA, AppendMenuW, CheckMenuItem, CheckMenuRadioItem, CreateAcceleratorTableA,
@@ -405,9 +407,7 @@ extern "win64" fn DestroyWindow(h: u64) -> BOOL {
 }
 
 extern "win64" fn ShowWindow(h: u64, cmd: i32) -> BOOL {
-    // SW_HIDE 0, SW_MINIMIZE 6 (no minimizing yet: hide nothing).
-    let visible = cmd != 0;
-    user::show(h, visible) as BOOL
+    winpos::show_window(h, cmd) as BOOL
 }
 
 extern "win64" fn UpdateWindow(h: u64) -> BOOL {
@@ -435,12 +435,12 @@ extern "win64" fn IsWindowUnicode(h: u64) -> BOOL {
     user::window(h).is_some_and(|w| w.unicode) as BOOL
 }
 
-extern "win64" fn IsIconic(_h: u64) -> BOOL {
-    FALSE
+extern "win64" fn IsIconic(h: u64) -> BOOL {
+    (winpos::shown(h) == winpos::Shown::Minimized) as BOOL
 }
 
-extern "win64" fn IsZoomed(_h: u64) -> BOOL {
-    FALSE
+extern "win64" fn IsZoomed(h: u64) -> BOOL {
+    (winpos::shown(h) == winpos::Shown::Maximized) as BOOL
 }
 
 extern "win64" fn EnableWindow(h: u64, enable: BOOL) -> BOOL {
@@ -475,22 +475,12 @@ const GW_CHILD: u32 = 5;
 
 extern "win64" fn GetWindow(h: u64, cmd: u32) -> u64 {
     let Some(w) = user::window(h) else { return 0 };
-    let (parent, owner) = (w.parent, w.owner);
-    let siblings = || {
-        if parent == 0 {
-            user::all()
-                .into_iter()
-                .filter(|&x| user::window(x).is_some_and(|w| w.parent == 0))
-                .collect()
-        } else {
-            user::children(parent)
-        }
-    };
-    // Z order: the last created is on top (first).
+    let owner = w.owner;
+    // Z order, top first.
     let list: Vec<u64> = match cmd {
-        GW_CHILD => return user::children(h).last().copied().unwrap_or(0),
+        GW_CHILD => return winpos::first_child(h),
         GW_OWNER => return owner,
-        _ => siblings().into_iter().rev().collect(),
+        _ => winpos::z_order(h),
     };
     let at = list.iter().position(|&x| x == h);
     match cmd {
@@ -503,7 +493,7 @@ extern "win64" fn GetWindow(h: u64, cmd: u32) -> u64 {
 }
 
 /// The desktop window: a handle that is not a window of the program.
-const DESKTOP: u64 = 0x0001_0000 - 4;
+pub(crate) const DESKTOP: u64 = 0x0001_0000 - 4;
 
 extern "win64" fn GetDesktopWindow() -> u64 {
     DESKTOP
@@ -555,6 +545,11 @@ extern "win64" fn ReleaseCapture() -> BOOL {
         user::send(old, wm::CAPTURECHANGED, 0, 0, u);
     }
     TRUE
+}
+
+extern "win64" fn TrackMouseEvent(p: *mut u8) -> BOOL {
+    // SAFETY: the program passes a TRACKMOUSEEVENT.
+    unsafe { crate::comctl::track_mouse(p) as BOOL }
 }
 
 extern "win64" fn GetCapture() -> u64 {
@@ -827,41 +822,23 @@ extern "win64" fn GetWindowRect(h: u64, out: u64) -> BOOL {
     TRUE
 }
 
-const SWP_NOSIZE: u32 = 0x1;
-const SWP_NOMOVE: u32 = 0x2;
-const SWP_SHOWWINDOW: u32 = 0x40;
-const SWP_HIDEWINDOW: u32 = 0x80;
-
 extern "win64" fn SetWindowPos(
     h: u64,
-    _after: u64,
+    after: u64,
     x: i32,
     y: i32,
     cx: i32,
     cy: i32,
     flags: u32,
 ) -> BOOL {
-    if !user::is_window(h) {
-        return FALSE;
-    }
-    let pos = (flags & SWP_NOMOVE == 0).then_some((x, y));
-    let size = (flags & SWP_NOSIZE == 0).then_some((cx, cy));
-    user::set_rect(h, pos, size);
-    if flags & SWP_SHOWWINDOW != 0 {
-        user::show(h, true);
-    }
-    if flags & SWP_HIDEWINDOW != 0 {
-        user::show(h, false);
-    }
-    TRUE
+    winpos::set_pos(h, after, x, y, cx, cy, flags) as BOOL
 }
 
-extern "win64" fn MoveWindow(h: u64, x: i32, y: i32, cx: i32, cy: i32, _repaint: BOOL) -> BOOL {
-    if !user::is_window(h) {
-        return FALSE;
-    }
-    user::set_rect(h, Some((x, y)), Some((cx, cy)));
-    TRUE
+extern "win64" fn MoveWindow(h: u64, x: i32, y: i32, cx: i32, cy: i32, repaint: BOOL) -> BOOL {
+    let flags = winpos::SWP_NOZORDER
+        | winpos::SWP_NOACTIVATE
+        | if repaint == 0 { winpos::SWP_NOREDRAW } else { 0 };
+    winpos::set_pos(h, 0, x, y, cx, cy, flags) as BOOL
 }
 
 /// The non-client insets a window with these styles gets (see
@@ -882,7 +859,12 @@ fn insets(style: u32, ex_style: u32) -> (i32, i32, i32, i32) {
     }
 }
 
-extern "win64" fn AdjustWindowRectEx(p: u64, style: u32, menu: BOOL, ex_style: u32) -> BOOL {
+pub(crate) extern "win64" fn AdjustWindowRectEx(
+    p: u64,
+    style: u32,
+    menu: BOOL,
+    ex_style: u32,
+) -> BOOL {
     let (l, t, r, b) = ltrb(p);
     let (il, mut it, ir, ib) = insets(style, ex_style);
     if menu != 0 && style & ws::CHILD == 0 {
@@ -947,7 +929,18 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
         wm::SYSCOMMAND => {
             if wparam & 0xfff0 == user::SC_CLOSE {
                 user::send(h, wm::CLOSE, 0, 0, unicode);
+            } else {
+                winpos::system_command(h, wparam);
             }
+            0
+        }
+        // WM_WINDOWPOSCHANGING: the size kept within the tracking sizes.
+        0x0046 => {
+            winpos::default_changing(h, lparam);
+            0
+        }
+        wm::WINDOWPOSCHANGED => {
+            winpos::default_changed(h, lparam);
             0
         }
         wm::SETTEXT => {
@@ -1607,6 +1600,11 @@ extern "win64" fn MessageBeep(_kind: u32) -> BOOL {
 
 // ---- System information --------------------------------------------------------------
 
+/// `GetSystemMetrics`, for the DPI variants too.
+pub(crate) fn system_metrics(index: i32) -> i32 {
+    GetSystemMetrics(index)
+}
+
 extern "win64" fn GetSystemMetrics(index: i32) -> i32 {
     let (sw, sh) = user::screen_size();
     match index {
@@ -1744,6 +1742,11 @@ extern "win64" fn SystemParametersInfoA(action: u32, param: u32, out: u64, _ini:
     system_parameters(action, param, out, false)
 }
 
+/// `SystemParametersInfoW`, for `SystemParametersInfoForDpi`.
+pub(crate) fn system_parameters_w(action: u32, param: u32, out: u64, ini: u32) -> BOOL {
+    SystemParametersInfoW(action, param, out, ini)
+}
+
 extern "win64" fn SystemParametersInfoW(action: u32, param: u32, out: u64, _ini: u32) -> BOOL {
     system_parameters(action, param, out, true)
 }
@@ -1757,15 +1760,16 @@ extern "win64" fn GetDpiForWindow(_h: u64) -> u32 {
 }
 
 extern "win64" fn SetProcessDPIAware() -> BOOL {
+    super::winposapi::set_awareness((-2i64) as u64);
     TRUE
 }
 
-extern "win64" fn SetProcessDpiAwarenessContext(_ctx: u64) -> BOOL {
-    TRUE
+extern "win64" fn SetProcessDpiAwarenessContext(ctx: u64) -> BOOL {
+    super::winposapi::set_awareness(ctx) as BOOL
 }
 
 extern "win64" fn IsProcessDPIAware() -> BOOL {
-    TRUE
+    (super::winposapi::awareness_of(super::winposapi::awareness()) > 0) as BOOL
 }
 
 // ---- Message boxes -------------------------------------------------------------------

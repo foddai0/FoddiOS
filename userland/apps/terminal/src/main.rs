@@ -770,6 +770,9 @@ impl<'a> Term<'a> {
                     false
                 }
                 Some(Ok(Piece::Searching)) => false,
+                // Tool calls handed back to the program come only in
+                // optimization sessions, never in a chat.
+                Some(Ok(Piece::Tool(..))) => false,
                 Some(Ok(Piece::Action(_, a, _, ok))) => {
                     let key = if ok { "term.claude.action" } else { "term.claude.action_failed" };
                     let a = if a.is_empty() { "/disk" } else { a };

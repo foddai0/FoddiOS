@@ -587,6 +587,7 @@ pub fn exit_thread(code: u32) -> ! {
     tls_callbacks(3);
     crate::modules::thread_event(3);
     let t = current();
+    crate::sync::thread_exited(current_id());
     if let Some(o) = t.object.take() {
         o.thread_ended(code);
     }

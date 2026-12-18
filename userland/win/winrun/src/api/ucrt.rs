@@ -19,23 +19,23 @@ use super::printf::{self, VaList};
 use super::{exports, wstr};
 
 exports! {
-    __acrt_iob_func, __daylight, __dstbias, __p___argc, __p___argv, __p___wargv, __p__commode,
-    __p__environ, __p__fmode, __p__wenviron, __stdio_common_vfprintf, __stdio_common_vfwprintf,
+    __acrt_iob_func, __p___argc, __p___argv, __p___wargv, __p__commode,
+    __p__fmode, __stdio_common_vfprintf, __stdio_common_vfwprintf,
     __stdio_common_vsnprintf_s, __stdio_common_vsprintf, __stdio_common_vsprintf_s,
-    __timezone, __tzname, _callnewh, _configthreadlocale, _configure_narrow_argv,
+    _callnewh, _configthreadlocale, _configure_narrow_argv,
     _configure_wide_argv, _crt_at_quick_exit, _crt_atexit, _execute_onexit_table,
     _get_fmode, _get_initial_narrow_environment, _get_initial_wide_environment,
     _initialize_narrow_environment, _initialize_onexit_table, _initialize_wide_environment,
     _invalid_parameter_noinfo, _invalid_parameter_noinfo_noreturn, _query_new_mode,
     _register_onexit_function, _register_thread_local_exe_atexit_callback, _seh_filter_exe,
-    _seh_filter_dll, _is_c_termination_complete, _set_app_type, _set_fmode, _set_invalid_parameter_handler, _set_new_mode, _tzset,
+    _seh_filter_dll, _is_c_termination_complete, _set_app_type, _set_fmode, _set_invalid_parameter_handler, _set_new_mode,
     quick_exit, terminate,
 }
 
 /// The lookup for ucrtbase.dll: this module, then the functions shared
 /// with msvcrt.
 pub fn lookup_all(name: &[u8]) -> Option<usize> {
-    lookup(name).or_else(|| msvcrt::lookup(name))
+    lookup(name).or_else(|| msvcrt::lookup(name)).or_else(|| super::ctime::lookup(name))
 }
 
 // ---- Arguments and environment ---------------------------------------------
@@ -43,8 +43,6 @@ pub fn lookup_all(name: &[u8]) -> Option<usize> {
 static ARGC: Global<i32> = Global::new(0);
 static ARGV: Global<u64> = Global::new(0);
 static WARGV: Global<u64> = Global::new(0);
-static ENVIRON: Global<u64> = Global::new(0);
-static WENVIRON: Global<u64> = Global::new(0);
 
 /// `_configure_narrow_argv`: builds `__argc` and `__argv` from the command
 /// line (the mode, expand wildcards or not, makes no difference here).
@@ -84,51 +82,27 @@ extern "win64" fn __p___wargv() -> *mut u64 {
     WARGV.ptr()
 }
 
-/// The environment is empty for now: a list with only its terminator.
+/// The C runtime's `environ` arrays are msvcrt's (`msvcrt::narrow_environ`).
 extern "win64" fn _initialize_narrow_environment() -> i32 {
-    let (_, envp) = msvcrt::leak_array::<u8>(Vec::new());
-    // SAFETY: single-threaded.
-    unsafe {
-        *ENVIRON.ptr() = envp;
-        *__initenv.ptr() = envp;
-    }
+    let envp = msvcrt::narrow_environ();
+    // SAFETY: under the winrun lock.
+    unsafe { *__initenv.ptr() = envp };
     0
 }
 
 extern "win64" fn _initialize_wide_environment() -> i32 {
-    let (_, envp) = msvcrt::leak_array::<u16>(Vec::new());
-    // SAFETY: single-threaded.
-    unsafe {
-        *WENVIRON.ptr() = envp;
-        *__winitenv.ptr() = envp;
-    }
+    let envp = msvcrt::wide_environ();
+    // SAFETY: under the winrun lock.
+    unsafe { *__winitenv.ptr() = envp };
     0
 }
 
 extern "win64" fn _get_initial_narrow_environment() -> u64 {
-    // SAFETY: single-threaded.
-    if unsafe { *ENVIRON.ptr() } == 0 {
-        _initialize_narrow_environment();
-    }
-    // SAFETY: as above.
-    unsafe { *ENVIRON.ptr() }
+    msvcrt::narrow_environ()
 }
 
 extern "win64" fn _get_initial_wide_environment() -> u64 {
-    // SAFETY: single-threaded.
-    if unsafe { *WENVIRON.ptr() } == 0 {
-        _initialize_wide_environment();
-    }
-    // SAFETY: as above.
-    unsafe { *WENVIRON.ptr() }
-}
-
-extern "win64" fn __p__environ() -> *mut u64 {
-    ENVIRON.ptr()
-}
-
-extern "win64" fn __p__wenviron() -> *mut u64 {
-    WENVIRON.ptr()
+    msvcrt::wide_environ()
 }
 
 // ---- Start-up and exit -----------------------------------------------------
@@ -401,6 +375,15 @@ extern "win64" fn __stdio_common_vsnprintf_s(
 /// characters (`%S`/`%C` narrow ones), the opposite of `printf`. The
 /// format is converted to UTF-8 with the conversions swapped; the output
 /// goes to the stream in UTF-8 like the narrow functions.
+/// `vfwprintf` of msvcrt, the same conversion.
+pub(super) extern "win64" fn vfwprintf(
+    file: *const IoBuf,
+    fmt: *const u16,
+    args: *const u64,
+) -> i32 {
+    __stdio_common_vfwprintf(0, file, fmt, 0, args)
+}
+
 extern "win64" fn __stdio_common_vfwprintf(
     _options: u64,
     file: *const IoBuf,
@@ -438,35 +421,4 @@ extern "win64" fn __stdio_common_vfwprintf(
     }
     narrow.push(0);
     msvcrt::vfprintf(file, narrow.as_ptr(), args)
-}
-
-// ---- Time zone -------------------------------------------------------------
-
-static DAYLIGHT: Global<i32> = Global::new(0);
-static TIMEZONE: Global<i32> = Global::new(0);
-static DSTBIAS: Global<i32> = Global::new(0);
-static TZNAME: Global<[u64; 2]> = Global::new([0; 2]);
-
-/// Time is kept in UTC: no time zone, no daylight saving time.
-extern "win64" fn _tzset() {
-    static UTC: &[u8] = b"UTC\0";
-    // SAFETY: single-threaded.
-    unsafe { *TZNAME.ptr() = [UTC.as_ptr() as u64, UTC.as_ptr() as u64] };
-}
-
-extern "win64" fn __daylight() -> *mut i32 {
-    DAYLIGHT.ptr()
-}
-
-extern "win64" fn __timezone() -> *mut i32 {
-    TIMEZONE.ptr()
-}
-
-extern "win64" fn __dstbias() -> *mut i32 {
-    DSTBIAS.ptr()
-}
-
-extern "win64" fn __tzname() -> *mut u64 {
-    _tzset();
-    TZNAME.ptr() as *mut u64
 }

@@ -78,7 +78,7 @@ impl Lock<'_> {
         };
         let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
         crate::desktop::paint_wallpaper(&mut c, w, h);
-        let now = time::local(syscall::time_now_ms());
+        let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         match stage {
             Stage::Clock => {
                 c.fill_rect_alpha(Rect::new(0, 0, w, h), Color::hex(0x000000), 40);

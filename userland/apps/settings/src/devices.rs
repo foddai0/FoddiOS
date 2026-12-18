@@ -14,10 +14,10 @@ use libfoddi::net::Ipv4;
 use libfoddi::println;
 
 /// Devices listed at once (the window has room for this many).
-pub const SHOWN: usize = 12;
+pub const SHOWN: usize = 9;
 
-const SWITCH_ROW: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
-const LIST_CARD: Rect = Rect::new(CONTENT_X, 204, CONTENT_W, 44 + SHOWN as i32 * LIST_ROW_H + 8);
+const SWITCH_ROW: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 144);
+const LIST_CARD: Rect = Rect::new(CONTENT_X, 240, CONTENT_W, 44 + SHOWN as i32 * LIST_ROW_H + 8);
 
 /// What the probes found on a device: open ports and the worst risk
 /// (0 none, 1 medium, 2 high).
@@ -171,6 +171,10 @@ impl Settings<'_> {
         );
         let r = LIST_CARD;
         Self::card(c, r, State::Normal);
+        // The Security Center searches the NVD for these devices: its terms
+        // of use ask for this notice (ADR-0035, ADR-0042).
+        let notice = tr(l, "settings.devices.nvd_notice");
+        f.regular14.draw(c, r.x + 4, r.bottom() + 24, notice, color::muted());
         let mut count = Text::<8>::new();
         let _ = write!(count, "{}", self.devices.total);
         let mut buf = [0u8; 96];

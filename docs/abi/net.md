@@ -42,6 +42,12 @@ arrive, so `netd` never polls.
 | 13 | `TCP_CONNECT6` | the 16-byte address in the buffer, `data[1]` port, `data[2]` timeout in ms (0 = 30 s) | `data[0]` socket id |
 | 14 | `NET_PING6` | the 16-byte address in the buffer | `data[0]` round trip in ms |
 | 15 | `NET_STATUS` | – | `data[0]` bytes written to the buffer (layout below) |
+| 21 | `UDP_EXCHANGE` | the 16-byte server address in the buffer, then the datagram; `data[0]` its length (1-512), `data[1]` the server's port, `data[2]` timeout in ms (0 = 2 s, at most 10 s) | `data[0]` length of the answer, copied to the start of the buffer (`ETIMEDOUT`, `ENETUNREACH`) |
+
+`UDP_EXCHANGE` (ADR-0045, used by the time service for SNTP) sends from a
+random local port; only a datagram from the server's address and port to
+that local port answers it, before the firewall looks at anything, and
+the port is forgotten once the call returns.
 
 Servers are single-threaded: they listen, then loop on `NET_WAIT`, accept
 and read with `NOWAIT`, and write what fits (`TCP_SEND` returns the number
@@ -57,7 +63,7 @@ and the firewall calls answer `ENETDOWN` until there is an IPv4 lease or a
 global IPv6 address.
 
 `NET_STATUS` layout (little endian where wider than a byte): 0 version
-(1); 1 DHCPv4 state (0 discovering, 1 requesting, 2 bound, 3 renewing, 4
+(1); 1 DHCPv4 state (5 manual address; 0 discovering, 1 requesting, 2 bound, 3 renewing, 4
 rebinding); 2-7 MAC address; 8 IPv4 address, 12 netmask, 16 gateway (big
 endian, 0 without a lease); 20 lease seconds left (`u32::MAX` = no limit);
 24 number of DNS servers; 25 number of global IPv6 addresses; 26 flags (bit
@@ -102,6 +108,7 @@ the reply is `EPERM`. These calls work before DHCP has finished.
 | 35 | `FW_ALLOW` | `data[0]` protocol (6 TCP, 17 UDP), `data[1]` port, `data[2]` scope (1 local network, 2 anyone), `data[3]` length of the rule's name in the buffer | – (replaces the rule for the same protocol and port) |
 | 36 | `FW_REMOVE` | `data[0]` protocol, `data[1]` port | – (`ENOENT` when there is no such rule) |
 | 37 | `FW_SET_PING` | `data[0]` policy | – |
+| 38 | `NET_IPV4_SET` | `data[0]` 0 automatic (DHCP), 1 manual: `data[1]` address, `data[2]` netmask, `data[3]` gateway (0 = none), `data[4]` DNS server (0 = none). Administrators only | – (`EINVAL` for a netmask that is not contiguous, an address that is not unicast, or a gateway outside the network) |
 
 A rule is: protocol (1 byte), scope (1), port (2, little endian), name
 length (1), name (20, UTF-8). A log entry is: protocol (1), reason (1: 1 no
@@ -123,3 +130,21 @@ segments that match no connection (only on ports the firewall lets through,
 see above). Not yet: IPv6 firewall rules (over IPv6 only answers come
 in), fragment reassembly, out-of-order segment
 queueing, window scaling, TIME-WAIT.
+
+## Manual IPv4 address
+
+`NET_IPV4_SET` replaces DHCP with an address set by hand (Settings >
+Network & internet > Connection, Manual). netd saves it in
+`FoddiOS/network.conf` and uses it from the next start without asking
+DHCP:
+
+```
+ipv4=manual
+address=192.168.1.20/24
+gateway=192.168.1.1
+dns=192.168.1.1
+```
+
+`ipv4=dhcp` (or no file) means DHCP. Choosing Automatic again starts a
+new DHCP exchange at once. A manual address has no lease (`NET_STATUS`
+reports state 5 and an infinite lease).

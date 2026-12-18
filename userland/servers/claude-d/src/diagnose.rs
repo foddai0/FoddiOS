@@ -75,7 +75,7 @@ pub fn run(disk: &mut Mount, ep: &Endpoint, key: &str, budget: &mut Budget) {
         incident[..n].copy_from_slice(&buf[..n]);
         let incident = core::str::from_utf8(&incident[..n]).unwrap_or("?");
 
-        let t = time::local(syscall::time_now_ms());
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let today = foddi_events::day_number(t.year as u32, t.month, t.day);
         if budget.day != today {
             *budget = Budget { day: today, sent: 0 };
