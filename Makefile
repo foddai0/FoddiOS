@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe
+RESOURCE_FIXTURES := build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -115,6 +115,16 @@ build/win/views.exe: userland/win/fixtures/mingw/views.c
 build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -ldwmapi -lgdi32 -luser32
+
+# Icons, cursors and bitmap images; the pictures are made by
+# tools/mkicons.py.
+ICONS_DIR := userland/win/fixtures/mingw/icons
+build/win/icons.exe: $(ICONS_DIR)/icons.c $(ICONS_DIR)/icons.rc $(ICONS_DIR)/icons.h tools/mkicons.py
+	mkdir -p build/win/icons
+	python3 tools/mkicons.py build/win/icons
+	cp $(ICONS_DIR)/icons.rc $(ICONS_DIR)/icons.h build/win/icons/
+	cd build/win/icons && x86_64-w64-mingw32-windres icons.rc -O coff -o ../icons-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(ICONS_DIR)/icons.c build/win/icons-res.o -o $@ -lcomctl32 -lgdi32 -luser32
 
 build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
 	mkdir -p build/win
@@ -375,7 +385,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends. Then a Windows GUI program: the last
 # file of System is xnote.exe (a small editor with a menu bar), opened at
-# 278,191: type a line, save it with Ctrl+S, open the File menu (on the
+# 278,191: the pointer over its edit control becomes the I-beam; type a
+# line, save it with Ctrl+S, open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
@@ -398,6 +409,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
   wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
   move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
@@ -731,8 +743,15 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "winpos.exe: one monitor, its work area matches SPI_GETWORKAREA" \
 	      "winpos.exe: 96 DPI, per-monitor aware v2" \
 	      "winpos.exe: DWM composition on, frame bounds match the window rectangle" \
-	      "winpos.exe: All window position checks passed" "winrun: winpos.exe exited with code 64" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winpos.exe: All window position checks passed" "winrun: winpos.exe exited with code 64" \
+	      "icons.exe: standard icons and cursors, shared" \
+	      "icons.exe: icon group: 16x16 8-bit, 32x32 alpha, 48x48 PNG, scaled 24x24; cursor hot spot 5,7" \
+	      "icons.exe: LookupIconIdFromDirectoryEx, CreateIconFromResourceEx, .ico and .cur files" \
+	      "icons.exe: bitmap resource and .bmp file, 8x4" \
+	      "icons.exe: CreateIconIndirect with alpha, CopyImage 64x64, CopyIcon, CreateCursor, image lists" \
+	      "icons.exe: WM_SETCURSOR: class cursor, the parent first, the I-beam over an edit; SetCursor, ShowCursor, window icons" \
+	      "icons.exe: All icon and cursor checks passed" "winrun: icons.exe exited with code 65" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -778,7 +797,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
-	      "files: running 'xnote.exe'" "xnote.exe: ready" "xnote.exe: saved 17 bytes" \
+	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \

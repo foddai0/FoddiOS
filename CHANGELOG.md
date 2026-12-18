@@ -204,6 +204,14 @@ release moves it under its version when `develop` is merged into `main`.
   placement, deferred positions, the z order of child and top-level
   windows, windows under a point, the monitor, DPI awareness, DWMAPI
   and UXTHEME basics.
+- Windows programs, day 14: icons, cursors and bitmap images. `LoadIcon`,
+  `LoadCursor`, `LoadImage` and `LoadBitmap` read group resources (8-bit,
+  32-bit with alpha and PNG pictures), `.ico`, `.cur` and `.bmp` files;
+  `CreateIconIndirect`, `CreateIcon`, `CreateCursor`, `CopyImage`,
+  `GetIconInfo` and `DrawIconEx`; the cursor is chosen through
+  `WM_SETCURSOR` and shown by the display server, which has new pointer
+  shapes (text, wait, cross, hand, move, not allowed) that programs pick
+  per window (`SURFACE_CURSOR`).
 
 ### Fixed
 - The update test could fail when the installed system restarted into the

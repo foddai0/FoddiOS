@@ -297,6 +297,8 @@ fn main() -> i32 {
     let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
     const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
     let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
+    const ICONS_EXE: &[u8] = b"/boot/icons.exe";
+    let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -764,6 +766,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
             [WINPOS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Icons, cursors and bitmap images.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(icons_exe, rights::READ)],
+            [ICONS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         Service::new(
