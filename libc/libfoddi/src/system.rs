@@ -148,7 +148,7 @@ pub fn restart(control: Handle) -> i64 {
 }
 
 /// Makes a press of the machine's power button set `bits` on
-/// `notification` (system call 56). Only the last binding is kept. Returns
+/// `notification` (system call 57). Only the last binding is kept. Returns
 /// whether the machine has a power button the kernel can see (an ACPI
 /// fixed power button); `Err` for a missing right.
 pub fn power_button(control: Handle, notification: Handle, bits: u64) -> Result<bool, i64> {

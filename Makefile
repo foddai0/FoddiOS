@@ -58,12 +58,17 @@ userland: $(TEST_KEYS)
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt bundled-apps.txt
 
-# The update server built into the image (ADR-0018), such as
-# https://updates.example.org/stable; empty: none (installed systems then
-# check only if /system/foddios/server names one).
-UPDATE_URL ?=
+# Bundled apps (ADR-0052): each apps/<id>/app.txt names the app and its
+# version; /boot/bundled-apps.txt lists them for updated ("<id> <version>").
+BUNDLED_APPS := $(patsubst apps/%/app.txt,%,$(wildcard apps/*/app.txt))
+app_version = $(shell sed -n 's/^version //p' apps/$(1)/app.txt)
+
+# The update server built into the image (ADR-0018, ADR-0051): by default
+# the newest GitHub Release of the project; empty: none (installed systems
+# then check only if /system/foddios/server names one).
+UPDATE_URL ?= https://github.com/foddai0/foddios/releases/latest/download
 
 initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
@@ -74,6 +79,8 @@ initrd: userland kernel limine $(WIN_FIXTURES)
 	tools/mkbootcode.sh build/initrd >/dev/null
 	tools/version.sh > build/initrd/version
 	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
+	printf '' > build/initrd/bundled-apps.txt; for a in $(BUNDLED_APPS); do \
+	  printf '%s %s\n' "$$a" "$$(sed -n 's/^version //p' apps/$$a/app.txt)" >> build/initrd/bundled-apps.txt; done
 	tools/mknotices.sh build/initrd/notices.txt
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
@@ -1181,9 +1188,11 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # Settings > Updates on the installed system: first-run profile, then open
 # the page and check now.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
-  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
+  move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
+  app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
 	mkdir -p build/test
@@ -1208,17 +1217,19 @@ test-install: $(TEST_KEYS)
 	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
-	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
-	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	  echo https://foddios.test:8449/releases/latest/download | mcopy -o -i $$ESP - ::/foddios/server
+	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1)) \
+	  --app browser=$(USER_BIN)/browser:1.0.1 --app-build $$(($$(cut -d' ' -f2 build/initrd/version) + 2))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
-	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.2" "shell: ready" || exit 1; \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.2" \
+	    "updated: downloading app browser 1.0.1" "updated: installed app browser 1.0.1" "shell: ready" || exit 1; \
 	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	fsck.fat -n build/install-esp.img || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
@@ -1228,7 +1239,13 @@ test-install: $(TEST_KEYS)
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
-	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.2" || exit 1
+	    "updated: app browser 1.0.1" "(installed)" "settings: page updates" "updated: check asked by the user" \
+	    "settings: updates: UpToDate, 0.2.2" "settings: updates: app browser 1.0.1" "updated on its own" \
+	    "updated: restart into updates at night by itself" \
+	    "shell: browser runs its update" "browser: ready" || exit 1; \
+	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
+	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;
@@ -1327,7 +1344,8 @@ release: iso
 	@test -n "$(RELEASE_KEY)" || { echo "make release needs RELEASE_KEY=<private key file>"; exit 1; }
 	@test -n "$(UPDATE_URL)" || echo "note: UPDATE_URL is empty; installed systems will only update if /system/foddios/server names a server"
 	rm -rf build/release/stable && mkdir -p build/release/stable
-	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
+	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub \
+	  $(foreach a,$(BUNDLED_APPS),--app $(a)=$(USER_BIN)/$(a):$(call app_version,$(a)))
 	cp $(ISO) build/release/foddios.iso
 
 # The ISO published on GitHub Releases (ADR-0050): a release build named

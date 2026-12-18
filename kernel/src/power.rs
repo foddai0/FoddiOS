@@ -12,7 +12,7 @@
 //! kernel switches the chipset to ACPI mode, sets PWRBTN_EN in the PM1
 //! enable register and routes the System Control Interrupt (SCI). A press
 //! sets PWRBTN_STS; the SCI handler clears it and signals the notification
-//! bound with `power_button` (system call 56), so the desktop can shut down
+//! bound with `power_button` (system call 57), so the desktop can shut down
 //! in its usual way (ADR-0071). Only one notification is bound: the last
 //! caller wins (init binds at boot, the shell when its desktop starts).
 

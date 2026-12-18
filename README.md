@@ -94,8 +94,17 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
-Updates are checked only against an update server named when the image is
-built or on the installed system (none by default). If you turn on network
+To look for updates, an installed FoddiOS downloads a small signed file from
+the project's GitHub Releases (github.com, which redirects to GitHub's storage
+server release-assets.githubusercontent.com) when it starts and then every six
+hours, and then the signed system and bundled-app packages it lists when they
+are newer. It sends no data about you or your computer: each request carries only
+the file name and the program name "FoddiOS". Like any connection, it shows
+GitHub (GitHub, Inc., a Microsoft company in the US) your IP address, handled
+under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+The live system from the ISO does not check. A different update server can be
+set in `/system/foddios/server`, checks are turned off by writing `off` there,
+and an image built with `make UPDATE_URL=` never checks. If you turn on network
 discovery (Settings > Network & internet > Devices), the Security Center
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
