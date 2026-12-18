@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
+  keeps each virtual machine's settings in its own folder on the disk,
+  runs one monitor per running machine and starts the machines marked
+  "start with FoddiOS" at boot. The Virtual machines app (English and
+  Italian) lists the machines, creates new ones, changes their guest,
+  network switch, memory and start option, and starts and stops them.
 - Linux virtual machines (V3, ADR-0015): the virtual machine monitor boots
   a Linux kernel directly (64-bit boot protocol) and emulates a 16550
   serial console, two 8259 interrupt controllers, an 8254 timer, the CMOS

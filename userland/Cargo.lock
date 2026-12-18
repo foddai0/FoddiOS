@@ -465,6 +465,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vms"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "webadmin"
 version = "0.1.0"
 dependencies = [

@@ -547,11 +547,11 @@ fn main() -> i32 {
                 Grant::only(optimd_ep, rights::SEND | rights::GRANT),
                 // The time service, passed on to Settings.
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
+                // The Security Center, passed on to Settings.
+                Grant::only(security_settings, rights::SEND | rights::GRANT),
                 // The virtual machine manager, passed on to the Virtual
                 // machines app.
                 Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
-                // The Security Center, passed on to Settings.
-                Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

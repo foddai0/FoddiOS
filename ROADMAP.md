@@ -29,6 +29,7 @@
 | S2 | Server/NAS | **Network services and remote administration** | Listening TCP sockets in netd; web administration panel (setup code, password, overview, files); console screen for servers without a desktop | From the host's browser the user sets the password with the setup code, signs in and uploads and downloads files | In progress | 4–6 days |
 | S3 | Server/NAS | **File sharing** | NFSv3 and SMB 2/3 servers from the public specifications; shares configured in the panel | Linux mounts an NFS share and Windows (smbclient in the test) opens an SMB share, both reading and writing files | In progress | 15–20 days |
 | S6 | Server/NAS | **Users and secure administration** | Users and groups for shares and the panel; HTTPS for the panel (TLS server, own certificate) | A second user only sees their own share; the panel is served over HTTPS | In progress | 8–12 days |
+| V5 | VM | **Virtual machines app** | `vmmd` and a Hyper-V-Manager-style app: create, start, stop, show a VM; settings saved | A VM created in the app survives a reboot | In progress | 7–10 days |
 
 ## To do (in planned order)
 
@@ -52,7 +53,6 @@
 | M30 | Core | **FoddiOS bootloader** | Our own UEFI bootloader replacing Limine | The ISO boots without Limine | To do | 7–10 days |
 | S5 | Server/NAS | **Own filesystem** | Journaled filesystem with permissions, large files and snapshots | A 5 GB file is written and survives a power cut in the middle of a write | To do | 20–30 days |
 | V2 | VM | **Intel VT-x** | VMX with EPT behind the same interface | `vm-check` passes on an Intel machine | To do | 5–7 days |
-| V5 | VM | **Virtual machines app** | `vmmd` and a Hyper-V-Manager-style app: create, start, stop, show a VM; settings saved | A VM created in the app survives a reboot | To do | 7–10 days |
 | V6 | VM | **Bigger guests** | Multiprocessor guests (needs SMP), per-VM ASIDs/VPIDs, snapshots | A 2-vCPU guest runs | To do | 7–10 days |
 
 ## Done

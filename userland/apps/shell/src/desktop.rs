@@ -94,6 +94,8 @@ enum Service {
     Net,
     /// Disk management (`storaged`): the Disk Manager.
     Storage,
+    /// The virtual machine manager (`vmmd`): the Virtual machines app.
+    Vms,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -119,7 +121,7 @@ fn tile_color(c: Color) -> Color {
     if c == BRAND_TILE { color::primary() } else { c }
 }
 
-const APPS: [App; 8] = [
+const APPS: [App; 9] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -184,7 +186,31 @@ const APPS: [App; 8] = [
         system: false,
         service: Service::Storage,
     },
+    App {
+        program: "vms",
+        title: "app.vms",
+        glyph: icons::MONITOR,
+        color: Color::hex(0xf97316),
+        system: false,
+        service: Service::Vms,
+    },
 ];
+
+/// The app shown first in the Start menu. The menu grows upwards from the
+/// taskbar, so an app added at the top leaves every other row where it
+/// was.
+const MENU_FIRST: usize = APPS.len() - 1;
+
+/// The row of the Start menu that shows app `i`.
+const fn menu_row(i: usize) -> usize {
+    if i == MENU_FIRST {
+        0
+    } else if i < MENU_FIRST {
+        i + 1
+    } else {
+        i
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
@@ -642,7 +668,9 @@ impl<'a> Desktop<'a> {
     /// Menu rows in menu-surface coordinates.
     fn menu_rows(&self) -> [Rect; APPS.len()] {
         let m = MENU_MARGIN;
-        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
+        core::array::from_fn(|i| {
+            Rect::new(m + 8, m + 76 + menu_row(i) as i32 * ROW_H, MENU_W - 16, ROW_H)
+        })
     }
 
     /// The Restart and Shut down buttons, side by side under the apps
@@ -957,6 +985,7 @@ impl<'a> Desktop<'a> {
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
+            Service::Vms => &[Grant::all(cap), Grant::only(crate::VMS, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
