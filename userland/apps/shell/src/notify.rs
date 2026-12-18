@@ -1,4 +1,4 @@
-//! The notification centre (ADR-0054).
+//! The notification centre (ADR-0065).
 //!
 //! System services tell the shell when something needs the user: `storaged`
 //! when a disk starts failing or needs attention (ADR-0026), `updated` when
