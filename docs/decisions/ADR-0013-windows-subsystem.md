@@ -58,7 +58,7 @@ Chromium is one of the most demanding Windows programs. Besides the basics it ne
 6. **Network** (M22): Winsock over netd (TCP, UDP, DNS, IPv6 later), `iphlpapi`, the certificate store APIs.
 7. **Sound and microphone** (M23): an audio driver (virtio-sound, then Intel HD Audio), a FoddiOS audio server, and WASAPI, `winmm` and the MMDevice COM interfaces over it.
 8. **Modern graphics and text** (M24): COM, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software first, then on the GPU when FoddiOS has a GPU driver with acceleration.
-9. **Chromium and Electron** (M25): the sandbox objects, the rest of `ntdll`, `shell32`, `ole32`, then Electron sample apps and finally the Claude Desktop installer and app.
+9. **Chromium and Electron** (M25): the sandbox objects, the rest of `ntdll`, `shell32`, `ole32`, then open-source Electron sample apps running unmodified (see the 2026-12-18 update below).
 
 ## Threads, synchronisation and virtual memory (M20)
 - **One lock around winrun.** winrun's own state (heaps, handles, files, the console, loader tables) was written for one thread. Instead of a lock per structure, one lock (the "winrun lock") is held whenever a thread runs winrun code. Every exported function is reached through a small generated thunk that takes the lock, replaces the return address so the lock is released on return (the real return address goes to a per-thread shadow stack) and jumps to the function. Functions that must not take the lock or must keep every register (`EnterCriticalSection` and the other futex-based primitives, `RtlCaptureContext`, the exception entry points) are exported "raw". When winrun calls back into the program (TLS callbacks, exception handlers and filters, catch funclets, `qsort` comparators, `atexit` functions, thread start routines) it releases the lock for the call. Blocking calls (`Sleep`, waits, console input) release it while they block.
@@ -85,3 +85,7 @@ Chromium is one of the most demanding Windows programs. Besides the basics it ne
 - Windows code never runs in parallel with winrun code, and (on one CPU) the winrun lock is rarely contended. With SMP, long winrun calls will serialise threads; finer locks can be introduced where measurements ask for them.
 - Committed virtual memory is rounded up to 64 KiB granules, so a program that commits single scattered pages uses more memory than on Windows.
 - Exit codes are Windows codes (for example `0xC0000139`); the kernel logs them as signed numbers.
+
+## Update 2026-12-18
+
+Valerio removed the official Claude Desktop for Windows as the benchmark: the project does not aim at any particular proprietary application. The M25 goal is now Chromium and open-source Electron sample apps running unmodified. The rest of this decision stands.

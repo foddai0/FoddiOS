@@ -6,7 +6,7 @@ use foddi_gfx::{Canvas, Color, Font, Rect};
 use foddi_image::Image;
 use foddi_web::layout::{FontKey, Item, Metrics, Page};
 
-static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
+static MONO: &[u8] = include_bytes!("../../../assets/fonts/geist-mono-regular-14.ffnt");
 
 pub struct PageFonts<'a> {
     pub f: &'a Fonts,

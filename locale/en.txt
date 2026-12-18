@@ -8,11 +8,10 @@ setup.name.placeholder = Your name
 setup.continue = Continue
 footer.version = FoddiOS {}
 
-app.welcome = Welcome
-app.about = About FoddiOS
-app.files = Files
 app.terminal = Terminal
 menu.soon = coming soon
+menu.search = Search: {}
+menu.no_results = No apps found
 
 welcome.hello = Hello, {}!
 welcome.text = This is your desktop. Open apps from the taskbar at the bottom or from the Start menu (the F button), drag windows by their title bar and close them with the X at the top right.
@@ -27,7 +26,6 @@ about.language = Language
 about.trademarks = FoddiOS is an independent project, not affiliated with or endorsed by Anthropic or Microsoft. Claude is a trademark of Anthropic, PBC. Windows is a trademark of Microsoft.
 about.ok = OK
 
-app.settings = Settings
 
 settings.account = Local account
 settings.nav.system = System
@@ -280,7 +278,6 @@ winrun.style_medium = Medium
 winrun.style_semibold = SemiBold
 
 # Claude app
-app.claude = Claude
 claude.connect.title = Connect Claude
 claude.connect.subtitle = Use Claude across FoddiOS with your Anthropic API key
 claude.connect.intro = FoddiOS talks to Claude through the Anthropic API. You need an API key from your Anthropic account: you only enter it once.
@@ -399,7 +396,12 @@ settings.updates.checked = Last checked at {}
 settings.updates.check = Check now
 settings.updates.restart = Restart now
 settings.updates.how = How updates work
-settings.updates.how.text = Updates are signed by the FoddiOS project and verified before they are installed. They download in the background into a spare copy of the system, and the computer restarts into them at night, between 3 and 5. If the new version does not start, FoddiOS goes back to the previous one.
+settings.updates.auto = Restart by itself at night
+settings.updates.auto.desc = For servers: restarts into a ready update between 3 and 5
+settings.updates.apps = Bundled apps
+settings.updates.app_system = {}, with the system
+settings.updates.app_updated = {}, updated on its own
+settings.updates.how.text = Updates are signed by the FoddiOS project and verified before they are installed. They download in the background into a spare copy of the system, and FoddiOS does not restart by itself unless you turn on Restart by itself at night: restart when it suits you. If the new version does not start, FoddiOS goes back to the previous one. Bundled apps such as the browser also update on their own, signed and verified the same way. FoddiOS checks github.com for updates when it starts and every six hours; GitHub sees your internet address.
 installer.disk.choose = Disk {}: click or use the arrow keys to choose another
 # Web administration panel (webadmin)
 web.title = FoddiOS Server
@@ -558,7 +560,6 @@ menu.restart = Restart
 menu.shutdown = Shut down
 
 # Browser (ADR-0023)
-app.browser = Browser
 browser.address = Search or type an address
 browser.loading = Loading {}…
 browser.images = Loading pictures ({})…
@@ -639,6 +640,7 @@ settings.fw.scope.anyone = Anyone
 settings.fw.recent = Recently blocked
 settings.fw.recent.none = Nothing has been blocked yet.
 
+# Disk Manager (ADR-0031)
 # Disk Manager (ADR-0048)
 app.disks = Disk Manager
 disks.nav.overview = Overview
@@ -756,7 +758,7 @@ time.syncing = Syncing...
 time.auto = Set the time automatically
 time.auto.desc = From internet time servers (NTP), every hour; the server sees your IP address
 time.server = Time server
-time.server.desc = Where the exact time comes from
+time.server.desc = Where the exact time comes from (Cloudflare by default, Google if it does not answer)
 time.server.off = Turn on the automatic time to choose a server
 time.zone = Time zone
 day.full.0 = Sunday
@@ -863,6 +865,8 @@ settings.security.not_scanned = The first full scan of the disk runs a minute af
 settings.security.no_network = Turn on network discovery in Network & internet > Devices to check your home network too.
 settings.security.ask_claude = Ask Claude "how is my security?" for advice on each finding.
 settings.security.disclaimer = A rough guide from the checks FoddiOS runs, not a guarantee that this computer or your network is safe.
+settings.security.listening = Services listening: {}
+settings.security.reachable = reachable from other devices: {}
 settings.security.list = What was found
 settings.security.clean = No problems found by the checks that ran.
 settings.security.known = Known malicious files

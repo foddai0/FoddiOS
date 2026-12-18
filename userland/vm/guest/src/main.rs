@@ -2,13 +2,14 @@
 //! the virtual machine monitor (`vmm`) and the virtual switch (ADR-0015).
 //!
 //! The monitor loads this ELF at 2 MiB and enters `_start` in 64-bit mode
-//! with the first GiB identity-mapped, `rdi` holding an IPv4 address to
-//! ping besides the gateway (FoddiOS's own address, 0 for none). The guest:
+//! with the first GiB identity-mapped, `rdi` and `rsi` holding IPv4
+//! addresses to ping besides the gateway (0 for none). The guest:
 //! 1. prints on the serial port (16550 at 0x3f8);
 //! 2. finds the virtio network card on PCI (configuration mechanism 1) and
 //!    drives it through the legacy virtio interface, polling its queues;
-//! 3. asks for an address with DHCP, pings the gateway and that address,
-//!    prints the results and halts.
+//! 3. asks for an address with DHCP, pings the gateway and those
+//!    addresses (through the gateway when they are off its subnet), prints
+//!    the results, answers pings from others for a few seconds and halts.
 //!
 //! It is written for this test only, from the virtio 1.2 specification
 //! (legacy interface, section 4.1.4.8) and RFCs 826, 791, 792, 768, 2131.
@@ -297,6 +298,8 @@ fn checksum(data: &[u8]) -> u16 {
 struct Net {
     nic: Nic,
     ip: u32,
+    mask: u32,
+    gateway: u32,
     frame: [u8; 1600],
 }
 
@@ -361,6 +364,7 @@ impl Net {
             if let Some(n) = self.nic.recv(&mut buf) {
                 self.frame[..n].copy_from_slice(&buf[..n]);
                 self.answer_arp(n);
+                self.answer_ping(n);
                 if let Some(v) = want(self, n) {
                     return Some(v);
                 }
@@ -387,6 +391,38 @@ impl Net {
         put32(&mut r, 28, self.ip);
         r[32..42].copy_from_slice(&f[22..32]);
         self.nic.send(&r);
+    }
+
+    /// Answers echo requests for our address.
+    fn answer_ping(&mut self, n: usize) {
+        let f = self.frame;
+        if n < 42 || be16(&f, 12) != 0x0800 || f[23] != 1 || f[34] != 8 || self.ip == 0 {
+            return;
+        }
+        if be32(&f, 30) != self.ip || f[14] != 0x45 {
+            return;
+        }
+        let end = (14 + be16(&f, 16) as usize).min(n);
+        if end < 42 {
+            return;
+        }
+        let mut m = [0u8; 1500];
+        let len = end - 34;
+        m[..len].copy_from_slice(&f[34..end]);
+        m[0] = 0;
+        put16(&mut m, 2, 0);
+        let c = checksum(&m[..len]);
+        put16(&mut m, 2, c);
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&f[6..12]);
+        self.send_ip(mac, be32(&f, 26), 1, &m[..len]);
+    }
+
+    /// The MAC address to send to for `ip`: its own on our subnet, the
+    /// gateway's otherwise.
+    fn next_hop(&mut self, ip: u32) -> Option<[u8; 6]> {
+        let on_link = ip & self.mask == self.ip & self.mask;
+        self.arp(if on_link || self.gateway == 0 { ip } else { self.gateway })
     }
 
     fn arp(&mut self, ip: u32) -> Option<[u8; 6]> {
@@ -445,7 +481,7 @@ const SECOND: u64 = 2_000_000_000;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text._start")]
-pub extern "C" fn _start(peer: u64) -> ! {
+pub extern "C" fn _start(first: u64, second: u64) -> ! {
     println!("guest: hello, looking for a network card");
     let Some(nic) = Nic::find() else {
         println!("guest: no virtio network card");
@@ -456,7 +492,7 @@ pub extern "C" fn _start(peer: u64) -> ! {
         "guest: network card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
-    let mut net = Net { nic, ip: 0, frame: [0; 1600] };
+    let mut net = Net { nic, ip: 0, mask: 0, gateway: 0, frame: [0; 1600] };
     let xid = 0x7667_0000 | m[5] as u32;
     let mut lease = None;
     for _ in 0..5 {
@@ -474,19 +510,22 @@ pub extern "C" fn _start(peer: u64) -> ! {
         halt()
     };
     net.ip = ip;
+    net.mask = mask;
+    net.gateway = gateway;
     println!("guest: DHCP lease {}, gateway {}, netmask {}", Ip(ip), Ip(gateway), Ip(mask));
-    let peer = peer as u32;
-    for (i, target) in [gateway, peer].into_iter().enumerate() {
+    for (i, target) in [gateway, first as u32, second as u32].into_iter().enumerate() {
         if target == 0 {
             continue;
         }
-        let Some(mac) = net.arp(target) else {
+        let Some(mac) = net.next_hop(target) else {
             println!("guest: ping {}: no ARP reply", Ip(target));
             continue;
         };
-        let ok = (0..3).any(|s| net.ping(mac, target, (i * 3 + s) as u16));
+        let ok = (0..5).any(|s| net.ping(mac, target, (i * 5 + s) as u16));
         println!("guest: ping {}: {}", Ip(target), if ok { "reply" } else { "no reply" });
     }
+    // Other machines may still be pinging this one.
+    net.wait(5 * SECOND, |_, _| None::<()>);
     println!("guest: done");
     halt()
 }

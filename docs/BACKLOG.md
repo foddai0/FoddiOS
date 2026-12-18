@@ -47,7 +47,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | SEC6 | **Security log and update hygiene**: security events (refused connections, failed sign-ins, capability denials, update signature failures) in `FoddiOS/security.log`, shown in Settings | The test triggers each event and finds it in the log | S | todo |
 | LEG1 | **Remote services off until turned on** (legal review 2026-12-17): the web admin panel and SMB start on every machine with a network and the default firewall opens them to the local network; start them only when a "Server and sharing" switch in Settings is on (off by default), or at least say on the first screen that they are on | A fresh test disk boots with no listener on ports 80 and 445; after the switch both answer | S | done (ADR-0051, 1.0.0) |
 | LEG2 | **Windows test programs out of release images** (legal review 2026-12-17): the MinGW-built test programs ship in every ISO, which brings the MinGW-w64 runtime notices along; build them only into test images | `make iso` has no `build/win/*.exe`; `make test` still runs them | S | todo (the release image no longer runs them, ADR-0050) |
-| LEG4 | **NTP Pool vendor zone** for the default time server (ADR-0045): apply at https://www.ntppool.org/vendors for `foddios.pool.ntp.org`, then make `0..3.foddios.pool.ntp.org` the default in `timed` and Settings, and mention joining the pool in the docs | Default server in `timed` | S | todo (needs Valerio) |
+| LEG4 | **Default time server** that may be used as an OS default (ADR-0045): instead of an NTP Pool vendor zone, the default is now `time.cloudflare.com` with `time.google.com` as fallback, public services that need no registration (ADR-0046) | Default server in `timed` | S | done |
 | LEG3 | **Trademark clearance for "FoddiOS" and "Maestrale"** before any commercial step: a search in EUIPO eSearch and the WIPO Global Brand Database (class 9), then a lawyer if anything is close | Notes in `docs/decisions/` | S | todo (needs Valerio) |
 | LEG5 | **No test trust in release images** (legal review 2026-12-17, LOW): the release image still trusts the build machine's test root CA for `foddios.test` (browser, claude-d, securityd) and the test update key (only with `updatetest`); build them in only when `FODDIOS_RELEASE` is unset | `make test-release` checks that a TLS connection to the test server is refused | S | todo |
 | LEG6 | **Code-signing certificate for the Windows client** (ADR-0063): FoddiOS Remote for Windows is an unsigned `.exe`, so Windows warns when it is first started; a code-signing certificate shows Valerio's legal name as publisher, needs his identity and costs money. Until then the releases publish the file's SHA-256 and the guide says how to check it | The client is signed and shows a verified publisher (the SmartScreen warning fades only with download reputation) | S | todo (needs Valerio) |
@@ -85,7 +85,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | W5 | M22: Winsock 2 over netd, `getaddrinfo`, iphlpapi basics, WinHTTP/WinINet basics over `libc/tls`, certificate store APIs | A fixture downloads a page over HTTPS | M | todo |
 | W6 | M23: audio (virtio-sound, Intel HD Audio, audio server), then WASAPI, winmm, MMDevice | A fixture plays a tone and records the microphone (QEMU audio capture compared in the test) | L | todo |
 | W7 | M24: COM runtime, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software | D3D11 triangle and DirectWrite text samples match reference screenshots | L | todo |
-| W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; Electron samples; the official Claude Desktop installer | Claude Desktop for Windows installs and opens | L | todo |
+| W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; open-source Electron sample apps | An open-source Electron sample app installs and opens | L | todo |
 | W9 | **Windows app compatibility list**: `docs/WINDOWS-APPS.md` with real freeware programs tried at each step, what fails and the missing function (from winrun's stub log) | Updated at the end of every W step | S | ongoing |
 
 ## Tier 2 — desktop, installer and everyday use
@@ -107,7 +107,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|
 | H1 | NVMe driver, multi-port AHCI with interrupts, virtio-blk with MSI-X | QEMU boots from NVMe; two SATA disks both mount | M | todo |
-| H2 | x2APIC, hardware-reduced ACPI power off, ACPI battery and power button | Boot with `-cpu ...,+x2apic` forced; power button shuts down cleanly | M | todo |
+| H2 | x2APIC, hardware-reduced ACPI power off, ACPI battery and power button | Boot with `-cpu ...,+x2apic` forced; power button shuts down cleanly | M | doing (branch `h2-power-button`, ADR-0071: fixed power button and hardware-reduced power off done, x2APIC done in the audit; left: battery and the control-method button, which need AML) |
 | H3 | USB (PR #34) then EHCI for pre-2012 PCs, USB tablet (absolute pointer), several USB disks through the storage manager (S1) | QEMU `usb-tablet` moves the pointer | M | todo |
 | H4 | Real hardware report tool: a boot option that writes PCI devices, ACPI tables summary and driver results to a USB stick, so Valerio's server and PCs tell us what to write next | The report file appears on the test USB disk | S | todo |
 | H5 | GPU: VMSVGA (VirtualBox), Bochs/QEMU std VGA mode setting, Intel integrated graphics mode setting later | Resolution change in Settings under VirtualBox | M | todo |
@@ -123,4 +123,3 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
-- His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).

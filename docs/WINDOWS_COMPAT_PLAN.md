@@ -93,7 +93,7 @@ Most installers and many older programs are still 32-bit. The kernel runs them i
 
 ## After day 30
 
-The road to the end goal set in ADR-0013 (Claude Desktop for Windows, unmodified) continues with modern graphics (DXGI, Direct3D 11 in software, DirectWrite and Direct2D), the rest of ntdll and the Chromium sandbox objects, then Electron samples. Day 30 writes that plan.
+The road to the end goal set in ADR-0013 (Chromium and Electron apps, unmodified) continues with modern graphics (DXGI, Direct3D 11 in software, DirectWrite and Direct2D), the rest of ntdll and the Chromium sandbox objects, then Electron samples. Day 30 writes that plan.
 
 ## Log
 
