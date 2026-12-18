@@ -865,6 +865,10 @@ fn main() -> i32 {
         {
             continue;
         }
+        // The health test uses short limits for idle programs (ADR-0061).
+        if health_test && s.name == "healthd" {
+            s.args[0] = 1;
+        }
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
         if RELEASE

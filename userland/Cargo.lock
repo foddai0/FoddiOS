@@ -395,6 +395,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-agents",
  "foddi-gfx",
+ "foddi-health",
  "foddi-lan",
  "foddi-locale",
  "foddi-scan",

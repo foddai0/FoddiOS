@@ -155,9 +155,16 @@ struct Remote {
     code: Text<16>,
 }
 
+/// Connects to the disk with the buffer at `DISK_BUF`, unmapping the
+/// buffer of an earlier connection first (each page connects anew).
+pub fn disk() -> Result<libfoddi::fs::Mount, i64> {
+    let _ = libfoddi::ipc::mem_unmap(DISK_BUF);
+    libfoddi::fs::Mount::connect(VFS, "disk", DISK_BUF)
+}
+
 /// Reads `FoddiOS/server` from the disk.
 fn read_remote() -> Option<Remote> {
-    let mut m = libfoddi::fs::Mount::connect(VFS, "disk", DISK_BUF).ok()?;
+    let mut m = disk().ok()?;
     let f = m.open("FoddiOS/server").ok()?;
     let mut buf = [0u8; 128];
     let n = m.read(&f, 0, &mut buf).unwrap_or(0);
@@ -274,6 +281,8 @@ enum Page {
     Storage,
     /// System > Health: the health monitor and the repair rules.
     Health,
+    /// System > Health > History: what FoddiOS did by itself (ADR-0061).
+    History,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
     /// AI agents > Usage: tokens, estimated cost and the budget.
@@ -335,6 +344,8 @@ enum Target {
     HealthRule(usize, usize),
     /// The Health page's switch for Claude's diagnosis of incidents.
     HealthDiagnose,
+    /// The Health page's History button.
+    HealthHistory,
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
@@ -727,6 +738,7 @@ impl Settings<'_> {
                 }
                 None
             }
+            Page::History => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -816,6 +828,7 @@ impl Settings<'_> {
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
             Page::Usage => self.draw_usage(c),
+            Page::History => self.draw_history(c),
         }
     }
 
@@ -832,7 +845,7 @@ impl Settings<'_> {
         let current = match self.page {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
-            Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
+            Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Usage => NAV_CLAUDE,
         };
@@ -2277,6 +2290,11 @@ impl Settings<'_> {
                 self.load_usage();
                 "usage"
             }
+            Page::History => {
+                self.load_history();
+                println!("settings: history: {} action(s)", self.health.history_count());
+                "history"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
@@ -2486,6 +2504,7 @@ impl Settings<'_> {
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
+            Target::HealthHistory => self.open(Page::History),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)

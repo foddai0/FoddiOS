@@ -69,7 +69,7 @@ impl Budget {
 /// The text of the answer being collected.
 static mut TEXT: [u8; 6 * 1024] = [0; 6 * 1024];
 
-const FAMILY_NAMES: [&str; 4] = foddi_health::FAMILIES;
+const FAMILY_NAMES: [&str; 5] = foddi_health::FAMILIES;
 
 /// Diagnoses every incident that waits in healthd.
 pub fn run(disk: &mut Mount, ep: &Endpoint, key: &str, budget: &mut Budget) {

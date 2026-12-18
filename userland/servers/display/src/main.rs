@@ -1456,7 +1456,8 @@ impl Server {
                     reply.data[0] = s.id as u64;
                     reply.data[1] = (self.focus == Some(i)) as u64
                         | (s.visible as u64) << 1
-                        | (s.title_len as u64) << 8;
+                        | (s.title_len as u64) << 8
+                        | (s.owner & 0xffff_ffff) << 32;
                     for (k, w) in s.title.chunks(8).enumerate() {
                         reply.data[2 + k] = u64::from_le_bytes(w.try_into().unwrap());
                     }
