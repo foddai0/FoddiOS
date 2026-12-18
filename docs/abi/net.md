@@ -43,6 +43,7 @@ arrive, so `netd` never polls.
 | 14 | `NET_PING6` | the 16-byte address in the buffer | `data[0]` round trip in ms |
 | 15 | `NET_STATUS` | – | `data[0]` bytes written to the buffer (layout below) |
 | 21 | `UDP_EXCHANGE` | the 16-byte server address in the buffer, then the datagram; `data[0]` its length (1-512), `data[1]` the server's port, `data[2]` timeout in ms (0 = 2 s, at most 10 s) | `data[0]` length of the answer, copied to the start of the buffer (`ETIMEDOUT`, `ENETUNREACH`) |
+| 22 | `NET_LISTENING` | – | `data[0]` TCP ports listened on, written to the buffer (2 bytes each, little endian, each once); any client may ask (A4 step 3) |
 
 `UDP_EXCHANGE` (ADR-0045, used by the time service for SNTP) sends from a
 random local port; only a datagram from the server's address and port to
@@ -77,7 +78,7 @@ Virtual switch calls (labels 16-18):
 
 | Label | Name | Request | Reply |
 |-------|------|---------|-------|
-| 16 | `PORT_OPEN` | `data[0]` MAC address (as `NIC_INFO`), `cap` = notification (send right) | – |
+| 16 | `PORT_OPEN` | `data[0]` MAC address (as `NIC_INFO`), `data[1]` switch (0 external, 1 internal, 2 NAT), `cap` = notification (send right) | – |
 | 17 | `PORT_SEND` | `data[0]` frame length, frame in the buffer | – |
 | 18 | `PORT_RECV` | – | `data[0]` length of the frame copied into the buffer, 0 if none |
 
@@ -86,7 +87,11 @@ opens one port per client badge for its guest's network card. netd switches
 frames between the ports, its own stack and the physical card by
 destination MAC; it signals bit 0 of the port's notification when frames
 wait. A port may only send frames with its own source address, and a MAC
-address may only be used by one port.
+address may only be used by one port. Frames stay on the port's switch:
+the external switch reaches FoddiOS's stack and the physical card; on the
+internal (192.168.138.0/24) and NAT (192.168.137.0/24) switches FoddiOS is
+the gateway `.1`, with a DHCP server, and on the NAT switch it translates
+the machines' traffic to its own address (ADR-0015).
 
 IPv4 addresses are `u32` in host byte order (`10.0.2.15` = `0x0a00020f`).
 

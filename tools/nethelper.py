@@ -9,9 +9,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8449: the update server of the update test
-  (ADR-0018): files from build/updates/ under /stable/. The first request
+  (ADR-0018): files from build/updates/ under /stable/, also reached
+  through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
-  refuse before it tries again; the fifth (the check asked by hand in the
+  refuse before it tries again; the sixth (the second check asked by hand in the
   last boot) gets HTTP 503.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
@@ -522,7 +523,24 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        name = self.path.removeprefix("/stable/")
+        # GitHub Releases' layout (ADR-0051): /releases/latest/download/<file>
+        # redirects (relative) to the newest release, which redirects
+        # (absolute, with a long signed query) to the file's storage.
+        path = self.path
+        for prefix, target in (
+            ("/releases/latest/download/", "/releases/download/v-test/"),
+            ("/releases/download/v-test/", "https://foddios.test:8449/stable/"),
+        ):
+            if path.startswith(prefix):
+                location = target + path.removeprefix(prefix)
+                if target.startswith("https://"):
+                    location += "?sig=" + "a" * 900 + "&response-content-type=application%2Foctet-stream"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        name = path.split("?", 1)[0].removeprefix("/stable/")
         path = os.path.join(UPDATES, name)
         if "/" in name or name.startswith(".") or not os.path.isfile(path):
             self.send_response(404)
@@ -534,7 +552,7 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
             update_requests["manifest"] += 1
             if update_requests["manifest"] == 1:
                 data = data.replace(b"size ", b"size 1", 1)
-            elif update_requests["manifest"] == 5:
+            elif update_requests["manifest"] == 6:
                 # The check asked by the user in the last boot of the
                 # update test: the server is down for a moment, so the
                 # shell shows a notification (backlog D8).

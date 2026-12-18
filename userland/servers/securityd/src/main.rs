@@ -31,6 +31,8 @@ use core::fmt::{self, Write};
 
 use foddi_crypto::hash::{Hash, Sha256};
 use foddi_locale::time;
+use foddi_netfilter::{Proto, Scope};
+use foddi_scan::exposure::{self, Reach};
 use foddi_scan::score::Summary;
 use foddi_scan::{Entry, Hex, Level};
 use libfoddi::fs::{BUF_SIZE, FileInfo, Mount};
@@ -392,15 +394,30 @@ impl Scanner {
         n
     }
 
-    /// The firewall's rules, as saved by Settings, and whether they were.
+    /// The firewall as netd enforces it now (its default rules included
+    /// when Settings never saved any), and whether netd answered; without
+    /// netd, the rules saved by Settings.
     fn firewall(&mut self) -> (foddi_netfilter::Firewall, bool) {
+        let mut fw = foddi_netfilter::Firewall::new();
+        let live = net().and_then(|n| {
+            let status = n.firewall()?;
+            let mut rules = [None; foddi_netfilter::MAX_RULES];
+            let count = n.firewall_rules(&mut rules)?;
+            Ok((status.ping, rules, count))
+        });
+        if let Ok((ping, rules, count)) = live {
+            fw.set_ping(ping);
+            for r in rules[..count].iter().flatten() {
+                let _ = fw.allow(*r);
+            }
+            return (fw, true);
+        }
         let mut buf = [0u8; 2048];
         let n = self.read_small(FW_CONF, &mut buf, false);
-        let mut fw = foddi_netfilter::Firewall::new();
         if n > 0 {
             fw.load(&buf[..n]);
         }
-        (fw, n > 0)
+        (fw, false)
     }
 
     /// Calls `each` with the port scans in the journal's tail; their number.
@@ -414,6 +431,25 @@ impl Scanner {
             scans = scans.saturating_add(1);
         }
         scans
+    }
+
+    /// The TCP ports listened on, with who can reach each; `Err` when
+    /// netd does not answer.
+    fn listeners(&mut self) -> Result<([(u16, Reach); 32], usize), i64> {
+        let mut ports = [0u16; 32];
+        let n = net()?.listening(&mut ports)?;
+        let (fw, _) = self.firewall();
+        let mut out = [(0, Reach::ThisComputer); 32];
+        for (slot, &port) in out.iter_mut().zip(&ports[..n]) {
+            let rule = fw.rules().find(|r| r.proto == Proto::Tcp && r.port == port);
+            let reach = match rule.map(|r| r.scope) {
+                Some(Scope::Anyone) => Reach::Anyone,
+                Some(Scope::Local) => Reach::Local,
+                _ => Reach::ThisComputer,
+            };
+            *slot = (port, reach);
+        }
+        Ok((out, n))
     }
 
     /// The counts for the Security page's score.
@@ -441,6 +477,10 @@ impl Scanner {
             let anyone = fw.rules().filter(|r| r.scope == foddi_netfilter::Scope::Anyone).count();
             s.open_anyone = anyone.min(usize::from(u16::MAX)) as u16;
         }
+        if let Ok((list, n)) = self.listeners() {
+            s.listening = n.min(usize::from(u16::MAX)) as u16;
+            s.exposed = list[..n].iter().filter(|(_, r)| r.exposed()).count() as u16;
+        }
         s
     }
 
@@ -452,6 +492,11 @@ impl Scanner {
             let _ = writeln!(out, "disk: not available, files are not scanned");
             return;
         }
+        let _ = writeln!(
+            out,
+            "components: the kernel, drivers and services are all part of FoddiOS {}, built together and updated as one (Settings > Updates)",
+            libfoddi::VERSION
+        );
         let sum = self.summary();
         let points = foddi_scan::score::score(&sum);
         let _ = writeln!(
@@ -501,12 +546,17 @@ impl Scanner {
             );
         }
         // The firewall's open ports.
-        let (fw, saved) = self.firewall();
-        if !saved {
-            let _ = writeln!(out, "firewall: on, default rules (nothing comes in unasked)");
-        } else {
-            let _ = writeln!(out, "firewall: on, pings answered for {:?}", fw.ping());
-        }
+        let (fw, live) = self.firewall();
+        let _ = writeln!(
+            out,
+            "firewall: on, pings answered for {:?}, rules as {}",
+            fw.ping(),
+            if live {
+                "enforced now by the network service"
+            } else {
+                "saved in FoddiOS/firewall.conf"
+            }
+        );
         let mut open = 0;
         for r in fw.rules() {
             let _ = writeln!(
@@ -521,6 +571,28 @@ impl Scanner {
         }
         if open == 0 {
             let _ = writeln!(out, "open ports: none");
+        }
+        // What listens, and who can reach it (A4 step 3).
+        match self.listeners() {
+            Ok((_, 0)) => {
+                let _ = writeln!(out, "listening ports: none");
+            }
+            Ok((list, n)) => {
+                for &(port, reach) in &list[..n] {
+                    let _ = writeln!(
+                        out,
+                        "listening: TCP {port}, usually {}, reachable by {}",
+                        exposure::service(port),
+                        reach.describe()
+                    );
+                }
+                if n == list.len() {
+                    let _ = writeln!(out, "listening: more ports may exist (list cut at {n})");
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(out, "listening ports: not known (network service error {e})");
+            }
         }
         // Signs of intrusion in the journal's tail.
         let scans = self.scans(|line| {

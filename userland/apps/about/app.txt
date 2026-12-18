@@ -1,0 +1,8 @@
+id about
+name.en About FoddiOS
+name.it Informazioni su FoddiOS
+icon INFO
+color 14b8a6
+service updates
+order 50
+pinned yes

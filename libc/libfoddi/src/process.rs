@@ -24,6 +24,33 @@ impl Grant {
 /// Starts the program `name` from the initrd. The capabilities in `grants`
 /// become its handles 0, 1, 2... Returns a process handle.
 pub fn spawn(name: &str, grants: &[Grant], args: [u64; 4]) -> Result<Handle, i64> {
+    let entries = grant_entries(grants)?;
+    let request: [u64; 8] = request(name, &entries, grants.len(), args);
+    let r = syscall1(PROC_SPAWN, request.as_ptr() as u64);
+    if r < 0 { Err(r) } else { Ok(r as Handle) }
+}
+
+/// Starts a program whose ELF image is the first `len` bytes of the memory
+/// object `image` (an app installed outside the initrd, ADR-0052); `name`
+/// becomes the process's name. Otherwise like [`spawn`].
+pub fn spawn_image(
+    name: &str,
+    image: Handle,
+    len: u64,
+    grants: &[Grant],
+    args: [u64; 4],
+) -> Result<Handle, i64> {
+    let entries = grant_entries(grants)?;
+    let head = request(name, &entries, grants.len(), args);
+    let mut request = [0u64; 10];
+    request[..8].copy_from_slice(&head);
+    request[8] = image as u64;
+    request[9] = len;
+    let r = syscall1(PROC_SPAWN_IMAGE, request.as_ptr() as u64);
+    if r < 0 { Err(r) } else { Ok(r as Handle) }
+}
+
+fn grant_entries(grants: &[Grant]) -> Result<[u64; 16], i64> {
     let mut entries = [0u64; 16];
     if grants.len() > entries.len() {
         return Err(-22);
@@ -31,18 +58,20 @@ pub fn spawn(name: &str, grants: &[Grant], args: [u64; 4]) -> Result<Handle, i64
     for (e, g) in entries.iter_mut().zip(grants) {
         *e = g.handle as u64 | (g.rights as u64) << 32;
     }
-    let request: [u64; 8] = [
+    Ok(entries)
+}
+
+fn request(name: &str, entries: &[u64; 16], count: usize, args: [u64; 4]) -> [u64; 8] {
+    [
         name.as_ptr() as u64,
         name.len() as u64,
         entries.as_ptr() as u64,
-        grants.len() as u64,
+        count as u64,
         args[0],
         args[1],
         args[2],
         args[3],
-    ];
-    let r = syscall1(PROC_SPAWN, request.as_ptr() as u64);
-    if r < 0 { Err(r) } else { Ok(r as Handle) }
+    ]
 }
 
 /// Signals `bits` on notification `n` when the process ends.
