@@ -16,7 +16,6 @@ release moves it under its version when `develop` is merged into `main`.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
-- Automatic updates from GitHub Releases (ADR-0051): every image checks
 - Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
   `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
   repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
