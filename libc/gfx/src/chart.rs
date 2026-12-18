@@ -212,11 +212,7 @@ pub fn draw<const N: usize>(
         let first = lo >> 8;
         let last = (hi >> 8) + style.thickness - 1;
         for y in first..=last {
-            let alpha = if y == first && hi - lo < 256 {
-                255 - (lo & 255) as u32 / 2
-            } else {
-                255
-            };
+            let alpha = if y == first && hi - lo < 256 { 255 - (lo & 255) as u32 / 2 } else { 255 };
             c.blend(x, y, style.line, alpha);
         }
         c.blend(x, last + 1, style.line, ((hi & 255) as u32) / 2 + 40);
