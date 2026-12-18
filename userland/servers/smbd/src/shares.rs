@@ -1,40 +1,225 @@
-//! The shares smbd offers: `Disk` (the `disk` mount of vfs) and one share
-//! for each volume storaged mounted on another disk (`/volN`), named
-//! after the volume's label (or `volN` when it has none, when the label
-//! is not a usable share name, or when an earlier share has that name).
-//! Clients may also connect to a volume as `volN`.
+//! The shares smbd offers:
 //!
-//! The volume list follows vfs: [`Shares::refresh`] runs every couple of
-//! seconds.
+//! - `Disk` (the `disk` mount of vfs) and one share for each volume
+//!   storaged mounted on another disk (`/volN`), named after the
+//!   volume's label (or `volN` when it has none, when the label is not a
+//!   usable share name, or when an earlier share has that name). Clients
+//!   may also connect to a volume as `volN`. Only administrators may use
+//!   them.
+//! - The shared folders of `FoddiOS/accounts` (`foddi-accounts`): a
+//!   folder of the disk or of a volume, open to the users and groups the
+//!   administrators chose, read only or read and write.
+//!
+//! The volume list follows vfs and the accounts follow their file:
+//! [`Shares::refresh`] runs every couple of seconds.
 
-use libfoddi::fs::Mount;
+use core::ops::{Deref, DerefMut};
+use foddi_accounts::{Access, Accounts, FILE_MAX, MAX_SHARES};
+use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 use libfoddi::volumes::{Change, Volumes};
 
-/// Index 0 is `Disk`; index `i + 1` is volume `i`.
+/// Index 0 is `Disk`; index `i + 1` is volume `i`; index
+/// `FOLDERS + i` is shared folder `i` of the accounts.
 pub const MAX_VOLUMES: usize = 7;
+pub const FOLDERS: usize = MAX_VOLUMES + 1;
 /// The tree index of `IPC$`.
 pub const IPC: u8 = 0xff;
+pub const ACCOUNTS_FILE: &str = "FoddiOS/accounts";
+/// The administrator's NT hash on machines whose web panel has not
+/// moved it into the accounts yet.
+const OLD_SMB_FILE: &str = "FoddiOS/smb";
+
+static mut FILE: [u8; FILE_MAX] = [0; FILE_MAX];
+
+/// A share's mount seen from the share's root: paths given to it are
+/// relative to the shared folder.
+pub struct Root<'a> {
+    mount: &'a mut Mount,
+    prefix: &'a str,
+}
+
+/// `prefix/path` (or either alone) in `buf`.
+fn join<'o>(prefix: &str, path: &str, buf: &'o mut [u8; 700]) -> Result<&'o str, i64> {
+    let need = prefix.len() + 1 + path.len();
+    if need > buf.len() {
+        return Err(libfoddi::syscall::ENAMETOOLONG);
+    }
+    let mut n = 0;
+    for part in [prefix, if !prefix.is_empty() && !path.is_empty() { "/" } else { "" }, path] {
+        buf[n..n + part.len()].copy_from_slice(part.as_bytes());
+        n += part.len();
+    }
+    core::str::from_utf8(&buf[..n]).map_err(|_| libfoddi::syscall::EINVAL)
+}
+
+impl Root<'_> {
+    pub fn open(&mut self, path: &str) -> Result<FileInfo, i64> {
+        let mut b = [0u8; 700];
+        let p = join(self.prefix, path, &mut b)?;
+        self.mount.open(p)
+    }
+
+    pub fn create(&mut self, path: &str, is_dir: bool) -> Result<FileInfo, i64> {
+        let mut b = [0u8; 700];
+        let p = join(self.prefix, path, &mut b)?;
+        self.mount.create(p, is_dir)
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<(), i64> {
+        let mut b = [0u8; 700];
+        let p = join(self.prefix, path, &mut b)?;
+        self.mount.remove(p)
+    }
+
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), i64> {
+        let (mut a, mut b) = ([0u8; 700], [0u8; 700]);
+        let old = join(self.prefix, old, &mut a)?;
+        let new = join(self.prefix, new, &mut b)?;
+        self.mount.rename(old, new)
+    }
+}
+
+impl Deref for Root<'_> {
+    type Target = Mount;
+    fn deref(&self) -> &Mount {
+        self.mount
+    }
+}
+
+impl DerefMut for Root<'_> {
+    fn deref_mut(&mut self) -> &mut Mount {
+        self.mount
+    }
+}
+
+/// Who signed in: their name in the accounts (or the administrator of
+/// an older machine).
+#[derive(Clone, Copy)]
+pub struct Who {
+    pub name: foddi_accounts::Name,
+}
+
+/// The mount behind volume `on` (`disk` or a label).
+fn place<'a>(
+    disk: &'a mut Option<Mount>,
+    vols: &'a mut Volumes<MAX_VOLUMES>,
+    on: &str,
+) -> Option<&'a mut Mount> {
+    if on.eq_ignore_ascii_case("disk") {
+        return disk.as_mut();
+    }
+    let i = (0..MAX_VOLUMES).find(|&i| {
+        vols.peek(i).is_some_and(|v| {
+            v.label().eq_ignore_ascii_case(on) || v.share_name().eq_ignore_ascii_case(on)
+        })
+    })?;
+    vols.get(i).map(|v| &mut v.mount)
+}
 
 pub struct Shares {
     disk: Option<Mount>,
     vols: Volumes<MAX_VOLUMES>,
+    pub accounts: Accounts,
+    /// The hash of the accounts file when last read.
+    stamp: u64,
 }
 
 impl Shares {
     /// `disk` is the `Disk` share's mount, if there is one; volume mounts
     /// get buffers from `vol_base` on.
     pub fn new(disk: Option<Mount>, vol_base: u64) -> Shares {
-        Shares { disk, vols: Volumes::new(vol_base) }
+        let mut s =
+            Shares { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: 0 };
+        s.reload(true);
+        s
     }
 
-    /// The mount behind share `index`.
-    pub fn mount(&mut self, index: u8) -> Option<&mut Mount> {
-        match index {
-            0 => self.disk.as_mut(),
-            i => self.vols.get(i as usize - 1).map(|v| &mut v.mount),
+    /// Reads the accounts again if their file changed (or `force`).
+    /// The file is read each time and compared by a hash of its bytes:
+    /// FAT times have a two-second step and a change can keep the size.
+    pub fn reload(&mut self, force: bool) {
+        let Some(m) = self.disk.as_mut() else { return };
+        // SAFETY: smbd is single-threaded; the buffer is only used here.
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
+        let n = match m.read_file(ACCOUNTS_FILE, buf) {
+            Ok(n) => n,
+            Err(_) => {
+                self.accounts = Accounts::new();
+                self.stamp = 0;
+                return;
+            }
+        };
+        let stamp = foddi_accounts::fingerprint(&buf[..n]);
+        if force || stamp != self.stamp {
+            match core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse) {
+                Some(a) => {
+                    self.accounts = a;
+                    self.stamp = stamp;
+                    let count = self.accounts.shares.iter().flatten().count();
+                    println!("smbd: accounts read ({count} shared folders)");
+                }
+                None => println!(
+                    "smbd: {ACCOUNTS_FILE} is incomplete, keeping the accounts read before"
+                ),
+            }
         }
+        buf[..n].fill(0);
+    }
+
+    /// The NT hash of user `name`, for NTLM.
+    pub fn nt_hash(&mut self, name: &str) -> Option<[u8; 16]> {
+        self.reload(false);
+        if let Some(i) = self.accounts.find_user(name) {
+            return self.accounts.user(i)?.nt;
+        }
+        // Before the web panel moved the administrator into the accounts.
+        if !name.eq_ignore_ascii_case("admin") || self.accounts.users.iter().any(|u| u.is_some()) {
+            return None;
+        }
+        let m = self.disk.as_mut()?;
+        let mut buf = [0u8; 128];
+        let n = m.read_file(OLD_SMB_FILE, &mut buf).ok()?;
+        let text = core::str::from_utf8(&buf[..n]).ok()?;
+        let hex = text.lines().find_map(|l| l.strip_prefix("nt="))?.trim();
+        let mut out = [0u8; 16];
+        foddi_accounts::unhex(hex, &mut out)?;
+        Some(out)
+    }
+
+    /// `who` is an administrator (or the only user of an older machine).
+    fn admin(&self, who: &Who) -> bool {
+        match self.accounts.find_user(who.name.as_str()) {
+            Some(i) => self.accounts.user(i).is_some_and(|u| u.admin),
+            None => who.name.is("admin") && self.accounts.users.iter().all(|u| u.is_none()),
+        }
+    }
+
+    /// What `who` may do with share `index`.
+    pub fn access(&self, who: &Who, index: u8) -> Access {
+        let i = index as usize;
+        if i < FOLDERS {
+            return if self.admin(who) { Access::Write } else { Access::None };
+        }
+        match self.accounts.find_user(who.name.as_str()) {
+            Some(u) => self.accounts.access(u, i - FOLDERS),
+            None => Access::None,
+        }
+    }
+
+    /// The share `index`, seen from its root.
+    pub fn mount(&mut self, index: u8) -> Option<Root<'_>> {
+        let i = index as usize;
+        if i == 0 {
+            return self.disk.as_mut().map(|mount| Root { mount, prefix: "" });
+        }
+        if i < FOLDERS {
+            return self.vols.get(i - 1).map(|v| Root { mount: &mut v.mount, prefix: "" });
+        }
+        let share = self.accounts.shares.get(i - FOLDERS)?.as_ref()?;
+        let mount = place(&mut self.disk, &mut self.vols, share.on.as_str())?;
+        Some(Root { mount, prefix: share.path() })
     }
 
     /// The name of share `index`.
@@ -42,15 +227,22 @@ impl Shares {
         if index == 0 {
             return self.disk.as_ref().map(|_| "Disk");
         }
+        if index >= FOLDERS {
+            return self.accounts.share(index - FOLDERS).map(|s| s.name.as_str());
+        }
         let v = self.vols.peek(index - 1)?;
         let name = v.share_name();
-        let taken = (0..index).any(|i| self.name(i).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let taken = (0..index).any(|i| self.name(i).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            || self.accounts.find_share(name).is_some();
         Some(if taken { v.vol() } else { name })
     }
 
     /// The share a client asks for by name (or a volume by its vfs name).
     pub fn find(&self, name: &str) -> Option<u8> {
-        (0..=MAX_VOLUMES)
+        if let Some(i) = self.accounts.find_share(name) {
+            return Some((FOLDERS + i) as u8);
+        }
+        (0..FOLDERS)
             .find(|&i| {
                 self.name(i).is_some_and(|n| n.eq_ignore_ascii_case(name))
                     || (i > 0
@@ -62,22 +254,35 @@ impl Shares {
             .map(|i| i as u8)
     }
 
-    /// Calls `f` with each share's name and comment, `Disk` first.
-    pub fn each(&self, mut f: impl FnMut(&str, &str)) {
-        for i in 0..=MAX_VOLUMES {
-            if let Some(name) = self.name(i) {
-                f(name, if i == 0 { "FoddiOS disk" } else { "FoddiOS volume" });
+    /// Calls `f` with the name and comment of each share `who` may use,
+    /// `Disk` first.
+    pub fn each(&self, who: &Who, mut f: impl FnMut(&str, &str)) {
+        for i in 0..FOLDERS + MAX_SHARES {
+            if let Some(name) = self.name(i)
+                && self.access(who, i as u8) != Access::None
+            {
+                f(
+                    name,
+                    match i {
+                        0 => "FoddiOS disk",
+                        i if i < FOLDERS => "FoddiOS volume",
+                        _ => "FoddiOS shared folder",
+                    },
+                );
             }
         }
     }
 
-    pub fn count(&self) -> usize {
-        (0..=MAX_VOLUMES).filter(|&i| self.name(i).is_some()).count()
+    pub fn count(&self, who: &Who) -> usize {
+        let mut n = 0;
+        self.each(who, |_, _| n += 1);
+        n
     }
 
-    /// Brings the volume shares in line with vfs. Calls `gone` with the
-    /// index of each share that was dropped, so connections can forget
-    /// their trees and files on it.
+    /// Brings the volume shares in line with vfs and the shared folders
+    /// with the accounts. Calls `gone` with the index of each share that
+    /// was dropped, so connections can forget their trees and files on
+    /// it.
     pub fn refresh(&mut self, vfs: Handle, mut gone: impl FnMut(u8)) {
         let mut added = 0u32;
         self.vols.refresh(vfs, |change| match change {
@@ -92,6 +297,19 @@ impl Shares {
                 && let (Some(v), Some(name)) = (self.vols.peek(i), self.name(i + 1))
             {
                 println!("smbd: sharing /{} as '{}'", v.vol(), name);
+            }
+        }
+        let before = self.accounts.shares;
+        self.reload(false);
+        for (i, (old, new)) in before.iter().zip(self.accounts.shares.iter()).enumerate() {
+            // A folder that changed place or went away: its trees end.
+            let same = match (old, new) {
+                (Some(a), Some(b)) => a.name == b.name && a.on == b.on && a.path() == b.path(),
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !same {
+                gone((FOLDERS + i) as u8);
             }
         }
     }

@@ -13,6 +13,12 @@ FoddiOS code is written from scratch. The following third-party components are u
 
 The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
 
+### Test guest built at build time (not stored in the repository or the images)
+
+| Component | Used for | License |
+|-----------|----------|---------|
+| Linux 6.8 kernel (Ubuntu 24.04 package `linux-source-6.8.0`, 6.8.0-31.31) and BusyBox 1.36.1 (package `busybox-static`, 1:1.36.1-6ubuntu3) | The guest of the virtual machine test (`make test`, V3): `tools/mklinux-guest.sh` downloads both packages from the Ubuntu archive (checked by SHA-256), builds a small kernel and an initramfs, and puts them on the test's disk image (`build/test/linux-disk.img`). They run only inside a test VM and are never part of an ISO, update package or release. No FoddiOS code is derived from them: the monitor implements the public Linux boot protocol and hardware specifications. Anyone who passes the test disk on must also offer the corresponding source: the `linux-source-6.8.0` package plus `tools/linux-guest/kernel.config` and `tools/mklinux-guest.sh` for the kernel, and the Ubuntu source package `busybox` 1:1.36.1-6ubuntu3 for BusyBox. | GPL-2.0-only (Linux: with the syscall note) |
+
 ### Data fetched at run time (not stored in the repository or the images)
 
 | Source | Used for | Terms |
@@ -32,5 +38,7 @@ installed systems and update packages carry it too.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic are
 trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft group of
-companies. Other names are trademarks of their owners and are used only to
-describe compatibility.
+companies. Docker and Docker Hub are trademarks or registered trademarks of
+Docker, Inc. in the United States and/or other countries. GitHub is a trademark
+of GitHub, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
+are trademarks of their owners and are used only to describe compatibility.

@@ -73,6 +73,8 @@ pub const LOG_READ: u64 = 52;
 pub const TIME_SET: u64 = 53;
 pub const TIME_ZONE: u64 = 54;
 pub const TIME_ZONE_SET: u64 = 55;
+pub const PROC_SPAWN_IMAGE: u64 = 56;
+pub const POWER_BUTTON: u64 = 57;
 /// Unix times `time_set` accepts: 2020-01-01 to 2200-01-01 (ms).
 const TIME_MIN_MS: u64 = 1_577_836_800_000;
 const TIME_MAX_MS: u64 = 7_258_118_400_000;
@@ -484,6 +486,38 @@ fn proc_terminate(handle: u64, code: u64) -> Result<i64, i64> {
 /// all rights); every capability passed must carry GRANT.
 fn proc_spawn(request: u64) -> Result<i64, i64> {
     let req: Vec<u64> = words(&copy_from_user(request, 64)?).collect();
+    let (name, caps) = spawn_request(&req)?;
+    let image = crate::initrd::find(&name).ok_or(EINVAL)?;
+    spawn_from(&name, image, caps, &req)
+}
+
+/// `proc_spawn_image`: starts a program whose ELF image is in a memory
+/// object (an app installed outside the initrd, ADR-0052). The request is
+/// `proc_spawn`'s 8 words, then the memory object's handle (READ) and the
+/// image's length in bytes. The name is the new process's name. The caller
+/// grants every capability, so this gives no more power than running its
+/// own code.
+fn proc_spawn_image(request: u64) -> Result<i64, i64> {
+    let req: Vec<u64> = words(&copy_from_user(request, 80)?).collect();
+    let (name, caps) = spawn_request(&req)?;
+    let cap = get_cap(req[8])?;
+    let Object::Memory(obj) = cap.object else { return Err(EBADF) };
+    if !cap.rights.contains(Rights::READ) {
+        return Err(EPERM);
+    }
+    let image = obj.read_all(req[9]).ok_or(EINVAL)?;
+    spawn_from(&name, &image, caps, &req)
+}
+
+fn spawn_from(name: &str, image: &[u8], caps: Vec<Capability>, req: &[u64]) -> Result<i64, i64> {
+    let args = [req[4], req[5], req[6], req[7]];
+    let (_, _, status) =
+        crate::proc::spawn_with_status(name, image, caps, args).map_err(|_| ENOMEM)?;
+    install_cap(Capability::new(Object::Process(status), Rights::ALL)).map(|h| h as i64)
+}
+
+/// The name and the capabilities of a spawn request.
+fn spawn_request(req: &[u64]) -> Result<(alloc::string::String, Vec<Capability>), i64> {
     let (name_ptr, name_len, caps_ptr, caps_len) = (req[0], req[1], req[2], req[3]);
     if name_len == 0 || name_len > 64 || caps_len > 16 {
         return Err(EINVAL);
@@ -500,11 +534,7 @@ fn proc_spawn(request: u64) -> Result<i64, i64> {
         let rights = if mask == 0 { cap.rights } else { cap.rights.intersect(Rights(mask)) };
         caps.push(Capability::new(cap.object, rights));
     }
-    let image = crate::initrd::find(name).ok_or(EINVAL)?;
-    let args = [req[4], req[5], req[6], req[7]];
-    let (_, _, status) =
-        crate::proc::spawn_with_status(name, image, caps, args).map_err(|_| ENOMEM)?;
-    install_cap(Capability::new(Object::Process(status), Rights::ALL)).map(|h| h as i64)
+    Ok((alloc::string::String::from(name), caps))
 }
 
 fn vm_cap(handle: u64) -> Result<Arc<crate::hv::Vm>, i64> {
@@ -655,12 +685,18 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 _ => Err(EINVAL),
             }
         }
+        POWER_BUTTON => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            let n = notification(a1, Rights::SEND)?;
+            Ok(crate::power::bind_button(n, a2) as i64)
+        }
         LOG_READ => {
             root_cap(a0, |o| matches!(o, Object::System))?;
             log_read(a1, a2)
         }
         HV_INFO..=VCPU_STATE => hv_call(number, a0, a1, a2),
         PROC_SPAWN => proc_spawn(a0),
+        PROC_SPAWN_IMAGE => proc_spawn_image(a0),
         PROC_WATCH => {
             let status = process_status(a0)?;
             status.watch(notification(a1, Rights::SEND)?, a2);

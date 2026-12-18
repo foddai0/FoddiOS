@@ -10,6 +10,7 @@
 /// of the repository, checked by `make lint`).
 pub const VERSION: &str = "0.2.1";
 
+pub mod apps;
 pub mod claude;
 pub mod device;
 pub mod display;
@@ -22,6 +23,7 @@ pub mod net;
 pub mod optimize;
 pub mod process;
 pub mod security;
+pub mod sharing;
 pub mod shell;
 pub mod storage;
 pub mod syscall;

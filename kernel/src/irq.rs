@@ -76,6 +76,14 @@ pub fn ack(gsi: u32) {
 
 /// Called from the interrupt dispatcher for device vectors.
 pub fn handle(gsi: u32) {
+    // The SCI is serviced by the kernel itself (power button). A driver
+    // may share its line; the driver still gets the interrupt.
+    if crate::power::is_sci(gsi) {
+        crate::power::sci();
+        if BINDINGS.lock()[gsi as usize].is_none() {
+            return;
+        }
+    }
     ioapic::mask_for_service(gsi);
     let target = BINDINGS.lock()[gsi as usize].as_ref().map(|b| (b.notification.clone(), b.bits));
     if let Some((n, bits)) = target {

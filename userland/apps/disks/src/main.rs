@@ -1,4 +1,4 @@
-//! Disk Manager (ADR-0031): the disks, their health and use, the volumes
+//! Disk Manager (ADR-0048): the disks, their health and use, the volumes
 //! and RAID mirrors, and their maintenance, in the spirit of the storage
 //! manager of NAS systems.
 //!

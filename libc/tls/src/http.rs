@@ -232,8 +232,8 @@ pub struct Streaming {
     buf: [u8; 8192],
     start: usize,
     end: usize,
-    /// Length of the response head at the start of `buf`, until the first
-    /// read of the body may overwrite it (then 0).
+    /// Length of the response head at the start of `buf`, until the body
+    /// reads overwrite it (then 0).
     head_len: usize,
 }
 
@@ -268,18 +268,32 @@ impl Streaming {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Streaming, Error> {
+        let mut st = Streaming::new();
+        st.begin(s, method, host, path, headers, body)?;
+        Ok(st)
+    }
+
+    /// [`Streaming::start`] in place, reusing this response's buffer (for
+    /// callers with little stack: the response is 8 KiB).
+    pub fn begin<S: Stream>(
+        &mut self,
+        s: &mut S,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<(), Error> {
         send_request(s, method, host, path, headers, body)?;
-        let mut st = Streaming {
-            status: 0,
-            chunked: false,
-            left: usize::MAX,
-            need_crlf: false,
-            done: false,
-            buf: [0; 8192],
-            start: 0,
-            end: 0,
-            head_len: 0,
-        };
+        let st = self;
+        st.status = 0;
+        st.chunked = false;
+        st.left = usize::MAX;
+        st.need_crlf = false;
+        st.done = false;
+        st.start = 0;
+        st.end = 0;
+        st.head_len = 0;
         let head_end = loop {
             if let Some(p) = find(&st.buf[..st.end], b"\r\n\r\n") {
                 break p;
@@ -318,11 +332,11 @@ impl Streaming {
         }
         st.start = head_end + 4;
         st.head_len = head_end;
-        Ok(st)
+        Ok(())
     }
 
-    /// A header field of the response (such as `Location`), read before
-    /// the first [`read`](Self::read) of the body.
+    /// The value of the response header `name` (case-insensitive). Only
+    /// available before the body is read past what came with the head.
     pub fn header(&self, name: &str) -> Option<&str> {
         header(&self.buf[..self.head_len], name)
     }
@@ -330,8 +344,8 @@ impl Streaming {
     /// Next raw byte of the connection.
     fn byte<S: Stream>(&mut self, s: &mut S) -> Result<Option<u8>, Error> {
         if self.start == self.end {
-            self.head_len = 0;
             self.start = 0;
+            self.head_len = 0;
             self.end = s.read(&mut self.buf)?;
             if self.end == 0 {
                 return Ok(None);

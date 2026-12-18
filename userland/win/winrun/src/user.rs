@@ -306,6 +306,8 @@ struct State {
     active: u64,
     capture: u64,
     cursor: (i32, i32),
+    /// The top-level window the pointer is over (its last mouse event).
+    pointer_top: u64,
     buttons: u64,
     /// The last button press (button, time, x, y) for double clicks.
     last_click: (u32, u32, i32, i32),
@@ -330,6 +332,7 @@ static STATE: Global = Global(UnsafeCell::new(State {
     active: 0,
     capture: 0,
     cursor: (0, 0),
+    pointer_top: 0,
     buttons: 0,
     last_click: (0, 0, 0, 0),
     next_atom: 0xc000,
@@ -948,7 +951,11 @@ pub fn destroy(h: u64) -> bool {
     deliver(h, wm::NCDESTROY, 0, 0, unicode);
     crate::comctl::forget(h);
     crate::winpos::forget(h);
+    crate::icons::window_gone(h);
     let s = state();
+    if s.pointer_top == h {
+        s.pointer_top = 0;
+    }
     for q in s.queues.iter_mut() {
         q.timers.retain(|t| t.hwnd != h);
     }
@@ -975,6 +982,22 @@ pub fn destroy(h: u64) -> bool {
 /// whether it was visible.
 pub fn show(h: u64, visible: bool) -> bool {
     show_ex(h, visible, true)
+}
+
+/// The top-level window the pointer is over, or 0.
+pub fn pointer_window() -> u64 {
+    let h = state().pointer_top;
+    if is_window(h) { h } else { 0 }
+}
+
+/// Shows display pointer shape `shape` (`POINTER_*`) over top-level
+/// window `h`.
+pub fn set_pointer(h: u64, shape: u64) {
+    if let Some(Some(Top { backing: Backing::Surface(sf), .. })) = window(h).map(|w| &w.top)
+        && let Some(d) = state().display.as_ref()
+    {
+        let _ = d.set_cursor(sf, shape);
+    }
 }
 
 /// Shows or hides the display surface of top-level window `h` without
@@ -1464,6 +1487,9 @@ pub fn get_message(filter: Filter, remove: bool, wait: bool) -> Option<Msg> {
         if let Some(i) = q.posted.iter().position(|m| filter.matches(m)) {
             let m = if remove { q.posted.remove(i)? } else { q.posted[i] };
             q.last = m;
+            if remove {
+                set_cursor_for(&m);
+            }
             return Some(m);
         }
         if let Some(code) = q.quit
@@ -1512,6 +1538,20 @@ pub fn get_message(filter: Filter, remove: bool, wait: bool) -> Option<Msg> {
         }
         wait_for_messages(u64::MAX);
     }
+}
+
+/// Before a mouse message from the mouse is handed out, the window under the pointer
+/// chooses the cursor: `WM_SETCURSOR` (window, `HTCLIENT` and the mouse
+/// message). Not while a window holds the capture, as in Windows.
+fn set_cursor_for(m: &Msg) {
+    let mouse =
+        matches!(m.message, wm::MOUSEMOVE | wm::LBUTTONDOWN | wm::RBUTTONDOWN | wm::MBUTTONDOWN);
+    if !mouse || m.private & FROM_MOUSE == 0 || m.hwnd == 0 || state().capture != 0 {
+        return;
+    }
+    let u = window(m.hwnd).is_some_and(|w| w.unicode);
+    const HTCLIENT: u64 = 1;
+    send(m.hwnd, wm::SETCURSOR, m.hwnd, HTCLIENT | (m.message as u64) << 16, u);
 }
 
 /// Waits until something may have arrived for this thread, or `ms`.
@@ -1660,7 +1700,14 @@ fn pump_display() {
     }
 }
 
-fn queue_input(m: Msg) {
+/// `Msg::private` of mouse messages that came from the mouse (not from
+/// `PostMessage`): they choose the cursor first (`WM_SETCURSOR`).
+const FROM_MOUSE: u32 = 1 << 28;
+
+fn queue_input(mut m: Msg) {
+    if (wm::MOUSEMOVE..=wm::MBUTTONDOWN + 2).contains(&m.message) {
+        m.private |= FROM_MOUSE;
+    }
     let Some(w) = window(m.hwnd) else { return };
     let q = queue_of(w.thread);
     q.posted.push_back(stamp(m));
@@ -1732,6 +1779,7 @@ fn input(top: u64, e: &libfoddi::display::Event) {
         (sx + e.x, sy + e.y - mh)
     };
     s.cursor = screen;
+    s.pointer_top = top;
     if kind != EventKind::Scroll as u32
         && s.capture == 0
         && crate::menus::mouse(top, kind, e.x, e.y)
