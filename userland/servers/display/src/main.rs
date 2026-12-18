@@ -1204,12 +1204,18 @@ impl Server {
     }
 
     fn key(&mut self, code: u32) {
-        if code == key::ASK_CLAUDE {
+        if code == key::ASK_CLAUDE || code == key::OPEN_START {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
             return;
         }
-        if let Some(i) = self.focus {
+        // An open popup of the shell (the Start menu, which searches as the
+        // user types) takes the keys.
+        let (order, n) = self.order();
+        let popup = order[..n].iter().rev().copied().find(|&i| {
+            self.surfaces[i].is_some_and(|s| s.visible && s.popup && s.owner == BADGE_SHELL)
+        });
+        if let Some(i) = popup.or(self.focus) {
             self.send_to(i, EventKind::Key, code, self.x, self.y);
         }
     }

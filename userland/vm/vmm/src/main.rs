@@ -2,25 +2,43 @@
 //! machine (ADR-0015): it gives the guest its memory, loads its kernel,
 //! runs its virtual CPU through the hypervisor system calls and emulates
 //! its devices:
-//! - a 16550-style serial port at 0x3f8 (output goes to the FoddiOS log,
-//!   one line at a time, prefixed with the VM's name);
-//! - PCI configuration mechanism 1 (ports 0xcf8/0xcfc) with one device;
-//! - a virtio network card (legacy interface, `net.rs`) connected to a
-//!   port of the virtual switch in netd, so the guest is its own station
-//!   on the network with its own MAC and IP address.
+//! - a 16550 serial port at 0x3f8 on IRQ 4 (`serial.rs`; output goes to
+//!   the FoddiOS log, one line at a time, prefixed with the VM's name);
+//! - two cascaded 8259 interrupt controllers (`pic.rs`), an 8254 timer on
+//!   IRQ 0 (`pit.rs`) and the CMOS real-time clock (`rtc.rs`);
+//! - a PCI bus (`pci.rs`) with a host bridge, a virtio network card
+//!   (`net.rs`, IRQ 11) connected to a port of netd's virtual switch, and
+//!   a virtio disk (`blk.rs`, IRQ 10) backed by an image file;
+//! - a linear framebuffer in guest memory (800x600, 32 bits per pixel).
 //!
-//! The guest kernel is an ELF64 file, entered directly in 64-bit mode with
-//! the first GiB identity-mapped (direct boot, like a boot loader would).
+//! Two kinds of guest:
+//! - mode 0, the test guest: an ELF64 kernel from `/boot/vm-guest`,
+//!   entered in 64-bit mode with the first GiB identity-mapped;
+//! - mode 1, Linux: direct boot (`linux.rs`) of `/disk/vms/linux/bzImage`
+//!   with `initramfs.gz`, the kernel command line from `cmdline` if there
+//!   is one, the disk image `disk.img` if there is one, and `console.txt`
+//!   (lines typed on the serial console, one each time the shell shows
+//!   its prompt `linux# `). When the guest stops, a picture of its screen
+//!   is saved as `screen.ppm` there.
 //!
 //! Capabilities: 0 = hypervisor, 1 = vfs (send), 2 = netd (send, its own
 //! badge). Start arguments: 0 = VM number (1-255, gives the MAC address
-//! 02:fd:00:00:00:NN and the name "vmNN").
+//! 02:fd:00:00:00:NN and the name "vmNN"), 1 = mode.
 
 #![no_std]
 #![no_main]
 
+mod blk;
+mod cpu;
 mod guest;
+mod linux;
 mod net;
+mod pci;
+mod pic;
+mod pit;
+mod rtc;
+mod serial;
+mod virtq;
 
 use guest::Memory;
 use libfoddi::fs::Mount;
@@ -35,82 +53,43 @@ const VFS: Handle = 1;
 const NETD: Handle = 2;
 
 const RAM_AT: u64 = 0x10_0000_0000;
-const RAM_SIZE: u64 = 16 << 20;
 const FS_BUF_AT: u64 = 0x2000_0000;
+const DISK_BUF_AT: u64 = 0x2100_0000;
 const NET_BUF_AT: u64 = 0x3000_0000;
+const FB_AT: u64 = 0x4000_0000;
 /// Where the kernel file is read to before its segments are copied.
 const STAGING: u64 = 0xa0_0000;
 const GUEST_PATH: &str = "vm-guest";
+const LINUX_DIR: &str = "vms/linux";
 
-/// The serial port's line, printed at each newline.
-struct Serial {
-    line: [u8; 160],
-    len: usize,
-}
+/// The guest's screen: in guest memory above RAM, where a PCI graphics
+/// card's memory would be.
+const FB_GPA: u64 = 0xe000_0000;
+const FB_WIDTH: u16 = 800;
+const FB_HEIGHT: u16 = 600;
+const FB_SIZE: u64 = 2 << 20;
 
-impl Serial {
-    fn out(&mut self, name: u64, b: u8) {
-        if b != b'\n' && self.len < self.line.len() {
-            self.line[self.len] = b;
-            self.len += 1;
-        }
-        if b == b'\n' || self.len == self.line.len() {
-            let text = core::str::from_utf8(&self.line[..self.len]).unwrap_or("?");
-            println!("vm{name}: {text}");
-            self.len = 0;
-        }
-    }
-}
-
-/// PCI configuration space: slot 1 is the network card.
-struct Pci {
-    address: u32,
-}
-
-const NET_SLOT: u32 = 1;
 pub const NET_IO_BASE: u16 = 0xc000;
+const BLK_IO_BASE: u16 = 0xc040;
+const NET_IRQ: u8 = 11;
+const BLK_IRQ: u8 = 10;
+const NET_SLOT: usize = 1;
+const BLK_SLOT: usize = 2;
 
-impl Pci {
-    fn read(&self, nic: &net::Nic, offset: u32) -> u32 {
-        if self.address & 0x8000_0000 == 0 {
-            return u32::MAX;
-        }
-        let (bus, slot, func) =
-            ((self.address >> 16) & 0xff, (self.address >> 11) & 0x1f, (self.address >> 8) & 7);
-        if bus != 0 || slot != NET_SLOT || func != 0 {
-            return u32::MAX;
-        }
-        let reg = (self.address & 0xfc) + (offset & !3);
-        match reg {
-            0x00 => 0x1000_1af4,            // transitional virtio-net
-            0x04 => nic.pci_command as u32, // status 0
-            0x08 => 0x0200_0000,            // network controller, revision 0
-            0x0c => 0,
-            0x10 => nic.bar0,
-            0x2c => 0x0001_1af4, // subsystem: virtio network
-            0x3c => 0x0000_010b, // INTA#, line 11
-            _ => 0,
-        }
-    }
+/// Notification bits on the wake-up notification: the switch port (netd
+/// signals bit 0) and the monitor's own timer.
+const WAKE_TIMER: u64 = 1 << 40;
 
-    fn write(&mut self, nic: &mut net::Nic, value: u32) {
-        let reg = self.address & 0xfc;
-        let slot = (self.address >> 11) & 0x1f;
-        if self.address >> 16 & 0xff != 0 || slot != NET_SLOT {
-            return;
-        }
-        match reg {
-            0x04 => nic.pci_command = value as u16,
-            // The BAR is 32 ports; sizing writes all ones and reads the mask.
-            0x10 => nic.bar0 = if value == u32::MAX { 0xffff_ffe1 } else { NET_IO_BASE as u32 | 1 },
-            _ => {}
-        }
-    }
-}
+const PROMPT: &[u8] = b"linux# ";
 
 fn main() -> i32 {
-    let id = libfoddi::start_args()[0].clamp(1, 255);
-    match run(id) {
+    let args = libfoddi::start_args();
+    let id = args[0].clamp(1, 255);
+    let result = match args[1] {
+        1 => run_linux(id, args[2]),
+        _ => run_test_guest(id, args[2], args[3]),
+    };
+    match result {
         Ok(()) => 0,
         Err(e) => {
             println!("vm{id}: stopped: {e}");
@@ -119,95 +98,207 @@ fn main() -> i32 {
     }
 }
 
-fn run(id: u64) -> Result<(), &'static str> {
-    // Memory, and the guest kernel in it.
-    let ram_obj = ipc::mem_create(RAM_SIZE).map_err(|_| "no memory for the guest")?;
-    ipc::mem_map(ram_obj, RAM_AT).map_err(|_| "cannot map the guest memory")?;
-    // SAFETY: the object was mapped at RAM_AT, RAM_SIZE bytes, writable;
-    // only this program and the guest (while it runs) touch it.
-    let mut mem = unsafe { Memory::new(RAM_AT as *mut u8, RAM_SIZE as usize) };
-    let entry = load_kernel(&mut mem)?;
-    guest::identity_map(&mut mem);
+/// The machine's devices and its memory.
+struct Machine {
+    id: u64,
+    mem: Memory,
+    serial: serial::Serial,
+    pic: pic::Pic,
+    pit: pit::Pit,
+    rtc: rtc::Rtc,
+    pci: pci::Pci,
+    nic: net::Nic,
+    disk: Option<blk::Disk>,
+    /// Lines to type on the console, and where the next one starts.
+    script: [u8; 1024],
+    script_len: usize,
+    script_at: usize,
+    tsc_hz: u64,
+    /// TSC deadline of the wake-up timer already asked for.
+    timer_armed: Option<u64>,
+    wake: Handle,
+}
 
-    // The network: a port on netd's virtual switch.
-    let mac = [0x02, 0xfd, 0, 0, 0, id as u8];
-    let wake = ipc::notify_create().map_err(|_| "no notification")?;
-    let port = net::Port::open(NETD, NET_BUF_AT, mac, wake);
-    if port.is_none() {
-        println!("vm{id}: no virtual switch, the guest runs without network");
+impl Machine {
+    fn io_in(&mut self, port: u16, size: u32) -> u32 {
+        let now = cpu::rdtsc();
+        match port {
+            0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => self.pic.read(port) as u32,
+            0x40..=0x43 | 0x61 => self.pit.read(port, now) as u32,
+            0x70 | 0x71 => self.rtc.read(port) as u32,
+            p if (serial::BASE..serial::BASE + 8).contains(&p) => {
+                self.serial.read(p - serial::BASE) as u32
+            }
+            0xcf8 if size == 4 => self.pci.read_address(),
+            0xcfc..=0xcff => self.pci.read_data(port - 0xcfc, size),
+            p => match self.pci.decode(p) {
+                Some((NET_SLOT, off)) => self.nic.read(&mut self.mem, off, size),
+                Some((BLK_SLOT, off)) => self.disk.as_mut().map_or(u32::MAX, |d| d.read(off, size)),
+                _ => u32::MAX,
+            },
+        }
     }
-    // FoddiOS's own address, which the test guest pings.
-    let host_ip = port.as_ref().map_or(0, |p| p.host_address());
-    let mut nic = net::Nic::new(mac, port);
 
-    let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
-    vm::vm_map(vm_h, ram_obj, 0, 0).map_err(|_| "cannot give the guest its memory")?;
-    let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
-    vm::vcpu_set_state(cpu, &long_mode_state()).map_err(|_| "bad CPU state")?;
-    println!("vm{id}: started, {} MiB, entry {entry:#x}", RAM_SIZE >> 20);
+    fn io_out(&mut self, port: u16, size: u32, v: u32) {
+        let now = cpu::rdtsc();
+        match port {
+            0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => self.pic.write(port, v as u8),
+            0x40..=0x43 | 0x61 => self.pit.write(port, v as u8, now),
+            0x70 | 0x71 => self.rtc.write(port, v as u8),
+            p if (serial::BASE..serial::BASE + 8).contains(&p) => {
+                self.serial.write(p - serial::BASE, v as u8)
+            }
+            0xcf8 if size == 4 => self.pci.write_address(v),
+            0xcfc..=0xcff => self.pci.write_data(port - 0xcfc, size, v),
+            p => match self.pci.decode(p) {
+                Some((NET_SLOT, off)) => self.nic.write(&mut self.mem, off, size, v),
+                Some((BLK_SLOT, off)) => {
+                    if let Some(d) = self.disk.as_mut() {
+                        d.write(&mut self.mem, off, v);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
 
-    let mut run = Run { rip: entry, rflags: 2, ..Run::default() };
-    run.gprs[reg::RSP] = RAM_SIZE - 8;
-    run.gprs[reg::RDI] = host_ip as u64;
-    let mut serial = Serial { line: [0; 160], len: 0 };
-    let mut pci = Pci { address: 0 };
+    /// Brings the interrupt lines up to date: the timer's ticks and the
+    /// level of every device's line.
+    fn update_interrupts(&mut self) {
+        if self.pit.poll(cpu::rdtsc()) {
+            self.pic.pulse(0);
+        }
+        self.pic.set_irq(serial::IRQ, self.serial.irq());
+        self.pic.set_irq(NET_IRQ, self.nic.irq());
+        let disk = self.disk.as_ref().is_some_and(|d| d.irq());
+        self.pic.set_irq(BLK_IRQ, disk);
+    }
+
+    /// Types the next script line once the shell shows its prompt.
+    fn feed_console(&mut self) {
+        if self.script_at >= self.script_len
+            || !self.serial.input_empty()
+            || !self.serial.partial_line().ends_with(PROMPT)
+        {
+            return;
+        }
+        let rest = &self.script[self.script_at..self.script_len];
+        let end = rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1);
+        let mut line = [0u8; 256];
+        let n = end.min(line.len());
+        line[..n].copy_from_slice(&rest[..n]);
+        if line[n - 1] != b'\n' && n < line.len() {
+            line[n] = b'\n';
+            self.serial.push_input(&line[..n + 1]);
+        } else {
+            self.serial.push_input(&line[..n]);
+        }
+        self.script_at += end;
+    }
+
+    /// Asks for a wake-up when the timer is due next, unless an earlier
+    /// one is already on its way.
+    fn arm_timer(&mut self) {
+        let Some(deadline) = self.pit.deadline() else { return };
+        if self.timer_armed.is_some_and(|t| t <= deadline) {
+            return;
+        }
+        let now = cpu::rdtsc();
+        let per_ms = (self.tsc_hz / 1000).max(1);
+        let ms = deadline.saturating_sub(now).div_ceil(per_ms).max(1);
+        if ipc::notify_after(self.wake, WAKE_TIMER, ms).is_ok() {
+            self.timer_armed = Some(deadline);
+        }
+    }
+
+    fn woke(&mut self, bits: u64) {
+        if bits & WAKE_TIMER != 0 {
+            self.timer_armed = None;
+        }
+        self.nic.deliver(&mut self.mem);
+    }
+}
+
+/// Runs the virtual CPU of a machine with interrupts until the guest
+/// stops.
+fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<(), &'static str> {
+    let id = m.id;
     loop {
-        vm::vcpu_run(cpu, &mut run, Some(wake)).map_err(|_| "vcpu_run failed")?;
+        m.feed_console();
+        m.update_interrupts();
+        // Deliver an interrupt when the guest can take one, or ask to be
+        // told when it can.
+        if m.pic.has_pending() {
+            let ready = run.rflags & 0x200 != 0 && run.guest_int_state & 0b110 == 0;
+            if ready {
+                run.inject = m.pic.acknowledge() as u64 | 1 << 31;
+            } else {
+                run.request = 1;
+            }
+        }
+        m.arm_timer();
+        vm::vcpu_run(cpu, run, Some(m.wake)).map_err(|_| "vcpu_run failed")?;
+        run.inject = 0;
+        run.request = 0;
         match run.reason {
             exit::IO => {
                 let port = (run.info[0] & 0xffff) as u16;
                 let size = (run.info[0] >> 16 & 0xff) as u32;
                 let is_in = run.info[0] >> 24 & 1 != 0;
                 if run.info[0] >> 25 & 1 != 0 {
+                    println!("vm{id}: string port I/O on port {port:#x} at {:#x}", run.rip);
                     return Err("string port I/O is not supported");
                 }
                 let mask = if size == 4 { u32::MAX } else { (1u32 << (size * 8)) - 1 };
                 if is_in {
-                    let v = match port {
-                        0x3fd => 0x60, // transmitter empty
-                        0xcf8 => pci.address,
-                        0xcfc..=0xcff => pci.read(&nic, port as u32 - 0xcfc) >> ((port & 3) * 8),
-                        p if (NET_IO_BASE..NET_IO_BASE + 0x20).contains(&p) => {
-                            nic.read(&mut mem, p - NET_IO_BASE, size)
-                        }
-                        _ => u32::MAX,
-                    } & mask;
+                    let v = m.io_in(port, size) & mask;
                     let rax = &mut run.gprs[reg::RAX];
                     *rax = if size == 4 { v as u64 } else { (*rax & !(mask as u64)) | v as u64 };
                 } else {
-                    let v = run.gprs[reg::RAX] as u32 & mask;
-                    match port {
-                        0x3f8 => serial.out(id, v as u8),
-                        0xcf8 if size == 4 => pci.address = v,
-                        0xcfc => pci.write(&mut nic, v),
-                        p if (NET_IO_BASE..NET_IO_BASE + 0x20).contains(&p) => {
-                            nic.write(&mut mem, p - NET_IO_BASE, size, v)
-                        }
-                        _ => {}
-                    }
+                    m.io_out(port, size, run.gprs[reg::RAX] as u32 & mask);
                 }
                 run.rip = run.next_rip;
             }
-            exit::NOTIFIED => nic.deliver(&mut mem),
+            exit::NOTIFIED => m.woke(run.info[0]),
+            exit::INTERRUPT_WINDOW => {}
             exit::HLT => {
-                println!("vm{id}: guest halted");
-                return Ok(());
+                run.rip += 1;
+                // The shadow of an STI right before HLT ends with HLT.
+                run.guest_int_state &= !0b010;
+                if run.rflags & 0x200 == 0 {
+                    // Halted with interrupts off: the guest has stopped.
+                    println!("vm{id}: guest halted");
+                    return Ok(());
+                }
+                // Sleep until the timer or a device has something.
+                m.update_interrupts();
+                while !m.pic.has_pending() {
+                    m.arm_timer();
+                    let bits = ipc::notify_wait(m.wake).map_err(|_| "wait failed")?;
+                    m.woke(bits);
+                    m.update_interrupts();
+                }
             }
             exit::CPUID => {
-                // A plain 64-bit processor with no extras.
-                for r in [reg::RAX, reg::RBX, reg::RCX, reg::RDX] {
-                    run.gprs[r] = 0;
-                }
-                run.rip = if run.next_rip != 0 { run.next_rip } else { run.rip + 2 };
+                let [a, b, c, d] = cpu::cpuid(run.gprs[reg::RAX] as u32, run.gprs[reg::RCX] as u32);
+                run.gprs[reg::RAX] = a as u64;
+                run.gprs[reg::RBX] = b as u64;
+                run.gprs[reg::RCX] = c as u64;
+                run.gprs[reg::RDX] = d as u64;
+                run.rip += 2;
             }
             exit::MSR_READ => {
-                run.gprs[reg::RAX] = 0;
-                run.gprs[reg::RDX] = 0;
-                run.rip = if run.next_rip != 0 { run.next_rip } else { run.rip + 2 };
+                let v = cpu::read_msr(run.gprs[reg::RCX] as u32);
+                run.gprs[reg::RAX] = v & 0xffff_ffff;
+                run.gprs[reg::RDX] = v >> 32;
+                run.rip += 2;
             }
-            exit::MSR_WRITE => run.rip = if run.next_rip != 0 { run.next_rip } else { run.rip + 2 },
+            exit::MSR_WRITE => run.rip += 2,
             exit::MMIO => {
-                println!("vm{id}: access to unbacked guest memory at {:#x}", run.info[0]);
+                println!(
+                    "vm{id}: access to unbacked guest memory at {:#x} (rip {:#x})",
+                    run.info[0], run.rip
+                );
                 return Err("unhandled MMIO");
             }
             exit::SHUTDOWN => return Err("the guest shut down (triple fault)"),
@@ -223,9 +314,101 @@ fn run(id: u64) -> Result<(), &'static str> {
     }
 }
 
-/// Reads the guest kernel (ELF64) from /boot and copies its segments into
-/// guest memory. Returns the entry point.
-fn load_kernel(mem: &mut Memory) -> Result<u64, &'static str> {
+/// The largest memory object the kernel makes: guest RAM is built from
+/// pieces of this size, mapped one after the other.
+const RAM_PIECE: u64 = 16 << 20;
+
+/// Guest RAM, mapped in this process at RAM_AT and given to the VM at
+/// guest-physical 0.
+fn make_ram(vm_h: Handle, size: u64) -> Result<Memory, &'static str> {
+    let mut at = 0;
+    while at < size {
+        let piece = RAM_PIECE.min(size - at);
+        let obj = ipc::mem_create(piece).map_err(|_| "no memory for the guest")?;
+        ipc::mem_map(obj, RAM_AT + at).map_err(|_| "cannot map the guest memory")?;
+        vm::vm_map(vm_h, obj, at, 0).map_err(|_| "cannot give the guest its memory")?;
+        at += piece;
+    }
+    // SAFETY: the pieces were mapped back to back from RAM_AT, `size`
+    // bytes, writable; only this program and the guest (while it runs)
+    // touch them.
+    Ok(unsafe { Memory::new(RAM_AT as *mut u8, size as usize) })
+}
+
+/// The switch port and the network card for VM `id`, on switch `switch`
+/// (0 external, 1 internal, 2 NAT: docs/abi/net.md).
+fn make_nic(id: u64, wake: Handle, queue_size: u16, switch: u64) -> net::Nic {
+    let mac = [0x02, 0xfd, 0, 0, 0, id as u8];
+    let port = net::Port::open(NETD, NET_BUF_AT, mac, switch, wake);
+    if port.is_none() {
+        println!("vm{id}: no virtual switch, the guest runs without network");
+    }
+    net::Nic::new(mac, port, queue_size)
+}
+
+fn nic_function() -> pci::Function {
+    pci::Function {
+        id: 0x1000_1af4, // transitional virtio-net
+        class: 0x0200_0000,
+        subsystem: 0x0001_1af4,
+        command: 0,
+        io_base: NET_IO_BASE,
+        io_size: 0x20,
+        irq: NET_IRQ,
+    }
+}
+
+fn run_test_guest(id: u64, switch: u64, targets: u64) -> Result<(), &'static str> {
+    const RAM_SIZE: u64 = 16 << 20;
+    let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
+    let mut mem = make_ram(vm_h, RAM_SIZE)?;
+    let entry = load_test_kernel(&mut mem)?;
+    guest::identity_map(&mut mem);
+
+    let wake = ipc::notify_create().map_err(|_| "no notification")?;
+    let mut nic = make_nic(id, wake, 16, switch);
+    // The addresses the test guest pings besides its gateway: given in
+    // `targets` (two IPv4 addresses, low half first), or else FoddiOS's
+    // own address on the network above.
+    let (first, second) = match targets {
+        0 => (nic.host_address() as u64, 0),
+        t => (t & 0xffff_ffff, t >> 32),
+    };
+    let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
+    vm::vcpu_set_state(cpu, &long_mode_state(0x08, 0x10, 0x18, 0, 0))
+        .map_err(|_| "bad CPU state")?;
+    println!("vm{id}: started, {} MiB, entry {entry:#x}", RAM_SIZE >> 20);
+
+    let mut run = Run { rip: entry, rflags: 2, ..Run::default() };
+    run.gprs[reg::RSP] = RAM_SIZE - 8;
+    run.gprs[reg::RDI] = first;
+    run.gprs[reg::RSI] = second;
+    let mut pci = pci::Pci::new();
+    pci.slots[NET_SLOT] = Some(nic_function());
+    nic.deliver(&mut mem);
+    let mut m = Machine {
+        id,
+        mem,
+        serial: serial::Serial::new(id),
+        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ),
+        pit: pit::Pit::new(libfoddi::system::info().tsc_hz),
+        rtc: rtc::Rtc::new(),
+        pci,
+        nic,
+        disk: None,
+        script: [0; 1024],
+        script_len: 0,
+        script_at: 0,
+        tsc_hz: libfoddi::system::info().tsc_hz,
+        timer_armed: None,
+        wake,
+    };
+    run_machine(&mut m, cpu, &mut run)
+}
+
+/// Reads the test guest kernel (ELF64) from /boot and copies its segments
+/// into guest memory. Returns the entry point.
+fn load_test_kernel(mem: &mut Memory) -> Result<u64, &'static str> {
     let mut boot = Mount::connect(VFS, "boot", FS_BUF_AT).map_err(|_| "no /boot")?;
     let file = boot.open(GUEST_PATH).map_err(|_| "no guest kernel in /boot")?;
     let size = file.size as usize;
@@ -233,16 +416,7 @@ fn load_kernel(mem: &mut Memory) -> Result<u64, &'static str> {
     if size < 64 || staging + size > mem.len() {
         return Err("guest kernel too small or too large");
     }
-    let mut done = 0;
-    while done < size {
-        let chunk =
-            mem.slice_mut(staging + done, (size - done).min(32 * 1024)).ok_or("bad size")?;
-        let n = boot.read(&file, done as u64, chunk).map_err(|_| "read error")?;
-        if n == 0 {
-            return Err("short read");
-        }
-        done += n;
-    }
+    linux::read_into(&mut boot, &file, 0, mem, STAGING, size)?;
     boot.close(file);
     let entry = guest::load_elf(mem, staging, size)?;
     // Segments end below the staging copy (`load_elf` checks): clear it.
@@ -252,8 +426,204 @@ fn load_kernel(mem: &mut Memory) -> Result<u64, &'static str> {
     Ok(entry)
 }
 
-/// 64-bit mode with paging (tables built by `guest::identity_map`).
-fn long_mode_state() -> vm::SystemState {
+/// Opens `name` in the Linux guest's folder.
+fn open_in(disk: &mut Mount, name: &str) -> Option<libfoddi::fs::FileInfo> {
+    let mut path = [0u8; 64];
+    let full = [LINUX_DIR.as_bytes(), b"/", name.as_bytes()];
+    let mut n = 0;
+    for part in full {
+        path[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    }
+    disk.open(core::str::from_utf8(&path[..n]).ok()?).ok()
+}
+
+/// Reads a whole small file of the guest's folder into `out`.
+fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
+    let Some(f) = open_in(disk, name) else { return 0 };
+    let n = (f.size as usize).min(out.len());
+    let mut done = 0;
+    while done < n {
+        match disk.read(&f, done as u64, &mut out[done..n]) {
+            Ok(k) if k > 0 => done += k,
+            _ => break,
+        }
+    }
+    disk.close(f);
+    done
+}
+
+fn run_linux(id: u64, switch: u64) -> Result<(), &'static str> {
+    const RAM_SIZE: u64 = 128 << 20;
+    let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
+    let mut mem = make_ram(vm_h, RAM_SIZE)?;
+    let mut files = Mount::connect(VFS, "disk", FS_BUF_AT).map_err(|_| "no /disk")?;
+    let kernel = open_in(&mut files, "bzImage").ok_or("no vms/linux/bzImage on the disk")?;
+    let boot = linux::load_kernel(&mut files, &kernel, &mut mem)?;
+    files.close(kernel);
+    if let Some(initrd) = open_in(&mut files, "initramfs.gz") {
+        linux::load_initrd(&mut files, &initrd, &mut mem, &boot)?;
+        files.close(initrd);
+    }
+    let tsc_hz = libfoddi::system::info().tsc_hz;
+    let mut cmdline = [0u8; 512];
+    let mut n = read_small(&mut files, "cmdline", &mut cmdline);
+    while n > 0 && cmdline[n - 1].is_ascii_whitespace() {
+        n -= 1;
+    }
+    if n == 0 {
+        let default = b"console=tty0 console=ttyS0 mitigations=off tsc=reliable";
+        cmdline[..default.len()].copy_from_slice(default);
+        n = default.len();
+    }
+    // The TSC frequency FoddiOS measured: Linux need not calibrate it
+    // against the emulated timer.
+    let mut extra = [0u8; 40];
+    let prefix = b" tsc_early_khz=";
+    extra[..prefix.len()].copy_from_slice(prefix);
+    let extra_len = prefix.len() + decimal(tsc_hz / 1000, &mut extra[prefix.len()..]);
+    let k = extra_len.min(cmdline.len() - n);
+    cmdline[n..n + k].copy_from_slice(&extra[..k]);
+    n += k;
+    let screen = linux::Screen { base: FB_GPA, width: FB_WIDTH, height: FB_HEIGHT, size: FB_SIZE };
+    linux::finish(&mut mem, &cmdline[..n], &screen);
+    guest::identity_map(&mut mem);
+    let mut script = [0u8; 1024];
+    let script_len = read_small(&mut files, "console.txt", &mut script);
+
+    // The disk image has its own connection to the volume.
+    let disk = match Mount::connect(VFS, "disk", DISK_BUF_AT) {
+        Ok(mut m) => open_in(&mut m, "disk.img").map(|f| blk::Disk::new(m, f)),
+        Err(_) => None,
+    };
+
+    let fb_obj = ipc::mem_create(FB_SIZE).map_err(|_| "no memory for the screen")?;
+    ipc::mem_map(fb_obj, FB_AT).map_err(|_| "cannot map the screen")?;
+
+    let wake = ipc::notify_create().map_err(|_| "no notification")?;
+    let nic = make_nic(id, wake, 256, switch);
+    vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
+    let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
+    let state = long_mode_state(
+        linux::CODE_SELECTOR,
+        linux::DATA_SELECTOR,
+        linux::TSS_SELECTOR,
+        linux::GDT,
+        6 * 8 - 1,
+    );
+    vm::vcpu_set_state(cpu, &state).map_err(|_| "bad CPU state")?;
+
+    let mut pci = pci::Pci::new();
+    pci.slots[NET_SLOT] = Some(nic_function());
+    if let Some(d) = disk.as_ref() {
+        println!("vm{id}: disk vms/linux/disk.img, {} sectors", d.sectors());
+        pci.slots[BLK_SLOT] = Some(pci::Function {
+            id: 0x1001_1af4, // transitional virtio-blk
+            class: 0x0100_0000,
+            subsystem: 0x0002_1af4,
+            command: 0,
+            io_base: BLK_IO_BASE,
+            io_size: blk::REGISTERS,
+            irq: BLK_IRQ,
+        });
+    }
+    println!(
+        "vm{id}: Linux, {} MiB, command line \"{}\"",
+        RAM_SIZE >> 20,
+        core::str::from_utf8(&cmdline[..n]).unwrap_or("?")
+    );
+
+    let mut run = Run { rip: boot.entry, rflags: 2, ..Run::default() };
+    run.gprs[reg::RSI] = linux::ZERO_PAGE;
+    run.gprs[reg::RSP] = linux::ZERO_PAGE;
+    let mut m = Machine {
+        id,
+        mem,
+        serial: serial::Serial::new(id),
+        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ),
+        pit: pit::Pit::new(tsc_hz),
+        rtc: rtc::Rtc::new(),
+        pci,
+        nic,
+        disk,
+        script,
+        script_len,
+        script_at: 0,
+        tsc_hz,
+        timer_armed: None,
+        wake,
+    };
+    let result = run_machine(&mut m, cpu, &mut run);
+    if let Some(d) = m.disk.as_ref() {
+        println!("vm{id}: disk: {} reads, {} writes", d.reads, d.writes);
+    }
+    save_screen(id, &mut files);
+    result
+}
+
+/// Writes `v` in decimal into `out`; returns the number of digits.
+fn decimal(mut v: u64, out: &mut [u8]) -> usize {
+    let mut digits = [0u8; 20];
+    let mut n = 0;
+    loop {
+        digits[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = n.min(out.len());
+    for i in 0..n {
+        out[i] = digits[n - 1 - i];
+    }
+    n
+}
+
+/// Counts the lit pixels of the guest's screen and saves it as a PPM
+/// picture next to its kernel.
+fn save_screen(id: u64, files: &mut Mount) {
+    let (w, h) = (FB_WIDTH as usize, FB_HEIGHT as usize);
+    // SAFETY: the screen object is mapped at FB_AT (FB_SIZE bytes) and the
+    // guest no longer runs.
+    let fb = unsafe { core::slice::from_raw_parts(FB_AT as *const u8, w * h * 4) };
+    let lit = fb.chunks_exact(4).filter(|p| p[0] | p[1] | p[2] != 0).count();
+    let path = "vms/linux/screen.ppm";
+    let mut file = match files.open(path) {
+        Ok(f) => f,
+        Err(_) => match files.create(path, false) {
+            Ok(f) => f,
+            Err(_) => {
+                println!("vm{id}: screen {w}x{h}: {lit} pixels lit, not saved");
+                return;
+            }
+        },
+    };
+    let _ = files.truncate(&mut file, 0);
+    let mut saved = true;
+    let header = b"P6\n800 600\n255\n";
+    let _ = files.write_all(&mut file, 0, header);
+    let mut row = [0u8; 800 * 3];
+    let mut at = header.len() as u64;
+    for y in 0..h {
+        for x in 0..w {
+            let p = &fb[(y * w + x) * 4..];
+            row[x * 3..x * 3 + 3].copy_from_slice(&[p[2], p[1], p[0]]);
+        }
+        if files.write_all(&mut file, at, &row).is_err() {
+            saved = false;
+            break;
+        }
+        at += row.len() as u64;
+    }
+    files.close(file);
+    let note = if saved { "saved in" } else { "could not be saved in" };
+    println!("vm{id}: screen {w}x{h}: {lit} pixels lit, {note} {path}");
+}
+
+/// 64-bit mode with paging (tables built by `guest::identity_map`) and
+/// the given code, data and TSS selectors and GDT.
+fn long_mode_state(cs: u16, ds: u16, tr: u16, gdt: u64, gdt_limit: u64) -> vm::SystemState {
     let mut s = vm::SystemState {
         cr0: 0x8001_0031, // PG, WP, NE, ET, PE
         cr3: guest::PML4,
@@ -261,13 +631,15 @@ fn long_mode_state() -> vm::SystemState {
         efer: 0x500, // LME, LMA
         pat: 0x0007_0406_0007_0406,
         dr7: 0x400,
+        gdtr_base: gdt,
+        gdtr_limit: gdt_limit,
         ..Default::default()
     };
-    s.segments[seg::CS] = Segment::new(0x08, 0xa9b, 0xffff_ffff, 0);
+    s.segments[seg::CS] = Segment::new(cs, 0xa9b, 0xffff_ffff, 0);
     for i in [seg::DS, seg::ES, seg::SS, seg::FS, seg::GS] {
-        s.segments[i] = Segment::new(0x10, 0xc93, 0xffff_ffff, 0);
+        s.segments[i] = Segment::new(ds, 0xc93, 0xffff_ffff, 0);
     }
-    s.segments[seg::TR] = Segment::new(0x18, 0x8b, 0x67, 0);
+    s.segments[seg::TR] = Segment::new(tr, 0x8b, 0x67, 0);
     s.segments[seg::LDTR] = Segment::new(0, 0x82, 0, 0);
     s
 }

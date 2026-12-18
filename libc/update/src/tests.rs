@@ -92,3 +92,54 @@ fn manifests_from_release_py() {
     assert_eq!(names, [("foddios-kernel".into(), 1000), ("version".into(), 15)]);
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn app_lines() {
+    let dir = std::env::temp_dir().join(format!("foddi-update-apps-{}", std::process::id()));
+    let Some(_) = release(&dir) else { return };
+    fs::write(dir.join("browser.elf"), [9u8; 3000]).unwrap();
+    // An app-only update on top of the release above.
+    let out = Command::new("python3")
+        .arg(root().join("tools/release.py"))
+        .arg(dir.join("in.tar"))
+        .arg(root().join("build/test-keys/test-update.key"))
+        .arg(dir.join("apps"))
+        .arg("--keep-system")
+        .arg(dir.join("out/manifest"))
+        .arg("--app")
+        .arg(format!("browser={}:1.0.1", dir.join("browser.elf").display()))
+        .args(["--app-build", "300"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let manifest = fs::read(dir.join("apps/manifest")).unwrap();
+    let m = Manifest::parse(&manifest, &[TEST_KEY]).unwrap();
+    // The system lines are the earlier release's.
+    assert_eq!((m.version.name(), m.version.build, m.file()), ("0.19.1", 200, "initrd-200.tar"));
+    let apps: Vec<&App> = m.apps().collect();
+    assert_eq!(apps.len(), 1);
+    let a = apps[0];
+    assert_eq!((a.id(), a.version.name(), a.version.build), ("browser", "1.0.1", 300));
+    assert_eq!((a.file(), a.size), ("app-browser-300.elf", 3000));
+    assert_eq!(fs::read(dir.join("apps/app-browser-300.elf")).unwrap(), [9u8; 3000]);
+    // A changed app line is refused like any other change.
+    let text = String::from_utf8(manifest).unwrap();
+    let changed = text.replace("app browser 1.0.1 300", "app browser 1.0.1 301");
+    assert_eq!(Manifest::parse(changed.as_bytes(), &[TEST_KEY]).unwrap_err(), Error::Signature);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn bad_app_lines() {
+    let sha = "0".repeat(64);
+    for line in [
+        format!("app ../x 1.0 5 f.elf 10 {sha}"),
+        format!("app browser 1.0 5 ../f.elf 10 {sha}"),
+        format!("app browser 1.0 5 f.elf ten {sha}"),
+        "app browser 1.0 5 f.elf 10 abc".into(),
+        format!("app browser 1.0 5 f.elf 10 {sha} extra"),
+    ] {
+        assert!(App::parse(line.strip_prefix("app ").unwrap()).is_none(), "{line}");
+    }
+    assert!(App::parse(&format!("browser 1.0 5 f.elf 10 {sha}")).is_some());
+}

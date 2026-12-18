@@ -1,0 +1,8 @@
+id claude
+name.en Claude
+name.it Claude
+icon SPARKLES
+color 6366f1
+service claude
+order 40
+pinned yes

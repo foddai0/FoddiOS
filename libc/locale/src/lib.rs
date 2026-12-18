@@ -1,14 +1,15 @@
 //! foddi-locale: looks up user-visible strings in the catalogs of
-//! `locale/` (see `locale/README.md`). The catalogs are bundled at build
-//! time; lookups scan the text, which is fast enough for UI strings and
+//! `locale/` (see `locale/README.md`), followed by the app names from the
+//! apps' `app.txt` and the bundled apps' own catalogs (ADR-0054, built by
+//! `build.rs`). The catalogs are bundled at build time; lookups scan the text, which is fast enough for UI strings and
 //! needs no heap.
 
 #![no_std]
 
 pub mod time;
 
-const EN: &str = include_str!("../../../locale/en.txt");
-const IT: &str = include_str!("../../../locale/it.txt");
+const EN: &str = include_str!(concat!(env!("OUT_DIR"), "/en.txt"));
+const IT: &str = include_str!(concat!(env!("OUT_DIR"), "/it.txt"));
 
 /// A user interface language.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

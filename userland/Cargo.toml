@@ -44,7 +44,7 @@ members = [
     "servers/nfsd",
     "servers/storaged",
     "servers/mirror",
-    "apps/browser",
+    "../apps/browser",
     "vm/vmm",
     "vm/guest",
 ]

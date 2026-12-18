@@ -33,8 +33,13 @@ The Security Center is built in steps, each one useful and tested on its own:
    last findings, the quarantine, the firewall's ping policy and open ports (read from
    `FoddiOS/firewall.conf` with `foddi-netfilter`) and the port scans in the journal's tail.
    Claude reads it with the `security_status` tool (read class, `ACTION_SECURITY_STATUS` 13).
-   Still to come: components and versions of the drivers and services, listening sockets, and
-   exposed services (shares, the web panel).
+   Second part done (2026-12-17): netd lists the TCP ports it listens on (`NET_LISTENING` 22, any
+   client); securityd names the FoddiOS service behind each (web panel, SMB and NFS shares,
+   `foddi_scan::exposure`) and says who the firewall lets reach it, from the rules netd enforces now (its
+   default rules included: the panel, SMB and NFS are open to the local network until the user
+   changes them; `FoddiOS/firewall.conf` only when netd does not answer), in the report and as counts on the Security page. Components:
+   the kernel, drivers and services ship as one FoddiOS image with one version, so the report
+   names that version and the update path rather than per-driver versions.
 4. **Vulnerability feeds**: NVD CVE API 2.0 and the CISA Known Exploited Vulnerabilities catalog,
    fetched over HTTPS by claude-d's or a new fetcher's TLS stack, matched against the inventory;
    vendor advisories later. The boot test serves stand-in feeds from `tools/nethelper.py`.
