@@ -394,9 +394,21 @@ def signed_in(c, user, password):
     return struct.unpack("<BHB", c.expect(CONTROL, SIGNED_IN, 120))
 
 
+def connect_when_free(port, tries=10):
+    """A new client once the server has let the last session go: until
+    then it refuses the connection ("busy") and the handshake fails."""
+    for k in range(tries):
+        try:
+            return Client(port)
+        except (ssl.SSLError, ConnectionError):
+            if k == tries - 1:
+                raise
+            time.sleep(3)
+
+
 def administrator(port, password):
     """The machine's administrator signs in; then wrong passwords pause sign-in."""
-    c = Client(port)
+    c = connect_when_free(port)
     c.send(CONTROL, HELLO, hello())
     c.expect(CONTROL, WELCOME)
     check(signed_in(c, b"admin", password + b"x")[0] == 1, "a wrong administrator password was not refused")
