@@ -6,7 +6,8 @@
 //! 7 device memory, 8 mouse IRQ, 9 system control (power off, restart).
 //! Start argument 3 carries flags in its top bits (63 crash test, 62
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
-//! the update test; 58 text mode). Init creates the IPC endpoints that connect the
+//! the update test; 58 text mode; 54 the server console instead of the
+//! desktop). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes.
 
@@ -108,6 +109,9 @@ impl Service {
     }
 }
 
+/// Built by `make iso RELEASE=1` (ADR-0050): the image people download.
+const RELEASE: bool = option_env!("FODDIOS_RELEASE").is_some();
+
 fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
     let crash_test = shifts & (1 << 63) != 0;
@@ -120,8 +124,11 @@ fn main() -> i32 {
     let vm_net_test = shifts >> 57 & 1 != 0;
     let net6_test = shifts >> 56 & 1 != 0;
     let health_test = shifts >> 55 & 1 != 0;
-    let shifts = shifts & !(0x1ff << 55);
-    println!("init: starting system services");
+    // `server` on the command line: the server console (`srvcon`) takes
+    // the screen instead of the desktop shell.
+    let server_mode = shifts >> 54 & 1 != 0;
+    let shifts = shifts & !(0x3ff << 54);
+    println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
     // display server, told apart by badge.
@@ -216,7 +223,7 @@ fn main() -> i32 {
     // Settings gets its own badge: only it may turn on full control.
     let claude_settings =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
-    // The optimization service (ADR-0031): it may only look at disks and
+    // The optimization service (ADR-0048): it may only look at disks and
     // run maintenance (TRIM, defragmentation), never change them, so its
     // storaged capability carries the limited badge. Its own claude-d
     // badge keeps its optimization sessions apart from the apps'.
@@ -287,6 +294,18 @@ fn main() -> i32 {
     let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
     const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
     let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
+    const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
+    let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
+    const COM_EXE: &[u8] = b"/boot/com.exe";
+    let com_exe = text_object(COM_EXE, 0x5001_b000);
+    const COMCTL_EXE: &[u8] = b"/boot/comctl.exe";
+    let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
+    const VIEWS_EXE: &[u8] = b"/boot/views.exe";
+    let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
+    const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
+    let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
+    const ICONS_EXE: &[u8] = b"/boot/icons.exe";
+    let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -420,7 +439,7 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
-        // Daily disk optimization (ADR-0031), with or without Claude.
+        // Daily disk optimization (ADR-0048), with or without Claude.
         Service::new(
             "optimd",
             &[
@@ -522,6 +541,14 @@ fn main() -> i32 {
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
+            true,
+        ),
+        // The screen of a server without a desktop (in place of the
+        // shell with `server` on the command line).
+        Service::new(
+            "srvcon",
+            &[Grant::only(display_shell, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
@@ -721,6 +748,48 @@ fn main() -> i32 {
             [LOCALES_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Time zones, system information, the known folders.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
+            [SYSINFO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The COM runtime with an in-process server, BSTR, VARIANT, SAFEARRAY.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(com_exe, rights::READ)],
+            [COM_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls: toolbar, status bar, tooltips and others.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl_exe, rights::READ)],
+            [COMCTL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls, part 2: list views, tree view, tab control.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
+            [VIEWS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Window positions, states, z order, monitors, DPI and DWM.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
+            [WINPOS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Icons, cursors and bitmap images.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(icons_exe, rights::READ)],
+            [ICONS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -756,13 +825,27 @@ fn main() -> i32 {
         ),
     ];
     // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "shell";
+    let graphical = |name: &str| name == "display" || name == "shell" || name == "srvcon";
     for (i, s) in services.iter_mut().enumerate() {
         if width == 0 && graphical(s.name) {
             s.keep_alive = false;
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // A release image (ADR-0050) runs none of the boot checks: they
+        // write test files to the user's disk and reach test servers.
+        if RELEASE
+            && matches!(s.name, "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check")
+        {
+            continue;
+        }
+        // One of the two takes the screen; a server runs no Windows demos.
+        if (server_mode && matches!(s.name, "shell" | "winrun"))
+            || (!server_mode && s.name == "srvcon")
+        {
+            s.keep_alive = false;
             continue;
         }
         // The health test watches one leaking program: the Windows test
