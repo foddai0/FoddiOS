@@ -119,6 +119,12 @@ each provider added.
    cache and repeat detection in `claude-d`; Settings > AI agents > Usage and budget.
 2. OpenAI-compatible client, `llmd` as a provider, pages to add providers and assign tasks,
    the user's own price for a model that is not listed.
+   First part done: `foddi-chatapi` and the diagnosis through the agents of the analysis
+   task. Until step 3 the key of the agent in slot N is the file `FoddiOS/agent-keys/N`,
+   read for one request and wiped from memory after it; no page writes such a file before
+   the encrypted store exists. In a request to an OpenAI-compatible service the answer limit
+   is `max_completion_tokens` for OpenAI and `max_tokens` for the others; a service that
+   reports no usage leaves no row in the ledger.
 3. Encrypted key store for every provider.
 4. Batch interface for work that can wait; usage of the security and repair features as they
    start to use a model; a notification when the budget stops the work.

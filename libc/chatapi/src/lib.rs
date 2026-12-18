@@ -95,7 +95,7 @@ pub struct Usage {
     pub cache_read: u64,
     pub output: u64,
     /// The service sent a `usage` object. Some compatible services never
-    /// do: their requests are then counted without tokens.
+    /// do: the caller then has no counts for the ledger.
     pub reported: bool,
 }
 

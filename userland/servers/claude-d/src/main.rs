@@ -150,6 +150,7 @@ const OPT_DEFINITIONS: &str = concat!(
 static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 /// Where the API is.
+#[derive(Clone, Copy)]
 struct Endpoint {
     host: &'static str,
     port: u16,
@@ -225,9 +226,15 @@ fn random(out: &mut [u8]) {
 
 /// Opens a TLS connection to the API.
 fn connect(ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
-    let (socket, _) = net()?.connect_host(ep.host, ep.port, ep.dns)?;
+    connect_to(ep.host, ep)
+}
+
+/// Opens a TLS connection to `host`, with the port, DNS server and
+/// trusted roots of `ep`.
+fn connect_to(host: &str, ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
+    let (socket, _) = net()?.connect_host(host, ep.port, ep.dns)?;
     let cfg = Config {
-        host: ep.host,
+        host,
         now: (syscall::time_now_ms() / 1000) as i64,
         random,
         roots: ep.roots,
@@ -238,7 +245,7 @@ fn connect(ep: &Endpoint) -> Result<Client<'static, Tcp>, i64> {
     // exists at a time: the previous one is dropped before a new one opens.
     let bufs = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
     Client::connect(Tcp { socket }, bufs, &cfg).map_err(|e| {
-        println!("claude-d: cannot connect to {}: {e}", ep.host);
+        println!("claude-d: cannot connect to {host}: {e}");
         EIO
     })
 }
@@ -841,10 +848,12 @@ fn main() -> i32 {
             }
             let _ = ipc::reply(token, &reply);
         }
-        if diagnoses_waiting && session.is_none() && key_len > 0 {
+        // With no Claude key, another agent of the user's may still do
+        // the analysis (ADR-0064).
+        if diagnoses_waiting && session.is_none() && (key_len > 0 || account::has_other_agents()) {
             diagnoses_waiting = false;
             if let Ok(k) = core::str::from_utf8(&key[..key_len]) {
-                diagnose::run(&mut disk, ep, k, &mut budget);
+                diagnose::run(&mut disk, ep, ep.host == TEST.host, k, &mut budget);
             }
         }
         match ipc::recv_badged(ENDPOINT, &mut msg) {

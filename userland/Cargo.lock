@@ -65,6 +65,7 @@ name = "claude-d"
 version = "0.1.0"
 dependencies = [
  "foddi-agents",
+ "foddi-chatapi",
  "foddi-claude",
  "foddi-events",
  "foddi-health",
@@ -154,6 +155,14 @@ name = "foddi-calc"
 version = "0.1.0"
 dependencies = [
  "foddi-math",
+]
+
+[[package]]
+name = "foddi-chatapi"
+version = "0.1.0"
+dependencies = [
+ "foddi-json",
+ "foddi-tls",
 ]
 
 [[package]]

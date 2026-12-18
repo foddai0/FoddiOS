@@ -10,8 +10,11 @@
 
 use core::fmt::Write;
 
+use foddi_agents::Provider;
+use foddi_agents::route::{Agent, Task};
 use foddi_agents::seen::{Seen, fingerprint};
-use foddi_agents::usage::Feature;
+use foddi_agents::usage::{Feature, Usage};
+use foddi_chatapi as chatapi;
 use foddi_claude::{Event, MODEL_SMALL, Request, Turn, build_request};
 use foddi_locale::time;
 use libfoddi::fs::Mount;
@@ -19,7 +22,9 @@ use libfoddi::println;
 use libfoddi::syscall::{self, EEXIST, EIO, ENOENT};
 
 use crate::tools::{self, HEALTHD, Out};
-use crate::{ANSWER, BODY, Endpoint, RESULT, TURNS, account, connect, tls_error};
+use crate::{
+    ANSWER, BODY, Endpoint, REAL, RESULT, TURNS, account, connect, connect_to, tls_error, wipe,
+};
 
 /// Diagnoses sent per day at most, so a flood of incidents cannot run up
 /// the user's bill.
@@ -68,11 +73,23 @@ impl Budget {
 
 /// The text of the answer being collected.
 static mut TEXT: [u8; 6 * 1024] = [0; 6 * 1024];
+/// The answer stream of an OpenAI-compatible service.
+static mut CHAT: chatapi::Answer = chatapi::Answer::new();
+
+/// Where the key of the agent in slot N is kept: `FoddiOS/agent-keys/N`.
+/// (The Claude key keeps its own file; ADR-0064 step 3 moves them all
+/// into one encrypted store.)
+const KEYS_DIR: &str = "FoddiOS/agent-keys";
+/// The longest key kept.
+const KEY_MAX: usize = 256;
 
 const FAMILY_NAMES: [&str; 5] = foddi_health::FAMILIES;
 
 /// Diagnoses every incident that waits in healthd.
-pub fn run(disk: &mut Mount, ep: &Endpoint, key: &str, budget: &mut Budget) {
+///
+/// `key` is the Claude key (empty when there is none) and `test` says
+/// that the stand-in server answers for every service.
+pub fn run(disk: &mut Mount, ep: &Endpoint, test: bool, key: &str, budget: &mut Budget) {
     loop {
         let buf = match tools::health_buffer() {
             Ok(b) => b,
@@ -120,14 +137,14 @@ pub fn run(disk: &mut Mount, ep: &Endpoint, key: &str, budget: &mut Budget) {
             continue;
         }
         budget.sent += 1;
-        match diagnose(disk, ep, key, incident) {
-            Ok(answer) => {
+        match diagnose(disk, ep, test, key, incident) {
+            Ok((answer, by)) => {
                 let mut path = [0u8; 48];
                 let mut p = Out { buf: &mut path, len: 0 };
                 let _ = write!(p, "{REPORTS_DIR}/{:04}-{:02}-{:02}.txt", t.year, t.month, t.day);
                 let plen = p.len;
                 let path = core::str::from_utf8(&path[..plen]).unwrap_or("");
-                match append_report(disk, path, &t, family, incident, answer) {
+                match append_report(disk, path, &t, family, incident, by.as_str(), answer) {
                     Ok(()) => println!(
                         "claude-d: diagnosis of the {family} incident written to {path} ({} bytes)",
                         answer.len()
@@ -140,23 +157,20 @@ pub fn run(disk: &mut Mount, ep: &Endpoint, key: &str, budget: &mut Budget) {
     }
 }
 
-/// Asks Claude about one incident; returns the explanation.
+/// Asks the agents of the analysis task about one incident, in the
+/// user's order, until one answers; returns the explanation and the name
+/// of the agent that gave it.
 fn diagnose(
     disk: &mut Mount,
     ep: &Endpoint,
+    test: bool,
     key: &str,
     incident: &str,
-) -> Result<&'static str, i64> {
+) -> Result<(&'static str, foddi_agents::Name<24>), i64> {
     // SAFETY: one thread, and no session is running (the caller checked):
-    // TURNS, RESULT, BODY and ANSWER are free.
-    let (turns, result, body, answer) = unsafe {
-        (
-            &mut *core::ptr::addr_of_mut!(TURNS),
-            &mut *core::ptr::addr_of_mut!(RESULT),
-            &mut *core::ptr::addr_of_mut!(BODY),
-            &mut *core::ptr::addr_of_mut!(ANSWER),
-        )
-    };
+    // TURNS and RESULT are free.
+    let (turns, result) =
+        unsafe { (&mut *core::ptr::addr_of_mut!(TURNS), &mut *core::ptr::addr_of_mut!(RESULT)) };
     let mut q = Out { buf: turns, len: 0 };
     let _ = writeln!(q, "Incident found by the health monitor:\n{incident}\n");
     {
@@ -190,6 +204,70 @@ fn diagnose(
     let n = foddi_events::redact::redact(text, user.as_str(), result);
     turns[..n].copy_from_slice(&result[..n]);
     let question = core::str::from_utf8(&turns[..n]).map_err(|_| EIO)?;
+
+    let mut last = Err(EIO);
+    for (slot, agent) in account::agents_for(Task::Analysis).into_iter().flatten() {
+        let name = agent.name.as_str();
+        let r = match agent.kind {
+            Provider::Anthropic if key.is_empty() => continue,
+            Provider::Anthropic => ask_claude(disk, ep, key, question),
+            // Models on this computer join with llmd (ADR-0055).
+            Provider::Local => {
+                println!("claude-d: {name}: models on this computer cannot do the analysis yet");
+                continue;
+            }
+            Provider::OpenAi | Provider::Moonshot | Provider::Custom => {
+                ask_compatible(disk, ep, test, slot, &agent, question)
+            }
+        };
+        match r {
+            Ok(text) => return Ok((text, agent.name)),
+            Err(e) => {
+                println!("claude-d: {name} did not diagnose the incident: error {e}");
+                last = Err(e);
+            }
+        }
+    }
+    last
+}
+
+/// Collects the pieces of an answer into `TEXT`.
+struct Collected {
+    len: usize,
+}
+
+impl Collected {
+    fn add(&mut self, piece: &str) {
+        // SAFETY: one thread; TEXT is only used by the diagnosis.
+        let text = unsafe { &mut *core::ptr::addr_of_mut!(TEXT) };
+        let piece = piece.as_bytes();
+        let k = piece.len().min(text.len() - self.len);
+        text[self.len..self.len + k].copy_from_slice(&piece[..k]);
+        self.len += k;
+    }
+
+    fn finish(self) -> Result<&'static str, i64> {
+        // SAFETY: as in `add`; the text is read until the next diagnosis.
+        let text = unsafe { &*core::ptr::addr_of!(TEXT) };
+        let mut n = self.len;
+        while n > 0 && core::str::from_utf8(&text[..n]).is_err() {
+            n -= 1;
+        }
+        let text = core::str::from_utf8(&text[..n]).map_err(|_| EIO)?.trim();
+        if text.is_empty() { Err(EIO) } else { Ok(text) }
+    }
+}
+
+/// Asks Claude through the Anthropic API.
+fn ask_claude(
+    disk: &mut Mount,
+    ep: &Endpoint,
+    key: &str,
+    question: &str,
+) -> Result<&'static str, i64> {
+    // SAFETY: one thread, no session running: BODY and ANSWER are free.
+    let (body, answer) =
+        unsafe { (&mut *core::ptr::addr_of_mut!(BODY), &mut *core::ptr::addr_of_mut!(ANSWER)) };
     let turn = [Turn { from_user: true, text: question }];
     let len = build_request(&REQUEST, &turn, &[], body).ok_or(EIO)?;
     let mut tls = connect(ep)?;
@@ -201,10 +279,8 @@ fn diagnose(
         println!("claude-d: the API answered {status}: {text}");
         return Err(EIO);
     }
-    println!("claude-d: asking for a diagnosis ({} bytes of context)", qlen);
-    // SAFETY: one thread; TEXT is only used here.
-    let text = unsafe { &mut *core::ptr::addr_of_mut!(TEXT) };
-    let mut n = 0;
+    println!("claude-d: asking for a diagnosis ({} bytes of context)", question.len());
+    let mut text = Collected { len: 0 };
     loop {
         let event = answer.next(&mut tls);
         if !matches!(event, Ok(Some(Event::Text | Event::Searching))) {
@@ -213,12 +289,7 @@ fn diagnose(
             account::record(disk, Feature::Diagnosis, REQUEST.model, answer.usage());
         }
         match event.map_err(tls_error)? {
-            Some(Event::Text) => {
-                let piece = answer.text().as_bytes();
-                let k = piece.len().min(text.len() - n);
-                text[n..n + k].copy_from_slice(&piece[..k]);
-                n += k;
-            }
+            Some(Event::Text) => text.add(answer.text()),
             Some(Event::Searching) => {}
             Some(Event::Failed) => {
                 println!("claude-d: the diagnosis failed: {}", answer.text());
@@ -227,11 +298,116 @@ fn diagnose(
             Some(Event::Stop(_)) | None => break,
         }
     }
-    while n > 0 && core::str::from_utf8(&text[..n]).is_err() {
-        n -= 1;
+    text.finish()
+}
+
+/// The host and path of an OpenAI-compatible agent: the ones the user
+/// entered, or the service's own.
+fn service(agent: &Agent) -> Option<(&str, &str)> {
+    let host = match (agent.host.as_str(), agent.kind) {
+        ("", Provider::OpenAi) => "api.openai.com",
+        ("", Provider::Moonshot) => "api.moonshot.ai",
+        ("", _) => return None,
+        (host, _) => host,
+    };
+    let path = if agent.path.is_empty() { "/v1" } else { agent.path.as_str() };
+    Some((host, path))
+}
+
+/// Asks a service with an OpenAI-compatible API, with the user's key
+/// for it.
+fn ask_compatible(
+    disk: &mut Mount,
+    ep: &Endpoint,
+    test: bool,
+    slot: usize,
+    agent: &Agent,
+    question: &str,
+) -> Result<&'static str, i64> {
+    let name = agent.name.as_str();
+    let model = agent.model.as_str();
+    let Some((host, path)) = service(agent) else {
+        println!("claude-d: {name} has no host: set one in Settings > AI agents");
+        return Err(ENOENT);
+    };
+    if model.is_empty() {
+        println!("claude-d: {name} has no model: set one in Settings > AI agents");
+        return Err(ENOENT);
     }
-    let text = core::str::from_utf8(&text[..n]).map_err(|_| EIO)?;
-    Ok(text.trim())
+    // "Bearer " and the key, wiped on every way out.
+    let mut auth = [0u8; 7 + KEY_MAX];
+    auth[..7].copy_from_slice(b"Bearer ");
+    let mut path_buf = [0u8; 40];
+    let mut p = Out { buf: &mut path_buf, len: 0 };
+    let _ = write!(p, "{KEYS_DIR}/{slot}");
+    let plen = p.len;
+    let key_path = core::str::from_utf8(&path_buf[..plen]).unwrap_or("");
+    let mut key_len = 0;
+    if let Ok(f) = disk.open(key_path) {
+        key_len = disk.read(&f, 0, &mut auth[7..]).unwrap_or(0);
+        disk.close(f);
+        while key_len > 0 && auth[7 + key_len - 1].is_ascii_whitespace() {
+            key_len -= 1;
+        }
+    }
+    let result = (|| {
+        // A service on the user's own network may need no key.
+        let auth = match key_len {
+            0 => "",
+            n => core::str::from_utf8(&auth[..7 + n]).map_err(|_| EIO)?,
+        };
+        // SAFETY: one thread, no session running: BODY and CHAT are free.
+        let (body, answer) =
+            unsafe { (&mut *core::ptr::addr_of_mut!(BODY), &mut *core::ptr::addr_of_mut!(CHAT)) };
+        let request = chatapi::Request {
+            model,
+            system: SYSTEM,
+            max_tokens: REQUEST.max_tokens,
+            limit: match agent.kind {
+                Provider::OpenAi => chatapi::Limit::MaxCompletionTokens,
+                _ => chatapi::Limit::MaxTokens,
+            },
+        };
+        let turn = [chatapi::Turn { from_user: true, text: question }];
+        let len = chatapi::build_request(&request, &turn, body).ok_or(EIO)?;
+        // The stand-in server answers for every service in the tests.
+        let (host, at) = if test { (ep.host, *ep) } else { (host, REAL) };
+        let mut tls = connect_to(host, &at)?;
+        let mut err = [0u8; 512];
+        let started =
+            answer.start(&mut tls, host, path, auth, &body[..len], &mut err).map_err(tls_error)?;
+        if let Err((status, n)) = started {
+            let text = core::str::from_utf8(&err[..n]).unwrap_or("");
+            println!("claude-d: {name} answered {status}: {text}");
+            return Err(EIO);
+        }
+        println!("claude-d: asking {name} for a diagnosis ({} bytes of context)", question.len());
+        let mut text = Collected { len: 0 };
+        loop {
+            let event = answer.next(&mut tls);
+            if !matches!(event, Ok(Some(chatapi::Event::Text))) {
+                let u = answer.usage();
+                let usage = Usage {
+                    input: u.input,
+                    cache_write: 0,
+                    cache_read: u.cache_read,
+                    output: u.output,
+                };
+                account::record_for(disk, Feature::Diagnosis, agent.kind, model, &usage);
+            }
+            match event.map_err(tls_error)? {
+                Some(chatapi::Event::Text) => text.add(answer.text()),
+                Some(chatapi::Event::Failed) => {
+                    println!("claude-d: {name}: the diagnosis failed: {}", answer.text());
+                    return Err(EIO);
+                }
+                Some(chatapi::Event::Stop(_)) | None => break,
+            }
+        }
+        text.finish()
+    })();
+    wipe(&mut auth);
+    result
 }
 
 fn ensure(disk: &mut Mount, dir: &str) -> Result<(), i64> {
@@ -252,6 +428,7 @@ fn append_report(
     t: &time::DateTime,
     family: &str,
     incident: &str,
+    by: &str,
     answer: &str,
 ) -> Result<(), i64> {
     ensure(disk, "FoddiOS")?;
@@ -266,7 +443,7 @@ fn append_report(
     let mut out = Out { buf: scratch, len: 0 };
     let _ = write!(
         out,
-        "== {:02}:{:02}:{:02} {family}\n{incident}\nClaude's diagnosis:\n{answer}\n\n",
+        "== {:02}:{:02}:{:02} {family}\n{incident}\n{by}'s diagnosis:\n{answer}\n\n",
         t.hour, t.minute, t.second
     );
     let n = out.len;
