@@ -32,14 +32,14 @@ aimed at the same people, so these need to be rules, not intentions.
 6. **The user decides when the machine restarts, and restarts are rare.** An
    update never restarts a machine with open work without asking. Because
    FoddiOS is a microkernel, most of the system (drivers, servers, apps) runs as
-   ordinary processes that init can replace while the system runs; an update
+   ordinary processes that init will be able to replace (WF11) while the system runs; an update
    restarts the machine only when it changes the kernel, init or the boot files,
    and says so before it is installed (WF11).
 7. **Your data stays on your computer unless you send it.** FoddiOS has no account and no
    service of its own that receives or keeps users' files, activity or AI
    conversations: those stay on the user's machine. The project's update server,
-   when there is one, only hands out update files; like any web server it sees
-   the address that asks. When the user connects Claude, what Claude handles for
+   when there is one, only hands out update files; like any web server it sees,
+   and its host may log, the address that asks. When the user connects Claude, what Claude handles for
    them (messages, files it reads, reports from Claude features they turn on,
    web searches) goes to Anthropic with their own API key, under their agreement with
    Anthropic. Other services the system contacts (time server, CISA/NVD feeds
