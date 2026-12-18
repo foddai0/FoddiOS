@@ -72,11 +72,17 @@ extern "C" fn kmain() -> ! {
         Ordering::Relaxed,
     );
 
+    let com2 = has_flag("com2") && serial::mirror_to_com2();
     let fb = console::init();
     print_banner();
 
     if let Some(info) = boot::BOOTLOADER_INFO.response() {
         log::ok(format_args!("Booted by {} {}", info.name(), info.version()));
+    }
+    if com2 {
+        log::ok(format_args!("Log also on COM2 (serial console of the server's management card)"));
+    } else if has_flag("com2") {
+        log::ok(format_args!("No serial port at COM2: the log stays on COM1"));
     }
     match fb {
         Some((w, h)) => log::ok(format_args!("Framebuffer console {w}x{h}")),

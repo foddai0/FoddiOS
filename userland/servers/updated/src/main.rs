@@ -485,7 +485,7 @@ impl Updater {
             }
         }
         if self.status.state == UpdateState::Pending {
-            let hour = foddi_locale::time::local(syscall::time_now_ms()).hour;
+            let hour = foddi_locale::time::local(syscall::time_zone(), syscall::time_now_ms()).hour;
             if (3..5).contains(&hour) {
                 println!("updated: restarting into the update ({hour}:00)");
                 system::restart(POWER);

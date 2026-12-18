@@ -5,8 +5,9 @@
 //! state, its share of the processor over the last second and its memory.
 //! A click on a column title sorts by that column; "End task" (or the
 //! Delete key) ends the selected process. The arrow keys, Home and End move
-//! the selection, and a letter selects the next process whose name starts
-//! with it.
+//! the selection, and typing selects a process by name: a letter picks the
+//! next process whose name starts with it, and letters typed in quick
+//! succession pick the first one whose name starts with all of them.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge),
 //! 1 = system control (process list and ending processes).
@@ -66,6 +67,9 @@ enum Sort {
 /// ending (the kernel itself refuses to end init).
 const ESSENTIAL: [&str; 3] = ["init", "display", "shell"];
 
+/// Letters typed within this time of each other form one prefix.
+const TYPE_AHEAD_MS: u64 = 1000;
+
 #[derive(Clone, Copy)]
 struct Row {
     p: Process,
@@ -87,6 +91,10 @@ struct App {
     last_idle: u64,
     sort: Sort,
     selected: Option<u64>,
+    /// Letters typed in quick succession, and when the last one came.
+    typed: [u8; 16],
+    typed_len: usize,
+    typed_at: u64,
     scroll: usize,
     hover_row: Option<usize>,
     hover_end: bool,
@@ -180,12 +188,31 @@ impl App {
         self.select(to);
     }
 
-    /// Selects the next process after the selected one whose name starts
-    /// with `letter`, wrapping around.
-    fn select_by_letter(&mut self, letter: u8) {
-        let start = self.selected_index().map_or(0, |i| i + 1);
+    /// Type-ahead: within `TYPE_AHEAD_MS` of the previous letter the
+    /// letter extends the typed prefix and the first process (from the
+    /// selected one) whose name starts with it is selected; otherwise it
+    /// starts a new prefix and selects the next process after the selected
+    /// one whose name starts with the letter, wrapping around.
+    fn select_by_letter(&mut self, letter: u8, now: u64) {
+        let extend = self.typed_len > 0
+            && self.typed_len < self.typed.len()
+            && now.saturating_sub(self.typed_at) < TYPE_AHEAD_MS;
+        if !extend {
+            self.typed_len = 0;
+        }
+        self.typed[self.typed_len] = letter;
+        self.typed_len += 1;
+        self.typed_at = now;
+        let prefix = &self.typed[..self.typed_len];
+        let here = self.selected_index();
+        let start = match (here, extend) {
+            (Some(i), true) => i,
+            (Some(i), false) => i + 1,
+            (None, _) => 0,
+        };
         let found = (0..self.count).map(|k| (start + k) % self.count).find(|&i| {
-            self.rows[i].p.name().as_bytes().first().map(u8::to_ascii_lowercase) == Some(letter)
+            let name = self.rows[i].p.name().as_bytes();
+            name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix)
         });
         if let Some(i) = found {
             self.select(i);
@@ -437,6 +464,9 @@ fn main() -> i32 {
         last_idle: 0,
         sort: Sort::Cpu,
         selected: None,
+        typed: [0; 16],
+        typed_len: 0,
+        typed_at: 0,
         scroll: 0,
         hover_row: None,
         hover_end: false,
@@ -511,7 +541,10 @@ fn main() -> i32 {
                     key::HOME => app.move_selection(-(MAX_PROCESSES as i32)),
                     key::END => app.move_selection(MAX_PROCESSES as i32),
                     key::DELETE => app.end_selected(),
-                    c @ 0x20..0x7f => app.select_by_letter((c as u8).to_ascii_lowercase()),
+                    c @ 0x20..0x7f => app.select_by_letter(
+                        (c as u8).to_ascii_lowercase(),
+                        libfoddi::syscall::uptime_ms(),
+                    ),
                     _ => {}
                 }
                 dirty = true;

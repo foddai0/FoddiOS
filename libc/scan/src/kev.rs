@@ -12,7 +12,7 @@ pub const HOST: &str = "www.cisa.gov";
 pub const PATH: &str = "/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 
 /// The longest entry kept; longer ones are skipped.
-pub const MAX_ENTRY: usize = 4096;
+pub const MAX_ENTRY: usize = 16 * 1024;
 
 /// Cuts the entries of the catalog's `vulnerabilities` array out of the
 /// document, piece by piece.
@@ -106,9 +106,13 @@ pub struct Field<const N: usize> {
 impl<const N: usize> Field<N> {
     const EMPTY: Self = Field { b: [0; N], len: 0 };
 
-    fn read(entry: &[u8], key: &str) -> Self {
+    pub(crate) fn read(entry: &[u8], key: &str) -> Self {
+        Self::from_value(foddi_json::field(entry, key))
+    }
+
+    pub(crate) fn from_value(v: Option<&[u8]>) -> Self {
         let mut f = Self::EMPTY;
-        if let Some(v) = foddi_json::field(entry, key) {
+        if let Some(v) = v {
             f.len = foddi_json::string(v, &mut f.b).unwrap_or(0);
         }
         f
@@ -249,11 +253,11 @@ mod tests {
     #[test]
     fn long_entry_skipped() {
         let mut s = Splitter::new();
-        let mut doc = [b' '; 6000];
+        let mut doc = [b' '; 20000];
         let head = br#"{"vulnerabilities":[{"cveID":"CVE-1","x":""#;
         doc[..head.len()].copy_from_slice(head);
         let tail = br#""},{"cveID":"CVE-2024-1","vendorProject":"A"}]}"#;
-        doc[6000 - tail.len()..].copy_from_slice(tail);
+        doc[20000 - tail.len()..].copy_from_slice(tail);
         let mut n = 0;
         s.push(&doc, |_| n += 1);
         assert_eq!((n, s.entries), (1, 2));

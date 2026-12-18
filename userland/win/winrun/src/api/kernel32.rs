@@ -7,7 +7,7 @@
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use super::{cstr, error, exports, utf16_to_string, wstr};
-use crate::layout::PAGE;
+use crate::layout::{PAGE, page_up};
 use crate::memory::{self, HEAP};
 use crate::process::{self, *};
 use libfoddi::syscall;
@@ -18,11 +18,11 @@ const FALSE: BOOL = 0;
 
 exports! {
     DisableThreadLibraryCalls, ExitProcess, FormatMessageA, FreeLibrary, GetNativeSystemInfo, GetSystemInfo,
-    GetTimeZoneInformation, GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
+    GlobalAlloc, GlobalFree, GlobalLock, GlobalReAlloc, GlobalSize,
     GlobalUnlock, LocalAlloc, LocalFree, LocalLock, LocalReAlloc, LocalSize, LocalUnlock,
     GetACP, GetStartupInfoA, GetStartupInfoW, GetCommandLineA, GetCommandLineW, GetConsoleCP, GetConsoleOutputCP,
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
-    GetEnvironmentVariableA, GetEnvironmentVariableW, GetLastError,
+    GetLastError,
     GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA, GetModuleHandleExA,
     GetModuleHandleExW, GetModuleHandleW, GetOEMCP,
     GetProcAddress, GetProcessHeap, GetStdHandle, GetSystemTimeAsFileTime, GetTickCount,
@@ -67,33 +67,61 @@ extern "win64" fn GetCommandLineA() -> *const u8 {
     process::get().command_line.as_ptr()
 }
 
-/// `GetStartupInfo`: nothing was asked of the program's window or
-/// standard handles (`STARTUPINFO` is 104 bytes, `cb` first).
-extern "win64" fn GetStartupInfoA(info: *mut u8) {
+const STARTF_USESHOWWINDOW: u32 = 0x1;
+const STARTF_USESTDHANDLES: u32 = 0x100;
+
+/// `GetStartupInfo`: what the parent passed in its `STARTUPINFO` (the
+/// flags, `wShowWindow`, the title, else the program's path), and the
+/// standard handles when they are not the console. `STARTUPINFOA` and
+/// `STARTUPINFOW` are 104 bytes, `cb` first; the strings are kept for
+/// the program's lifetime.
+fn startup_info(info: *mut u8, title: u64, desktop: u64) {
     if info.is_null() {
         return;
     }
+    let p = process::get();
+    let mut flags = p.startup.flags & STARTF_USESHOWWINDOW;
+    if p.std.iter().any(|h| h.is_some()) {
+        flags |= STARTF_USESTDHANDLES;
+    }
+    let std: [u64; 3] = core::array::from_fn(|i| p.std[i].unwrap_or(STD_HANDLE_VALUES[i]));
     // SAFETY: the program's STARTUPINFO.
     unsafe {
         core::ptr::write_bytes(info, 0, 104);
         (info as *mut u32).write_unaligned(104);
+        (info.add(16) as *mut u64).write_unaligned(desktop);
+        (info.add(24) as *mut u64).write_unaligned(title);
+        (info.add(60) as *mut u32).write_unaligned(flags);
+        (info.add(64) as *mut u16).write_unaligned(p.startup.show);
+        for (i, h) in std.iter().enumerate() {
+            (info.add(80 + 8 * i) as *mut u64)
+                .write_unaligned(if flags & STARTF_USESTDHANDLES != 0 { *h } else { 0 });
+        }
     }
 }
 
+/// The values `GetStdHandle` gives for the console's standard handles.
+const STD_HANDLE_VALUES: [u64; 3] = [STDIN, STDOUT, STDERR];
+
+fn startup_title() -> alloc::string::String {
+    let p = process::get();
+    p.startup.title.clone().unwrap_or_else(|| p.path.clone())
+}
+
+extern "win64" fn GetStartupInfoA(info: *mut u8) {
+    let title = alloc::ffi::CString::new(startup_title()).unwrap_or_default();
+    let desktop = c"WinSta0\\Default";
+    startup_info(info, title.into_raw() as u64, desktop.as_ptr() as u64);
+}
+
 extern "win64" fn GetStartupInfoW(info: *mut u8) {
-    GetStartupInfoA(info)
+    let title: alloc::vec::Vec<u16> = startup_title().encode_utf16().chain(Some(0)).collect();
+    let desktop: alloc::vec::Vec<u16> = "WinSta0\\Default".encode_utf16().chain(Some(0)).collect();
+    startup_info(info, title.leak().as_ptr() as u64, desktop.leak().as_ptr() as u64);
 }
 
 extern "win64" fn GetCommandLineW() -> *const u16 {
     process::get().command_line_w.as_ptr()
-}
-
-extern "win64" fn GetEnvironmentVariableA(_name: *const u8, _buf: *mut u8, _size: u32) -> u32 {
-    fail(error::ENVVAR_NOT_FOUND, 0)
-}
-
-extern "win64" fn GetEnvironmentVariableW(_name: *const u16, _buf: *mut u16, _size: u32) -> u32 {
-    fail(error::ENVVAR_NOT_FOUND, 0)
 }
 
 extern "win64" fn IsDebuggerPresent() -> BOOL {
@@ -258,7 +286,7 @@ extern "win64" fn OutputDebugStringW(text: *const u16) {
 
 // ---- Modules ---------------------------------------------------------------
 
-fn load_library(name: &[u8]) -> u64 {
+pub(super) fn load_library(name: &[u8]) -> u64 {
     if let Some(i) = super::find(name) {
         return super::module_handle(i);
     }
@@ -362,7 +390,7 @@ extern "win64" fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut u64
     )
 }
 
-extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
+pub(super) extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64 {
     use foddi_pe::ImportName;
     // Values below 64 Ki are ordinals; built-in DLLs export by name only.
     let wanted = if (name as u64) < 0x1_0000 {
@@ -443,7 +471,7 @@ extern "win64" fn DisableThreadLibraryCalls(module: u64) -> BOOL {
 const HEAP_ZERO_MEMORY: u32 = 0x8;
 const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x10;
 
-extern "win64" fn GetProcessHeap() -> u64 {
+pub(super) extern "win64" fn GetProcessHeap() -> u64 {
     PROCESS_HEAP
 }
 
@@ -456,7 +484,7 @@ extern "win64" fn HeapDestroy(_heap: u64) -> BOOL {
     TRUE
 }
 
-extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
+pub(super) extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
     let p = HEAP.alloc(size as u64);
     if p.is_null() {
         return fail(error::NOT_ENOUGH_MEMORY, p);
@@ -468,15 +496,20 @@ extern "win64" fn HeapAlloc(_heap: u64, flags: u32, size: usize) -> *mut u8 {
     p
 }
 
-extern "win64" fn HeapFree(_heap: u64, _flags: u32, mem: *mut u8) -> BOOL {
+pub(super) extern "win64" fn HeapFree(_heap: u64, _flags: u32, mem: *mut u8) -> BOOL {
     if mem.is_null() || HEAP.free(mem) { TRUE } else { fail(error::INVALID_PARAMETER, FALSE) }
 }
 
-extern "win64" fn HeapSize(_heap: u64, _flags: u32, mem: *mut u8) -> usize {
+pub(super) extern "win64" fn HeapSize(_heap: u64, _flags: u32, mem: *mut u8) -> usize {
     HEAP.size(mem).map_or(usize::MAX, |s| s as usize)
 }
 
-extern "win64" fn HeapReAlloc(_heap: u64, flags: u32, mem: *mut u8, size: usize) -> *mut u8 {
+pub(super) extern "win64" fn HeapReAlloc(
+    _heap: u64,
+    flags: u32,
+    mem: *mut u8,
+    size: usize,
+) -> *mut u8 {
     let Some(old) = HEAP.size(mem) else {
         return fail(error::INVALID_PARAMETER, core::ptr::null_mut());
     };
@@ -591,6 +624,9 @@ extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
             image.and_then(|i| Some((i.base, i.pages.query(page - i.base)?)))
         {
             (image_base, same, MEM_COMMIT, s.protect, 0x100_0000) // MEM_IMAGE
+        } else if let Some((base, len, writable)) = crate::mapping::query(addr) {
+            let protect = if writable { 0x04 } else { 0x02 }; // PAGE_READWRITE, PAGE_READONLY
+            (base, page_up(base + len) - page, MEM_COMMIT, protect, 0x4_0000) // MEM_MAPPED
         } else if let Some((s, same)) = p.virt.query(addr) {
             let base = p.virt.region(addr).map_or(0, |r| r.base);
             let (state, protect) =
@@ -705,24 +741,10 @@ extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
     }
 }
 
-/// The time zone is fixed to Central European Time for now: one hour
-/// ahead of UTC, no daylight saving information (`TIME_ZONE_ID_UNKNOWN`).
-extern "win64" fn GetTimeZoneInformation(info: *mut u8) -> u32 {
-    if !info.is_null() {
-        // SAFETY: the program passed a TIME_ZONE_INFORMATION (172 bytes);
-        // its first field is the bias in minutes (UTC = local + bias).
-        unsafe {
-            core::ptr::write_bytes(info, 0, 172);
-            (info as *mut i32).write_unaligned(-60);
-        }
-    }
-    0
-}
-
 // ---- System information ----------------------------------------------------
 
-/// `SYSTEM_INFO` for an x86-64 machine with one processor.
-extern "win64" fn GetSystemInfo(info: *mut u8) {
+/// `SYSTEM_INFO` for an x86-64 machine with the processors FoddiOS runs.
+pub(super) extern "win64" fn GetSystemInfo(info: *mut u8) {
     if info.is_null() {
         return;
     }
@@ -731,8 +753,10 @@ extern "win64" fn GetSystemInfo(info: *mut u8) {
     b[4..8].copy_from_slice(&(PAGE as u32).to_le_bytes());
     b[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes()); // lowest application address
     b[16..24].copy_from_slice(&0x7fff_fffe_ffffu64.to_le_bytes()); // highest
-    b[24..32].copy_from_slice(&1u64.to_le_bytes()); // active processor mask
-    b[32..36].copy_from_slice(&1u32.to_le_bytes()); // number of processors
+    let cpus = super::sysinfo::processors();
+    let mask = if cpus == 64 { u64::MAX } else { (1u64 << cpus) - 1 };
+    b[24..32].copy_from_slice(&mask.to_le_bytes()); // active processor mask
+    b[32..36].copy_from_slice(&cpus.to_le_bytes()); // number of processors
     b[36..40].copy_from_slice(&8664u32.to_le_bytes()); // PROCESSOR_AMD_X8664
     b[40..44].copy_from_slice(&(crate::layout::GRANULE as u32).to_le_bytes());
     b[44..46].copy_from_slice(&6u16.to_le_bytes()); // processor level
@@ -875,8 +899,9 @@ extern "win64" fn lstrlenW(text: *const u16) -> i32 {
 
 const MB_ERR_INVALID_CHARS: u32 = 0x8;
 
-/// Converts UTF-8 (every code page is treated as UTF-8, except 1252 and
-/// 28591 which map bytes to the first 256 code points) to UTF-16.
+/// Converts text of a code page to UTF-16: the single-byte code pages in
+/// `nls` (1252, 28591, 437, 850, 20127) through their tables, everything
+/// else (the ANSI and OEM code pages included) as UTF-8.
 extern "win64" fn MultiByteToWideChar(
     cp: u32,
     flags: u32,
@@ -899,8 +924,8 @@ extern "win64" fn MultiByteToWideChar(
         }
     };
     let mut out = alloc::vec::Vec::new();
-    if cp == 1252 || cp == 28591 {
-        out.extend(bytes.iter().map(|&b| b as u16));
+    if let Some(units) = super::nls::decode(cp, bytes) {
+        out = units;
     } else {
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -934,8 +959,8 @@ extern "win64" fn MultiByteToWideChar(
     out.len() as i32
 }
 
-/// Converts UTF-16 to UTF-8 (or to Latin-1 for code pages 1252 and 28591,
-/// with '?' for characters outside it).
+/// Converts UTF-16 to a code page: the single-byte ones in `nls` with the
+/// default character (or '?') for characters they lack, others as UTF-8.
 extern "win64" fn WideCharToMultiByte(
     cp: u32,
     _flags: u32,
@@ -943,7 +968,7 @@ extern "win64" fn WideCharToMultiByte(
     len: i32,
     dst: *mut u8,
     cap: i32,
-    _default: *const u8,
+    default: *const u8,
     used_default: *mut i32,
 ) -> i32 {
     if src.is_null() || len == 0 || cap < 0 {
@@ -958,22 +983,17 @@ extern "win64" fn WideCharToMultiByte(
             core::slice::from_raw_parts(src, len as usize)
         }
     };
-    let mut out = alloc::vec::Vec::new();
-    let mut defaulted = false;
-    for c in core::char::decode_utf16(units.iter().copied()) {
-        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-        if cp == 1252 || cp == 28591 {
-            if (c as u32) < 256 {
-                out.push(c as u8);
-            } else {
-                out.push(b'?');
-                defaulted = true;
-            }
-        } else {
+    // SAFETY: null or a pointer to the replacement byte.
+    let default = if default.is_null() { b'?' } else { unsafe { *default } };
+    let (out, defaulted) = super::nls::encode(cp, units, default).unwrap_or_else(|| {
+        let mut out = alloc::vec::Vec::new();
+        for c in core::char::decode_utf16(units.iter().copied()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
             let mut b = [0u8; 4];
             out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
         }
-    }
+        (out, false)
+    });
     if !used_default.is_null() {
         // SAFETY: a pointer to a BOOL.
         unsafe { used_default.write_unaligned(defaulted as i32) };

@@ -6,7 +6,8 @@
 //! icon per app: a short bar under an icon marks a running app, a longer
 //! orange bar the app in front, and a click opens the app or brings its
 //! window to the front. At the right are the system icons (notifications,
-//! Claude, the language) and the time and date.
+//! Claude, the language) and the time and date; a click on the time and
+//! date opens the calendar flyout (`calendar`).
 
 use core::fmt::Write;
 
@@ -25,6 +26,7 @@ use libfoddi::println;
 use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
+use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
 use crate::notify::{Center, Click};
 use crate::profile;
@@ -90,6 +92,8 @@ enum Service {
     System,
     /// netd, with a badge of its own for each start (the browser).
     Net,
+    /// Disk management (`storaged`): the Disk Manager.
+    Storage,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -115,7 +119,7 @@ fn tile_color(c: Color) -> Color {
     if c == BRAND_TILE { color::primary() } else { c }
 }
 
-const APPS: [App; 7] = [
+const APPS: [App; 8] = [
     App {
         program: "welcome",
         title: "app.welcome",
@@ -172,6 +176,14 @@ const APPS: [App; 7] = [
         system: false,
         service: Service::System,
     },
+    App {
+        program: "disks",
+        title: "app.disks",
+        glyph: icons::HARD_DRIVE,
+        color: Color::hex(0x10b981),
+        system: false,
+        service: Service::Storage,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,6 +198,8 @@ enum Target {
     TrayClaude,
     /// The keyboard layout among the system icons (a click switches it).
     TrayLayout,
+    /// The time and date (a click opens the calendar).
+    TrayClock,
     MenuItem(usize),
     /// The power buttons at the bottom of the Start menu.
     Restart,
@@ -244,6 +258,11 @@ pub struct Desktop<'a> {
     /// The disk, where the appearance (when Settings changes it) and the
     /// keyboard layout are saved.
     disk: Option<Mount>,
+    /// The calendar flyout above the clock, if it could be made.
+    calendar: Option<Calendar>,
+    /// The page the next start of Settings opens on (start argument 0,
+    /// bits 24-31; 0 = Home).
+    settings_page: u64,
 }
 
 impl<'a> Desktop<'a> {
@@ -296,7 +315,12 @@ impl<'a> Desktop<'a> {
             health: None,
             layout,
             disk,
+            calendar: None,
+            settings_page: 0,
         };
+        let (cx, cy) = calendar_origin(p.x, p.y, w, h);
+        desk.calendar =
+            Calendar::new(d, cx, cy).map_err(|e| println!("shell: no calendar: error {e}")).ok();
         desk.place_walls(d, &outputs);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
@@ -386,6 +410,9 @@ impl<'a> Desktop<'a> {
         }
         self.draw_bar(d);
         self.draw_menu(d);
+        if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
+            cal.draw(d, self.fonts, self.lang);
+        }
         if let Some(n) = self.notices.as_mut() {
             n.restyle(d, self.fonts, self.lang);
         }
@@ -407,6 +434,11 @@ impl<'a> Desktop<'a> {
         }
         let (mx, my) = menu_origin(p.x, p.y, p.width, p.height, self.menu.height);
         let _ = d.move_to(&self.menu, mx, my);
+        self.set_calendar(d, false);
+        if let Some(cal) = &self.calendar {
+            let (cx, cy) = calendar_origin(p.x, p.y, p.width, p.height);
+            let _ = d.move_to(&cal.surface, cx, cy);
+        }
         let n = outputs.iter().flatten().count();
         println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
         self.log_bar();
@@ -496,7 +528,9 @@ impl<'a> Desktop<'a> {
         let layout_state = self.state(Target::TrayLayout);
         let layout = self.layout;
         let clock = self.clock_rect();
-        let now = time::local(syscall::time_now_ms());
+        let clock_open = self.calendar.as_ref().is_some_and(|c| c.open);
+        let clock_state = if clock_open { State::Hover } else { self.state(Target::TrayClock) };
+        let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         let tip = match self.hover {
             Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
@@ -585,6 +619,7 @@ impl<'a> Desktop<'a> {
             code,
             color::foreground(),
         );
+        hover_pill(&mut c, clock, clock_state);
         let mut time_text = Text::<8>::new();
         let _ = write!(time_text, "{:02}:{:02}", now.hour, now.minute);
         let days = time::days_from_civil(now.year, now.month, now.day);
@@ -724,7 +759,8 @@ impl<'a> Desktop<'a> {
                 | Target::App(_)
                 | Target::TrayBell
                 | Target::TrayClaude
-                | Target::TrayLayout,
+                | Target::TrayLayout
+                | Target::TrayClock,
             ) => self.draw_bar(d),
             Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
             None => {}
@@ -799,6 +835,61 @@ impl<'a> Desktop<'a> {
         true
     }
 
+    // ---- calendar ---------------------------------------------------------
+
+    fn set_calendar(&mut self, d: &Display, open: bool) {
+        let Some(cal) = self.calendar.as_mut() else { return };
+        if cal.open == open {
+            return;
+        }
+        cal.set_open(d, self.fonts, self.lang, open);
+        if open {
+            let (y, m) = cal.month();
+            println!("shell: calendar open, {y}-{m:02}");
+        }
+        self.draw_bar(d);
+    }
+
+    /// Input on the calendar flyout. Returns true when it was for it.
+    fn calendar_event(&mut self, d: &Display, e: &Event) -> bool {
+        let (f, lang) = (self.fonts, self.lang);
+        let Some(cal) = self.calendar.as_mut() else { return false };
+        if e.surface != cal.surface.id {
+            return false;
+        }
+        if e.is(EventKind::Dismissed) {
+            cal.open = false;
+            self.draw_bar(d);
+            return true;
+        }
+        let part = cal.part_at(f, lang, e.x, e.y);
+        if e.is(EventKind::MouseMove) {
+            cal.hover(d, f, lang, part);
+        } else if e.is(EventKind::Leave) {
+            cal.hover(d, f, lang, None);
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            cal.press(d, f, lang, part);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            match cal.release(d, f, lang, part) {
+                Some(Part::Settings) => {
+                    println!("shell: calendar opens Date & time settings");
+                    self.set_calendar(d, false);
+                    if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
+                        self.settings_page = SETTINGS_PAGE_TIME;
+                        self.open_app(d, i);
+                        self.settings_page = 0;
+                    }
+                }
+                Some(p) => {
+                    let (y, m) = cal.month();
+                    println!("shell: calendar {p:?}, {y}-{m:02}");
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
     // ---- clock ----------------------------------------------------------
 
     fn arm_clock(&mut self, d: &Display) {
@@ -851,6 +942,9 @@ impl<'a> Desktop<'a> {
         name[..self.name.len].copy_from_slice(&self.name.bytes[..self.name.len]);
         let word = |k: usize| u64::from_le_bytes(name[k * 8..k * 8 + 8].try_into().unwrap());
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
+        if app.program == "settings" {
+            args[0] |= core::mem::take(&mut self.settings_page) << 24;
+        }
         let mut net_cap = None;
         let net_grants;
         let settings_grants;
@@ -884,6 +978,9 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::STORAGE, rights::SEND),
                             Grant::only(crate::HEALTH, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(crate::OPTIMIZE, rights::SEND),
+                            Grant::only(crate::TIME, rights::SEND),
+                            Grant::only(crate::SECURITY, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
@@ -901,6 +998,7 @@ impl<'a> Desktop<'a> {
                 }
             }
             Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
@@ -1034,6 +1132,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::TrayClaude)
             } else if self.lang_rect().contains(e.x, e.y) {
                 Some(Target::TrayLayout)
+            } else if self.clock_rect().contains(e.x, e.y) {
+                Some(Target::TrayClock)
             } else {
                 (0..PINNED).find(|&i| self.icon_rect(i).contains(e.x, e.y)).map(Target::App)
             }
@@ -1069,7 +1169,13 @@ impl<'a> Desktop<'a> {
         match t {
             Target::Start => {
                 let open = !self.menu_open;
+                self.set_calendar(d, false);
                 self.set_menu(d, open);
+            }
+            Target::TrayClock => {
+                self.set_menu(d, false);
+                let open = !self.calendar.as_ref().is_some_and(|c| c.open);
+                self.set_calendar(d, open);
             }
             Target::App(i) => self.open_app(d, i),
             Target::TrayBell => {
@@ -1136,6 +1242,9 @@ impl<'a> Desktop<'a> {
             self.draw_bar(d);
             return;
         }
+        if self.calendar_event(d, &e) {
+            return;
+        }
         if self.health_click(d, &e) {
             return;
         }
@@ -1157,6 +1266,7 @@ impl<'a> Desktop<'a> {
                                 | Target::TrayBell
                                 | Target::TrayClaude
                                 | Target::TrayLayout
+                                | Target::TrayClock
                         )
                     )
                 };
@@ -1270,6 +1380,9 @@ impl<'a> Desktop<'a> {
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
                     self.draw_bar(d);
+                    if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
+                        cal.draw(d, self.fonts, self.lang);
+                    }
                 }
                 self.arm_clock(d);
             }
@@ -1286,6 +1399,17 @@ impl<'a> Desktop<'a> {
             }
         }
     }
+}
+
+/// Settings' start page for Date & time (start argument 0, bits 24-31).
+const SETTINGS_PAGE_TIME: u64 = 1;
+
+/// Where the calendar surface goes: its panel's right edge lines up with
+/// the clock, above the taskbar of the screen at (x, y) sized `w` x `h`.
+fn calendar_origin(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (sw, sh) = calendar::size();
+    let m = (sw - calendar::PANEL_W) / 2;
+    (x + w - 8 - sw + m, y + h - BAR_H - MENU_GAP - sh + m)
 }
 
 /// Where the Start menu surface goes: centred above the taskbar of the

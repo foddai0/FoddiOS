@@ -12,6 +12,10 @@
 //! installed system: bootloader and system slots) and `usb` (the USB disk,
 //! when one is plugged in). `storaged` adds and removes the volumes of
 //! other disks at run time (`VFS_MOUNT`, `VFS_UNMOUNT`; ADR-0024).
+//!
+//! Capability 5 is the endpoint of `winobj`, the named objects of the
+//! Windows subsystem: a service found by `LOOKUP` like a mount, but not
+//! listed among them.
 
 #![no_std]
 #![no_main]
@@ -25,6 +29,8 @@ libfoddi::entry!(main);
 
 const ENDPOINT: Handle = 0;
 const FIXED: [(&str, Handle); 4] = [("boot", 1), ("disk", 2), ("system", 3), ("usb", 4)];
+/// Services found by name that are not mounts (`LIST` leaves them out).
+const SERVICES: [(&str, Handle); 1] = [(libfoddi::winobj::SERVICE, 5)];
 /// Mounts `storaged` can add.
 const MAX_DYNAMIC: usize = 16;
 
@@ -48,7 +54,7 @@ struct Table {
 
 impl Table {
     fn find(&self, name: &str) -> Option<Handle> {
-        if let Some(&(_, h)) = FIXED.iter().find(|m| m.0 == name) {
+        if let Some(&(_, h)) = FIXED.iter().chain(SERVICES.iter()).find(|m| m.0 == name) {
             return Some(h);
         }
         self.dynamic.iter().flatten().find(|d| d.name() == name).map(|d| d.server)

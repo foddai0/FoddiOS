@@ -40,9 +40,13 @@ const HYPERVISOR: Handle = 10;
 const MAX_RESTARTS: u32 = 5;
 const STABLE_MS: u64 = 60_000;
 
+/// The most capabilities a service starts with (the kernel's limit for
+/// `PROC_SPAWN`).
+const MAX_GRANTS: usize = 16;
+
 struct Service {
     name: &'static str,
-    grants: [Option<Grant>; 12],
+    grants: [Option<Grant>; MAX_GRANTS],
     args: [u64; 4],
     /// Restart when it exits (false for one-shot tasks).
     keep_alive: bool,
@@ -57,7 +61,8 @@ struct Service {
 
 impl Service {
     fn new(name: &'static str, list: &[Grant], args: [u64; 4], keep_alive: bool) -> Service {
-        let mut grants = [None; 12];
+        assert!(list.len() <= MAX_GRANTS, "init: too many capabilities for {name}");
+        let mut grants = [None; MAX_GRANTS];
         for (slot, g) in grants.iter_mut().zip(list) {
             *slot = Some(*g);
         }
@@ -79,7 +84,7 @@ impl Service {
     }
 
     fn start(&mut self, events: Handle, bit: u64) -> bool {
-        let mut grants = [Grant::all(0); 12];
+        let mut grants = [Grant::all(0); MAX_GRANTS];
         let mut n = 0;
         for g in self.grants.iter().flatten() {
             grants[n] = *g;
@@ -157,6 +162,8 @@ fn main() -> i32 {
     let storaged_usb =
         ipc::cap_mint(usb_block_ep, rights::SEND | rights::GRANT, 0x5b).expect("init: mint");
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Named objects of Windows programs, found through vfs.
+    let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -177,6 +184,10 @@ fn main() -> i32 {
     // The Security Center probes the home network's devices (A5).
     let securityd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
+    let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // timed's endpoint: Settings (through the shell) reads and changes the
+    // time settings.
+    let timed_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -193,12 +204,28 @@ fn main() -> i32 {
     let security_claude =
         ipc::cap_mint(securityd_ep, rights::SEND | rights::GRANT, libfoddi::security::BADGE_CLAUDE)
             .expect("init: mint");
+    let security_settings = ipc::cap_mint(
+        securityd_ep,
+        rights::SEND | rights::GRANT,
+        libfoddi::security::BADGE_SETTINGS,
+    )
+    .expect("init: mint");
     let claude_ep = ipc::endpoint_create().expect("init: endpoint");
     let claude_client =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     // Settings gets its own badge: only it may turn on full control.
     let claude_settings =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // The optimization service (ADR-0031): it may only look at disks and
+    // run maintenance (TRIM, defragmentation), never change them, so its
+    // storaged capability carries the limited badge. Its own claude-d
+    // badge keeps its optimization sessions apart from the apps'.
+    let optimd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let optimd_storage =
+        ipc::cap_mint(storaged_ep, rights::SEND | rights::GRANT, libfoddi::storage::OPTIMIZE_BADGE)
+            .expect("init: mint");
+    let optimd_claude =
+        ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // The shell's endpoint for Claude's app and window tools: the shell
     // receives on it, claude-d calls it.
     let shell_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -250,6 +277,26 @@ fn main() -> i32 {
     let conin_exe = text_object(CONIN_EXE, 0x5001_3000);
     const VCXX4_EXE: &[u8] = b"/boot/vcxx4.exe";
     let vcxx4_exe = text_object(VCXX4_EXE, 0x5001_4000);
+    const ENVS_EXE: &[u8] = b"/boot/envs.exe";
+    let envs_exe = text_object(ENVS_EXE, 0x5001_5000);
+    const FILEMAP_EXE: &[u8] = b"/boot/filemap.exe";
+    let filemap_exe = text_object(FILEMAP_EXE, 0x5001_6000);
+    const NAMED_EXE: &[u8] = b"/boot/named.exe";
+    let named_exe = text_object(NAMED_EXE, 0x5001_7000);
+    const OSVER_EXE: &[u8] = b"/boot/osver.exe";
+    let osver_exe = text_object(OSVER_EXE, 0x5001_8000);
+    const LOCALES_EXE: &[u8] = b"/boot/locales.exe";
+    let locales_exe = text_object(LOCALES_EXE, 0x5001_9000);
+    const SYSINFO_EXE: &[u8] = b"/boot/sysinfo.exe";
+    let sysinfo_exe = text_object(SYSINFO_EXE, 0x5001_a000);
+    const COM_EXE: &[u8] = b"/boot/com.exe";
+    let com_exe = text_object(COM_EXE, 0x5001_b000);
+    const COMCTL_EXE: &[u8] = b"/boot/comctl.exe";
+    let comctl_exe = text_object(COMCTL_EXE, 0x5001_c000);
+    const VIEWS_EXE: &[u8] = b"/boot/views.exe";
+    let views_exe = text_object(VIEWS_EXE, 0x5001_d000);
+    const WINPOS_EXE: &[u8] = b"/boot/winpos.exe";
+    let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -338,10 +385,12 @@ fn main() -> i32 {
                 Grant::all(fat_ep),
                 Grant::all(fat_system_ep),
                 Grant::all(usb_fat_ep),
+                Grant::all(winobj_ep),
             ],
             [0; 4],
             true,
         ),
+        Service::new("winobj", &[Grant::only(winobj_ep, rights::RECV)], [0; 4], true),
         Service::new(
             "storaged",
             &[
@@ -380,6 +429,18 @@ fn main() -> i32 {
             ],
             [0; 4],
             false,
+        ),
+        // Daily disk optimization (ADR-0031), with or without Claude.
+        Service::new(
+            "optimd",
+            &[
+                Grant::only(optimd_ep, rights::RECV),
+                Grant::only(optimd_storage, rights::SEND),
+                Grant::all(optimd_claude),
+                Grant::only(vfs_ep, rights::SEND),
+            ],
+            [0; 4],
+            true,
         ),
         // The system journal (ADR-0032): reads the kernel's log ring and
         // keeps the lines and events on the disk.
@@ -423,6 +484,18 @@ fn main() -> i32 {
             [slot, update_test, 0, 0],
             false,
         ),
+        // Sets the clock from the network and keeps the time zone.
+        Service::new(
+            "timed",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(timed_net),
+                Grant::all(SYSTEM),
+                Grant::only(timed_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -451,6 +524,12 @@ fn main() -> i32 {
                 Grant::only(storaged_ep, rights::SEND | rights::GRANT),
                 // The health monitor, passed on to Settings.
                 Grant::only(health_settings, rights::SEND | rights::GRANT),
+                // The optimization service, passed on to Settings.
+                Grant::only(optimd_ep, rights::SEND | rights::GRANT),
+                // The time service, passed on to Settings.
+                Grant::only(timed_ep, rights::SEND | rights::GRANT),
+                // The Security Center, passed on to Settings.
+                Grant::only(security_settings, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -615,6 +694,78 @@ fn main() -> i32 {
             [VCXX4_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Environment variables, child processes sharing the console,
+        // command line splitting, temporary files.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(envs_exe, rights::READ)],
+            [ENVS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Sharing modes, byte-range locks, file mappings, handle and
+        // volume information.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(filemap_exe, rights::READ)],
+            [FILEMAP_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Named objects shared with child processes (winobj).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(named_exe, rights::READ)],
+            [NAMED_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Version resources, the Windows version, the native API.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(osver_exe, rights::READ)],
+            [OSVER_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Locales, formats, comparison, code pages, the C runtime's locale.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(locales_exe, rights::READ)],
+            [LOCALES_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Time zones, system information, the known folders.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sysinfo_exe, rights::READ)],
+            [SYSINFO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The COM runtime with an in-process server, BSTR, VARIANT, SAFEARRAY.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(com_exe, rights::READ)],
+            [COM_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls: toolbar, status bar, tooltips and others.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl_exe, rights::READ)],
+            [COMCTL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls, part 2: list views, tree view, tab control.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views_exe, rights::READ)],
+            [VIEWS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Window positions, states, z order, monitors, DPI and DWM.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winpos_exe, rights::READ)],
+            [WINPOS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -657,6 +808,12 @@ fn main() -> i32 {
             continue;
         }
         if text_mode && matches!(s.name, "fs-check" | "disk-check" | "winrun" | "net-check") {
+            continue;
+        }
+        // The health test watches one leaking program: the Windows test
+        // programs (checked by the normal boot) would use up the memory
+        // the leak needs to be told apart from a full system.
+        if health_test && s.name == "winrun" {
             continue;
         }
         if s.start(events, 1 << i) {

@@ -5,10 +5,12 @@
 //! so it may arrange the screens), 1 = claude-d endpoint (SEND, Settings
 //! badge, so it may turn on full control), 2 = vfs (SEND, to read the
 //! web administration panel's state), 3 = the update service's endpoint
-//! (SEND), 4 = `storaged` (SEND), 5 = netd endpoint (SEND,
-//! administrator badge, so it may change the firewall).
+//! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
+//! 6 = netd endpoint (SEND, administrator badge, so it may change the
+//! firewall), 7 = the time service `timed` (SEND).
 //! Start arguments: as for the welcome app (language and name length in
-//! argument 0, the name in arguments 1..3).
+//! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
+//! page to open on (1 = Date & time, from the taskbar calendar).
 //!
 //! Pages: System (with Displays), Network & internet (connection and
 //! firewall), Claude, Updates, About, and placeholders for sections
@@ -20,8 +22,10 @@
 #![no_main]
 
 mod appearance;
+mod datetime;
 mod devices;
 mod health;
+mod security;
 mod storage;
 
 use core::fmt::Write;
@@ -62,7 +66,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 10] = [
+const NAV: [(&str, Icon); 12] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.appearance", icons::PALETTE),
@@ -71,21 +75,45 @@ const NAV: [(&str, Icon); 10] = [
     ("settings.nav.accounts", icons::USER),
     ("settings.nav.time", icons::GLOBE),
     ("settings.nav.claude", icons::SPARKLES),
+    ("settings.nav.optimization", icons::SLIDERS_HORIZONTAL),
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
+    ("settings.nav.security", icons::LOCK),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
+const NAV_TIME: usize = 6;
 const NAV_CLAUDE: usize = 7;
-const NAV_UPDATES: usize = 8;
-const NAV_ABOUT: usize = 9;
+const NAV_OPTIMIZE: usize = 8;
+const NAV_UPDATES: usize = 9;
+const NAV_ABOUT: usize = 10;
+/// The optimization service (`optimd`, ADR-0031).
+const OPTIMIZE: libfoddi::ipc::Handle = 7;
+/// The display notification's bit for the timer that follows a run.
+const OPT_TICK: u64 = 1 << 5;
+/// The Optimization page: status card and its button, the switches, the
+/// schedule card and its two choices.
+const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
+const OPT_RUN: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 120, 80 + 29, 120, 34);
+/// The switches' rows: the Claude one has two lines of description (it
+/// says what is sent).
+const OPT_ROW_H: [i32; 4] = [64, 82, 64, 64];
+const OPT_SWITCHES: Rect = Rect::new(CONTENT_X, 184, CONTENT_W, 64 * 3 + 82);
+const OPT_PLAN: Rect = Rect::new(CONTENT_X, OPT_SWITCHES.y + OPT_SWITCHES.h + 12, CONTENT_W, 92);
+const OPT_EVERY: Rect = Rect::new(CONTENT_X + 20, OPT_PLAN.y + 44, 320, 34);
+const OPT_MODE: Rect = Rect::new(CONTENT_X + 360, OPT_PLAN.y + 44, CONTENT_W - 380, 34);
+/// The choices of "How often", in days.
+const OPT_DAYS: [u8; 3] = [1, 3, 7];
+const NAV_SECURITY: usize = 11;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
 /// The update service's endpoint.
 const UPDATES: libfoddi::ipc::Handle = 3;
+/// The time service's endpoint.
+const TIME: libfoddi::ipc::Handle = 8;
 /// Rows of the "Recommended settings" card on Home: title key, icon and
 /// the page they open.
 const HOME_ROWS: [(&str, Icon, Page); 3] = [
@@ -183,9 +211,23 @@ struct NetState {
     status: Option<Status>,
 }
 
-/// The Connection page: an IPv4 card, then an IPv6 card below it.
+/// The Connection page: an IPv4 card, then (manual address) a card with
+/// the address fields, then an IPv6 card.
 const V4_CARD_Y: i32 = 80;
 const V4_ROWS: usize = 5;
+/// Automatic (DHCP) or manual, at the right of the IPv4 card's title.
+const V4_MODE_SEG: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 260, V4_CARD_Y + 10, 260, 30);
+const V4_CARD_H: i32 = 44 + V4_ROWS as i32 * LIST_ROW_H + 8;
+const MANUAL_CARD: Rect = Rect::new(CONTENT_X, V4_CARD_Y + V4_CARD_H + 12, CONTENT_W, 132);
+/// Address with prefix, gateway, DNS server, then the save button.
+const MANUAL_FIELDS: [Rect; 3] = [
+    Rect::new(CONTENT_X + 20, MANUAL_CARD.y + 48, 190, 34),
+    Rect::new(CONTENT_X + 222, MANUAL_CARD.y + 48, 150, 34),
+    Rect::new(CONTENT_X + 384, MANUAL_CARD.y + 48, 150, 34),
+];
+const MANUAL_SAVE: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, MANUAL_CARD.y + 48, 100, 34);
+const MANUAL_PLACEHOLDERS: [&str; 3] =
+    ["settings.net.manual.address", "settings.net.gateway", "settings.net.manual.dns"];
 const V6_ROWS_MAX: usize = 8;
 
 /// Rows of the System page: title and description keys and icon. Only
@@ -220,6 +262,8 @@ enum Page {
     Storage,
     /// System > Health: the health monitor and the repair rules.
     Health,
+    /// Date & time > Time zone: the list of zones.
+    TimeZones,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,6 +289,11 @@ enum Target {
     FirewallRules,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
+    /// The Connection page: automatic (0) or manual (1) IPv4 address, a
+    /// field of the manual address, its save button.
+    V4Mode(usize),
+    V4Field(usize),
+    V4Save,
     PortField,
     /// TCP (0) or UDP (1) for a new rule.
     RuleProto(usize),
@@ -255,6 +304,11 @@ enum Target {
     RemoveRule(usize),
     /// "Check now" or "Restart now" on the Updates page.
     UpdateButton,
+    /// The Optimization page: "Run now", switch n, how often, what to do.
+    OptRun,
+    OptSwitch(usize),
+    OptEvery(usize),
+    OptMode(usize),
     /// The Storage page: a disk tab, an item of its layout, a button.
     DiskTab(usize),
     Item(usize),
@@ -270,6 +324,13 @@ enum Target {
     /// The Appearance page: light (0) or dark (1), and a theme.
     Mode(usize),
     Theme(usize),
+    /// Date & time: "Sync now", the automatic switch, a server, the
+    /// time zone row, and a zone of the list.
+    SyncNow,
+    AutoTime,
+    Server(usize),
+    ZoneRow,
+    Zone(usize),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -352,6 +413,12 @@ struct Settings<'a> {
     net_state: Option<NetState>,
     /// The rule being made on the Firewall page.
     port: Text<5>,
+    /// The Connection page: the manual address form is shown, its fields
+    /// (address/prefix, gateway, DNS), the focused one and a note.
+    v4_manual: bool,
+    v4_fields: [Text<18>; 3],
+    v4_focus: usize,
+    v4_note: Option<(&'static str, bool)>,
     rule_proto: Proto,
     rule_scope: Scope,
     /// What happened to the last rule change (catalog key, is an error).
@@ -362,11 +429,24 @@ struct Settings<'a> {
     /// A check for updates was asked: it runs after the next redraw, so
     /// the page can say so first.
     checking: bool,
+    /// The time service, what it said last, the first zone shown in the
+    /// zone list, and "Sync now" pressed (asked after the next redraw).
+    time: Option<libfoddi::timesvc::TimeService>,
+    time_info: Option<datetime::TimeInfo>,
+    zone_scroll: usize,
+    syncing: bool,
     /// The web administration panel, if it runs.
     remote: Option<Remote>,
     storage: storage::Page,
+    optimizer: libfoddi::optimize::Optimizer,
+    /// optimd's last answer; `None` when it did not answer.
+    opt_status: Option<libfoddi::optimize::Status>,
+    /// "Run now" was pressed: the last run time it had then, until a
+    /// newer run has finished.
+    opt_waiting: Option<u64>,
     health: health::Page,
     devices: devices::Page,
+    security: security::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -452,11 +532,12 @@ impl Settings<'_> {
     fn parent(&self) -> usize {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::TimeZones => NAV_TIME,
             _ => NAV_SYSTEM,
         }
     }
 
-    /// A page title under System, with the breadcrumb: "System > `page`".
+    /// A sub-page's title with the breadcrumb: "System > `page`".
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
@@ -525,7 +606,24 @@ impl Settings<'_> {
                 }
                 RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
             }
-            Page::Connection => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::Connection => {
+                if self.crumb_rect().contains(x, y) {
+                    return Some(Target::Crumb);
+                }
+                self.net_state?.status?;
+                if let Some(i) =
+                    ui::segments::<2>(V4_MODE_SEG).iter().position(|r| r.contains(x, y))
+                {
+                    return Some(Target::V4Mode(i));
+                }
+                if !self.v4_manual {
+                    return None;
+                }
+                if MANUAL_SAVE.contains(x, y) {
+                    return Some(Target::V4Save);
+                }
+                MANUAL_FIELDS.iter().position(|r| r.contains(x, y)).map(Target::V4Field)
+            }
             Page::Devices => self
                 .devices_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -566,10 +664,30 @@ impl Settings<'_> {
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Storage => self.storage_target(x, y),
+            Page::Section(NAV_OPTIMIZE) => {
+                let st = self.opt_status?;
+                if OPT_RUN.contains(x, y) && !st.running {
+                    return Some(Target::OptRun);
+                }
+                if let Some(i) = (0..4).find(|&i| Self::opt_switch(i).contains(x, y)) {
+                    return Some(Target::OptSwitch(i));
+                }
+                if OPT_EVERY.contains(x, y) {
+                    let i = ((x - OPT_EVERY.x) * 3 / OPT_EVERY.w).clamp(0, 2);
+                    return Some(Target::OptEvery(i as usize));
+                }
+                if OPT_MODE.contains(x, y) {
+                    let i = ((x - OPT_MODE.x) * 2 / OPT_MODE.w).clamp(0, 1);
+                    return Some(Target::OptMode(i as usize));
+                }
+                None
+            }
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
+            Page::Section(NAV_TIME) => self.datetime_target(x, y),
+            Page::TimeZones => self.zones_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
             .then_some(Target::UpdateButton),
@@ -632,6 +750,10 @@ impl Settings<'_> {
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
+            Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
+            Page::Section(NAV_TIME) => self.draw_datetime(c),
+            Page::TimeZones => self.draw_zones(c),
+            Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -653,6 +775,7 @@ impl Settings<'_> {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
+            Page::TimeZones => NAV_TIME,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -1035,9 +1158,12 @@ impl Settings<'_> {
             ui::property_row(c, &f.regular14, &f.medium14, r, label, value);
         };
         // IPv4.
-        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, 44 + V4_ROWS as i32 * LIST_ROW_H + 8);
+        let v4 = Rect::new(CONTENT_X, V4_CARD_Y, CONTENT_W, V4_CARD_H);
         Self::card(c, v4, State::Normal);
         f.medium14.draw(c, v4.x + 20, v4.y + 30, "IPv4", color::foreground());
+        let modes = [tr(lang, "settings.net.auto"), tr(lang, "settings.net.manual")];
+        let hover = (0..2).find(|&i| self.hover == Some(Target::V4Mode(i)));
+        ui::segmented(c, &f.medium14, V4_MODE_SEG, modes, usize::from(self.v4_manual), hover);
         let mut v = Text::<64>::new();
         let m = st.mac;
         let _ = write!(
@@ -1078,10 +1204,14 @@ impl Settings<'_> {
             let _ = write!(dns, "{none}");
         }
         prop(c, row(v4, 3), "DNS", dns.as_str());
+        let mut y = v4.bottom() + 12;
+        if self.v4_manual {
+            self.draw_manual(c);
+            y = MANUAL_CARD.bottom() + 12;
+        }
         // IPv6: link-local, the addresses, router, DNS.
         let globals = st.ipv6.iter().flatten().count();
         let rows = 3 + globals.max(1);
-        let y = v4.bottom() + 12;
         let v6 =
             Rect::new(CONTENT_X, y, CONTENT_W, 44 + rows.min(V6_ROWS_MAX) as i32 * LIST_ROW_H + 8);
         Self::card(c, v6, State::Normal);
@@ -1127,6 +1257,153 @@ impl Settings<'_> {
             let _ = write!(dns, "{none}");
         }
         prop(c, row(v6, i + 1), "DNS", dns.as_str());
+    }
+
+    /// The manual IPv4 address card of the Connection page.
+    fn draw_manual(&self, c: &mut Canvas) {
+        let (f, lang) = (self.f, self.lang);
+        let r = MANUAL_CARD;
+        Self::card(c, r, State::Normal);
+        let title = tr(lang, "settings.net.manual.title");
+        f.medium14.draw(c, r.x + 20, r.y + 30, title, color::foreground());
+        for (i, field) in MANUAL_FIELDS.iter().enumerate() {
+            let focused = self.v4_focus == i;
+            let text = self.v4_fields[i].as_str();
+            let placeholder = tr(lang, MANUAL_PLACEHOLDERS[i]);
+            ui::text_field(c, &f.regular14, *field, text, placeholder, focused, focused);
+        }
+        let label = tr(lang, "settings.net.manual.save");
+        let state = self.state(Target::V4Save);
+        ui::button(c, &f.medium14, MANUAL_SAVE, label, ButtonKind::Primary, state);
+        let (note, col) = match self.v4_note {
+            Some((k, true)) => (tr(lang, k), color::danger()),
+            Some((k, false)) => (tr(lang, k), color::muted()),
+            None => (tr(lang, "settings.net.manual.hint"), color::muted()),
+        };
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 106, r.w - 40, 18, note, col);
+    }
+
+    /// Fills the manual address fields from the address in use.
+    fn fill_manual(&mut self) {
+        let Some(cfg) = self.net_state.and_then(|n| n.status).and_then(|s| s.ipv4) else { return };
+        let mut t = [Text::<18>::new(), Text::new(), Text::new()];
+        let _ = write!(t[0], "{}/{}", cfg.address, cfg.netmask.0.count_ones());
+        let _ = write!(t[1], "{}", cfg.gateway);
+        let _ = write!(t[2], "{}", cfg.dns);
+        self.v4_fields = t;
+    }
+
+    /// Automatic (DHCP) or manual IPv4 address on the Connection page.
+    fn set_v4_mode(&mut self, manual: bool) {
+        if manual {
+            if !self.v4_manual {
+                self.v4_manual = true;
+                self.v4_focus = 0;
+                self.v4_note = None;
+                if self.v4_fields[0].as_str().is_empty() {
+                    self.fill_manual();
+                }
+            }
+            return;
+        }
+        self.v4_manual = false;
+        let was_manual = self.net_state.and_then(|n| n.status).map(|s| s.dhcp_state)
+            == Some(libfoddi::net::DHCP_MANUAL);
+        if let (true, Some(net)) = (was_manual, self.net.as_mut()) {
+            match net.set_ipv4(None) {
+                Ok(()) => println!("settings: IPv4 address from DHCP"),
+                Err(e) => println!("settings: cannot switch to DHCP: error {e}"),
+            }
+            self.load_network();
+        }
+    }
+
+    /// Checks the manual address fields and hands them to netd, then
+    /// pings the gateway to tell whether the network answers.
+    fn save_manual(&mut self) {
+        let parsed = (|| {
+            let (a, p) = self.v4_fields[0].as_str().split_once('/')?;
+            let prefix: u32 = p.parse().ok().filter(|p| (1..=32).contains(p))?;
+            let field = |i: usize| {
+                let t = self.v4_fields[i].as_str();
+                if t.is_empty() { Some(Ipv4(0)) } else { Ipv4::parse(t) }
+            };
+            Some(Config {
+                address: Ipv4::parse(a)?,
+                netmask: Ipv4::mask(prefix),
+                gateway: field(1)?,
+                dns: field(2)?,
+            })
+        })();
+        let Some(cfg) = parsed else {
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        };
+        let Some(net) = self.net.as_mut() else { return };
+        if let Err(e) = net.set_ipv4(Some(cfg)) {
+            println!("settings: manual IPv4 address refused: error {e}");
+            self.v4_note = Some(("settings.net.manual.invalid", true));
+            return;
+        }
+        println!(
+            "settings: manual IPv4 address {}/{}, gateway {}, DNS {}",
+            cfg.address,
+            cfg.netmask.0.count_ones(),
+            cfg.gateway,
+            cfg.dns
+        );
+        self.v4_note = if cfg.gateway.0 == 0 {
+            Some(("settings.net.manual.saved", false))
+        } else {
+            match net.ping(cfg.gateway) {
+                Ok(ms) => {
+                    println!("settings: gateway {} answered in {ms} ms", cfg.gateway);
+                    Some(("settings.net.manual.answers", false))
+                }
+                Err(e) => {
+                    println!("settings: gateway {} does not answer: error {e}", cfg.gateway);
+                    Some(("settings.net.manual.silent", true))
+                }
+            }
+        };
+        self.load_network();
+    }
+
+    /// A key typed on the Connection page goes into the focused field of
+    /// the manual address.
+    fn manual_key(&mut self, k: u32) -> bool {
+        if self.page != Page::Connection || !self.v4_manual {
+            return false;
+        }
+        let field = &mut self.v4_fields[self.v4_focus];
+        if k == key::ENTER {
+            self.save_manual();
+        } else if k == key::TAB {
+            self.v4_focus = (self.v4_focus + 1) % MANUAL_FIELDS.len();
+        } else if k == key::TAB | key::SHIFT {
+            self.v4_focus = (self.v4_focus + MANUAL_FIELDS.len() - 1) % MANUAL_FIELDS.len();
+        } else if k == key::BACKSPACE {
+            let len = field.as_str().len();
+            if len == 0 {
+                return false;
+            }
+            let mut shorter = Text::<18>::new();
+            let _ = shorter.write_str(&field.as_str()[..len - 1]);
+            *field = shorter;
+        } else if let Some(ch) =
+            char::from_u32(k).filter(|c| c.is_ascii_digit() || *c == '.' || *c == '/')
+        {
+            if field.as_str().len() >= 18 {
+                return false;
+            }
+            let _ = field.write_char(ch);
+        } else {
+            return false;
+        }
+        if k != key::ENTER {
+            self.v4_note = None;
+        }
+        true
     }
 
     fn draw_firewall(&self, c: &mut Canvas) {
@@ -1334,7 +1611,7 @@ impl Settings<'_> {
         let running = tr_fmt(l, "settings.updates.running", version.as_str(), &mut vbuf);
         f.regular14.draw(c, r.x + 76, r.y + 64, running, color::muted());
         if let Some(s) = self.update_status.filter(|s| s.checked_ms != 0) {
-            let at = foddi_locale::time::local(s.checked_ms);
+            let at = foddi_locale::time::local(libfoddi::syscall::time_zone(), s.checked_ms);
             let mut hm = Text::<8>::new();
             let _ = write!(hm, "{:02}:{:02}", at.hour, at.minute);
             let mut cbuf = [0u8; 48];
@@ -1375,6 +1652,171 @@ impl Settings<'_> {
             tr(l, "settings.updates.how.text"),
             color::muted(),
         );
+    }
+
+    /// Switch `i` of the Optimization page.
+    fn opt_switch(i: usize) -> Rect {
+        let y = OPT_SWITCHES.y + OPT_ROW_H[..i].iter().sum::<i32>();
+        Rect::new(OPT_SWITCHES.x, y, OPT_SWITCHES.w, OPT_ROW_H[i])
+    }
+
+    fn draw_optimization(&self, c: &mut Canvas) {
+        let f = self.f;
+        let l = self.lang;
+        self.title(c, tr(l, "settings.nav.optimization"));
+        let r = OPT_HEAD;
+        Self::card(c, r, State::Normal);
+        let t = Rect::new(r.x + 20, r.y + 26, 40, 40);
+        c.fill_round_rect(t, 10, color::brand_soft());
+        icon::draw(c, icons::SLIDERS_HORIZONTAL, t.x + 9, t.y + 9, 22, color::nav_active_text());
+        let Some(st) = self.opt_status else {
+            let title = tr(l, "settings.opt.unavailable");
+            f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
+            let desc = tr(l, "settings.opt.unavailable.desc");
+            f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
+            return;
+        };
+        let rules = st.rules;
+        let title = match (rules.enabled, rules.automatic) {
+            (false, _) => "settings.opt.off",
+            (true, true) => "settings.opt.on",
+            (true, false) => "settings.opt.suggest",
+        };
+        f.medium14.draw(c, r.x + 76, r.y + 34, tr(l, title), color::foreground());
+        // "Running...", "Not run yet" or "Last run 2026-12-17 03:00", then
+        // what that run did.
+        let mut line = Text::<128>::new();
+        let mut counts = Text::<128>::new();
+        if st.running {
+            let _ = line.write_str(tr(l, "settings.opt.running"));
+        } else if st.last_run == 0 {
+            let _ = line.write_str(tr(l, "settings.opt.never"));
+        } else {
+            let at = foddi_locale::time::local(libfoddi::syscall::time_zone(), st.last_run);
+            let mut arg = Text::<64>::new();
+            let _ = write!(
+                arg,
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                at.year, at.month, at.day, at.hour, at.minute
+            );
+            let mut buf = [0u8; 96];
+            let _ = line.write_str(tr_fmt(l, "settings.opt.last", arg.as_str(), &mut buf));
+            let mut n = Text::<16>::new();
+            let _ = write!(n, "{}", st.actions);
+            let _ = counts.write_str(tr_fmt(l, "settings.opt.actions", n.as_str(), &mut buf));
+            let mut n = Text::<16>::new();
+            let _ = write!(n, "{}", st.proposals);
+            let _ = counts.write_str(" \u{2022} ");
+            let _ = counts.write_str(tr_fmt(l, "settings.opt.proposals", n.as_str(), &mut buf));
+        }
+        f.regular14.draw(c, r.x + 76, r.y + 54, line.as_str(), color::muted());
+        f.regular14.draw(c, r.x + 76, r.y + 74, counts.as_str(), color::muted());
+        let state = if st.running { State::Disabled } else { self.state(Target::OptRun) };
+        let label = tr(l, "settings.opt.run");
+        ui::button(c, &f.medium14, OPT_RUN, label, ButtonKind::Secondary, state);
+
+        // The switches.
+        Self::card(c, OPT_SWITCHES, State::Normal);
+        let switches = [
+            ("settings.opt.enabled", "settings.opt.enabled.desc", rules.enabled),
+            ("settings.opt.claude", "settings.opt.claude.desc", rules.claude),
+            ("settings.opt.trim", "settings.opt.trim.desc", rules.trim),
+            ("settings.opt.defrag", "settings.opt.defrag.desc", rules.defrag),
+        ];
+        for (i, (title, desc, on)) in switches.into_iter().enumerate() {
+            let row = Self::opt_switch(i);
+            if i > 0 {
+                c.fill_rect(Rect::new(row.x + 20, row.y, row.w - 40, 1), color::separator());
+            }
+            self.toggle_row(c, row, title, desc, on, Target::OptSwitch(i), i == 1);
+        }
+
+        // How often, and whether to act or only suggest.
+        let r = OPT_PLAN;
+        Self::card(c, r, State::Normal);
+        let every = tr(l, "settings.opt.every");
+        f.medium14.draw(c, OPT_EVERY.x, r.y + 30, every, color::foreground());
+        let mode = tr(l, "settings.opt.mode");
+        f.medium14.draw(c, OPT_MODE.x, r.y + 30, mode, color::foreground());
+        let days = OPT_DAYS.iter().position(|&d| d == rules.every_days).unwrap_or(0);
+        let hover = |t: fn(usize) -> Target, n: usize| (0..n).find(|&i| self.hover == Some(t(i)));
+        let labels = [
+            tr(l, "settings.opt.every.1"),
+            tr(l, "settings.opt.every.3"),
+            tr(l, "settings.opt.every.7"),
+        ];
+        ui::segmented(c, &f.medium14, OPT_EVERY, labels, days, hover(Target::OptEvery, 3));
+        let labels = [tr(l, "settings.opt.mode.auto"), tr(l, "settings.opt.mode.suggest")];
+        let mode = usize::from(!rules.automatic);
+        ui::segmented(c, &f.medium14, OPT_MODE, labels, mode, hover(Target::OptMode, 2));
+        let mut hour = Text::<8>::new();
+        let _ = write!(hour, "{:02}:00", rules.hour);
+        let mut buf = [0u8; 512];
+        let note = tr_fmt(l, "settings.opt.note", hour.as_str(), &mut buf);
+        f.regular14.draw_wrapped(
+            c,
+            CONTENT_X + 4,
+            r.bottom() + 28,
+            CONTENT_W - 8,
+            20,
+            note,
+            color::muted(),
+        );
+    }
+
+    /// Asks optimd for its status; while a run goes on, looks again soon.
+    fn refresh_optimization(&mut self, d: &Display) {
+        self.opt_status = self.optimizer.status().ok();
+        let Some(st) = self.opt_status else {
+            self.opt_waiting = None;
+            return;
+        };
+        if self.opt_waiting.is_some_and(|b| !st.running && st.last_run != b) {
+            self.opt_waiting = None;
+            println!(
+                "settings: optimization finished: {} action(s), {} proposal(s)",
+                st.actions, st.proposals
+            );
+        }
+        if st.running || self.opt_waiting.is_some() {
+            let _ = libfoddi::ipc::notify_after(d.notification, OPT_TICK, 1000);
+        }
+    }
+
+    /// A click on the Optimization page.
+    fn optimization_click(&mut self, d: &Display, t: Target) {
+        let Some(st) = self.opt_status else { return };
+        let mut rules = st.rules;
+        match t {
+            Target::OptRun => {
+                match self.optimizer.run_now() {
+                    Ok(()) => {
+                        println!("settings: optimization started");
+                        self.opt_waiting = Some(st.last_run);
+                    }
+                    Err(e) => println!("settings: optimization not started: error {e}"),
+                }
+                self.refresh_optimization(d);
+                return;
+            }
+            Target::OptSwitch(0) => rules.enabled = !rules.enabled,
+            Target::OptSwitch(1) => rules.claude = !rules.claude,
+            Target::OptSwitch(2) => rules.trim = !rules.trim,
+            Target::OptSwitch(_) => rules.defrag = !rules.defrag,
+            Target::OptEvery(i) => rules.every_days = OPT_DAYS[i.min(2)],
+            Target::OptMode(i) => rules.automatic = i == 0,
+            _ => return,
+        }
+        match self.optimizer.set_rules(rules) {
+            Ok(()) => println!(
+                "settings: optimization {}, {}, every {} day(s)",
+                if rules.enabled { "on" } else { "off" },
+                if rules.automatic { "automatic" } else { "suggestions only" },
+                rules.every_days
+            ),
+            Err(e) => println!("settings: cannot change the optimization rules: error {e}"),
+        }
+        self.refresh_optimization(d);
     }
 
     /// Asks the update service for its status (or to check now).
@@ -1689,10 +2131,32 @@ impl Settings<'_> {
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
+            Page::Section(NAV_TIME) => {
+                self.load_time();
+                "time"
+            }
+            Page::TimeZones => {
+                self.show_zone();
+                "time zones"
+            }
             Page::Section(NAV_ABOUT) => "about",
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
                 "updates"
+            }
+            Page::Section(NAV_OPTIMIZE) => {
+                self.opt_status = self.optimizer.status().ok();
+                match self.opt_status {
+                    Some(s) => println!(
+                        "settings: optimization {}, last run {}, {} action(s), {} proposal(s)",
+                        if s.rules.enabled { "on" } else { "off" },
+                        s.last_run,
+                        s.actions,
+                        s.proposals
+                    ),
+                    None => println!("settings: the optimization service did not answer"),
+                }
+                "optimization"
             }
             Page::Section(NAV_CLAUDE) => {
                 // Reach claude-d only when needed: it waits for the disk,
@@ -1731,7 +2195,15 @@ impl Settings<'_> {
             }
             Page::Connection => {
                 self.load_network();
-                if let Some(st) = self.net_state.and_then(|n| n.status) {
+                let status = self.net_state.and_then(|n| n.status);
+                self.v4_manual = status.is_some_and(|s| s.dhcp_state == libfoddi::net::DHCP_MANUAL);
+                self.v4_note = None;
+                self.v4_focus = 0;
+                self.v4_fields = [Text::new(), Text::new(), Text::new()];
+                if self.v4_manual {
+                    self.fill_manual();
+                }
+                if let Some(st) = status {
                     let mut v4 = Text::<24>::new();
                     match st.ipv4 {
                         Some(cfg) => {
@@ -1754,6 +2226,18 @@ impl Settings<'_> {
                     }
                 }
                 "connection"
+            }
+            Page::Section(NAV_SECURITY) => {
+                self.security.reload();
+                match self.security.summary {
+                    Some(s) => println!(
+                        "settings: security: score {}, {} finding(s)",
+                        foddi_scan::score::score(&s),
+                        s.findings()
+                    ),
+                    None => println!("settings: security: securityd not reachable"),
+                }
+                "security"
             }
             Page::Section(_) => "soon",
         };
@@ -1831,6 +2315,10 @@ impl Settings<'_> {
                     self.claude_status = cl.status().ok();
                 }
             }
+            Target::SyncNow | Target::AutoTime | Target::Server(_) | Target::Zone(_) => {
+                self.time_activate(t)
+            }
+            Target::ZoneRow => self.open(Page::TimeZones),
             Target::Mode(_) | Target::Theme(_) => {
                 if let Some(a) = appearance::chosen(t) {
                     self.set_appearance(d, a);
@@ -1842,12 +2330,18 @@ impl Settings<'_> {
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
+            Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
+                self.optimization_click(d, t)
+            }
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
+            Target::V4Mode(i) => self.set_v4_mode(i == 1),
+            Target::V4Field(i) => self.v4_focus = i,
+            Target::V4Save => self.save_manual(),
             Target::PortField => {}
             Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
             Target::RuleScope(i) => {
@@ -1963,7 +2457,10 @@ impl Settings<'_> {
             return true;
         }
         if e.is(EventKind::Key) {
-            return self.key_event(e.code) || self.port_key(e.code);
+            return self.key_event(e.code) || self.port_key(e.code) || self.manual_key(e.code);
+        }
+        if e.is(EventKind::Scroll) {
+            return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -2034,7 +2531,7 @@ fn main() -> i32 {
     for (k, w) in args[1..4].iter().enumerate() {
         name_bytes[k * 8..k * 8 + 8].copy_from_slice(&w.to_le_bytes());
     }
-    let len = ((args[0] >> 8) as usize).min(24);
+    let len = ((args[0] >> 8) as usize & 0xff).min(24);
     let mut name = Text::<24>::new();
     let _ = name.write_str(core::str::from_utf8(&name_bytes[..len]).unwrap_or(""));
 
@@ -2069,16 +2566,28 @@ fn main() -> i32 {
         net: None,
         net_state: None,
         port: Text::new(),
+        v4_manual: false,
+        v4_fields: [Text::new(), Text::new(), Text::new()],
+        v4_focus: 0,
+        v4_note: None,
         rule_proto: Proto::Tcp,
         rule_scope: Scope::Local,
         rule_note: None,
         updates: Updates::new(UPDATES),
         storage: storage::Page::new(libfoddi::storage::Storage(STORAGE)),
+        optimizer: libfoddi::optimize::Optimizer(OPTIMIZE),
+        opt_status: None,
+        opt_waiting: None,
         health: health::Page::new(),
         devices: devices::Page::new(),
+        security: security::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
+        time: Some(libfoddi::timesvc::TimeService::new(TIME)),
+        time_info: None,
+        zone_scroll: 0,
+        syncing: false,
     };
     if let Some(r) = &s.remote {
         println!("settings: remote administration at {}", r.url.as_str());
@@ -2089,6 +2598,10 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
+    // Opened from the taskbar calendar: straight to Date & time.
+    if (args[0] >> 24) & 0xff == 1 {
+        s.open(Page::Section(NAV_TIME));
+    }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
         let mut c = Canvas::new(win.pixels(), w, h, w as usize);
@@ -2109,6 +2622,10 @@ fn main() -> i32 {
         if bits & DISKS_CHANGED != 0 && s.page == Page::Storage {
             s.storage.reload();
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
+            dirty = true;
+        }
+        if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
+            s.refresh_optimization(&d);
             dirty = true;
         }
         while let Some(e) = d.next_event() {
@@ -2135,6 +2652,10 @@ fn main() -> i32 {
             dirty |= s.event(&mut d, e);
         }
         if dirty {
+            redraw(&s, &mut win, &d);
+        }
+        if s.syncing {
+            s.sync_now();
             redraw(&s, &mut win, &d);
         }
         if s.page == Page::Devices {

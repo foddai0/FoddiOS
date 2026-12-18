@@ -474,7 +474,7 @@ fn mark_deleted(vol: &mut Volume, first: Slot, count: u32) -> Result<(), i64> {
 
 /// The current local time as a FAT (date, time) pair.
 fn now() -> (u16, u16) {
-    let t = foddi_locale::time::local(syscall::time_now_ms());
+    let t = foddi_locale::time::local(syscall::time_zone(), syscall::time_now_ms());
     let year = (t.year - 1980).clamp(0, 127) as u16;
     let date = year << 9 | (t.month as u16) << 5 | t.day as u16;
     let time = (t.hour as u16) << 11 | (t.minute as u16) << 5 | (t.second / 2) as u16;
@@ -484,6 +484,12 @@ fn now() -> (u16, u16) {
 fn set_cluster(e: &mut [u8], cluster: u32) {
     e[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
     e[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
+}
+
+/// Points the entry at `slot` to a new first cluster (defragmentation:
+/// the file's data moved, nothing else changes).
+pub fn set_first_cluster(vol: &mut Volume, slot: Slot, cluster: u32) -> Result<(), i64> {
+    edit_slot(vol, slot, |e| set_cluster(e, cluster))
 }
 
 /// Writes a node's first cluster, size and modification time to its entry.

@@ -5,31 +5,51 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod com;
+pub mod comctl32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
+pub mod ctime;
 pub mod cxx;
+pub mod dwm;
+pub mod envapi;
 pub mod fileapi;
+pub mod fileinfo;
+pub mod filemap;
+pub mod folders;
 pub mod gdi32;
 pub mod kernel32;
 pub mod msvcrt;
+pub mod nls;
+pub mod ntdll;
+pub mod ole32;
+pub mod oleaut32;
 pub mod printf;
 pub mod procapi;
 pub mod rsrc;
 pub mod seh;
+pub mod shell32;
 pub mod synch;
+pub mod sysinfo;
+pub mod timeapi;
 pub mod ucrt;
 pub mod user32;
+pub mod version;
+pub mod winposapi;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_PARAMETER: u32 = 87;
+    pub const BUFFER_OVERFLOW: u32 = 111;
+    pub const CALL_NOT_IMPLEMENTED: u32 = 120;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
     pub const ENVVAR_NOT_FOUND: u32 = 203;
+    pub const MORE_DATA: u32 = 234;
     pub const NO_UNICODE_TRANSLATION: u32 = 1113;
 }
 
@@ -42,31 +62,83 @@ pub struct Dll {
 pub static DLLS: &[Dll] = &[
     Dll { name: "kernel32.dll", lookup: kernel32_lookup },
     Dll { name: "advapi32.dll", lookup: advapi32_lookup },
-    Dll { name: "msvcrt.dll", lookup: msvcrt::lookup },
-    Dll { name: "ntdll.dll", lookup: seh::lookup },
+    Dll { name: "msvcrt.dll", lookup: msvcrt_lookup },
+    Dll { name: "ntdll.dll", lookup: ntdll_lookup },
     Dll { name: "ucrtbase.dll", lookup: ucrt::lookup_all },
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
-    Dll { name: "user32.dll", lookup: user32::lookup },
+    Dll { name: "user32.dll", lookup: user32_lookup },
     Dll { name: "gdi32.dll", lookup: gdi32::lookup },
+    Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
+    Dll { name: "shell32.dll", lookup: shell32_lookup },
+    Dll { name: "ole32.dll", lookup: ole32_lookup },
+    Dll { name: "combase.dll", lookup: ole32_lookup },
+    Dll { name: "oleaut32.dll", lookup: oleaut32::lookup },
+    Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
+    Dll { name: "version.dll", lookup: version::dll::lookup },
+    Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
+    Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
+    Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
 ];
+
+/// MSVCRT.dll: the C runtime, its time functions in their own module.
+fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
+    msvcrt::lookup(name).or_else(|| ctime::lookup(name))
+}
+
+/// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).
+fn ole32_lookup(name: &[u8]) -> Option<usize> {
+    ole32::lookup(name).or_else(|| com::lookup(name))
+}
+
+/// SHELL32.dll: command lines and the known folders.
+fn user32_lookup(name: &[u8]) -> Option<usize> {
+    user32::lookup(name).or_else(|| winposapi::lookup(name))
+}
+
+fn shell32_lookup(name: &[u8]) -> Option<usize> {
+    shell32::lookup(name).or_else(|| folders::lookup(name))
+}
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name)
+    advapi32::lookup(name).or(match name {
+        b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
+        b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
+        _ => None,
+    })
 }
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
     kernel32::lookup(name)
         .or_else(|| conapi::lookup(name))
+        .or_else(|| envapi::lookup(name))
         .or_else(|| fileapi::lookup(name))
+        .or_else(|| fileinfo::lookup(name))
+        .or_else(|| filemap::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
         .or_else(|| seh::lookup(name))
+        .or_else(|| version::lookup(name))
+        // KernelBase has the version resource functions too
+        // (api-ms-win-core-version), and kernel32 forwards some Rtl*.
+        .or_else(|| version::dll::lookup(name))
+        .or_else(|| ntdll::kernel32_lookup(name))
+        .or_else(|| nls::lookup(name))
+        .or_else(|| timeapi::lookup(name))
+        .or_else(|| sysinfo::lookup(name))
+}
+
+/// NTDLL.dll: exceptions, the native API, and `VerSetConditionMask`.
+fn ntdll_lookup(name: &[u8]) -> Option<usize> {
+    seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| match name {
+        b"VerSetConditionMask" => version::lookup(name),
+        _ => None,
+    })
 }
 
 /// Exported variables: a program gets their address as it is.
@@ -76,10 +148,16 @@ const DATA: &[&str] = &[
     "__winitenv",
     "_acmdln",
     "_commode",
+    "_daylight",
+    "_dstbias",
+    "_environ",
     "_fmode",
     "_iob",
     "_pctype",
+    "_timezone",
+    "_tzname",
     "_wcmdln",
+    "_wenviron",
     "??_7type_info@@6B@",
 ];
 
@@ -195,7 +273,8 @@ const MODULE_BASE: u64 = 0x7900_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
 /// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
-/// "api-ms-win-crt-*" to ucrtbase and "vcruntime140_1" to vcruntime140.
+/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-shcore-*" to shcore,
+/// the ntuser sets to user32 and "vcruntime140_1" to vcruntime140.
 pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = [0u8; 64];
     if name.len() > lower.len() {
@@ -211,6 +290,10 @@ pub fn find(name: &[u8]) -> Option<usize> {
         lower = b"ucrtbase.dll";
     } else if lower.starts_with(b"vcruntime140") {
         lower = b"vcruntime140.dll";
+    } else if lower.starts_with(b"api-ms-win-shcore-") {
+        lower = b"shcore.dll";
+    } else if lower.starts_with(b"ext-ms-win-ntuser-") || lower.starts_with(b"api-ms-win-ntuser-") {
+        lower = b"user32.dll";
     }
     DLLS.iter().position(|d| {
         let full = d.name.as_bytes();
@@ -233,7 +316,11 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
     let index = find(dll)?;
     match name {
         ImportName::Name { name, .. } => export(index, name),
-        // Built-in DLLs export by name only.
+        // Built-in DLLs export by name, and COMCTL32 also by the
+        // ordinals programs import some of its functions with.
+        ImportName::Ordinal(n) if DLLS[index].name == "comctl32.dll" => {
+            export(index, comctl32::by_ordinal(n)?)
+        }
         ImportName::Ordinal(_) => None,
     }
 }

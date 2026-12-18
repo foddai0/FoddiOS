@@ -1,4 +1,4 @@
-//! The notification centre (ADR-0044).
+//! The notification centre (ADR-0054).
 //!
 //! System services tell the shell when something needs the user: `storaged`
 //! when a disk starts failing or needs attention (ADR-0026), `updated` when
@@ -518,7 +518,7 @@ impl Center {
             let x = r.x + 44;
             f.medium14.draw(&mut c, x, r.y + 24, title, color::foreground());
             f.regular14.draw(&mut c, x, r.y + 46, text, color::muted());
-            let t = time::local(e.at_ms);
+            let t = time::local(libfoddi::syscall::time_zone(), e.at_ms);
             let mut hm = [b'0'; 5];
             hm[0] += (t.hour / 10) as u8;
             hm[1] += (t.hour % 10) as u8;

@@ -14,6 +14,9 @@ pub const HEAP_LIMIT: u64 = 0x7d10_0000_0000;
 /// Address ranges handed out by `VirtualAlloc`.
 pub const VIRTUAL_BASE: u64 = 0x7c00_0000_0000;
 pub const VIRTUAL_LIMIT: u64 = 0x7c40_0000_0000;
+/// Views of file mappings (`mapping.rs`).
+pub const VIEWS: u64 = 0x7c80_0000_0000;
+pub const VIEWS_LIMIT: u64 = 0x7cc0_0000_0000;
 /// Small code stubs (one per import FoddiOS does not provide), executable.
 pub const STUBS: u64 = 0x7b00_0000_0000;
 /// The same stubs, writable, to fill them in.
@@ -35,6 +38,8 @@ pub const THREAD_SLOTS: u64 = 250;
 pub const GRANULE: u64 = 0x1_0000;
 /// Where `CreateProcess` writes the launch block of a new process.
 pub const LAUNCH_BUFFER: u64 = 0x7e20_0000_0000;
+/// Shared buffer of the connection to `winobj` (`named`).
+pub const NAMED_BUFFER: u64 = 0x7e40_0000_0000;
 /// Mappings of pipes (`pipe`), 64 KiB each.
 pub const PIPES: u64 = 0x7e30_0000_0000;
 pub const PIPE_SLOTS: u64 = 1024;

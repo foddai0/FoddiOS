@@ -18,7 +18,9 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use libfoddi::fs::{self, BUF_SIZE, Clients, DiskInfo, Health, MAX_CLIENTS, SECTOR};
+use libfoddi::fs::{
+    self, BUF_SIZE, Clients, DiskInfo, Health, Identity, MAX_CLIENTS, Media, SECTOR,
+};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, EIO, ENODEV};
@@ -67,6 +69,14 @@ const SIG_ATA: u32 = 0x0000_0101;
 const ATA_IDENTIFY: u8 = 0xec;
 const ATA_READ_DMA_EXT: u8 = 0x25;
 const ATA_WRITE_DMA_EXT: u8 = 0x35;
+/// DATA SET MANAGEMENT (ACS-3 7.5) with the TRIM bit in the feature: the
+/// data is a list of 8-byte ranges (48-bit LBA, 16-bit count).
+const ATA_DSM: u8 = 0x06;
+const DSM_TRIM: u8 = 0x01;
+/// Ranges in one 512-byte block of a DATA SET MANAGEMENT list.
+const DSM_RANGES: usize = SECTOR / 8;
+/// Longest range one entry can hold.
+const DSM_MAX: u64 = 0xffff;
 /// S.M.A.R.T. (ATA8-ACS 7.52): the feature selects the function; the
 /// LBA's middle bytes must hold the 0xC24F signature.
 const ATA_SMART: u8 = 0xb0;
@@ -103,6 +113,8 @@ struct Disk {
     model: [u8; 32],
     /// IDENTIFY word 82 bit 0: the disk has S.M.A.R.T.
     smart: bool,
+    /// Kind, TRIM support, serial number and firmware (ADR-0031).
+    identity: Identity,
 }
 
 fn reg(regs: *mut u8, off: usize) -> u32 {
@@ -280,6 +292,57 @@ impl Disk {
             *c = if (0x20..0x7f).contains(&b) { b } else { b' ' };
         }
         self.smart = word(82) & 1 != 0;
+        // Words 10-19: serial number; 23-26: firmware revision (two
+        // characters per word, high byte first, like the model).
+        let id = &mut self.identity;
+        for (i, c) in id.serial.iter_mut().enumerate() {
+            *c = d[20 + (i ^ 1)];
+        }
+        for (i, c) in id.firmware.iter_mut().enumerate() {
+            *c = d[46 + (i ^ 1)];
+        }
+        // Word 217: nominal media rotation rate (1: not rotating, an SSD;
+        // 0x0401-0xfffe: revolutions per minute). Word 169 bit 0: TRIM.
+        let rotation = word(217);
+        id.media = match rotation {
+            1 => Media::Ssd,
+            _ => Media::Hdd,
+        };
+        id.rpm = if (0x401..0xffff).contains(&rotation) { rotation as u16 } else { 0 };
+        id.features = 0;
+        if word(169) & 1 != 0 {
+            id.features |= fs::FEATURE_TRIM;
+        }
+        if self.smart {
+            id.features |= fs::FEATURE_SMART;
+        }
+        Ok(())
+    }
+
+    /// Trims `count` sectors from `sector`, up to 64 ranges of 65,535
+    /// sectors per command.
+    fn trim(&mut self, mut sector: u64, mut count: u64) -> Result<(), i64> {
+        if !self.identity.trim() {
+            return Err(EINVAL);
+        }
+        if sector.checked_add(count).is_none_or(|e| e > self.sectors) {
+            return Err(EINVAL);
+        }
+        while count > 0 {
+            let block = &mut self.data()[..SECTOR];
+            block.fill(0);
+            let mut ranges = 0;
+            while count > 0 && ranges < DSM_RANGES {
+                let n = count.min(DSM_MAX);
+                let entry = sector | n << 48;
+                block[ranges * 8..ranges * 8 + 8].copy_from_slice(&entry.to_le_bytes());
+                sector += n;
+                count -= n;
+                ranges += 1;
+            }
+            // The count field is the number of 512-byte blocks of ranges.
+            self.command_with(ATA_DSM, DSM_TRIM, 0, 1, SECTOR, true)?;
+        }
         Ok(())
     }
 
@@ -354,6 +417,7 @@ fn setup() -> Result<Disks, i64> {
             sectors: 0,
             model: [b' '; 32],
             smart: false,
+            identity: Identity::default(),
         };
         if let Err(e) = disk.start().and_then(|_| disk.identify()) {
             println!("ahci: the disk on port {port} does not answer: error {e}");
@@ -361,11 +425,13 @@ fn setup() -> Result<Disks, i64> {
         }
         let model = disk.info(0);
         println!(
-            "ahci: {}, disk on port {port}, {} sectors ({} MiB), {}",
+            "ahci: {}, disk on port {port}, {} sectors ({} MiB), {} ({}{})",
             if disks.count == 0 { "ready" } else { "also" },
             disk.sectors,
             disk.sectors * SECTOR as u64 / (1024 * 1024),
-            model.model()
+            model.model(),
+            if disk.identity.media == Media::Ssd { "SSD" } else { "hard disk" },
+            if disk.identity.trim() { ", TRIM" } else { "" }
         );
         disks.list[disks.count] = Some(disk);
         disks.count += 1;
@@ -407,6 +473,11 @@ fn main() -> i32 {
                     d.health().encode(&mut reply);
                     Ok(reply.data[0])
                 }
+                fs::BLK_IDENTIFY => {
+                    d.identity.encode(&mut reply);
+                    Ok(reply.data[0])
+                }
+                fs::BLK_TRIM => d.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
                 fs::BLK_SELECT => {
                     let index = msg.data[0] as usize;
                     if msg.data[0] >= disks.count as u64 {

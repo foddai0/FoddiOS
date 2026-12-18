@@ -40,7 +40,12 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
 | 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
-| 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 32 slots) |
+| 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 64 slots) |
+| 13 `TRIM` | – | `data[0]` sectors of free space passed to the disk's `TRIM` (ADR-0031); `EINVAL` when the disk cannot trim |
+| 14 `FRAGMENTATION` | – | `data[0]` files, `data[1]` files in more than one piece, `data[2]` pieces, `data[3]` clusters in files, `data[4]` clusters of fragmented files, `data[5]` runs of free clusters (`fs::Fragmentation`) |
+| 15 `DEFRAG` | `data[0]` files to move at most | `data[0]` files moved, `data[1]` fragmented files left, `data[2]` files that found no free run large enough |
+| 16 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |
+| 17 `LOCK` | `data[0]` file id, `data[1]` offset, `data[2]` length, `data[3]` flags (1 exclusive, 2 unlock) | – (`EAGAIN` when another open holds a conflicting lock, `ENOENT` when unlocking a range that is not locked) |
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |
@@ -59,6 +64,18 @@ FSInfo free-cluster hints are marked unknown before the first change.
 Lookups ignore ASCII case; `RENAME` can move an item to another folder
 (not a folder into itself).
 
+`SHARE` and `LOCK` give Windows programs their sharing modes and
+byte-range locks (winrun's `CreateFile` and `LockFileEx`). A claim lives as
+long as the open file. Two claims on the same file conflict when one does
+something the other does not allow; opens without a claim take part in no
+check. `REMOVE` and `RENAME` answer `EBUSY` while a claim on the file does
+not allow deleting. Locks of other opens of the file make `READ` (under an
+exclusive lock) and `WRITE` (under any lock) of an overlapping range answer
+`EAGAIN`; exclusive locks overlap no other lock, shared ones may overlap
+each other. Closing a file, or `DETACH`, drops its claim and its locks.
+Servers without these requests (`initfs`) answer `EINVAL`, which clients
+take as "no sharing modes here".
+
 ## Block drivers
 
 | Label | Request | Reply |
@@ -67,6 +84,15 @@ Lookups ignore ASCII case; `RENAME` can move an item to another folder
 | 2 `INFO` | – | `data[0]` number of 512-byte sectors |
 | 3 `READ` | `data[0]` first sector, `data[1]` count | sectors in the buffer, `data[0]` count |
 | 4 `WRITE` | `data[0]` first sector, `data[1]` count, data in the buffer | `data[0]` count |
+| 6 `HEALTH` | – | self-monitoring (`fs::Health`: SMART for SATA, the health log page for NVMe); `ENOSYS` without it |
+| 7 `IDENTIFY` | – | `data[0]` media (0 unknown, 1 hard disk, 2 SSD, 3 NVMe, 4 virtual, 5 USB, 6 mirror) \| features << 8 (1 TRIM, 2 self-monitoring) \| rpm << 32; `data[1..4]` serial (20 bytes); `data[4]` firmware (8 bytes) (`fs::Identity`) |
+| 8 `TRIM` | `data[0]` first sector, `data[1]` count | – (the sectors' contents are no longer needed: ATA DATA SET MANAGEMENT, NVMe Dataset Management, virtio discard; `ENOSYS` when the disk cannot) |
+
+`fat` defragments a file by copying it into a free run of clusters large
+enough for all of it, linking the run, pointing the directory entry at it
+and only then freeing the old chain, so a power cut leaves either the old
+or the new copy. The mirror server trims only while both members can and
+are in step, so the two copies stay identical.
 
 A removable disk (the USB disk) can change under its client. After a
 change, `READ` and `WRITE` answer `ENODEV` until the client has sent

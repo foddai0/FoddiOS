@@ -1,4 +1,4 @@
-# ADR-0044: The notification centre in the shell
+# ADR-0054: The notification centre in the shell
 
 - Status: accepted (2026-12-17; backlog item D8)
 
