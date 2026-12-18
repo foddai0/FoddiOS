@@ -51,6 +51,11 @@ const VOL_BUF: u64 = 0x1300_0000;
 const SHELL: Handle = 2;
 /// Pages that carry program paths to the shell, one per launch.
 const RUN_PAGES: u64 = 0x3000_0000;
+/// A path to open, when the shell starts Files for a document or a folder
+/// (`SHELL_OPEN_PATH`): a memory object, its length in start argument 0
+/// from bit 32.
+const OPEN_PATH: Handle = 3;
+const OPEN_BUF: u64 = 0x2f00_0000;
 const MAX_RUNS: u64 = 4096;
 
 /// Window size at start; the maximize button changes it.
@@ -596,6 +601,71 @@ impl Explorer<'_> {
             Err(e) => {
                 println!("files: cannot run '{name}': error {e}");
                 self.set_status("files.err.run", e);
+            }
+        }
+    }
+
+    /// Opens a FoddiOS path the shell asked for (such as
+    /// `/disk/Docs/note.txt`): a folder is shown, a file goes to the
+    /// viewer. Returns true when a file is being viewed.
+    fn open_given(&mut self, d: &mut Display, full: &str) -> bool {
+        let rest = full.trim_start_matches('/');
+        let (mount, inner) = rest.split_once('/').unwrap_or((rest, ""));
+        let place = match mount {
+            "disk" if self.disk.is_some() => Place::Disk,
+            "boot" if self.boot.is_some() => Place::System,
+            "usb" if self.usb.is_some() => Place::Usb,
+            _ => match self.vols[..self.vol_count]
+                .iter()
+                .position(|v| v.as_ref().is_some_and(|v| v.name.as_str() == mount))
+            {
+                Some(i) => Place::Vol(i as u8),
+                None => {
+                    println!("files: cannot open '{full}': no such place");
+                    return false;
+                }
+            },
+        };
+        let mut path = Path::root();
+        for part in inner.split('/').filter(|p| !p.is_empty()) {
+            match path.join(part) {
+                Ok(p) => path = p,
+                Err(_) => return false,
+            }
+        }
+        let f = self.f;
+        let Some(m) = (match place {
+            Place::Disk => self.disk.as_mut(),
+            Place::System => self.boot.as_mut(),
+            Place::Usb => self.usb.as_mut(),
+            Place::Vol(i) => {
+                self.vols.get_mut(i as usize).and_then(|v| v.as_mut()).map(|v| &mut v.mount)
+            }
+        }) else {
+            return false;
+        };
+        let is_dir = match m.open(path.as_str()) {
+            Ok(file) => {
+                let dir = file.is_dir;
+                m.close(file);
+                dir
+            }
+            Err(e) => {
+                println!("files: cannot open '{full}': error {e}");
+                return false;
+            }
+        };
+        if is_dir || path.is_root() {
+            println!("files: opened folder '{full}'");
+            self.go(Location { place, path }, false);
+            return false;
+        }
+        let name = path.name();
+        match self.viewer.open(d, f, m, path.as_str(), name) {
+            Ok(()) => true,
+            Err(err) => {
+                self.set_status("files.err.view", err);
+                false
             }
         }
     }
@@ -1655,8 +1725,22 @@ fn main() -> i32 {
         x.draw(&mut c);
         let _ = d.present_all(win);
     };
+    // Started for a path: a folder opens in the window; a file opens in
+    // the viewer alone, and Files ends when the viewer is closed.
+    let open_len = (args[0] >> 32) & 0xffff;
+    let mut viewer_only = false;
+    if open_len > 0 && libfoddi::ipc::mem_map(OPEN_PATH, OPEN_BUF).is_ok() {
+        // SAFETY: the object is mapped there, at least `open_len` bytes
+        // long (the shell rounds it up to whole pages).
+        let bytes = unsafe { core::slice::from_raw_parts(OPEN_BUF as *const u8, open_len as usize) };
+        let mut given = Text::<300>::new();
+        let _ = given.write_str(core::str::from_utf8(bytes).unwrap_or(""));
+        viewer_only = x.open_given(&mut d, given.as_str());
+    }
     redraw(&x, &mut win, &d);
-    let _ = d.show(&win, true);
+    if !viewer_only {
+        let _ = d.show(&win, true);
+    }
     println!("files: ready, {} items in {:?}:/", x.count, x.here.place);
 
     loop {
@@ -1678,6 +1762,10 @@ fn main() -> i32 {
                     continue;
                 }
                 viewer_dirty |= x.viewer.event(&d, e);
+                if viewer_only && !x.viewer.visible {
+                    println!("files: closed");
+                    return 0;
+                }
                 continue;
             }
             if e.is(EventKind::Close) {

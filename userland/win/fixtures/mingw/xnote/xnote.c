@@ -5,11 +5,13 @@
  * loads and saves (C:\xnote.txt at first; Open and Save As choose another
  * through the common dialogs). The desktop test opens it from Files,
  * types, saves with Ctrl+S, picks a font and a text colour with the
- * common dialogs (Ctrl+Shift+F, Ctrl+Shift+K), saves a copy with Save As,
+ * common dialogs (Ctrl+Shift+F, Ctrl+Shift+K), opens the file in FoddiOS's
+ * viewer through ShellExecute (Ctrl+Shift+V), saves a copy with Save As,
  * and quits through the File menu.
  */
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,6 +213,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_COLOUR:
             choose_colour(h);
             return 0;
+        case IDM_VIEW: {
+            INT_PTR r = (INT_PTR)ShellExecuteA(h, "open", path, NULL, NULL, SW_SHOWNORMAL);
+            printf("xnote.exe: ShellExecute %s: %s\n", path, r > 32 ? "opened" : "failed");
+            fflush(stdout);
+            return 0;
+        }
         case IDM_ABOUT:
             MessageBoxW(h, L"xnote, a small text editor for testing FoddiOS.", L"About xnote",
                         MB_OK | MB_ICONINFORMATION);

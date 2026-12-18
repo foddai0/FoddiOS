@@ -26,7 +26,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -121,6 +121,12 @@ build/win/fonts.exe: userland/win/fixtures/mingw/fonts.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lole32 -luuid -lshell32 -lgdi32 -luser32
 
+# Shell functions: file information and operations, shortcuts,
+# ShellExecute, the folder browser, dropped files.
+build/win/shell.exe: userland/win/fixtures/mingw/shell.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lshell32 -lole32 -luuid -lgdi32 -luser32
+
 # Icons, cursors and bitmap images; the pictures are made by
 # tools/mkicons.py.
 ICONS_DIR := userland/win/fixtures/mingw/icons
@@ -139,7 +145,7 @@ build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixt
 build/win/xnote.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote-res.o
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lgdi32 -luser32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -392,7 +398,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # file of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
 # line, save it with Ctrl+S, open the font dialog (Ctrl+Shift+F) and the
-# colour dialog (Ctrl+Shift+K) and accept both with Enter, open the File menu (on the
+# colour dialog (Ctrl+Shift+K) and accept both with Enter, open the file in
+# the viewer of Files through ShellExecute (Ctrl+Shift+V) and close it with
+# Escape, open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
@@ -419,6 +427,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   ctrl-shift-f until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
   ctrl-shift-k until:window_'Colore' wait:1 dump:build/screen-colour-$$fw.ppm ret until:xnote.exe:_text_colour wait:0.5 \
+  ctrl-shift-v until:files:_viewing_'xnote.txt' wait:1 dump:build/screen-shellviewer-$$fw.ppm esc until:files:_closed wait:1 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
   move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
   ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
@@ -784,8 +793,15 @@ test-boot: test-deps
 	      "fonts.exe: printing dialogs: no printer" "winrun: font file 'C:\\Fonts\\Extra.ttf' accepted" \
 	      "fonts.exe: item dialog saved as C:\\FontTest\\note.txt" "fonts.exe: item dialog opened note.txt in C:\\FontTest" \
 	      "winrun: fonts.exe file dialog 'Open a note': C:\\FontTest\\note.txt" "winrun: fonts.exe file dialog 'Open a note': cancelled" \
-	      "fonts.exe: All font and dialog checks passed" "winrun: fonts.exe exited with code 66" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "fonts.exe: All font and dialog checks passed" "winrun: fonts.exe exited with code 66" \
+	      "shell.exe: folder 'ShellTest' is a 'File folder'" "shell.exe: a.txt is a 'Text document'" \
+	      "shell.exe: SHFileOperation copied, moved, renamed and deleted" \
+	      "winrun: shell link saved 'C:\\ShellTest\\a.lnk' -> 'C:\\ShellTest\\src\\a.txt'" \
+	      "shell.exe: shortcut a.lnk -> C:\\ShellTest\\src\\a.txt --view" \
+	      "winrun: shell.exe cannot open 'C:\\ShellTest\\src\\a.txt': not started from the desktop" \
+	      "shell.exe: ShellExecuteEx ran hello.exe (exit code 42)" "shell.exe: folder browser chose C:\\ShellTest\\src" \
+	      "shell.exe: dropped files read" "shell.exe: All shell checks passed" "winrun: shell.exe exited with code 67" || exit 1; \
+	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -833,6 +849,7 @@ test-boot: test-deps
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
 	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
+	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \

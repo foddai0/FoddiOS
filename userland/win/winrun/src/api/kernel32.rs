@@ -777,7 +777,7 @@ extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
 }
 
 /// Null on success, the handle itself on failure.
-extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
+pub(crate) extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
     if mem.is_null() || HEAP.free(mem) { core::ptr::null_mut() } else { mem }
 }
 

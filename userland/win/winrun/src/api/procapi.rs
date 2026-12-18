@@ -48,9 +48,10 @@ const MAX_COMMAND_LINE: usize = 32767;
 
 /// `PROCESS_INFORMATION`.
 #[repr(C)]
-struct ProcessInformation {
-    process: u64,
-    thread: u64,
+#[derive(Default)]
+pub(crate) struct ProcessInformation {
+    pub(crate) process: u64,
+    pub(crate) thread: u64,
     process_id: u32,
     thread_id: u32,
 }
@@ -197,7 +198,7 @@ const STARTUP_SHOW: usize = 64;
 
 /// The shared part of `CreateProcessA/W`, with the strings decoded.
 #[allow(clippy::too_many_arguments)]
-fn create_process(
+pub(crate) fn create_process(
     application: Option<String>,
     command_line: Option<String>,
     cwd: Option<String>,

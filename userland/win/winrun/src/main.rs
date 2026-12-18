@@ -64,6 +64,11 @@ libfoddi::entry!(main);
 pub const VFS: Handle = 0;
 const PATH_MEMORY: Handle = 1;
 const DISPLAY: Handle = 2;
+/// The shell (`libfoddi::shell`, apps' badge), right after the display
+/// when bit 63 of start argument 3 is set: ShellExecute opens documents
+/// and folders through it.
+pub const SHELL: Handle = 3;
+pub const SHELL_FLAG: u64 = 1 << 63;
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
 const DEFAULT_PATH: &str = "/boot/hello.exe";
@@ -186,7 +191,11 @@ fn main() -> i32 {
     // Standard handles passed on by the parent follow the launch block and
     // the display capability.
     let start = libfoddi::start_args();
-    api::procapi::adopt_std_handles(start[3], DISPLAY + (start[2] == 1) as Handle);
+    let shell = (start[3] & SHELL_FLAG != 0) as Handle;
+    api::procapi::adopt_std_handles(
+        start[3] & !SHELL_FLAG,
+        DISPLAY + (start[2] == 1) as Handle + shell,
+    );
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
         return 3;

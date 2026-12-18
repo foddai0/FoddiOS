@@ -34,6 +34,8 @@ pub mod procapi;
 pub mod rsrc;
 pub mod seh;
 pub mod shell32;
+pub mod shellapi;
+pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
 pub mod timeapi;
