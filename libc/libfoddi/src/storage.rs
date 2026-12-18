@@ -67,7 +67,7 @@ pub const STG_TEST_HEALTH: u64 = 14;
 /// `disk-check`).
 pub const TEST_BADGE: u64 = 0x7e57;
 
-/// What the disk is: kind, TRIM, serial number, firmware (ADR-0031).
+/// What the disk is: kind, TRIM, serial number, firmware (ADR-0048).
 /// Reply: as [`crate::fs::Identity::encode`].
 pub const STG_IDENTIFY: u64 = 15;
 /// Space of the volumes on disk `data[0]`. Reply: `data[0]` total bytes,
@@ -92,7 +92,7 @@ pub const STG_VOLUME_SPACE: u64 = 21;
 
 /// The badge of the optimization service's capability: it may look and
 /// run maintenance (TRIM, analysis, defragmentation), never change
-/// partitions, volumes or mirrors (ADR-0031).
+/// partitions, volumes or mirrors (ADR-0048).
 pub const OPTIMIZE_BADGE: u64 = 0x0971;
 
 /// Rights of a storaged client, by badge.

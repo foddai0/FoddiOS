@@ -1,5 +1,6 @@
-//! Mouse pointer shapes: an arrow, and double arrows shown over the edges
-//! and corners of windows that can be resized. Each has a dark outline,
+//! Mouse pointer shapes: an arrow, double arrows shown over the edges
+//! and corners of windows that can be resized, and the shapes programs
+//! ask for over their windows (`SURFACE_CURSOR`). Each has a dark outline,
 //! a white fill and (the arrow) a soft shadow down and to the right.
 
 use foddi_gfx::Color;
@@ -35,6 +36,20 @@ pub enum Cursor {
     ResizeNwse,
     /// Top-right or bottom-left corner.
     ResizeNesw,
+    /// Over text that can be selected (an I-beam).
+    Text,
+    /// The program is busy (an hourglass).
+    Wait,
+    /// Precise selection (a cross).
+    Cross,
+    /// A link (a pointing hand).
+    Hand,
+    /// Moving something (arrows in four directions).
+    Move,
+    /// Not allowed (a barred circle).
+    No,
+    /// No pointer: the program hid it over its window.
+    Hidden,
 }
 
 impl Cursor {
@@ -45,6 +60,51 @@ impl Cursor {
             Cursor::ResizeNs => &RESIZE_NS,
             Cursor::ResizeNwse => &RESIZE_NWSE,
             Cursor::ResizeNesw => &RESIZE_NESW,
+            Cursor::Text => &TEXT,
+            Cursor::Wait => &WAIT,
+            Cursor::Cross => &CROSS,
+            Cursor::Hand => &HAND,
+            Cursor::Move => &MOVE,
+            Cursor::No => &NO,
+            Cursor::Hidden => &HIDDEN,
+        }
+    }
+
+    /// The shape a program asks for with `SURFACE_CURSOR` (a `POINTER_*`
+    /// code); unknown codes get the arrow.
+    pub fn from_code(code: u64) -> Cursor {
+        use libfoddi::display::*;
+        match code {
+            POINTER_TEXT => Cursor::Text,
+            POINTER_WAIT => Cursor::Wait,
+            POINTER_CROSS => Cursor::Cross,
+            POINTER_HAND => Cursor::Hand,
+            POINTER_RESIZE_EW => Cursor::ResizeEw,
+            POINTER_RESIZE_NS => Cursor::ResizeNs,
+            POINTER_RESIZE_NWSE => Cursor::ResizeNwse,
+            POINTER_RESIZE_NESW => Cursor::ResizeNesw,
+            POINTER_MOVE => Cursor::Move,
+            POINTER_NO => Cursor::No,
+            POINTER_NONE => Cursor::Hidden,
+            _ => Cursor::Arrow,
+        }
+    }
+
+    /// The name used in log lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cursor::Arrow => "arrow",
+            Cursor::ResizeEw => "resize-ew",
+            Cursor::ResizeNs => "resize-ns",
+            Cursor::ResizeNwse => "resize-nwse",
+            Cursor::ResizeNesw => "resize-nesw",
+            Cursor::Text => "text",
+            Cursor::Wait => "wait",
+            Cursor::Cross => "cross",
+            Cursor::Hand => "hand",
+            Cursor::Move => "move",
+            Cursor::No => "no",
+            Cursor::Hidden => "hidden",
         }
     }
 }
@@ -150,6 +210,128 @@ static RESIZE_EW: Shape = Shape { rows: &EW_ROWS, hot_x: 10, hot_y: 4 };
 static RESIZE_NS: Shape = Shape { rows: &NS_ROWS, hot_x: 4, hot_y: 10 };
 static RESIZE_NWSE: Shape = Shape { rows: &NWSE_ROWS, hot_x: 8, hot_y: 8 };
 static RESIZE_NESW: Shape = Shape { rows: &NESW_ROWS, hot_x: 8, hot_y: 8 };
+const TEXT_ROWS: [&[u8]; 18] = [
+    b"BBB BBB", b"BWWBWWB", b" BBWBB ", b"   W   ", b"  BWB  ", b"  BWB  ", b"  BWB  ", b"  BWB  ",
+    b"  BWB  ", b"  BWB  ", b"  BWB  ", b"  BWB  ", b"  BWB  ", b"  BWB  ", b"   W   ", b" BBWBB ",
+    b"BWWBWWB", b"BBB BBB",
+];
+const WAIT_ROWS: [&[u8]; 19] = [
+    b"BBBBBBBBBBBBB",
+    b"BWWWWWWWWWWWB",
+    b"BBBBBBBBBBBBB",
+    b" BWWWWWWWWWB ",
+    b" BWBBBBBBBWB ",
+    b"  BWBBBBBWB  ",
+    b"   BWBBBWB   ",
+    b"    BWBWB    ",
+    b"     BWB     ",
+    b"     BWB     ",
+    b"    BWWWB    ",
+    b"   BWWBWWB   ",
+    b"  BWWWWWWWB  ",
+    b" BWWWBBBWWWB ",
+    b" BWBBBBBBBWB ",
+    b" BWWWWWWWWWB ",
+    b"BBBBBBBBBBBBB",
+    b"BWWWWWWWWWWWB",
+    b"BBBBBBBBBBBBB",
+];
+const CROSS_ROWS: [&[u8]; 19] = [
+    b"        BBB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BBB        ",
+    b"BBBBBBBB   BBBBBBBB",
+    b"BWWWWWWW   WWWWWWWB",
+    b"BBBBBBBB   BBBBBBBB",
+    b"        BBB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BWB        ",
+    b"        BBB        ",
+];
+const HAND_ROWS: [&[u8]; 22] = [
+    b"     BB          ",
+    b"    BWWB         ",
+    b"    BWWB         ",
+    b"    BWWB         ",
+    b"    BWWB         ",
+    b"    BWWBBB       ",
+    b"    BWWBWWBBB    ",
+    b"    BWWBWWBWWBB  ",
+    b"    BWWBWWBWWBWB ",
+    b"BBB BWWBWWBWWBWWB",
+    b"BWWBBWWWWWWWWBWWB",
+    b"BWWWBWWWWWWWWWWWB",
+    b" BWWBWWWWWWWWWWWB",
+    b"  BWWWWWWWWWWWWWB",
+    b"  BWWWWWWWWWWWWWB",
+    b"   BWWWWWWWWWWWWB",
+    b"   BWWWWWWWWWWWB ",
+    b"    BWWWWWWWWWWB ",
+    b"    BWWWWWWWWWB  ",
+    b"     BWWWWWWWWB  ",
+    b"     BWWWWWWWWB  ",
+    b"     BBBBBBBBBB  ",
+];
+const MOVE_ROWS: [&[u8]; 21] = [
+    b"          B          ",
+    b"         BWB         ",
+    b"        BWWWB        ",
+    b"       BWWWWWB       ",
+    b"       BBBWBBB       ",
+    b"    B    BWB    B    ",
+    b"   BB    BWB    BB   ",
+    b"  BWB    BWB    BWB  ",
+    b" BWWBBBBBBWBBBBBBWWB ",
+    b"BWWWWWWWWWWWWWWWWWWWB",
+    b" BWWBBBBBBWBBBBBBWWB ",
+    b"  BWB    BWB    BWB  ",
+    b"   BB    BWB    BB   ",
+    b"    B    BWB    B    ",
+    b"       BBBWBBB       ",
+    b"       BWWWWWB       ",
+    b"        BWWWB        ",
+    b"         BWB         ",
+    b"          B          ",
+    b"                     ",
+    b"                     ",
+];
+const NO_ROWS: [&[u8]; 17] = [
+    b"     BBBBBBB     ",
+    b"   BBWWWWWWWBB   ",
+    b"  BWWWBBBBBWWWB  ",
+    b" BWWBB     BWWWB ",
+    b" BWB      BWWWWB ",
+    b"BWWB     BWWWBWWB",
+    b"BWB     BWWWB BWB",
+    b"BWB    BWWWB  BWB",
+    b"BWB   BWWWB   BWB",
+    b"BWB  BWWWB    BWB",
+    b"BWB BWWWB     BWB",
+    b"BWWBWWWB     BWWB",
+    b" BWWWWB      BWB ",
+    b" BWWWB     BBWWB ",
+    b"  BWWWBBBBBWWWB  ",
+    b"   BBWWWWWWWBB   ",
+    b"     BBBBBBB     ",
+];
+
+static TEXT: Shape = Shape { rows: &TEXT_ROWS, hot_x: 3, hot_y: 9 };
+static WAIT: Shape = Shape { rows: &WAIT_ROWS, hot_x: 6, hot_y: 9 };
+static CROSS: Shape = Shape { rows: &CROSS_ROWS, hot_x: 9, hot_y: 9 };
+static HAND: Shape = Shape { rows: &HAND_ROWS, hot_x: 5, hot_y: 0 };
+static MOVE: Shape = Shape { rows: &MOVE_ROWS, hot_x: 10, hot_y: 9 };
+static NO: Shape = Shape { rows: &NO_ROWS, hot_x: 8, hot_y: 8 };
+const HIDDEN_ROWS: [&[u8]; 1] = [b" "];
+static HIDDEN: Shape = Shape { rows: &HIDDEN_ROWS, hot_x: 0, hot_y: 0 };
 
 /// The pointer's colour at a shape cell, over `under`.
 pub fn color(cell: u8, under: Color) -> Color {
