@@ -168,7 +168,9 @@ with the user's agreement to the licence it comes with:
   passes it on to Settings and to no other program: not to claude-d or
   Claude's tools (which can open apps but not click in them), not to the
   web panel or any script. Claude may explain the licence but never
-  accepts it. The page shows the licence whole, in English as published
+  accepts it. The one exception is `gpu-check`, which runs only in the
+  network boot test of non-release images, against the stand-in licence;
+  init never starts it in a release image. The page shows the licence whole, in English as published
   (a line in the user's language says so), with Decline and Accept;
   Accept stays disabled until the text has been scrolled to its end, and
   sends the SHA-256 of the bytes on screen. Before the first contact the
