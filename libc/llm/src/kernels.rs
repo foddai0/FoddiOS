@@ -130,6 +130,257 @@ macro_rules! group {
     };
 }
 
+// Superblock kernels (Q4_K, Q5_K, Q6_K): one assembly block per 256
+// values, so the accumulators stay in XMM8 and XMM9 and the constants in
+// registers. Register use: RSI activations, RDX the 16 scales (two per
+// group), RDI weights, R8 high bits, R9 the constants, RCX the loop;
+// XMM1 and XMM2 a group's 32 weights as bytes, XMM3-XMM6 the products,
+// XMM10 the low-nibble mask, XMM12 sixteen-bit ones.
+
+/// End of a group, shared by the tails: XMM1 and XMM2 hold four 32-bit
+/// sums each, scaled by the floats at RDX and RDX + 4 and added to the
+/// accumulators; RSI and RDX move to the next group.
+macro_rules! tail_end {
+    () => {
+        concat!(
+            "cvtdq2ps xmm1, xmm1\n",
+            "cvtdq2ps xmm2, xmm2\n",
+            "movss xmm5, [rdx]\n",
+            "shufps xmm5, xmm5, 0\n",
+            "mulps xmm1, xmm5\n",
+            "movss xmm6, [rdx + 4]\n",
+            "shufps xmm6, xmm6, 0\n",
+            "mulps xmm2, xmm6\n",
+            "addps xmm8, xmm1\n",
+            "addps xmm9, xmm2\n",
+            "add rsi, 32\n",
+            "add rdx, 8\n",
+        )
+    };
+}
+
+/// Group products with SSSE3 for unsigned weights (0-31): PMADDUBSW takes
+/// them as they are.
+macro_rules! tail_ssse3_u {
+    () => {
+        concat!(
+            "movdqu xmm3, [rsi]\n",
+            "movdqu xmm4, [rsi + 16]\n",
+            "pmaddubsw xmm1, xmm3\n",
+            "pmaddubsw xmm2, xmm4\n",
+            "pmaddwd xmm1, xmm12\n",
+            "pmaddwd xmm2, xmm12\n",
+            tail_end!(),
+        )
+    };
+}
+
+/// Group products with SSSE3 for signed weights: the activations take the
+/// weights' signs and the weights their absolute values.
+macro_rules! tail_ssse3_s {
+    () => {
+        concat!(
+            "movdqu xmm3, [rsi]\n",
+            "movdqu xmm4, [rsi + 16]\n",
+            "psignb xmm3, xmm1\n",
+            "psignb xmm4, xmm2\n",
+            "pabsb xmm1, xmm1\n",
+            "pabsb xmm2, xmm2\n",
+            "pmaddubsw xmm1, xmm3\n",
+            "pmaddubsw xmm2, xmm4\n",
+            "pmaddwd xmm1, xmm12\n",
+            "pmaddwd xmm2, xmm12\n",
+            tail_end!(),
+        )
+    };
+}
+
+/// Group products with SSE2 only: both sides sign-extended to 16 bits.
+macro_rules! tail_sse2 {
+    () => {
+        concat!(
+            "movdqu xmm3, [rsi]\n",
+            "movdqu xmm4, [rsi + 16]\n",
+            "pxor xmm5, xmm5\n",
+            "pcmpgtb xmm5, xmm1\n",
+            "movdqa xmm6, xmm1\n",
+            "punpcklbw xmm1, xmm5\n",
+            "punpckhbw xmm6, xmm5\n",
+            "pxor xmm5, xmm5\n",
+            "pcmpgtb xmm5, xmm3\n",
+            "movdqa xmm0, xmm3\n",
+            "punpcklbw xmm3, xmm5\n",
+            "punpckhbw xmm0, xmm5\n",
+            "pmaddwd xmm1, xmm3\n",
+            "pmaddwd xmm6, xmm0\n",
+            "paddd xmm1, xmm6\n",
+            "pxor xmm5, xmm5\n",
+            "pcmpgtb xmm5, xmm2\n",
+            "movdqa xmm6, xmm2\n",
+            "punpcklbw xmm2, xmm5\n",
+            "punpckhbw xmm6, xmm5\n",
+            "pxor xmm5, xmm5\n",
+            "pcmpgtb xmm5, xmm4\n",
+            "movdqa xmm0, xmm4\n",
+            "punpcklbw xmm4, xmm5\n",
+            "punpckhbw xmm0, xmm5\n",
+            "pmaddwd xmm2, xmm4\n",
+            "pmaddwd xmm6, xmm0\n",
+            "paddd xmm2, xmm6\n",
+            tail_end!(),
+        )
+    };
+}
+
+/// Q5_K: the 32 high-bit bytes in XMM13 and XMM14, the bit of the current
+/// group (1 in every byte at first) in XMM15.
+macro_rules! q5k_init {
+    () => {
+        concat!("movdqu xmm13, [r8]\n", "movdqu xmm14, [r8 + 16]\n", "movdqa xmm15, [r9 + 80]\n",)
+    };
+}
+
+/// Q5_K: adds 16 to the weights whose high bit for this group is set,
+/// then moves to the next group's bit.
+macro_rules! q5k_high {
+    () => {
+        concat!(
+            "movdqa xmm3, xmm13\n",
+            "movdqa xmm4, xmm14\n",
+            "pand xmm3, xmm15\n",
+            "pand xmm4, xmm15\n",
+            "pcmpeqb xmm3, xmm15\n",
+            "pcmpeqb xmm4, xmm15\n",
+            "pand xmm3, [r9 + 16]\n",
+            "pand xmm4, [r9 + 16]\n",
+            "por xmm1, xmm3\n",
+            "por xmm2, xmm4\n",
+            "paddb xmm15, xmm15\n",
+        )
+    };
+}
+
+/// Q4_K and Q5_K superblock: four pairs of groups; a pair shares 32
+/// nibble bytes (low nibbles first). The raw bytes wait in XMM7 and XMM11.
+macro_rules! k4_asm {
+    ($tail:ident, $high:expr, $init:expr, $px:expr, $w:expr, $h:expr, $s:expr, $acc:expr, $c:expr) => {
+        core::arch::asm!(
+            concat!(
+                "movups xmm8, [rax]\n",
+                "xorps xmm9, xmm9\n",
+                "movdqa xmm10, [r9]\n",
+                "pcmpeqw xmm12, xmm12\n",
+                "psrlw xmm12, 15\n",
+                $init,
+                "mov ecx, 4\n",
+                "2:\n",
+                "movdqu xmm7, [rdi]\n",
+                "movdqu xmm11, [rdi + 16]\n",
+                "movdqa xmm1, xmm7\n",
+                "movdqa xmm2, xmm11\n",
+                "pand xmm1, xmm10\n",
+                "pand xmm2, xmm10\n",
+                $high,
+                $tail!(),
+                "movdqa xmm1, xmm7\n",
+                "movdqa xmm2, xmm11\n",
+                "psrlw xmm1, 4\n",
+                "psrlw xmm2, 4\n",
+                "pand xmm1, xmm10\n",
+                "pand xmm2, xmm10\n",
+                $high,
+                $tail!(),
+                "add rdi, 32\n",
+                "dec ecx\n",
+                "jnz 2b\n",
+                "addps xmm8, xmm9\n",
+                "movups [rax], xmm8\n",
+            ),
+            inout("rsi") $px => _, inout("rdx") $s.as_ptr() => _, inout("rdi") $w => _,
+            in("r8") $h, in("r9") $c, in("rax") $acc.as_mut_ptr(), out("rcx") _,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+            out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+            out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+            options(nostack),
+        )
+    };
+}
+
+/// One Q6_K group: low nibbles at RDI + `$off` (shifted down by `$shr`),
+/// two high bits from XMM13/XMM14 (which then move on by two bits), minus
+/// 32.
+macro_rules! q6k_group {
+    ($tail:ident, $off:literal, $shr:literal) => {
+        concat!(
+            "movdqu xmm1, [rdi + ",
+            $off,
+            "]\n",
+            "movdqu xmm2, [rdi + ",
+            $off,
+            " + 16]\n",
+            "psrlw xmm1, ",
+            $shr,
+            "\n",
+            "psrlw xmm2, ",
+            $shr,
+            "\n",
+            "pand xmm1, xmm10\n",
+            "pand xmm2, xmm10\n",
+            "movdqa xmm3, xmm13\n",
+            "movdqa xmm4, xmm14\n",
+            "pand xmm3, [r9 + 48]\n",
+            "pand xmm4, [r9 + 48]\n",
+            "psllw xmm3, 4\n",
+            "psllw xmm4, 4\n",
+            "por xmm1, xmm3\n",
+            "por xmm2, xmm4\n",
+            "psubb xmm1, [r9 + 64]\n",
+            "psubb xmm2, [r9 + 64]\n",
+            "psrlw xmm13, 2\n",
+            "psrlw xmm14, 2\n",
+            $tail!(),
+        )
+    };
+}
+
+/// Q6_K superblock: two halves of 128 values, each with 64 low-bit bytes
+/// and 32 high-bit bytes holding four groups.
+macro_rules! q6k_asm {
+    ($tail:ident, $px:expr, $l:expr, $h:expr, $s:expr, $acc:expr, $c:expr) => {
+        core::arch::asm!(
+            concat!(
+                "movups xmm8, [rax]\n",
+                "xorps xmm9, xmm9\n",
+                "movdqa xmm10, [r9]\n",
+                "pcmpeqw xmm12, xmm12\n",
+                "psrlw xmm12, 15\n",
+                "mov ecx, 2\n",
+                "2:\n",
+                "movdqu xmm13, [r8]\n",
+                "movdqu xmm14, [r8 + 16]\n",
+                q6k_group!($tail, "0", "0"),
+                q6k_group!($tail, "32", "0"),
+                q6k_group!($tail, "0", "4"),
+                q6k_group!($tail, "32", "4"),
+                "add rdi, 64\n",
+                "add r8, 32\n",
+                "dec ecx\n",
+                "jnz 2b\n",
+                "addps xmm8, xmm9\n",
+                "movups [rax], xmm8\n",
+            ),
+            inout("rsi") $px => _, inout("rdx") $s.as_ptr() => _, inout("rdi") $l => _,
+            inout("r8") $h => _, in("r9") $c, in("rax") $acc.as_mut_ptr(), out("rcx") _,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+            out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+            out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+            options(nostack),
+        )
+    };
+}
+
 static SSSE3: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// True when the processor has SSSE3 (asked once, with CPUID). Tests can
@@ -260,120 +511,85 @@ pub fn dot_row(ty: Type, row: &[u8], x: &QVec) -> f32 {
         Type::Q4K | Type::Q5K => {
             let bb = ty.block_bytes();
             let qs_at = if ty == Type::Q4K { 16 } else { 48 };
+            let mut acc = [0.0f32; 4];
             for b in 0..n / 256 {
                 let blk = &row[bb * b..bb * b + bb];
                 let (d, dmin) = (half(blk, 0), half(blk, 2));
+                let mut s = [0.0f32; 16];
                 for g in 0..8 {
                     let (sc, m) = k_group_scale_min(g, &blk[4..16]);
                     let xb = 8 * b + g;
                     let sd = d * sc as f32 * x.d[xb];
-                    let s = [sd, sd];
+                    s[2 * g] = sd;
+                    s[2 * g + 1] = sd;
                     corr -= dmin * m as f32 * x.d[xb] * x.sum[xb] as f32;
-                    // SAFETY: `xb < n / 32`; the group's 32 nibble bytes
-                    // (pair `g / 2`) and, for Q5_K, the 32 high-bit bytes
-                    // at 16 lie inside `blk`.
-                    let px = unsafe { xq.add(32 * xb) };
-                    let w = unsafe { blk.as_ptr().add(qs_at + 32 * (g / 2)) };
-                    let shift = 4 * (g % 2) as u64;
-                    if ty == Type::Q4K {
-                        unsafe {
-                            group!(ss;
-                                "movdqu xmm1, [{w}]",
-                                "movdqu xmm2, [{w} + 16]",
-                                "movq xmm7, {sh}",
-                                "psrlw xmm1, xmm7",
-                                "psrlw xmm2, xmm7",
-                                "movdqa xmm7, [{c}]",
-                                "pand xmm1, xmm7",
-                                "pand xmm2, xmm7",
-                                ;
-                                w = in(reg) w, sh = in(reg) shift, c = in(reg) c.low4.as_ptr(),
-                                x = in(reg) px, s = in(reg) s.as_ptr(), acc = in(reg) { turn = (turn + 1) & 3; accs[turn].as_mut_ptr() },
-                            )
+                }
+                // SAFETY: the superblock's 256 activation bytes start at
+                // `256 * b` (`b < n / 256`); its 128 nibble bytes at
+                // `qs_at` and, for Q5_K, its 32 high-bit bytes at 16 lie
+                // inside `blk`; `s` holds 16 scales, `acc` four floats.
+                unsafe {
+                    let (px, w, h) =
+                        (xq.add(256 * b), blk.as_ptr().add(qs_at), blk.as_ptr().add(16));
+                    match (ty == Type::Q5K, ss) {
+                        (false, true) => {
+                            k4_asm!(tail_ssse3_u, "", "", px, w, h, s, acc, c.low4.as_ptr())
                         }
-                    } else {
-                        unsafe {
-                            group!(ss;
-                                "movdqu xmm1, [{w}]",
-                                "movdqu xmm2, [{w} + 16]",
-                                "movq xmm7, {sh}",
-                                "psrlw xmm1, xmm7",
-                                "psrlw xmm2, xmm7",
-                                "movdqa xmm7, [{c}]",
-                                "pand xmm1, xmm7",
-                                "pand xmm2, xmm7",
-                                "movdqu xmm3, [{h}]",
-                                "movdqu xmm4, [{h} + 16]",
-                                "movdqa xmm7, [{bit}]",
-                                "pand xmm3, xmm7",
-                                "pand xmm4, xmm7",
-                                "pcmpeqb xmm3, xmm7",
-                                "pcmpeqb xmm4, xmm7",
-                                "movdqa xmm7, [{c} + 16]",
-                                "pand xmm3, xmm7",
-                                "pand xmm4, xmm7",
-                                "por xmm1, xmm3",
-                                "por xmm2, xmm4",
-                                ;
-                                w = in(reg) w, sh = in(reg) shift, c = in(reg) c.low4.as_ptr(),
-                                h = in(reg) blk.as_ptr().add(16), bit = in(reg) c.q5k[g].as_ptr(),
-                                x = in(reg) px, s = in(reg) s.as_ptr(), acc = in(reg) { turn = (turn + 1) & 3; accs[turn].as_mut_ptr() },
-                            )
+                        (false, false) => {
+                            k4_asm!(tail_sse2, "", "", px, w, h, s, acc, c.low4.as_ptr())
                         }
+                        (true, true) => k4_asm!(
+                            tail_ssse3_u,
+                            q5k_high!(),
+                            q5k_init!(),
+                            px,
+                            w,
+                            h,
+                            s,
+                            acc,
+                            c.low4.as_ptr()
+                        ),
+                        (true, false) => k4_asm!(
+                            tail_sse2,
+                            q5k_high!(),
+                            q5k_init!(),
+                            px,
+                            w,
+                            h,
+                            s,
+                            acc,
+                            c.low4.as_ptr()
+                        ),
                     }
                 }
             }
+            accs[0] = acc;
         }
         Type::Q6K => {
+            let mut acc = [0.0f32; 4];
             for b in 0..n / 256 {
                 let blk = &row[210 * b..210 * b + 210];
                 let d = half(blk, 208);
+                let mut s = [0.0f32; 16];
                 for g in 0..8 {
-                    let xb = 8 * b + g;
-                    let (half_n, k) = (g / 4, g % 4);
-                    let sc0 = blk[192 + 2 * g] as i8 as f32;
-                    let sc1 = blk[192 + 2 * g + 1] as i8 as f32;
-                    let s = [d * sc0 * x.d[xb], d * sc1 * x.d[xb]];
-                    let ql = 64 * half_n + 32 * (k % 2);
-                    let qh = 128 + 32 * half_n;
-                    let lo_shift = 4 * (k / 2) as u64;
-                    let hi_shift = 2 * k as u64;
-                    // SAFETY: `xb < n / 32`; the 32 low-bit bytes at `ql`
-                    // and the 32 high-bit bytes at `qh` lie inside `blk`.
-                    let px = unsafe { xq.add(32 * xb) };
-                    unsafe {
-                        group!(ss;
-                            "movdqu xmm1, [{l}]",
-                            "movdqu xmm2, [{l} + 16]",
-                            "movq xmm7, {ls}",
-                            "psrlw xmm1, xmm7",
-                            "psrlw xmm2, xmm7",
-                            "movdqa xmm7, [{c}]",
-                            "pand xmm1, xmm7",
-                            "pand xmm2, xmm7",
-                            "movdqu xmm3, [{h}]",
-                            "movdqu xmm4, [{h} + 16]",
-                            "movq xmm7, {hs}",
-                            "psrlw xmm3, xmm7",
-                            "psrlw xmm4, xmm7",
-                            "movdqa xmm7, [{c} + 48]",
-                            "pand xmm3, xmm7",
-                            "pand xmm4, xmm7",
-                            "psllw xmm3, 4",
-                            "psllw xmm4, 4",
-                            "por xmm1, xmm3",
-                            "por xmm2, xmm4",
-                            "movdqa xmm7, [{c} + 64]",
-                            "psubb xmm1, xmm7",
-                            "psubb xmm2, xmm7",
-                            ;
-                            l = in(reg) blk.as_ptr().add(ql), h = in(reg) blk.as_ptr().add(qh),
-                            ls = in(reg) lo_shift, hs = in(reg) hi_shift, c = in(reg) c.low4.as_ptr(),
-                            x = in(reg) px, s = in(reg) s.as_ptr(), acc = in(reg) { turn = (turn + 1) & 3; accs[turn].as_mut_ptr() },
-                        )
+                    let xd = d * x.d[8 * b + g];
+                    s[2 * g] = xd * blk[192 + 2 * g] as i8 as f32;
+                    s[2 * g + 1] = xd * blk[192 + 2 * g + 1] as i8 as f32;
+                }
+                // SAFETY: the superblock's 256 activation bytes start at
+                // `256 * b`; the 128 low-bit bytes at 0 and the 64
+                // high-bit bytes at 128 lie inside `blk`; `s` holds 16
+                // scales, `acc` four floats.
+                unsafe {
+                    let (px, l, h) = (xq.add(256 * b), blk.as_ptr(), blk.as_ptr().add(128));
+                    if ss {
+                        q6k_asm!(tail_ssse3_s, px, l, h, s, acc, c.low4.as_ptr())
+                    } else {
+                        q6k_asm!(tail_sse2, px, l, h, s, acc, c.low4.as_ptr())
                     }
                 }
             }
+            accs[0] = acc;
         }
         Type::F32 | Type::F16 | Type::BF16 => unreachable!("float rows use dot_row_f32"),
     }
