@@ -9,10 +9,10 @@
 
 use crate::{CONTENT_W, CONTENT_X, Settings};
 use core::fmt::Write;
+use foddi_events::security::Kind as EventKind;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_locale::{Text, tr, tr_fmt};
-use foddi_events::security::Kind as EventKind;
 use foddi_scan::score::{self, Band, Kind, Summary};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
