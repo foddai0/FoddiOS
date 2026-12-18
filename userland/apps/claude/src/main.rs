@@ -696,7 +696,7 @@ impl<'f> App<'f> {
 
 // ---- the Connect screen ---------------------------------------------------
 
-/// Claude's mark: a coral disc with a "C".
+/// Claude's mark: an indigo disc with a "C".
 fn mark(c: &mut Canvas, f: &Fonts, x: i32, y: i32, d: i32) {
     c.fill_circle(x + d / 2, y + d / 2, d / 2, CLAUDE);
     let font = if d >= 40 { &f.medium20 } else { &f.medium14 };

@@ -1,0 +1,8 @@
+/* Resources of icons.exe. The pictures are made at build time by
+   tools/mkicons.py (simple shapes made for this project). */
+#include <windows.h>
+#include "icons.h"
+
+IDI_APP ICON "app.ico"
+IDC_POINT CURSOR "point.cur"
+IDB_PIC BITMAP "pic.bmp"
