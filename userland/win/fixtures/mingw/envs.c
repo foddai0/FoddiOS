@@ -95,6 +95,10 @@ static int child_main(const char *mode) {
 
 int main(int argc, char **argv) {
     if (argc > 1) return child_main(argv[1]);
+    /* sysinfo.exe uses the user profile at the same time; the two
+       programs take turns. */
+    HANDLE turn = CreateMutexA(NULL, FALSE, "FoddiOSTestProfile");
+    WaitForSingleObject(turn, INFINITE);
     char value[MAX_PATH];
 
     /* 1. The variables of a Windows session. */
@@ -212,6 +216,7 @@ int main(int argc, char **argv) {
         cut[1] = 0;
     }
 
+    ReleaseMutex(turn);
     printf(ok ? "All environment checks passed\n" : "FAILED\n");
     return ok ? 55 : 1;
 }

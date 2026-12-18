@@ -1,7 +1,7 @@
 //! SHELL32.dll: what console and desktop programs need of the Windows
-//! shell, from Microsoft's public documentation. For now
-//! `CommandLineToArgvW`; the shell folders and file operations come with
-//! day 18 of the Windows plan (ADR-0040).
+//! shell, from Microsoft's public documentation: `CommandLineToArgvW`
+//! here, the known folders in `folders.rs`; file operations come with day
+//! 18 of the Windows plan (ADR-0040).
 
 #![allow(non_snake_case)]
 

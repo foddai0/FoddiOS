@@ -98,12 +98,20 @@ pub const FW_REMOVE: u64 = 36;
 /// netd: choose whose pings are answered: `data[0]` 0 nobody, 1 local
 /// network, 2 anyone. Administrators only.
 pub const FW_SET_PING: u64 = 37;
+/// netd: how the computer gets its IPv4 address. `data[0]` 0 automatic
+/// (DHCP), 1 manual: `data[1]` address, `data[2]` netmask, `data[3]`
+/// gateway (0 = none), `data[4]` DNS server (0 = none). Saved on the
+/// disk. Administrators only.
+pub const NET_IPV4_SET: u64 = 38;
 
 /// Badge bit of the netd capabilities that may change the firewall. netd
 /// keeps one shared buffer per badge, so the shell, which holds netd's
 /// endpoint unbadged, mints a badge with this bit for each start of
 /// Settings; the badges it gives other programs never have it.
 pub const BADGE_ADMIN: u64 = 1 << 63;
+
+/// `Status::dhcp_state` of an IPv4 address set by hand (no DHCP).
+pub const DHCP_MANUAL: u8 = 5;
 
 /// True when a client's badge may change the firewall.
 pub const fn is_admin(badge: u64) -> bool {
@@ -169,6 +177,17 @@ pub const ENETUNREACH: i64 = -101;
 pub struct Ipv4(pub u32);
 
 impl Ipv4 {
+    /// Parses dotted decimal (`192.168.1.10`).
+    pub fn parse(text: &str) -> Option<Ipv4> {
+        parse_v4(text)
+    }
+
+    /// The netmask of a prefix length (`/24` is 255.255.255.0).
+    pub const fn mask(prefix: u32) -> Ipv4 {
+        let p = if prefix > 32 { 32 } else { prefix };
+        Ipv4(if p == 0 { 0 } else { u32::MAX << (32 - p) })
+    }
+
     pub const fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4 {
         Ipv4((a as u32) << 24 | (b as u32) << 16 | (c as u32) << 8 | d as u32)
     }
@@ -391,7 +410,7 @@ pub struct Ipv6Address {
 pub struct Status {
     pub mac: [u8; 6],
     /// DHCPv4: 0 discovering, 1 requesting, 2 bound, 3 renewing,
-    /// 4 rebinding.
+    /// 4 rebinding; [`DHCP_MANUAL`] for an address set by hand.
     pub dhcp_state: u8,
     /// `None` without an IPv4 lease.
     pub ipv4: Option<Config>,
@@ -859,6 +878,22 @@ impl Net {
     pub fn firewall_set_ping(&mut self, scope: Scope) -> Result<(), i64> {
         let mut msg = Message::new(FW_SET_PING);
         msg.data[0] = scope as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Sets the IPv4 address by hand, or (`None`) goes back to DHCP
+    /// (administrators only).
+    pub fn set_ipv4(&mut self, manual: Option<Config>) -> Result<(), i64> {
+        let mut msg = Message::new(NET_IPV4_SET);
+        if let Some(c) = manual {
+            msg.data[..5].copy_from_slice(&[
+                1,
+                c.address.0 as u64,
+                c.netmask.0 as u64,
+                c.gateway.0 as u64,
+                c.dns.0 as u64,
+            ]);
+        }
         call(self.server, &mut msg)
     }
 }
