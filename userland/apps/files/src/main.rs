@@ -1678,8 +1678,7 @@ fn main() -> i32 {
     // Started for a path (by a program, not by the user): the windows open
     // centred, so they do not move the next windows of the cascade.
     let open_len = (args[0] >> 32) & 0xffff;
-    let (wx, wy) =
-        if open_len > 0 { viewer::centre(&d, W, H) } else { (PLACE_AUTO, PLACE_AUTO) };
+    let (wx, wy) = if open_len > 0 { viewer::centre(&d, W, H) } else { (PLACE_AUTO, PLACE_AUTO) };
     let Ok(mut win) = d.create(
         W,
         H,
@@ -1742,7 +1741,8 @@ fn main() -> i32 {
     if open_len > 0 && libfoddi::ipc::mem_map(OPEN_PATH, OPEN_BUF).is_ok() {
         // SAFETY: the object is mapped there, at least `open_len` bytes
         // long (the shell rounds it up to whole pages).
-        let bytes = unsafe { core::slice::from_raw_parts(OPEN_BUF as *const u8, open_len as usize) };
+        let bytes =
+            unsafe { core::slice::from_raw_parts(OPEN_BUF as *const u8, open_len as usize) };
         let mut given = Text::<300>::new();
         let _ = given.write_str(core::str::from_utf8(bytes).unwrap_or(""));
         viewer_only = x.open_given(&mut d, given.as_str());

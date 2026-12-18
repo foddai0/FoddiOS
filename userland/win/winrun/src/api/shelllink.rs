@@ -282,7 +282,8 @@ fn decode(b: &[u8], link_path: &str) -> Option<Link> {
     if flags & HAS_LINK_INFO != 0 {
         let size = u32_at(at)? as usize;
         let info = b.get(at..at + size)?;
-        let i32_at = |o: usize| info.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+        let i32_at =
+            |o: usize| info.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
         let header = i32_at(4)?;
         let info_flags = i32_at(8)?;
         let cstr = |o: usize| -> String {
@@ -314,13 +315,14 @@ fn decode(b: &[u8], link_path: &str) -> Option<Link> {
         at += size;
     }
     let unicode = flags & IS_UNICODE != 0;
-    let mut read = |at: &mut usize| -> Option<String> {
+    let read = |at: &mut usize| -> Option<String> {
         let n = u16_at(*at)? as usize;
         *at += 2;
         let s = if unicode {
             let raw = b.get(*at..*at + n * 2)?;
             *at += n * 2;
-            let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> =
+                raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             String::from_utf16_lossy(&units)
         } else {
             let raw = b.get(*at..*at + n)?;
@@ -593,17 +595,57 @@ macro_rules! link_methods {
 }
 
 link_methods!(
-    OFF_W, true, w_query, w_add_ref, w_release, w_get_path, w_get_id_list, w_set_id_list,
-    w_get_description, w_set_description, w_get_working_dir, w_set_working_dir, w_get_arguments,
-    w_set_arguments, w_get_hotkey, w_set_hotkey, w_get_show, w_set_show, w_get_icon, w_set_icon,
-    w_set_relative, w_resolve, w_set_path, LINK_W_VTABLE
+    OFF_W,
+    true,
+    w_query,
+    w_add_ref,
+    w_release,
+    w_get_path,
+    w_get_id_list,
+    w_set_id_list,
+    w_get_description,
+    w_set_description,
+    w_get_working_dir,
+    w_set_working_dir,
+    w_get_arguments,
+    w_set_arguments,
+    w_get_hotkey,
+    w_set_hotkey,
+    w_get_show,
+    w_set_show,
+    w_get_icon,
+    w_set_icon,
+    w_set_relative,
+    w_resolve,
+    w_set_path,
+    LINK_W_VTABLE
 );
 
 link_methods!(
-    OFF_A, false, a_query, a_add_ref, a_release, a_get_path, a_get_id_list, a_set_id_list,
-    a_get_description, a_set_description, a_get_working_dir, a_set_working_dir, a_get_arguments,
-    a_set_arguments, a_get_hotkey, a_set_hotkey, a_get_show, a_set_show, a_get_icon, a_set_icon,
-    a_set_relative, a_resolve, a_set_path, LINK_A_VTABLE
+    OFF_A,
+    false,
+    a_query,
+    a_add_ref,
+    a_release,
+    a_get_path,
+    a_get_id_list,
+    a_set_id_list,
+    a_get_description,
+    a_set_description,
+    a_get_working_dir,
+    a_set_working_dir,
+    a_get_arguments,
+    a_set_arguments,
+    a_get_hotkey,
+    a_set_hotkey,
+    a_get_show,
+    a_set_show,
+    a_get_icon,
+    a_set_icon,
+    a_set_relative,
+    a_resolve,
+    a_set_path,
+    LINK_A_VTABLE
 );
 
 // ---- IPersistFile ----------------------------------------------------------------------
@@ -659,9 +701,8 @@ extern "win64" fn file_save(this: u64, name: *const u16, remember: i32) -> HRESU
         let Ok(path) = files::full_path(&target) else { return E_INVALIDARG };
         let bytes = encode(&o.link);
         let result = files::open(&path, false, true, files::CREATE_ALWAYS).and_then(|(h, _)| {
-            let r = files::file(h).map_or(Err(crate::files::werr::INVALID_HANDLE), |f| {
-                f.write(&bytes).map(|_| ())
-            });
+            let r = files::file(h)
+                .map_or(Err(crate::files::werr::INVALID_HANDLE), |f| f.write(&bytes).map(|_| ()));
             files::close(h);
             r
         });

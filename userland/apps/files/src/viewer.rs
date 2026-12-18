@@ -7,9 +7,8 @@ use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, tr};
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MENU_BAR_SPACE, PLACE_AUTO, Surface, TASKBAR_SPACE,
-    TITLE_HEIGHT,
-    key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MENU_BAR_SPACE,
+    PLACE_AUTO, Surface, TASKBAR_SPACE, TITLE_HEIGHT, key,
 };
 use libfoddi::fs::Mount;
 use libfoddi::println;
@@ -163,19 +162,8 @@ impl Viewer {
         self.lines = lines;
 
         if self.surface.is_none() {
-            let (x, y) = if self.centred {
-                centre(d, W, H)
-            } else {
-                (PLACE_AUTO, PLACE_AUTO)
-            };
-            let s = d.create(
-                W,
-                H,
-                x,
-                y,
-                LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
-                name,
-            )?;
+            let (x, y) = if self.centred { centre(d, W, H) } else { (PLACE_AUTO, PLACE_AUTO) };
+            let s = d.create(W, H, x, y, LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE, name)?;
             self.surface = Some(s);
         } else if let Some(s) = &self.surface {
             d.set_title(s, name)?;

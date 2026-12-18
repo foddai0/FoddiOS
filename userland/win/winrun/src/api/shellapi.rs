@@ -10,7 +10,7 @@
 //! which winrun reaches when the desktop started it. An item ID list is
 //! one item holding a full Windows path, so the lists winrun gives out
 //! name file-system objects only.
-#![allow(non_snake_case)]
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use super::exports;
 use crate::controls::{self, IDCANCEL, IDOK};
@@ -107,7 +107,11 @@ enum Opened {
 /// The FoddiOS path of a Windows one ("C:\a\b" -> "/disk/a/b").
 fn foddi_path(path: &str) -> Option<String> {
     let r = files::resolve(path).ok()?;
-    Some(if r.path.is_empty() { format!("/{}", r.mount) } else { format!("/{}/{}", r.mount, r.path) })
+    Some(if r.path.is_empty() {
+        format!("/{}", r.mount)
+    } else {
+        format!("/{}/{}", r.mount, r.path)
+    })
 }
 
 /// Asks the shell to open a document or folder in a FoddiOS app.
@@ -211,14 +215,7 @@ fn shell_execute(
     open_with_shell(&path).map(|()| Opened::Shell)
 }
 
-fn execute(
-    verb: u64,
-    file: u64,
-    params: u64,
-    dir: u64,
-    show: i32,
-    unicode: bool,
-) -> u64 {
+fn execute(verb: u64, file: u64, params: u64, dir: u64, show: i32, unicode: bool) -> u64 {
     let Some(file) = text(file, unicode) else { return SE_ERR_FNF };
     let (verb, params, dir) = (text(verb, unicode), text(params, unicode), text(dir, unicode));
     match shell_execute(verb.as_deref(), &file, params.as_deref(), dir.as_deref(), show, false) {
@@ -790,11 +787,7 @@ fn exe_type(path: &str) -> u64 {
     let subsystem = word(opt + 68);
     let (major, minor) = (word(opt + 48), word(opt + 50));
     let pe_word = 0x4550u64;
-    if subsystem == 2 {
-        pe_word | ((major as u64) << 24 | (minor as u64) << 16)
-    } else {
-        pe_word
-    }
+    if subsystem == 2 { pe_word | ((major as u64) << 24 | (minor as u64) << 16) } else { pe_word }
 }
 
 /// `SHFILEINFO`: hIcon, iIcon (8), dwAttributes (12), szDisplayName
@@ -836,7 +829,8 @@ fn file_info(path: u64, attrs: u32, out: u64, flags: u32, unicode: bool) -> u64 
         user::write_text(&type_name(&full, folder), out + type_at as u64, 80, unicode);
     }
     if flags & SHGFI_ATTRIBUTES != 0 {
-        let mut a = SFGAO_FILESYSTEM | SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANRENAME | SFGAO_CANDELETE;
+        let mut a =
+            SFGAO_FILESYSTEM | SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANRENAME | SFGAO_CANDELETE;
         a |= if folder { SFGAO_FOLDER } else { SFGAO_STREAM };
         wr32(out, 12, a);
     }
@@ -964,10 +958,17 @@ extern "win64" fn browse_proc(h: u64, msg: u32, wparam: u64, lparam: u64) -> i64
                         return 1;
                     }
                     let mut buf = [0u16; 260];
-                    user::send(list, crate::lists::LB_GETTEXT, i as u64, buf.as_mut_ptr() as u64, true);
+                    user::send(
+                        list,
+                        crate::lists::LB_GETTEXT,
+                        i as u64,
+                        buf.as_mut_ptr() as u64,
+                        true,
+                    );
                     let name = user::read_text(buf.as_ptr() as u64, true);
                     let Some(b) = BROWSE.get().as_ref() else { return 1 };
-                    let next = if name == ".." { parent_of(&b.folder) } else { join(&b.folder, &name) };
+                    let next =
+                        if name == ".." { parent_of(&b.folder) } else { join(&b.folder, &name) };
                     // Not above the root the program gave.
                     if let Some(root) = &b.root
                         && !inside(&next, root)
@@ -994,7 +995,8 @@ fn browse(p: u64, unicode: bool) -> u64 {
     let root = pidl_path(rd64(p, 8));
     let title = text(rd64(p, 24), unicode).unwrap_or_default();
     let start = root.clone().unwrap_or_else(|| process::get().cwd.clone());
-    *BROWSE.get() = Some(Browse { folder: start, root, callback: rd64(p, 40), param: rd64(p, 48), unicode });
+    *BROWSE.get() =
+        Some(Browse { folder: start, root, callback: rd64(p, 40), param: rd64(p, 48), unicode });
     let lang = lang();
     let h = controls::code_dialog(
         owner,
@@ -1012,7 +1014,14 @@ fn browse(p: u64, unicode: bool) -> u64 {
         // LBS_NOTIFY | WS_BORDER | WS_VSCROLL
         let style = tab | 0x1 | 0x0080_0000 | crate::scroll::WS_VSCROLL;
         controls::add_control(h, "ListBox", "", style, ID_FOLDERS, Rect::new(12, 76, 396, 228));
-        controls::add_control(h, "Button", tr(lang, "winrun.ok"), tab | 0x1, IDOK, Rect::new(224, 318, 88, 28));
+        controls::add_control(
+            h,
+            "Button",
+            tr(lang, "winrun.ok"),
+            tab | 0x1,
+            IDOK,
+            Rect::new(224, 318, 88, 28),
+        );
         controls::add_control(
             h,
             "Button",
@@ -1035,7 +1044,8 @@ fn browse(p: u64, unicode: bool) -> u64 {
     }
     let display = rd64(p, 16);
     if display != 0 {
-        let name = if b.folder.len() <= 3 { b.folder.clone() } else { String::from(name_of(&b.folder)) };
+        let name =
+            if b.folder.len() <= 3 { b.folder.clone() } else { String::from(name_of(&b.folder)) };
         user::write_text(&name, display, 260, b.unicode);
     }
     wr32(p, 56, 0);
