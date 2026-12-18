@@ -40,6 +40,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "calculator"
+version = "1.0.0"
+dependencies = [
+ "foddi-calc",
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "claude"
 version = "0.1.0"
 dependencies = [
@@ -139,6 +149,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-calc"
+version = "0.1.0"
+dependencies = [
+ "foddi-math",
+]
+
+[[package]]
 name = "foddi-claude"
 version = "0.1.0"
 dependencies = [
@@ -188,6 +205,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-locale"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-math"
 version = "0.1.0"
 
 [[package]]
@@ -492,6 +513,19 @@ version = "0.1.0"
 name = "vmm"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "weather"
+version = "1.0.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-image",
+ "foddi-json",
+ "foddi-locale",
+ "foddi-math",
+ "foddi-tls",
  "libfoddi",
 ]
 

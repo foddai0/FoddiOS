@@ -1,0 +1,10 @@
+# Calculator
+calc.mode.standard = Standard
+calc.mode.scientific = Scientific
+calc.history.empty = No history yet
+calc.history.clear = Clear history
+calc.error.divide = Cannot divide by zero
+calc.error.undefined = Result is undefined
+calc.error.invalid = Invalid input
+calc.error.overflow = Overflow
+

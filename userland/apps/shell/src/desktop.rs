@@ -76,7 +76,6 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // `Display` is for apps that need no service (none yet)
 enum Service {
     /// Nothing besides the display (`service none` in `app.txt`).
     Display,
@@ -99,6 +98,9 @@ enum Service {
     Net,
     /// Disk management (`storaged`): the Disk Manager.
     Storage,
+    /// netd with a badge of its own, and the vfs (`service netfiles`: the
+    /// weather app's forecasts and saved places).
+    NetFiles,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -928,6 +930,7 @@ impl<'a> Desktop<'a> {
         let mut storage_cap = None;
         let net_grants;
         let monitor_grants;
+        let net_files_grants;
         let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
@@ -1010,6 +1013,21 @@ impl<'a> Desktop<'a> {
                 &monitor_grants[..n]
             }
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
+            Service::NetFiles => {
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        net_files_grants =
+                            [Grant::all(cap), Grant::all(h), Grant::only(crate::VFS, rights::SEND)];
+                        &net_files_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        &[Grant::all(cap)][..]
+                    }
+                }
+            }
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.

@@ -69,6 +69,7 @@ fn service(s: &str) -> &'static str {
         "updates" => "Updates",
         "net" => "Net",
         "monitor" => "Monitor",
+        "netfiles" => "NetFiles",
         "storage" => "Storage",
         other => panic!("unknown service `{other}` in an app.txt"),
     }
