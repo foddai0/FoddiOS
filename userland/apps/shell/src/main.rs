@@ -15,7 +15,8 @@
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
 //! notification card, passed on to Settings, 11 = the health monitor
-//! (passed on to Settings), 12 = the time service `timed` (SEND and
+//! (passed on to Settings), 12 = the optimization service `optimd`
+//! (passed on to Settings), 13 = the time service `timed` (SEND and
 //! GRANT, passed on to Settings). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!

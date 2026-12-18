@@ -430,14 +430,20 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   $(TIME_SCRIPT)
 
 # Date and time (end of the second boot, ADR-0045): a click on the
-# taskbar clock opens the calendar (its panel at 936,266), the arrow goes
-# to the next month, and the button opens Settings on the Date & time
+# taskbar clock opens the calendar (its panel at 936,286), the down arrow
+# goes to the next month, the title zooms out to the year, the March tile
+# zooms back in, the wheel pages on, and the button opens Settings on the
+# Date & time
 # page (window content from 66,80). There: "Sync now" asks the stand-in
 # time server again, the automatic switch goes off and on, and the time
 # zone row opens the list (Rome in view), where London is the fifth row.
 TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_calendar_open wait:1 \
   dump:build/screen-calendar-$$fw.ppm \
-  move:-2000,-2000 move:1236,386 press release until:shell:_calendar_Next wait:0.5 \
+  move:-2000,-2000 move:1236,370 press release until:shell:_calendar_Next wait:0.5 \
+  move:-2000,-2000 move:1050,370 press release until:shell:_calendar_Title until:(Year) wait:0.5 \
+  dump:build/screen-calendar-year-$$fw.ppm \
+  move:-2000,-2000 move:1141,430 press release until:shell:_calendar_Cell(2) until:-03_(Month) wait:0.5 \
+  wheel:1 until:shell:_calendar_scrolled until:-04_(Month) wait:0.5 \
   move:-2000,-2000 move:1016,705 press release until:settings:_page_time wait:1.5 \
   dump:build/screen-settings-time-$$fw.ppm \
   move:-2000,-2000 move:868,216 press release until:timed:_sync_asked until:timed:_local_time wait:1 \
@@ -824,7 +830,7 @@ test-boot: test-deps
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar opens Date & time settings" \
+	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
