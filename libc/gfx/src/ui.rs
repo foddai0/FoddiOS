@@ -321,12 +321,10 @@ pub fn icon_radius(size: i32, usual: i32) -> i32 {
 }
 
 /// An app icon's tile (ADR-0069): `fill`, flat in the upper part and a
-/// little deeper towards the bottom, with a faint light rim along the top
-/// edge, so the tile reads as a lit surface rather than a flat block of
-/// colour. The glyph goes on top.
+/// little deeper towards the bottom, so the tile reads as a lit surface
+/// rather than a flat block of colour. The glyph goes on top.
 pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
     let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
-    let white = Color::hex(0xffffff);
     let black = Color::hex(0x000000);
     let area = r.intersect(&c.clip());
     for y in area.y..area.bottom() {
@@ -340,9 +338,6 @@ pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
             }
         }
     }
-    // The rim: one pixel of light just inside the top edge.
-    let rim = Rect::new(r.x + radius / 2, r.y, r.w - radius, 1);
-    c.fill_rect_alpha(rim.intersect(&area), white, 38);
 }
 
 /// The moment of a moving wallpaper shown where it stands still (small
