@@ -11,6 +11,7 @@
 pub const VERSION: &str = "1.0.0";
 
 pub mod apps;
+pub mod backup;
 pub mod claude;
 pub mod device;
 pub mod display;

@@ -8,6 +8,32 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
+  `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
+  repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
+  and recovery code), backup, restore, retention and prune, checks, and
+  replication across several destinations with failover.
+- `backupd`, the backup service (S7 step 2): plans with a schedule and
+  retention, backups to folders on a USB disk or another volume with a
+  replica, restore of a snapshot, a folder or one file.
+- Settings > Backup (S7 step 2b): set up backups of the disk to a folder
+  with an optional second copy, see the recovery code, the destinations and
+  the versions, back up now and restore a version.
+- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
+  HTTPS; checked in the network boot test against stand-in servers, not yet
+  tried against the real services.
+- Settings > Backup can set up WebDAV and S3-compatible destinations (S7
+  step 3b: address, account, password or keys, region) and has a Forget
+  button (a second click confirms) that forgets the plan with its saved
+  passphrase and secrets (the backups themselves stay where they are);
+  the Claude API key and the web panel key are left out of the backups.
+- Backups to SMB shared folders (S7 step 4): meant for a NAS, a Windows PC or
+  another FoddiOS, over SMB 3 with signing and, when the server agrees,
+  encryption; tested so far only against FoddiOS's own SMB server (network
+  boot test).
+
 ## [1.0.0] — 2026-12-18
 
 The first public release, with a ready-to-boot ISO on GitHub Releases

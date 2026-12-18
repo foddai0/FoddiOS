@@ -122,7 +122,8 @@ product uses the NVD API but is not endorsed or certified by the NVD.
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
-AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
+its backups is experimental and unaudited too. Do not rely on them to
 protect real data. Remote administration (the web panel) and file sharing
 (SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
@@ -142,6 +143,9 @@ sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
 group of companies. Other names are trademarks of their owners and are used
 only to describe compatibility.
+Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
+Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
+endorsed by them and uses them only to name the services it can connect to.
 
 ## Disclaimer
 

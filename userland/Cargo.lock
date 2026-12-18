@@ -19,6 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "backupd"
+version = "0.1.0"
+dependencies = [
+ "foddi-backup",
+ "foddi-locale",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
 name = "browser"
 version = "0.1.0"
 dependencies = [
@@ -116,6 +126,14 @@ dependencies = [
 [[package]]
 name = "foddi-accounts"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-backup"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-smb",
+]
 
 [[package]]
 name = "foddi-claude"
@@ -430,6 +448,7 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-smb",
  "foddi-tls",
  "libfoddi",
 ]

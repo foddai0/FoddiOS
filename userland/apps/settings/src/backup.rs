@@ -1,0 +1,775 @@
+//! The Backup page (sidebar > Backup, S7 step 2b, ADR-0058). Without a
+//! plan it offers to set one up: where the backups go (a folder on any
+//! volume, such as the USB disk), an optional second destination that
+//! holds a copy, and the passphrase. Then it shows the recovery code once,
+//! the last run, each destination's state and the latest snapshots, with
+//! "Back up now" and a restore of a snapshot into
+//! `/disk/Restored backups/`. The work is done by `backupd`
+//! (`libfoddi::backup`).
+
+use crate::{CONTENT_W, CONTENT_X, Settings, Target};
+use core::fmt::Write;
+use foddi_gfx::ui::{self, ButtonKind, State, color};
+use foddi_gfx::{Canvas, Rect, icon, icons};
+use foddi_locale::{Text, time, tr, tr_fmt};
+use libfoddi::backup::{self as bk, TextBuf};
+use libfoddi::ipc::Handle;
+use libfoddi::{println, syscall};
+
+/// backupd's endpoint.
+pub const BACKUP: Handle = 10;
+/// Where the text object shared with backupd is mapped.
+const TEXT_BUF: u64 = 0x1200_0000;
+
+pub const FIELD_MAX: usize = 120;
+pub const PASS_MIN: usize = 8;
+const DEFAULT_DEST: &str = "/usb/FoddiOS-Backup";
+/// Restores go here; never backed up.
+const RESTORE_DIR: &str = "/disk/Restored backups";
+const MAX_DESTS: usize = 4;
+const SNAPS_SHOWN: usize = 4;
+
+// Set-up form: the kind of destination, then its fields in rows.
+const KIND_Y: i32 = 80 + 64;
+const ROW0_Y: i32 = 80 + 142;
+const ROW_PITCH: i32 = 70;
+const FIELD_H: i32 = 34;
+const FULL_W: i32 = CONTENT_W - 40;
+const HALF_W: i32 = (FULL_W - 16) / 2;
+
+/// Where the folder, WebDAV server, S3 bucket or SMB share is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Folder,
+    WebDav,
+    S3,
+    Smb,
+}
+const KINDS: [(Kind, &str); 4] = [
+    (Kind::Folder, "backup.kind.folder"),
+    (Kind::WebDav, "backup.kind.webdav"),
+    (Kind::S3, "backup.kind.s3"),
+    (Kind::Smb, "backup.kind.smb"),
+];
+
+fn kind_button(i: usize) -> Rect {
+    Rect::new(CONTENT_X + 20 + i as i32 * 118, KIND_Y, 110, 30)
+}
+
+// The slots of the form's text fields.
+const F_DEST: usize = 0;
+const F_COPY: usize = 1;
+const F_PASS: usize = 2;
+const F_USER: usize = 3;
+const F_SECRET: usize = 4;
+const F_REGION: usize = 5;
+const SLOTS: usize = 6;
+
+/// A field of the form: its slot, where it is (row, left or right half or
+/// the whole row), its label and its placeholder.
+struct Field {
+    slot: usize,
+    row: i32,
+    /// 0 the whole row, 1 the left half, 2 the right half.
+    half: u8,
+    label: &'static str,
+    hint: &'static str,
+}
+
+const fn fld(slot: usize, row: i32, half: u8, label: &'static str, hint: &'static str) -> Field {
+    Field { slot, row, half, label, hint }
+}
+
+const FOLDER_FORM: [Field; 3] = [
+    fld(F_DEST, 0, 0, "backup.dest", "backup.dest.hint"),
+    fld(F_COPY, 1, 0, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 2, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+const WEBDAV_FORM: [Field; 5] = [
+    fld(F_DEST, 0, 0, "backup.webdav.url", "backup.webdav.url.hint"),
+    fld(F_USER, 1, 1, "backup.webdav.user", "backup.webdav.user.hint"),
+    fld(F_SECRET, 1, 2, "backup.webdav.password", "backup.webdav.password.hint"),
+    fld(F_COPY, 2, 0, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+const S3_FORM: [Field; 6] = [
+    fld(F_DEST, 0, 0, "backup.s3.url", "backup.s3.url.hint"),
+    fld(F_USER, 1, 1, "backup.s3.key", "backup.s3.key.hint"),
+    fld(F_SECRET, 1, 2, "backup.s3.secret", "backup.s3.secret.hint"),
+    fld(F_REGION, 2, 1, "backup.s3.region", "backup.s3.region.hint"),
+    fld(F_COPY, 2, 2, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+
+const SMB_FORM: [Field; 6] = [
+    fld(F_DEST, 0, 0, "backup.smb.url", "backup.smb.url.hint"),
+    fld(F_USER, 1, 1, "backup.webdav.user", "backup.smb.user.hint"),
+    fld(F_SECRET, 1, 2, "backup.webdav.password", "backup.smb.password.hint"),
+    fld(F_REGION, 2, 1, "backup.smb.domain", "backup.smb.domain.hint"),
+    fld(F_COPY, 2, 2, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+
+fn form(kind: Kind) -> &'static [Field] {
+    match kind {
+        Kind::Folder => &FOLDER_FORM,
+        Kind::WebDav => &WEBDAV_FORM,
+        Kind::S3 => &S3_FORM,
+        Kind::Smb => &SMB_FORM,
+    }
+}
+
+fn rows(kind: Kind) -> i32 {
+    form(kind).iter().map(|f| f.row).max().unwrap_or(0) + 1
+}
+
+fn field_rect(f: &Field) -> Rect {
+    let y = ROW0_Y + f.row * ROW_PITCH;
+    let x = CONTENT_X + 20;
+    // The passphrase leaves room for the button.
+    let w = if f.slot == F_PASS { FULL_W - 140 } else { FULL_W };
+    match f.half {
+        1 => Rect::new(x, y, HALF_W, FIELD_H),
+        2 => Rect::new(x + HALF_W + 16, y, HALF_W, FIELD_H),
+        _ => Rect::new(x, y, w, FIELD_H),
+    }
+}
+
+fn setup_card(kind: Kind) -> Rect {
+    Rect::new(CONTENT_X, 80, CONTENT_W, ROW0_Y - 80 + rows(kind) * ROW_PITCH - 16)
+}
+
+fn setup_button(kind: Kind) -> Rect {
+    Rect::new(CONTENT_X + CONTENT_W - 20 - 120, ROW0_Y + (rows(kind) - 1) * ROW_PITCH, 120, FIELD_H)
+}
+
+/// Whether the slot holds a secret (shown masked, wiped after the setup).
+fn secret_slot(slot: usize) -> bool {
+    slot == F_PASS || slot == F_SECRET
+}
+// With a plan.
+const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
+const RUN_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 29, 140, 34);
+const FORGET_BUTTON: Rect = Rect::new(RUN_BUTTON.x - 12 - 120, 80 + 29, 120, 34);
+const CODE_CARD: Rect = Rect::new(CONTENT_X, 184, CONTENT_W, 96);
+const CODE_DONE: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 184 + 50, 100, 34);
+const ROW_H: i32 = 30;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Kind(Kind),
+    Field(usize),
+    SetUp,
+    RunNow,
+    Forget,
+    CodeDone,
+    Restore(usize),
+}
+
+pub struct Page {
+    /// backupd's status words; `None` when it does not answer.
+    pub status: Option<[u64; 6]>,
+    pub dests: [Text<FIELD_MAX>; MAX_DESTS],
+    pub dest_count: usize,
+    /// The newest snapshots, newest first: (position, time ms, files).
+    pub snaps: [(usize, u64, u64); SNAPS_SHOWN],
+    pub snap_count: usize,
+    /// The form: the kind of destination, the fields by slot (`F_*`) and
+    /// the focused slot.
+    pub kind: Kind,
+    pub fields: [Text<FIELD_MAX>; SLOTS],
+    pub focus: usize,
+    /// The recovery code, shown once after the setup.
+    pub code: Option<Text<32>>,
+    /// The last thing that happened (catalog key, is an error).
+    pub note: Option<(&'static str, bool)>,
+    /// "Back up now" was pressed: the run starts after the next redraw.
+    pub running: bool,
+    /// Set up pressed: runs after the next redraw, which says so.
+    pub setting_up: bool,
+    /// Forget was pressed once: the next press forgets the plan.
+    pub forget_armed: bool,
+}
+
+impl Page {
+    pub fn new() -> Page {
+        let mut fields =
+            [Text::new(), Text::new(), Text::new(), Text::new(), Text::new(), Text::new()];
+        let _ = fields[F_DEST].write_str(DEFAULT_DEST);
+        Page {
+            status: None,
+            dests: [Text::new(), Text::new(), Text::new(), Text::new()],
+            dest_count: 0,
+            snaps: [(0, 0, 0); SNAPS_SHOWN],
+            snap_count: 0,
+            kind: Kind::Folder,
+            fields,
+            focus: F_PASS,
+            code: None,
+            note: None,
+            running: false,
+            setting_up: false,
+            forget_armed: false,
+        }
+    }
+
+    fn has_plan(&self) -> bool {
+        self.status.is_some_and(|s| s[0] == bk::STATE_READY)
+    }
+
+    pub fn reload(&mut self) {
+        self.status = bk::call(BACKUP, bk::BK_STATUS).ok().map(|m| m.data);
+        self.dest_count = 0;
+        self.snap_count = 0;
+        if !self.has_plan() {
+            return;
+        }
+        let Ok(mut buf) = TextBuf::new(TEXT_BUF) else { return };
+        if let Ok(r) = buf.call(BACKUP, bk::BK_PLAN, "") {
+            for line in buf.text(&r).lines() {
+                if let Some(rest) = line.strip_prefix("destination ")
+                    && self.dest_count < MAX_DESTS
+                {
+                    let addr = rest.split_once(' ').map_or(rest, |(_, a)| a);
+                    // Without the options (user=, region=, key=).
+                    let addr = addr.split_whitespace().next().unwrap_or("");
+                    let mut t = Text::new();
+                    let _ = t.write_str(addr);
+                    self.dests[self.dest_count] = t;
+                    self.dest_count += 1;
+                }
+            }
+        }
+        if let Ok(r) = buf.call(BACKUP, bk::BK_SNAPSHOTS, "") {
+            let text = buf.text(&r);
+            let total = text.lines().count();
+            for (i, line) in text.lines().enumerate().skip(total.saturating_sub(SNAPS_SHOWN)) {
+                let mut w = line.split(' ').map(|x| x.parse::<u64>().unwrap_or(0));
+                let (t, files) = (w.next().unwrap_or(0), w.next().unwrap_or(0));
+                self.snaps[self.snap_count] = (i, t, files);
+                self.snap_count += 1;
+            }
+            // Newest first.
+            self.snaps[..self.snap_count].reverse();
+            println!("settings: backup: {} destination(s), {} snapshot(s)", self.dest_count, total);
+        }
+    }
+}
+
+fn snap_row(i: usize, top: i32) -> Rect {
+    Rect::new(CONTENT_X + 8, top + 44 + i as i32 * ROW_H, CONTENT_W - 16, ROW_H)
+}
+
+fn restore_button(i: usize, top: i32) -> Rect {
+    let r = snap_row(i, top);
+    Rect::new(r.right() - 12 - 96, r.y + 2, 96, r.h - 4)
+}
+
+fn date_text(ms: u64, out: &mut Text<24>) {
+    let d = time::local(syscall::time_zone(), ms);
+    let _ = write!(out, "{:02}/{:02}/{} {:02}:{:02}", d.day, d.month, d.year, d.hour, d.minute);
+}
+
+impl Settings<'_> {
+    fn backup_lists_top(&self) -> (i32, i32) {
+        let top = if self.backup.code.is_some() {
+            CODE_CARD.bottom() + 12
+        } else {
+            STATUS_CARD.bottom() + 12
+        };
+        let dests_h = 44 + self.backup.dest_count.max(1) as i32 * ROW_H + 8;
+        (top, top + dests_h + 12)
+    }
+
+    pub fn backup_target(&self, x: i32, y: i32) -> Option<Target> {
+        let b = &self.backup;
+        b.status?;
+        if !b.has_plan() {
+            if let Some(i) = (0..KINDS.len()).find(|&i| kind_button(i).contains(x, y)) {
+                return Some(Target::Backup(Action::Kind(KINDS[i].0)));
+            }
+            if let Some(f) = form(b.kind).iter().find(|f| field_rect(f).contains(x, y)) {
+                return Some(Target::Backup(Action::Field(f.slot)));
+            }
+            return setup_button(b.kind).contains(x, y).then_some(Target::Backup(Action::SetUp));
+        }
+        if RUN_BUTTON.contains(x, y) && !b.running {
+            return Some(Target::Backup(Action::RunNow));
+        }
+        if FORGET_BUTTON.contains(x, y) && !b.running {
+            return Some(Target::Backup(Action::Forget));
+        }
+        if b.code.is_some() && CODE_DONE.contains(x, y) {
+            return Some(Target::Backup(Action::CodeDone));
+        }
+        let (_, snaps_top) = self.backup_lists_top();
+        (0..b.snap_count)
+            .find(|&i| restore_button(i, snaps_top).contains(x, y))
+            .map(|i| Target::Backup(Action::Restore(i)))
+    }
+
+    pub fn draw_backup(&self, c: &mut Canvas) {
+        let f = self.f;
+        let l = self.lang;
+        let b = &self.backup;
+        self.title(c, tr(l, "settings.nav.backup"));
+        let Some(st) = b.status else {
+            let r = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
+            self.head(
+                c,
+                r,
+                icons::FILE_ARCHIVE,
+                tr(l, "backup.title"),
+                tr(l, "backup.unavailable"),
+            );
+            return;
+        };
+        if !b.has_plan() {
+            let r = setup_card(b.kind);
+            Self::card(c, r, State::Normal);
+            f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "backup.setup"), color::foreground());
+            f.regular14.draw(c, r.x + 20, r.y + 48, tr(l, "backup.setup.desc"), color::muted());
+            for (i, (kind, key)) in KINDS.iter().enumerate() {
+                let kind_style =
+                    if *kind == b.kind { ButtonKind::Primary } else { ButtonKind::Secondary };
+                ui::button(
+                    c,
+                    &f.regular14,
+                    kind_button(i),
+                    tr(l, key),
+                    kind_style,
+                    self.state(Target::Backup(Action::Kind(*kind))),
+                );
+            }
+            for fd in form(b.kind) {
+                let fr = field_rect(fd);
+                f.regular14.draw(c, fr.x, fr.y - 10, tr(l, fd.label), color::foreground());
+                let mut masked = Text::<FIELD_MAX>::new();
+                let shown = if secret_slot(fd.slot) {
+                    for _ in 0..b.fields[fd.slot].as_str().chars().count() {
+                        let _ = masked.write_char('*');
+                    }
+                    masked.as_str()
+                } else {
+                    b.fields[fd.slot].as_str()
+                };
+                let focused = b.focus == fd.slot;
+                ui::text_field(c, &f.regular14, fr, shown, tr(l, fd.hint), focused, focused);
+            }
+            ui::button(
+                c,
+                &f.medium14,
+                setup_button(b.kind),
+                tr(l, if b.setting_up { "backup.setting_up" } else { "backup.setup.button" }),
+                ButtonKind::Primary,
+                self.state(Target::Backup(Action::SetUp)),
+            );
+            let mut y = r.bottom() + 24;
+            if let Some((key, error)) = b.note {
+                let tint = if error { color::danger() } else { color::muted() };
+                f.regular14.draw(c, r.x + 4, y, tr(l, key), tint);
+                y += 24;
+            }
+            // What the user must know before choosing a passphrase.
+            let notice = tr(
+                l,
+                match b.kind {
+                    Kind::Folder => "backup.notice",
+                    Kind::Smb => "backup.notice.smb",
+                    _ => "backup.notice.net",
+                },
+            );
+            f.regular14.draw_wrapped(c, r.x + 4, y, r.w - 8, 18, notice, color::muted());
+            return;
+        }
+
+        // The last run.
+        let r = STATUS_CARD;
+        Self::card(c, r, State::Normal);
+        let (glyph, tint, key) = match (st[2], st[3] as i64) {
+            (0, _) => (icons::INFO, color::muted(), "backup.never"),
+            (_, 0) => (icons::CIRCLE_CHECK, color::success(), "backup.last"),
+            _ => (icons::CIRCLE_ALERT, color::warning(), "backup.failed"),
+        };
+        icon::draw(c, glyph, r.x + 20, r.y + 18, 20, tint);
+        let mut when = Text::<24>::new();
+        if st[2] != 0 {
+            date_text(st[2], &mut when);
+        }
+        let mut line = [0u8; 96];
+        f.medium14.draw(
+            c,
+            r.x + 52,
+            r.y + 32,
+            tr_fmt(l, key, when.as_str(), &mut line),
+            color::foreground(),
+        );
+        let mut n = Text::<8>::new();
+        let _ = write!(n, "{}", st[1]);
+        let mut line2 = [0u8; 96];
+        let count = tr_fmt(l, "backup.snapshots", n.as_str(), &mut line2);
+        f.regular14.draw(c, r.x + 52, r.y + 54, count, color::muted());
+        f.regular14.draw(c, r.x + 52, r.y + 74, tr(l, "backup.experimental"), color::muted());
+        let label = if b.running { "backup.running" } else { "backup.run" };
+        ui::button(
+            c,
+            &f.medium14,
+            RUN_BUTTON,
+            tr(l, label),
+            ButtonKind::Secondary,
+            self.state(Target::Backup(Action::RunNow)),
+        );
+        ui::button(
+            c,
+            &f.medium14,
+            FORGET_BUTTON,
+            tr(l, "backup.forget"),
+            ButtonKind::Secondary,
+            self.state(Target::Backup(Action::Forget)),
+        );
+
+        // The recovery code, once.
+        if let Some(code) = &b.code {
+            let r = CODE_CARD;
+            Self::card(c, r, State::Normal);
+            f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "backup.code"), color::foreground());
+            f.medium20.draw(c, r.x + 20, r.y + 74, code.as_str(), color::nav_active_text());
+            f.regular14.draw(c, r.x + 20, r.y + 48, tr(l, "backup.code.desc"), color::muted());
+            ui::button(
+                c,
+                &f.medium14,
+                CODE_DONE,
+                tr(l, "backup.code.done"),
+                ButtonKind::Primary,
+                self.state(Target::Backup(Action::CodeDone)),
+            );
+        }
+
+        // Destinations: the first holds the backups, the others copies.
+        let (top, snaps_top) = self.backup_lists_top();
+        let r = Rect::new(CONTENT_X, top, CONTENT_W, snaps_top - 12 - top);
+        Self::card(c, r, State::Normal);
+        f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "backup.dests"), color::foreground());
+        for i in 0..b.dest_count {
+            let y = r.y + 44 + i as i32 * ROW_H;
+            let role = if i == 0 { "backup.role.main" } else { "backup.role.copy" };
+            let state = match (st[2], bk::outcome(st[5], i)) {
+                (0, _) => "backup.out.none",
+                (_, bk::OUT_WRITTEN) => "backup.out.written",
+                (_, bk::OUT_MIRRORED) => "backup.out.mirrored",
+                (_, bk::OUT_FAILED) => "backup.out.failed",
+                _ => "backup.out.unreachable",
+            };
+            f.regular14.draw_centered_v(c, r.x + 20, y, ROW_H, tr(l, role), color::muted());
+            f.regular14.draw_centered_v(
+                c,
+                r.x + 120,
+                y,
+                ROW_H,
+                b.dests[i].as_str(),
+                color::foreground(),
+            );
+            let s = tr(l, state);
+            let w = f.regular14.width(s);
+            f.regular14.draw_centered_v(c, r.right() - 20 - w, y, ROW_H, s, color::muted());
+        }
+
+        // The newest snapshots, each with a restore button.
+        let h = 44 + b.snap_count.max(1) as i32 * ROW_H + 8;
+        let r = Rect::new(CONTENT_X, snaps_top, CONTENT_W, h);
+        Self::card(c, r, State::Normal);
+        f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "backup.history"), color::foreground());
+        for i in 0..b.snap_count {
+            let (_, t, files) = b.snaps[i];
+            let row = snap_row(i, snaps_top);
+            let mut d = Text::<24>::new();
+            date_text(t, &mut d);
+            let mut text = Text::<64>::new();
+            let mut nb = [0u8; 48];
+            let mut n = Text::<12>::new();
+            let _ = write!(n, "{files}");
+            let _ =
+                write!(text, "{}  {}", d.as_str(), tr_fmt(l, "backup.files", n.as_str(), &mut nb));
+            f.regular14.draw_centered_v(
+                c,
+                row.x + 12,
+                row.y,
+                row.h,
+                text.as_str(),
+                color::foreground(),
+            );
+            ui::button(
+                c,
+                &f.regular14,
+                restore_button(i, snaps_top),
+                tr(l, "backup.restore"),
+                ButtonKind::Secondary,
+                self.state(Target::Backup(Action::Restore(i))),
+            );
+        }
+        if let Some((key, error)) = b.note {
+            let tint = if error { color::danger() } else { color::muted() };
+            f.regular14.draw_wrapped(c, r.x + 4, r.bottom() + 24, r.w - 8, 18, tr(l, key), tint);
+        }
+    }
+
+    /// A key typed on the Backup page's form.
+    pub fn backup_key(&mut self, k: u32) -> bool {
+        use libfoddi::display::key;
+        if self.page != crate::Page::Section(crate::NAV_BACKUP)
+            || self.backup.status.is_none()
+            || self.backup.setting_up
+        {
+            return false;
+        }
+        // With a plan, Enter closes the recovery code, then backs up now.
+        if self.backup.has_plan() {
+            if k != key::ENTER || self.backup.running {
+                return false;
+            }
+            let a = if self.backup.code.is_some() { Action::CodeDone } else { Action::RunNow };
+            self.backup_activate(a);
+            return true;
+        }
+        let b = &mut self.backup;
+        if k == key::ENTER {
+            b.setting_up = true;
+            return true;
+        }
+        if k == key::TAB {
+            let order = form(b.kind);
+            let at = order.iter().position(|f| f.slot == b.focus).unwrap_or(0);
+            b.focus = order[(at + 1) % order.len()].slot;
+            return true;
+        }
+        let field = &mut b.fields[b.focus];
+        if k == key::BACKSPACE {
+            let s = field.as_str();
+            let Some((i, _)) = s.char_indices().last() else { return false };
+            let mut shorter = Text::<FIELD_MAX>::new();
+            let _ = shorter.write_str(&s[..i]);
+            *field = shorter;
+        } else if let Some(ch) = char::from_u32(k).filter(|c| (' '..='~').contains(c)) {
+            if field.write_char(ch).is_err() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        b.note = None;
+        true
+    }
+
+    /// Sets the plan up (after the page said so).
+    pub fn backup_setup(&mut self) {
+        let b = &mut self.backup;
+        b.setting_up = false;
+        let kind = b.kind;
+        let field = |slot: usize| {
+            let mut t = Text::<FIELD_MAX>::new();
+            let _ = t.write_str(b.fields[slot].as_str().trim());
+            t
+        };
+        let (dest, copy, user, region) =
+            (field(F_DEST), field(F_COPY), field(F_USER), field(F_REGION));
+        let (dest, copy, user, region) =
+            (dest.as_str(), copy.as_str(), user.as_str(), region.as_str());
+        let secret = b.fields[F_SECRET].as_str();
+        let pass = b.fields[F_PASS].as_str();
+        let folder_ok = |p: &str| p.starts_with('/') && p.matches('/').count() >= 2;
+        let dest_ok = match kind {
+            Kind::Folder => folder_ok(dest),
+            Kind::WebDav | Kind::S3 => {
+                dest.starts_with("https://")
+                    && dest.len() > 8
+                    && !dest.contains(char::is_whitespace)
+                    // No user info in the address: it would be kept and
+                    // logged outside the secrets file.
+                    && !dest[8..].split('/').next().unwrap_or("").contains('@')
+            }
+            // smb://host/share, a folder inside it optional.
+            Kind::Smb => {
+                dest.strip_prefix("smb://").is_some_and(|rest| {
+                    let host = rest.split('/').next().unwrap_or("");
+                    !host.is_empty()
+                        && !host.contains('@')
+                        && rest.split('/').nth(1).is_some_and(|share| !share.is_empty())
+                }) && !dest.contains(char::is_whitespace)
+            }
+        };
+        if !dest_ok || (!copy.is_empty() && !folder_ok(copy)) {
+            b.note = Some((
+                if kind == Kind::Folder { "backup.err.folder" } else { "backup.err.url" },
+                true,
+            ));
+            return;
+        }
+        let bad_word = |t: &str| t.is_empty() || t.contains(char::is_whitespace);
+        if kind != Kind::Folder
+            && (bad_word(user) || bad_word(secret) || region.contains(char::is_whitespace))
+        {
+            b.note = Some(("backup.err.account", true));
+            return;
+        }
+        if pass.chars().count() < PASS_MIN {
+            b.note = Some(("backup.err.short", true));
+            return;
+        }
+        // The whole data disk, but not the backups and restores kept on it.
+        let mut req = Text::<1024>::new();
+        let _ = write!(req, "{pass}\nname System\nsource /disk\nexclude {RESTORE_DIR}\n");
+        // Keys that only work on this computer stay out of the backups.
+        let _ = req.write_str("exclude /disk/FoddiOS/claude-key\nexclude /disk/FoddiOS/tls\n");
+        for d in [dest, copy] {
+            if d.starts_with("/disk/") {
+                let _ = writeln!(req, "exclude {d}");
+            }
+        }
+        let _ = writeln!(req, "schedule daily 02:30");
+        match kind {
+            Kind::Folder => {
+                let _ = writeln!(req, "destination folder {dest}");
+            }
+            Kind::WebDav => {
+                let _ = writeln!(req, "destination webdav {dest} user={user}\nsecret 1 {secret}");
+            }
+            Kind::S3 => {
+                let region = if region.is_empty() { "us-east-1" } else { region };
+                let _ = writeln!(
+                    req,
+                    "destination s3 {dest} region={region} key={user}\nsecret 1 {secret}"
+                );
+            }
+            Kind::Smb => {
+                let _ = write!(req, "destination smb {dest} user={user}");
+                if !region.is_empty() {
+                    let _ = write!(req, " domain={region}");
+                }
+                let _ = writeln!(req, "\nsecret 1 {secret}");
+            }
+        }
+        if !copy.is_empty() {
+            let _ = writeln!(req, "destination folder {copy}");
+        }
+        let result = TextBuf::new(TEXT_BUF).and_then(|mut buf| {
+            let r = buf.call(BACKUP, bk::BK_SETUP, req.as_str());
+            let code = r.map(|r| {
+                let mut t = Text::<32>::new();
+                let _ = t.write_str(buf.text(&r));
+                t
+            });
+            buf.clear();
+            code
+        });
+        // Settings does not keep the passphrase in memory.
+        req.wipe();
+        b.fields[F_PASS].wipe();
+        b.fields[F_SECRET].wipe();
+        match result {
+            Ok(code) => {
+                println!("settings: backup: set up to {dest}");
+                b.fields[F_USER] = Text::new();
+                b.fields[F_REGION] = Text::new();
+                b.code = (!code.as_str().is_empty()).then_some(code);
+                b.note = None;
+            }
+            Err(e) => {
+                println!("settings: backup: setup refused: error {e}");
+                b.note = Some(if e == syscall::EACCES {
+                    ("backup.err.passphrase", true)
+                } else {
+                    ("backup.err.setup", true)
+                });
+            }
+        }
+        self.backup.reload();
+    }
+
+    /// Runs the plan (after the page said so).
+    pub fn backup_run(&mut self) {
+        self.backup.running = false;
+        println!("settings: backup: run now");
+        let result = TextBuf::new(TEXT_BUF).and_then(|mut buf| buf.call(BACKUP, bk::BK_RUN, ""));
+        self.backup.note = match result {
+            Ok(r) => {
+                println!("settings: backup: done, {} files", r.data[1]);
+                None
+            }
+            Err(e) => {
+                println!("settings: backup: run failed: error {e}");
+                Some(("backup.err.run", true))
+            }
+        };
+        self.backup.reload();
+    }
+
+    pub fn backup_activate(&mut self, a: Action) {
+        if !matches!(a, Action::Forget) {
+            self.backup.forget_armed = false;
+        }
+        match a {
+            Action::Kind(k) => {
+                let b = &mut self.backup;
+                if b.kind != k {
+                    b.kind = k;
+                    b.note = None;
+                    // A folder path is no address, and the other way round.
+                    b.fields[F_DEST] = Text::new();
+                    // An account of one kind is no account of the other.
+                    b.fields[F_SECRET].wipe();
+                    b.fields[F_USER] = Text::new();
+                    b.fields[F_REGION] = Text::new();
+                    if k == Kind::Folder {
+                        let _ = b.fields[F_DEST].write_str(DEFAULT_DEST);
+                    }
+                    b.focus = F_DEST;
+                    println!("settings: backup: kind {:?}", k);
+                }
+            }
+            Action::Field(i) => self.backup.focus = i,
+            Action::SetUp => self.backup.setting_up = true,
+            Action::RunNow => self.backup.running = true,
+            Action::Forget if !self.backup.forget_armed => {
+                self.backup.forget_armed = true;
+                self.backup.note = Some(("backup.forget.confirm", true));
+                println!("settings: backup: forget armed");
+            }
+            Action::Forget => {
+                self.backup.forget_armed = false;
+                // The plan, the saved passphrase and secrets go; the backups
+                // stay where they are.
+                let ok = bk::call(BACKUP, bk::BK_FORGET).is_ok();
+                println!("settings: backup: forget {}", if ok { "done" } else { "failed" });
+                self.backup.code = None;
+                self.backup.note =
+                    Some(if ok { ("backup.forgotten", false) } else { ("backup.err.setup", true) });
+                self.backup.reload();
+            }
+            Action::CodeDone => self.backup.code = None,
+            Action::Restore(i) => {
+                let (pos, t, _) = self.backup.snaps[i];
+                let mut d = Text::<24>::new();
+                let dt = time::local(syscall::time_zone(), t);
+                let _ = write!(
+                    d,
+                    "{}-{:02}-{:02} {:02}.{:02}",
+                    dt.year, dt.month, dt.day, dt.hour, dt.minute
+                );
+                let mut req = Text::<128>::new();
+                let _ = write!(req, "{pos}\n\n{RESTORE_DIR}/{}\n", d.as_str());
+                let result = TextBuf::new(TEXT_BUF)
+                    .and_then(|mut buf| buf.call(BACKUP, bk::BK_RESTORE, req.as_str()));
+                self.backup.note = Some(match result {
+                    Ok(r) => {
+                        println!("settings: backup: restored {} files", r.data[1]);
+                        ("backup.restored", false)
+                    }
+                    Err(e) => {
+                        println!("settings: backup: restore failed: error {e}");
+                        ("backup.err.restore", true)
+                    }
+                });
+            }
+        }
+    }
+}

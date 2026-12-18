@@ -1,10 +1,11 @@
-//! NTLMv2 authentication, server side ([MS-NLMP]).
+//! NTLMv2 authentication ([MS-NLMP]), both sides.
 //!
 //! The server sends a CHALLENGE message, the client answers with an
 //! AUTHENTICATE message proving it knows the password; both then derive
 //! the same session key, which SMB uses to sign messages. Only NTLMv2
 //! responses with extended session security are accepted (NTLMv1 and LM
-//! are refused).
+//! are refused) and sent (the client half, used by the SMB backup
+//! destination).
 
 use crate::le;
 use crate::util::{utf16_encode, utf16_upper};
@@ -237,10 +238,32 @@ fn derive(key: &[u8; 16], magic: &[u8]) -> [u8; 16] {
     out
 }
 
+const CLIENT_SIGN: &[u8] = b"session key to client-to-server signing key magic constant\0";
+const CLIENT_SEAL: &[u8] = b"session key to client-to-server sealing key magic constant\0";
+const SERVER_SIGN: &[u8] = b"session key to server-to-client signing key magic constant\0";
+const SERVER_SEAL: &[u8] = b"session key to server-to-client sealing key magic constant\0";
+
 /// The server's NTLM signature over `data` with sequence number `seq`
 /// (used for SPNEGO's mechListMIC), with extended session security.
 pub fn server_signature(exported: &[u8; 16], flags: u32, seq: u32, data: &[u8]) -> [u8; 16] {
-    let sign = derive(exported, b"session key to server-to-client signing key magic constant\0");
+    signature(exported, flags, seq, data, SERVER_SIGN, SERVER_SEAL)
+}
+
+/// The client's NTLM signature, as [`server_signature`] in the other
+/// direction.
+pub fn client_signature(exported: &[u8; 16], flags: u32, seq: u32, data: &[u8]) -> [u8; 16] {
+    signature(exported, flags, seq, data, CLIENT_SIGN, CLIENT_SEAL)
+}
+
+fn signature(
+    exported: &[u8; 16],
+    flags: u32,
+    seq: u32,
+    data: &[u8],
+    sign_magic: &[u8],
+    seal_magic: &[u8],
+) -> [u8; 16] {
+    let sign = derive(exported, sign_magic);
     let mut mac = Hmac::<Md5>::new(&sign);
     mac.update(&seq.to_le_bytes());
     mac.update(data);
@@ -250,13 +273,13 @@ pub fn server_signature(exported: &[u8; 16], flags: u32, seq: u32, data: &[u8]) 
     checksum.copy_from_slice(&digest[..8]);
     if flags & NEGOTIATE_KEY_EXCH != 0 {
         let seal = if flags & NEGOTIATE_128 != 0 {
-            derive(exported, b"session key to server-to-client sealing key magic constant\0")
+            derive(exported, seal_magic)
         } else {
             // 56- and 40-bit sealing keys are not offered by modern
             // clients; fall back to the 128-bit derivation's input size.
             let mut k = [0u8; 16];
             k[..7].copy_from_slice(&exported[..7]);
-            derive(&k, b"session key to server-to-client sealing key magic constant\0")
+            derive(&k, seal_magic)
         };
         Rc4::new(&seal).apply(&mut checksum);
     }
@@ -265,6 +288,206 @@ pub fn server_signature(exported: &[u8; 16], flags: u32, seq: u32, data: &[u8]) 
     out[4..12].copy_from_slice(&checksum);
     out[12..].copy_from_slice(&seq.to_le_bytes());
     out
+}
+
+/// The flags a client asks for: Unicode, NTLMv2 with extended session
+/// security, signing, 128-bit keys and key exchange.
+pub const CLIENT_FLAGS: u32 = NEGOTIATE_UNICODE
+    | REQUEST_TARGET
+    | NEGOTIATE_SIGN
+    | NEGOTIATE_NTLM
+    | NEGOTIATE_ALWAYS_SIGN
+    | NEGOTIATE_EXTENDED_SESSIONSECURITY
+    | NEGOTIATE_TARGET_INFO
+    | NEGOTIATE_VERSION
+    | NEGOTIATE_128
+    | NEGOTIATE_KEY_EXCH
+    | NEGOTIATE_56;
+
+/// The version a client announces: 10.0, build 0, NTLM revision 15.
+const VERSION: [u8; 8] = [10, 0, 0, 0, 0, 0, 0, 15];
+
+/// Builds a client's NEGOTIATE message (no domain or workstation) at the
+/// start of `out`; returns its length.
+pub fn negotiate(out: &mut [u8]) -> Option<usize> {
+    let m = out.get_mut(..40)?;
+    m.fill(0);
+    m[..8].copy_from_slice(SIGNATURE);
+    le::put32(m, 8, 1);
+    le::put32(m, 12, CLIENT_FLAGS);
+    // Empty domain and workstation fields point just past the header.
+    le::put32(m, 20, 40);
+    le::put32(m, 28, 40);
+    m[32..40].copy_from_slice(&VERSION);
+    Some(40)
+}
+
+/// The parts of a server's CHALLENGE message a client needs.
+pub struct Challenge<'a> {
+    pub flags: u32,
+    pub server_challenge: [u8; 8],
+    pub target_info: &'a [u8],
+}
+
+impl<'a> Challenge<'a> {
+    pub fn parse(msg: &'a [u8]) -> Option<Challenge<'a>> {
+        if msg.len() < 48 || &msg[..8] != SIGNATURE || le::u32(msg, 8) != 2 {
+            return None;
+        }
+        let mut server_challenge = [0u8; 8];
+        server_challenge.copy_from_slice(&msg[24..32]);
+        Some(Challenge { flags: le::u32(msg, 20), server_challenge, target_info: field(msg, 40)? })
+    }
+
+    /// The server's timestamp (MsvAvTimestamp), if it sent one.
+    pub fn timestamp(&self) -> Option<u64> {
+        let mut info = self.target_info;
+        while info.len() >= 4 {
+            let (id, len) = (le::u16(info, 0), le::u16(info, 2) as usize);
+            let value = info.get(4..4 + len)?;
+            if id == 0 {
+                break;
+            }
+            if id == 7 && len == 8 {
+                return Some(le::u64(value, 0));
+            }
+            info = &info[4 + len..];
+        }
+        None
+    }
+}
+
+/// What the client keeps from its AUTHENTICATE message.
+pub struct Authenticated {
+    /// The message's length at the start of the output buffer.
+    pub len: usize,
+    /// The negotiated flags.
+    pub flags: u32,
+    /// The exported session key, which SMB derives its keys from.
+    pub exported: [u8; 16],
+}
+
+/// The random values an AUTHENTICATE message needs: the client
+/// challenge and, with key exchange, the exported session key.
+pub struct ClientRandom {
+    pub client_challenge: [u8; 8],
+    pub session_key: [u8; 16],
+}
+
+/// Builds a client's AUTHENTICATE message answering `challenge_msg` at
+/// the start of `out`, with an NTLMv2 response for `user`/`domain` and
+/// the password behind `nt_hash`, and a MIC over the three messages.
+/// `time` (FILETIME) is used when the server sent no timestamp.
+#[allow(clippy::too_many_arguments)]
+pub fn authenticate(
+    out: &mut [u8],
+    negotiate_msg: &[u8],
+    challenge_msg: &[u8],
+    nt_hash: &[u8; 16],
+    user: &str,
+    domain: &str,
+    random: &ClientRandom,
+    time: u64,
+) -> Option<Authenticated> {
+    const HEADER: usize = 88;
+    let ch = Challenge::parse(challenge_msg)?;
+    if ch.flags & NEGOTIATE_EXTENDED_SESSIONSECURITY == 0 {
+        return None;
+    }
+    let flags = ch.flags & CLIENT_FLAGS | NEGOTIATE_UNICODE | NEGOTIATE_EXTENDED_SESSIONSECURITY;
+    let server_time = ch.timestamp();
+    let key = ntowf_v2(nt_hash, user, domain);
+    // The NTLMv2 response: NTProofStr, then the blob with the server's
+    // AV pairs, to which the client adds MsvAvFlags (MIC present) when the
+    // server sent a timestamp.
+    let mut blob = [0u8; 1024];
+    blob[..2].copy_from_slice(&[1, 1]);
+    le::put64(&mut blob, 8, server_time.unwrap_or(time));
+    blob[16..24].copy_from_slice(&random.client_challenge);
+    let mut at = 28;
+    let mut info = ch.target_info;
+    while info.len() >= 4 {
+        let (id, len) = (le::u16(info, 0), le::u16(info, 2) as usize);
+        let value = info.get(4..4 + len)?;
+        if id == 0 {
+            break;
+        }
+        if id != 6 {
+            av_pair(&mut blob, &mut at, id, value)?;
+        }
+        info = &info[4 + len..];
+    }
+    if server_time.is_some() {
+        av_pair(&mut blob, &mut at, 6, &2u32.to_le_bytes())?;
+    }
+    av_pair(&mut blob, &mut at, 0, &[])?;
+    at += 4; // trailing zeros
+    let blob = blob.get(..at)?;
+    let mut proof = [0u8; 16];
+    let mut mac = Hmac::<Md5>::new(&key);
+    mac.update(&ch.server_challenge);
+    mac.update(blob);
+    mac.finish(&mut proof);
+    let mut base = [0u8; 16];
+    Hmac::<Md5>::mac(&key, &proof, &mut base);
+    let (exported, mut encrypted) = if flags & NEGOTIATE_KEY_EXCH != 0 {
+        let mut e = random.session_key;
+        Rc4::new(&base).apply(&mut e);
+        (random.session_key, Some(e))
+    } else {
+        (base, None)
+    };
+    // Header, then LM response (24 zeros with a timestamp, as NTLMv2
+    // clients send), NT response, domain, user, empty workstation and the
+    // encrypted session key.
+    let (mut ub, mut db) = ([0u8; 256], [0u8; 256]);
+    let un = utf16_encode(user, &mut ub)?;
+    let dn = utf16_encode(domain, &mut db)?;
+    let lm = [0u8; 24];
+    let key_len = if encrypted.is_some() { 16 } else { 0 };
+    let total = HEADER + 24 + 16 + blob.len() + dn + un + key_len;
+    let m = out.get_mut(..total)?;
+    m.fill(0);
+    m[..8].copy_from_slice(SIGNATURE);
+    le::put32(m, 8, 3);
+    let put_field = |m: &mut [u8], at_field: usize, off: usize, len: usize| {
+        le::put16(m, at_field, len as u16);
+        le::put16(m, at_field + 2, len as u16);
+        le::put32(m, at_field + 4, off as u32);
+    };
+    let mut off = HEADER;
+    put_field(m, 12, off, 24);
+    m[off..off + 24].copy_from_slice(&lm);
+    off += 24;
+    put_field(m, 20, off, 16 + blob.len());
+    m[off..off + 16].copy_from_slice(&proof);
+    m[off + 16..off + 16 + blob.len()].copy_from_slice(blob);
+    off += 16 + blob.len();
+    put_field(m, 28, off, dn);
+    m[off..off + dn].copy_from_slice(&db[..dn]);
+    off += dn;
+    put_field(m, 36, off, un);
+    m[off..off + un].copy_from_slice(&ub[..un]);
+    off += un;
+    put_field(m, 44, off, 0);
+    put_field(m, 52, off, key_len);
+    if let Some(e) = encrypted.as_mut() {
+        m[off..off + 16].copy_from_slice(e);
+    }
+    le::put32(m, 60, flags);
+    m[64..72].copy_from_slice(&VERSION);
+    // MIC: HMAC-MD5 under the exported key over the three messages, with
+    // the MIC field zero.
+    let mut mic = [0u8; 16];
+    let mut mac = Hmac::<Md5>::new(&exported);
+    mac.update(negotiate_msg);
+    mac.update(challenge_msg);
+    mac.update(m);
+    mac.finish(&mut mic);
+    m[72..88].copy_from_slice(&mic);
+    foddi_crypto::wipe(&mut base);
+    foddi_crypto::wipe(&mut proof);
+    Some(Authenticated { len: total, flags, exported })
 }
 
 #[cfg(test)]
@@ -352,5 +575,47 @@ mod tests {
         assert_eq!(&info[info.len() - 4..], &[0, 0, 0, 0]);
         assert_eq!(flags & NEGOTIATE_KEY_EXCH, NEGOTIATE_KEY_EXCH);
         assert_eq!(server_flags(0) & NEGOTIATE_KEY_EXCH, 0);
+    }
+
+    #[test]
+    fn client_and_server_agree() {
+        let mut neg = [0u8; 64];
+        let nn = negotiate(&mut neg).unwrap();
+        let client = negotiate_flags(&neg[..nn]).unwrap();
+        let flags = server_flags(client);
+        let mut ch = [0u8; 256];
+        let cn = challenge(&mut ch, flags, &[3; 8], "FODDIOS", 0x01d0_0000_0000_0000).unwrap();
+        let nt = nt_hash("correct horse");
+        let random = ClientRandom { client_challenge: [5; 8], session_key: [6; 16] };
+        let mut out = [0u8; 1024];
+        let a = authenticate(&mut out, &neg[..nn], &ch[..cn], &nt, "Anna", "", &random, 1).unwrap();
+        let msg = &out[..a.len];
+        let parsed = Authenticate::parse(msg).unwrap();
+        assert_eq!(parsed.flags, a.flags);
+        let base = verify_v2(&nt, "anna", "", &[3; 8], parsed.nt_response).unwrap();
+        let exported = exported_key(&base, a.flags, parsed.encrypted_session_key);
+        assert_eq!(exported, a.exported);
+        assert_eq!(exported, [6; 16]);
+        // The blob carries the server's timestamp and MsvAvFlags = MIC.
+        assert_eq!(le::u64(parsed.nt_response, 24), 0x01d0_0000_0000_0000);
+        let blob = &parsed.nt_response[16..];
+        assert!(blob.windows(8).any(|w| w == [6, 0, 4, 0, 2, 0, 0, 0]));
+        // The MIC checks out.
+        let mut zeroed = msg.to_vec();
+        zeroed[72..88].fill(0);
+        let mut mic = [0u8; 16];
+        let mut mac = Hmac::<Md5>::new(&exported);
+        mac.update(&neg[..nn]);
+        mac.update(&ch[..cn]);
+        mac.update(&zeroed);
+        mac.finish(&mut mic);
+        assert_eq!(&msg[72..88], &mic);
+        // A wrong password does not.
+        assert!(verify_v2(&nt_hash("wrong"), "anna", "", &[3; 8], parsed.nt_response).is_none());
+        // The two directions sign differently.
+        assert_ne!(
+            client_signature(&exported, a.flags, 0, b"x"),
+            server_signature(&exported, a.flags, 0, b"x")
+        );
     }
 }
