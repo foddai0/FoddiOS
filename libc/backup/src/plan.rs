@@ -18,7 +18,7 @@
 
 use crate::prune::PruneStats;
 use crate::replicate::{ReplicateStats, mirror, replicate};
-use crate::repo::{BackupOptions, CONFIG, Repository, Stats};
+use crate::repo::{BackupOptions, CONFIG, KeyCache, Repository, Stats};
 use crate::retention::Policy;
 use crate::store::Store;
 use crate::tree::Source;
@@ -309,10 +309,12 @@ fn has_config(store: &mut dyn Store) -> Result<bool, Error> {
 /// away), first pulling into it what the others have that it lacks, then
 /// backs up, prunes, and mirrors it to every other reachable destination.
 /// The repository must exist on at least one of them (made with
-/// [`Repository::init`] when the plan is set up).
+/// [`Repository::init`] when the plan is set up). `cache` keeps the keys
+/// between runs.
 pub fn run(
     stores: &mut [Option<&mut dyn Store>],
     passphrase: &str,
+    cache: &mut KeyCache,
     source: &mut dyn Source,
     opts: &BackupOptions,
     keep: &Policy,
@@ -342,7 +344,7 @@ pub fn run(
     }
     let (snapshot, stats, prune) = {
         let store: &mut dyn Store = stores[w].as_deref_mut().expect("reachable");
-        let mut repo = Repository::open(store, passphrase)?;
+        let mut repo = Repository::open_cached(store, passphrase, cache)?;
         let (id, snap) = repo.backup(source, opts, rng)?;
         let prune = repo.prune(keep, rng)?;
         (id, snap.stats, prune)

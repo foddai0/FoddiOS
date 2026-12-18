@@ -80,7 +80,8 @@ product uses the NVD API but is not endorsed or certified by the NVD.
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
-AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
+its backups is experimental and unaudited too. Do not rely on them to
 protect real data. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
 

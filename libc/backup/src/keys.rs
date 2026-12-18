@@ -33,6 +33,7 @@ pub enum KeyKind {
 }
 
 /// The keys derived from the master secret. Wiped when dropped.
+#[derive(Clone)]
 pub struct Keys {
     /// Seals blobs (each under a subkey of its own, see [`crate::blob`]).
     pub enc: [u8; 32],

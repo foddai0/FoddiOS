@@ -100,7 +100,5 @@ Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 - His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).
 
-## S7 step 2b: Settings > Backup (from the legal review of step 2)
-- Before setup, show a localized notice (`locale/`): EN "To run backups on schedule, FoddiOS saves your backup passphrase on this computer's disk. Anyone who can read this disk can open your backups. Keep the recovery code somewhere else." (IT translation alongside).
-- An option not to save the passphrase, with backups then run only by hand.
-- Call the encryption "experimental, unaudited" next to it (README, "Security").
+## S7: Settings > Backup (from the legal review of step 2)
+- An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).

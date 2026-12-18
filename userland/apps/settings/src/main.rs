@@ -22,6 +22,7 @@
 #![no_main]
 
 mod appearance;
+mod backup;
 mod datetime;
 mod devices;
 mod health;
@@ -66,7 +67,7 @@ const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 const SNAP: i32 = 64;
 
 /// Sidebar sections: catalog key and icon.
-const NAV: [(&str, Icon); 12] = [
+const NAV: [(&str, Icon); 13] = [
     ("settings.nav.home", icons::HOUSE),
     ("settings.nav.system", icons::MONITOR),
     ("settings.nav.appearance", icons::PALETTE),
@@ -79,6 +80,7 @@ const NAV: [(&str, Icon); 12] = [
     ("settings.nav.updates", icons::REFRESH_CW),
     ("settings.nav.about", icons::INFO),
     ("settings.nav.security", icons::LOCK),
+    ("settings.nav.backup", icons::FILE_ARCHIVE),
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
@@ -107,6 +109,7 @@ const OPT_MODE: Rect = Rect::new(CONTENT_X + 360, OPT_PLAN.y + 44, CONTENT_W - 3
 /// The choices of "How often", in days.
 const OPT_DAYS: [u8; 3] = [1, 3, 7];
 const NAV_SECURITY: usize = 11;
+const NAV_BACKUP: usize = 12;
 /// The Updates page: status card and its button.
 const UPDATE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 108);
 const UPDATE_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 37, 140, 34);
@@ -331,6 +334,8 @@ enum Target {
     Server(usize),
     ZoneRow,
     Zone(usize),
+    /// The Backup page.
+    Backup(backup::Action),
 }
 
 /// Maps desktop coordinates into the arrangement area.
@@ -447,6 +452,7 @@ struct Settings<'a> {
     health: health::Page,
     devices: devices::Page,
     security: security::Page,
+    backup: backup::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -687,6 +693,7 @@ impl Settings<'_> {
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
+            Page::Section(NAV_BACKUP) => self.backup_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Section(NAV_UPDATES) => (self.update_action().is_some()
                 && UPDATE_BUTTON.contains(x, y))
@@ -754,6 +761,7 @@ impl Settings<'_> {
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
+            Page::Section(NAV_BACKUP) => self.draw_backup(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -2227,6 +2235,11 @@ impl Settings<'_> {
                 }
                 "connection"
             }
+            Page::Section(NAV_BACKUP) => {
+                self.backup.note = None;
+                self.backup.reload();
+                "backup"
+            }
             Page::Section(NAV_SECURITY) => {
                 self.security.reload();
                 match self.security.summary {
@@ -2307,6 +2320,7 @@ impl Settings<'_> {
             Target::HomeRow(i) => self.open(HOME_ROWS[i].2),
             Target::HomeClaude => self.open(Page::Section(NAV_CLAUDE)),
             Target::KeyField => {}
+            Target::Backup(a) => self.backup_activate(a),
             Target::Connect => self.connect(),
             Target::Disconnect => {
                 if let Some(cl) = self.claude.as_mut() {
@@ -2457,7 +2471,10 @@ impl Settings<'_> {
             return true;
         }
         if e.is(EventKind::Key) {
-            return self.key_event(e.code) || self.port_key(e.code) || self.manual_key(e.code);
+            return self.key_event(e.code)
+                || self.port_key(e.code)
+                || self.manual_key(e.code)
+                || self.backup_key(e.code);
         }
         if e.is(EventKind::Scroll) {
             return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
@@ -2581,6 +2598,7 @@ fn main() -> i32 {
         health: health::Page::new(),
         devices: devices::Page::new(),
         security: security::Page::new(),
+        backup: backup::Page::new(),
         update_status: None,
         checking: false,
         remote: read_remote(),
@@ -2656,6 +2674,14 @@ fn main() -> i32 {
         }
         if s.syncing {
             s.sync_now();
+            redraw(&s, &mut win, &d);
+        }
+        if s.backup.setting_up {
+            s.backup_setup();
+            redraw(&s, &mut win, &d);
+        }
+        if s.backup.running {
+            s.backup_run();
             redraw(&s, &mut win, &d);
         }
         if s.page == Page::Devices {

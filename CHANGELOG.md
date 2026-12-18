@@ -17,6 +17,9 @@ release moves it under its version when `develop` is merged into `main`.
 - `backupd`, the backup service (S7 step 2): plans with a schedule and
   retention, backups to folders on a USB disk or another volume with a
   replica, restore of a snapshot, a folder or one file.
+- Settings > Backup (S7 step 2b): set up backups of the disk to a folder
+  with an optional second copy, see the recovery code, the destinations and
+  the versions, back up now and restore a version.
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio

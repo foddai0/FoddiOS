@@ -1,6 +1,6 @@
 //! Backup check (S7, ADR-0058). Runs only when a USB disk is mounted (the
 //! USB boot test attaches one). Through backupd it sets up a plan that
-//! backs up `/disk/BackupTest` to `/usb/FoddiOS-Backup` (primary) and
+//! backs up `/disk/BackupTest` to `/usb/BackupCheck` (primary) and
 //! `/disk/FoddiOS-Replica` (replica), runs it, changes a file, runs it
 //! again, restores the first snapshot and compares the bytes, then joins
 //! the replica alone and restores the second snapshot from it. Then it
@@ -176,7 +176,7 @@ fn run(disk: &mut Mount) -> i32 {
     let _ = write!(
         req,
         "\nname Test\nsource /disk/BackupTest\nschedule manual\nkeep last=10\n\
-         destination folder /usb/FoddiOS-Backup\ndestination folder /disk/FoddiOS-Replica\n"
+         destination folder /usb/BackupCheck\ndestination folder /disk/FoddiOS-Replica\n"
     );
     let mut pass = [0u8; 24];
     pass.copy_from_slice(&req.b[..pass_len]);

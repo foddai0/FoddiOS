@@ -423,6 +423,11 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
+  move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 dump:build/screen-backup-setup-$$fw.ppm \
+  f o d d i 2 0 2 6 ret until:settings:_backup:_set_up_to wait:2 dump:build/screen-backup-code-$$fw.ppm \
+  ret wait:1 ret until:settings:_backup:_done wait:2 dump:build/screen-backup-$$fw.ppm \
+  move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
+  move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
   mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
@@ -797,7 +802,7 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
-	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
 	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
@@ -806,17 +811,20 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "keyboard is sending keys" "mouse is moving" "shell: name 'Valerio' language it" "files: open Usb:/ (3 items)" \
 	      "storaged: USB disk connected as disk 2, 48 MiB" "storaged: USB disk removed" "settings: storage: disks changed, 1 disk(s)" \
 	      "usb-storage: disk removed" "fat: the removable disk is gone" "device 0627:0001 removed" \
-	      "shell: Ctrl+Space, opening Claude" "backupd: ready, no plan" "backupd: new backup made in /usb/FoddiOS-Backup" \
+	      "shell: Ctrl+Space, opening Claude" "backupd: ready, no plan" "backupd: new backup made in /usb/BackupCheck" \
 	      "backup-check: set up, recovery code of 30 characters" "backup-check: first run: 3 files, 300013 bytes, primary 1, replica 2" \
 	      "backup-check: 2 snapshots" "backup-check: first snapshot restored, files match" \
-	      "backupd: joined the backup in /disk/FoddiOS-Replica" "backup-check: restored from the replica alone" "backupd: plan forgotten" "backup-check: done" || exit 1; \
+	      "backupd: joined the backup in /disk/FoddiOS-Replica" "backup-check: restored from the replica alone" "backupd: plan forgotten" "backup-check: done" \
+	      "settings: page backup" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
+	      "settings: backup: run now" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
-	  mdir -i build/usb-$$fw.img ::/FoddiOS-Backup/config >/dev/null || exit 1; \
-	  [ $$(mdir -b -i build/usb-$$fw.img ::/FoddiOS-Backup/snapshots | wc -l) -eq 2 ] || exit 1; \
-	  rm -rf build/usb-backup-$$fw && mcopy -s -i build/usb-$$fw.img ::/FoddiOS-Backup build/usb-backup-$$fw || exit 1; \
+	  mdir -i build/usb-$$fw.img ::/BackupCheck/config >/dev/null || exit 1; \
+	  [ $$(mdir -b -i build/usb-$$fw.img ::/BackupCheck/snapshots | wc -l) -eq 2 ] || exit 1; \
+	  [ $$(mdir -b -i build/usb-$$fw.img ::/FoddiOS-Backup/snapshots | wc -l) -eq 1 ] || exit 1; \
+	  mdir -i build/disk-usb-$$fw.img ::/FoddiOS/backup/plan >/dev/null || exit 1; \
+	  rm -rf build/usb-backup-$$fw && mcopy -s -i build/usb-$$fw.img ::/BackupCheck build/usb-backup-$$fw || exit 1; \
 	  ! grep -rqa -e "first version" -e "second version" build/usb-backup-$$fw || exit 1; \
 	  ! mdir -i build/disk-usb-$$fw.img ::/BackupRestore >/dev/null 2>&1 || exit 1; \
-	  ! mdir -i build/disk-usb-$$fw.img ::/FoddiOS/backup/plan >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-usb-$$fw.img || exit 1; \
 	  fsck.fat -n build/usb-$$fw.img || exit 1; \
 	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=3f2b20 has=f5bd52 || exit 1; \

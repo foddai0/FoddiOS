@@ -33,6 +33,8 @@ pub const BK_RESTORE: u64 = 5;
 /// Forgets the plan and the saved passphrase (the backups stay where they
 /// are).
 pub const BK_FORGET: u64 = 6;
+/// The plan. Reply text: the plan as saved, empty without one.
+pub const BK_PLAN: u64 = 7;
 
 pub const STATE_NO_PLAN: u64 = 0;
 pub const STATE_READY: u64 = 1;

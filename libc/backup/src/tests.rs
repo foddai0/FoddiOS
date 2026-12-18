@@ -7,7 +7,7 @@ use crate::chunker::{Chunker, Params};
 use crate::keys::{self, KeyKind, Keys};
 use crate::plan::{self, DestKind, DestOutcome, Plan, Schedule};
 use crate::replicate::{mirror, replicate};
-use crate::repo::{BackupOptions, Repository};
+use crate::repo::{BackupOptions, KeyCache, Repository};
 use crate::retention::{Policy, select, year_month};
 use crate::store::{MemStore, Store};
 use crate::tree::{Entry, EntryKind, Sink, Source, Tree};
@@ -513,11 +513,13 @@ fn runs_fail_over_and_heal() {
     let mut fs = sample();
     let keep = Policy::DEFAULT;
     let day = 86_400;
+    let mut cache = KeyCache::default();
 
     // All three reachable: written to a, mirrored to b and c.
     let r = plan::run(
         &mut [Some(&mut a), Some(&mut b), Some(&mut c)],
         "correct horse",
+        &mut cache,
         &mut fs,
         &opts(&["/disk"], &[], day),
         &keep,
@@ -534,6 +536,7 @@ fn runs_fail_over_and_heal() {
     let r = plan::run(
         &mut [None, Some(&mut b), Some(&mut c)],
         "correct horse",
+        &mut cache,
         &mut fs,
         &opts(&["/disk"], &[], 2 * day),
         &keep,
@@ -548,6 +551,7 @@ fn runs_fail_over_and_heal() {
     let r = plan::run(
         &mut [Some(&mut a), Some(&mut b), Some(&mut c)],
         "correct horse",
+        &mut cache,
         &mut fs,
         &opts(&["/disk"], &[], 3 * day),
         &keep,
@@ -568,6 +572,7 @@ fn runs_fail_over_and_heal() {
         plan::run(
             &mut [None, None],
             "correct horse",
+            &mut cache,
             &mut fs,
             &opts(&["/disk"], &[], 4 * day),
             &keep,
@@ -580,6 +585,7 @@ fn runs_fail_over_and_heal() {
         plan::run(
             &mut [Some(&mut empty)],
             "correct horse",
+            &mut cache,
             &mut fs,
             &opts(&["/disk"], &[], 4 * day),
             &keep,
@@ -587,6 +593,43 @@ fn runs_fail_over_and_heal() {
         ),
         Err(Error::NotFound(_))
     ));
+}
+
+#[test]
+fn cached_keys() {
+    let mut rng = TestRng(12);
+    let mut store = MemStore::default();
+    let code = new_repo(&mut store, &mut rng);
+    let mut cache = KeyCache::default();
+    assert!(Repository::open_cached(&mut store, "correct horse", &mut cache).is_ok());
+    assert!(Repository::open_cached(&mut store, "correct horse", &mut cache).is_ok());
+    // The cache never opens with another password.
+    assert!(matches!(
+        Repository::open_cached(&mut store, "wrong", &mut cache),
+        Err(Error::WrongKey)
+    ));
+    assert!(Repository::open_cached(&mut store, &code, &mut cache).is_ok());
+    // After a passphrase change the old one stops working, cache or not.
+    assert!(Repository::open_cached(&mut store, "correct horse", &mut cache).is_ok());
+    Repository::open(&mut store, "correct horse")
+        .unwrap()
+        .change_passphrase("correct horse", "new one", ITER, &mut rng)
+        .unwrap();
+    assert!(matches!(
+        Repository::open_cached(&mut store, "correct horse", &mut cache),
+        Err(Error::WrongKey)
+    ));
+    assert!(Repository::open_cached(&mut store, "new one", &mut cache).is_ok());
+    cache.clear();
+    assert!(Repository::open_cached(&mut store, "new one", &mut cache).is_ok());
+
+    // A new repository can fill the cache at once.
+    let mut other = MemStore::default();
+    let (mut repo, _) =
+        Repository::init(&mut other, "fresh pass", ITER, SMALL, PACK, &mut rng).unwrap();
+    repo.remember_keys("fresh pass", &mut cache).unwrap();
+    drop(repo);
+    assert!(Repository::open_cached(&mut other, "fresh pass", &mut cache).is_ok());
 }
 
 #[test]

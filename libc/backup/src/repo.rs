@@ -214,6 +214,35 @@ struct PackWriter {
 }
 
 /// An unlocked repository on one store.
+/// Keys of the last repository opened with [`Repository::open_cached`].
+#[derive(Default)]
+pub struct KeyCache {
+    entry: Option<(Id, Keys)>,
+}
+
+impl KeyCache {
+    /// Forgets the keys (they are wiped).
+    pub fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
+/// What a cached key is good for: the config, the key files and the
+/// password, hashed together.
+fn cache_tag<S: Store>(store: &mut S, config: &[u8], password: &str) -> Result<Id, Error> {
+    let mut names = store.list("keys/")?;
+    names.sort();
+    let mut tag = config.to_vec();
+    for n in &names {
+        tag.extend_from_slice(n.as_bytes());
+        tag.push(b'\n');
+    }
+    tag.extend_from_slice(password.as_bytes());
+    let id = sha256(&tag);
+    foddi_crypto::wipe(&mut tag);
+    Ok(id)
+}
+
 pub struct Repository<S: Store> {
     pub store: S,
     keys: Keys,
@@ -301,6 +330,34 @@ impl<S: Store> Repository<S> {
         let mut repo = Self::with(store, keys, config);
         repo.load_index()?;
         Ok(repo)
+    }
+
+    /// Like [`Repository::open`], but reuses the keys in `cache` when the
+    /// store holds the same config and key files and `password` is the
+    /// same, so the passphrase is not stretched again (a few seconds on
+    /// slow machines). Replicas share one cache entry: they are copies.
+    pub fn open_cached(mut store: S, password: &str, cache: &mut KeyCache) -> Result<Self, Error> {
+        let raw = store.get(CONFIG)?;
+        let tag = cache_tag(&mut store, &raw, password)?;
+        if let Some((t, keys)) = &cache.entry
+            && *t == tag
+        {
+            let mut repo = Self::with(store, keys.clone(), Config::decode(&raw)?);
+            repo.load_index()?;
+            return Ok(repo);
+        }
+        let repo = Self::open(store, password)?;
+        cache.entry = Some((tag, repo.keys.clone()));
+        Ok(repo)
+    }
+
+    /// Puts this repository's keys in `cache` for `password` (right after
+    /// [`Repository::init`], which already stretched it).
+    pub fn remember_keys(&mut self, password: &str, cache: &mut KeyCache) -> Result<(), Error> {
+        let raw = self.store.get(CONFIG)?;
+        let tag = cache_tag(&mut self.store, &raw, password)?;
+        cache.entry = Some((tag, self.keys.clone()));
+        Ok(())
     }
 
     fn with(store: S, keys: Keys, config: Config) -> Self {

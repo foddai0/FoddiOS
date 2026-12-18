@@ -35,7 +35,7 @@ use core::fmt::Write;
 use foddi_backup::chunker::Params;
 use foddi_backup::keys::DEFAULT_ITERATIONS;
 use foddi_backup::plan::{DestKind, DestOutcome, Plan};
-use foddi_backup::repo::{BackupOptions, Repository};
+use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
 use foddi_backup::store::Store;
 use foddi_backup::{Error, Rng};
 use libfoddi::backup::*;
@@ -90,6 +90,9 @@ struct Backupd {
     disk: Option<Mount>,
     plan: Option<Plan>,
     passphrase: Option<String>,
+    /// The keys of the plan's repository, so the passphrase is stretched
+    /// once, not on every request.
+    keys: KeyCache,
     state: State,
 }
 
@@ -211,14 +214,17 @@ impl Backupd {
         }
         let store = FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
         match Repository::init(store, pass, DEFAULT_ITERATIONS, CHUNKS, PACK, &mut KernelRng) {
-            Ok((_, code)) => {
+            Ok((mut repo, code)) => {
+                self.keys.clear();
+                let _ = repo.remember_keys(pass, &mut self.keys);
                 println!("backupd: new backup made in {}", first.address);
                 out.push_str(&code);
             }
             Err(Error::Exists) => {
                 let store =
                     FolderStore::open(VFS, STORE_BASE, &first.address).map_err(|e| errno(&e))?;
-                Repository::open(store, pass).map_err(|e| errno(&e))?;
+                self.keys.clear();
+                Repository::open_cached(store, pass, &mut self.keys).map_err(|e| errno(&e))?;
                 println!("backupd: joined the backup in {}", first.address);
             }
             Err(e) => return Err(errno(&e)),
@@ -253,6 +259,7 @@ impl Backupd {
         let result = foddi_backup::plan::run(
             &mut refs,
             &pass,
+            &mut self.keys,
             &mut files,
             &opts,
             &plan.keep,
@@ -314,7 +321,7 @@ impl Backupd {
         };
         let mut last = ENOENT;
         for s in Self::stores(plan).into_iter().flatten() {
-            match Repository::open(s, pass) {
+            match Repository::open_cached(s, pass, &mut self.keys) {
                 Ok(r) => return Ok(r),
                 Err(e) => last = errno(&e),
             }
@@ -405,8 +412,14 @@ impl Backupd {
             BK_RUN => self.run(reply)?,
             BK_SNAPSHOTS => self.snapshots(&mut out)?,
             BK_RESTORE => self.restore(&input, reply)?,
+            BK_PLAN => {
+                if let Some(p) = self.plan.as_ref() {
+                    out = p.to_text();
+                }
+            }
             BK_FORGET => {
                 self.plan = None;
+                self.keys.clear();
                 self.wipe_passphrase();
                 self.passphrase = None;
                 if let Some(m) = self.disk.as_mut() {
@@ -431,6 +444,7 @@ fn main() -> i32 {
         disk: Mount::connect(VFS, "disk", DISK_BUF).ok(),
         plan: None,
         passphrase: None,
+        keys: KeyCache::default(),
         state: State::default(),
     };
     b.load();

@@ -188,7 +188,8 @@ fn main() -> i32 {
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
-    // backupd's endpoint (ADR-0058): the boot test calls it.
+    // backupd's endpoint (ADR-0058): Settings (through the shell) and
+    // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
@@ -529,6 +530,8 @@ fn main() -> i32 {
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
+                // The backup service, passed on to Settings.
+                Grant::only(backupd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
