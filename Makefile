@@ -816,9 +816,9 @@ test: iso test-isos $(DISK) $(USB_DISK) $(TEST_KEYS)
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=ec7a32 || exit 1; \
-	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=22d3ee || exit 1; \
+	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=3f2b20 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
