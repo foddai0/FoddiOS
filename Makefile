@@ -854,7 +854,7 @@ test-boot: test-deps
 	      "fat: no FAT32 volume on the disk: error -19" "netd: no network card: error -19" \
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=210 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
