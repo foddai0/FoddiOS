@@ -272,6 +272,8 @@ enum Page {
     Health,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
+    /// Security > Security log (SEC6).
+    SecurityLog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -297,6 +299,8 @@ enum Target {
     Sharing,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
+    /// The Security page's "Security log" button.
+    SecurityLog,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
     /// The Connection page: automatic (0) or manual (1) IPv4 address, a
@@ -553,6 +557,7 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
+            Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
     }
@@ -705,6 +710,10 @@ impl Settings<'_> {
                 }
                 None
             }
+            Page::Section(NAV_SECURITY) => {
+                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
+            }
+            Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -786,6 +795,7 @@ impl Settings<'_> {
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
+            Page::SecurityLog => self.draw_security_log(c),
         }
     }
 
@@ -804,6 +814,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
+            Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -2336,6 +2347,11 @@ impl Settings<'_> {
                 }
                 "security"
             }
+            Page::SecurityLog => {
+                self.security.reload_log();
+                self.security.report_log();
+                "security log"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -2433,6 +2449,7 @@ impl Settings<'_> {
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::FirewallRules => self.open(Page::Firewall),
+            Target::SecurityLog => self.open(Page::SecurityLog),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),

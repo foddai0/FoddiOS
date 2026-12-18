@@ -9,8 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- A security log (SEC6 step 1, ADR-0075): eventd copies refused connections, wrong
-  passwords, refused requests and refused updates to `FoddiOS/security.log`.
+- A security log (SEC6, ADR-0075): eventd copies refused connections, wrong passwords,
+  refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
+  Security > Security log.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

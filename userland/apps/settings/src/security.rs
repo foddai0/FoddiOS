@@ -3,14 +3,19 @@
 //! finding with what the user can do about it. The counts come from
 //! `securityd` (`libfoddi::security::summary`); the score and the bands
 //! from `foddi_scan::score`. Claude reads the full report when asked.
+//!
+//! Its "Security log" button opens the latest security events that
+//! eventd keeps in `FoddiOS/security.log` (SEC6, ADR-0075), newest first.
 
 use crate::{CONTENT_W, CONTENT_X, Settings};
 use core::fmt::Write;
-use foddi_gfx::ui::{State, color};
+use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_locale::{Text, tr, tr_fmt};
+use foddi_events::security::Kind as EventKind;
 use foddi_scan::score::{self, Band, Kind, Summary};
 use libfoddi::ipc::Handle;
+use libfoddi::println;
 
 /// securityd's endpoint (Settings' badge).
 pub const SECURITY: Handle = 9;
@@ -21,14 +26,103 @@ const ROW_H: i32 = 44;
 /// Rows of findings the window has room for.
 const SHOWN: usize = 6;
 
+/// The Security page's "Security log" button.
+pub const LOG_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 150, 96, 150, 32);
+const LOG_CARD: Rect = Rect::new(CONTENT_X, 112, CONTENT_W, 44 + LOG_SHOWN as i32 * LOG_ROW_H + 8);
+const LOG_ROW_H: i32 = 44;
+/// Events the log view has room for.
+pub const LOG_SHOWN: usize = 9;
+/// How much of the end of `security.log` is read.
+const LOG_TAIL: usize = 8 * 1024;
+const LOG: &str = "FoddiOS/security.log";
+
+/// One line of `security.log`, split for drawing.
+#[derive(Clone, Copy)]
+pub struct LogLine {
+    pub kind: EventKind,
+    /// `YYYY-MM-DD HH:MM`.
+    pub when: Text<16>,
+    /// `source: text`.
+    pub text: Text<160>,
+}
+
+/// The end of the security log.
+pub struct Log {
+    /// Newest first.
+    pub lines: [Option<LogLine>; LOG_SHOWN],
+    /// Events in the part that was read, by kind.
+    pub counts: [u32; 4],
+    /// `false` when there is no disk or no log yet.
+    pub found: bool,
+}
+
 pub struct Page {
     /// `None` when securityd cannot be reached.
     pub summary: Option<Summary>,
+    pub log: Log,
 }
 
 impl Page {
     pub const fn new() -> Page {
-        Page { summary: None }
+        Page { summary: None, log: Log { lines: [None; LOG_SHOWN], counts: [0; 4], found: false } }
+    }
+
+    /// Reads the end of `FoddiOS/security.log`.
+    pub fn reload_log(&mut self) {
+        self.log = Log { lines: [None; LOG_SHOWN], counts: [0; 4], found: false };
+        let Ok(mut m) = libfoddi::fs::Mount::connect(crate::VFS, "disk", crate::DISK_BUF) else {
+            return;
+        };
+        let Ok(f) = m.open(LOG) else { return };
+        let mut buf = [0u8; LOG_TAIL];
+        let start = f.size.saturating_sub(LOG_TAIL as u64);
+        let mut n = 0;
+        while n < buf.len() {
+            match m.read(&f, start + n as u64, &mut buf[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => n += k,
+            }
+        }
+        m.close(f);
+        self.log.found = true;
+        let mut text = &buf[..n];
+        if start > 0 {
+            // The first line was cut by the read.
+            let cut = text.iter().position(|&b| b == b'\n').map_or(text.len(), |i| i + 1);
+            text = &text[cut..];
+        }
+        let text = core::str::from_utf8(text).unwrap_or("");
+        let mut shown = 0;
+        for line in text.lines().rev() {
+            let Some(kind) = foddi_events::security::log_kind(line) else { continue };
+            self.log.counts[kind as usize] += 1;
+            if shown == LOG_SHOWN {
+                continue;
+            }
+            let mut when = Text::new();
+            let _ = when.write_str(line.get(..16).unwrap_or(""));
+            let rest = line.get(21 + kind.name().len()..).unwrap_or("");
+            let mut t = Text::new();
+            let _ = t.write_str(rest.get(..rest.len().min(150)).unwrap_or(rest));
+            self.log.lines[shown] = Some(LogLine { kind, when, text: t });
+            shown += 1;
+        }
+    }
+
+    /// Says what the log view shows (the boot tests look for it).
+    pub fn report_log(&self) {
+        let c = self.log.counts;
+        if !self.log.found {
+            println!("settings: security log: none yet");
+            return;
+        }
+        println!(
+            "settings: security log: {} refused, {} sign-in, {} denied, {} update",
+            c[EventKind::Refused as usize],
+            c[EventKind::SignIn as usize],
+            c[EventKind::Denied as usize],
+            c[EventKind::Update as usize]
+        );
     }
 
     pub fn reload(&mut self) {
@@ -58,6 +152,9 @@ impl Settings<'_> {
         self.title(c, tr(l, "settings.nav.security"));
         let r = SCORE_CARD;
         Self::card(c, r, State::Normal);
+        let label = tr(l, "settings.security.log");
+        let state = self.state(crate::Target::SecurityLog);
+        ui::button(c, &f.medium14, LOG_BUTTON, label, ButtonKind::Secondary, state);
         let Some(s) = self.security.summary else {
             let none = tr(l, "settings.security.none");
             f.regular14.draw_centered_v(c, r.x + 20, r.y, r.h, none, color::muted());
@@ -153,5 +250,65 @@ fn tint_of(k: Kind) -> foddi_gfx::Color {
             color::danger()
         }
         _ => color::warning(),
+    }
+}
+
+/// The catalog key of an event kind's name.
+fn event_key(k: EventKind) -> &'static str {
+    match k {
+        EventKind::Refused => "settings.security.log.refused",
+        EventKind::SignIn => "settings.security.log.sign_in",
+        EventKind::Denied => "settings.security.log.denied",
+        EventKind::Update => "settings.security.log.update",
+    }
+}
+
+impl Settings<'_> {
+    /// Security > Security log: the latest events, newest first.
+    pub fn draw_security_log(&self, c: &mut Canvas) {
+        let f = self.f;
+        let l = self.lang;
+        self.crumb_title(c, tr(l, "settings.security.log"));
+        let log = &self.security.log;
+        let r = LOG_CARD;
+        Self::card(c, r, State::Normal);
+        let total: u32 = log.counts.iter().sum();
+        if total == 0 {
+            let none = tr(l, "settings.security.log.none");
+            f.regular14.draw(c, r.x + 20, r.y + 30, none, color::muted());
+            return;
+        }
+        // "3 refused · 2 sign-in · ...": only the kinds that occur.
+        let mut head = Text::<160>::new();
+        for k in EventKind::ALL {
+            let n = log.counts[k as usize];
+            if n > 0 {
+                if !head.as_str().is_empty() {
+                    let _ = head.write_str(" \u{2022} ");
+                }
+                let _ = write!(head, "{n} {}", tr(l, event_key(k)));
+            }
+        }
+        f.medium14.draw(c, r.x + 20, r.y + 30, head.as_str(), color::foreground());
+        let text_w = r.w - 40 - 172;
+        for (i, e) in log.lines.iter().flatten().enumerate() {
+            let y = r.y + 44 + i as i32 * LOG_ROW_H;
+            let tint = match e.kind {
+                EventKind::SignIn | EventKind::Update => color::danger(),
+                _ => color::warning(),
+            };
+            c.fill_circle(r.x + 26, y + 18, 4, tint);
+            f.medium14.draw(c, r.x + 40, y + 16, tr(l, event_key(e.kind)), color::foreground());
+            f.regular14.draw(c, r.x + 40, y + 36, e.when.as_str(), color::muted());
+            let mut end = e.text.as_str().len();
+            let text = e.text.as_str();
+            while end > 0 && f.regular14.width(&text[..end]) > text_w {
+                end -= 1;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+            }
+            f.regular14.draw(c, r.x + 212, y + 26, &text[..end], color::foreground());
+        }
     }
 }
