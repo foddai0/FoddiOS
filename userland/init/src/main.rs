@@ -891,7 +891,15 @@ fn main() -> i32 {
             continue;
         }
         if text_mode
-            && matches!(s.name, "fs-check" | "disk-check" | "backup-check" | "remote-check" | "winrun" | "net-check")
+            && matches!(
+                s.name,
+                "fs-check"
+                    | "disk-check"
+                    | "backup-check"
+                    | "remote-check"
+                    | "winrun"
+                    | "net-check"
+            )
         {
             continue;
         }

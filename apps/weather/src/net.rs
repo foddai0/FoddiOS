@@ -130,6 +130,7 @@ pub fn get(server: &Server, host: &str, path: &str) -> Result<Vec<u8>, FetchErro
         random,
         roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     let mut body = vec![0u8; MAX_BODY];
     let mut head = vec![0u8; 8 * 1024];
