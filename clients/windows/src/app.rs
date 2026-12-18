@@ -1,5 +1,11 @@
 //! The window, its form and the session.
 //!
+//! In a window the FoddiOS machine gets one screen, as large as the
+//! window. In full screen (Ctrl+Alt+Enter, or the window's menu) it gets
+//! one screen for each monitor of this computer that is in use, each
+//! shown by a window of its own without a border; a small bar at the top
+//! edge chooses the monitors and leaves full screen.
+//!
 //! Two threads. The window's thread owns everything on the screen. The
 //! connection's thread owns the protocol client: it reads frames, copies
 //! what changed into a picture both share, and tells the window which
@@ -8,10 +14,10 @@
 
 use crate::keys;
 use crate::known::{self, Known};
+use crate::screens::{self, Display};
 use crate::text::{Lang, T, grouped, text};
 use crate::win32::*;
 use foddi_frd::control::Monitor;
-use foddi_frd::layout::{MAX_SIDE, MIN_SIDE};
 use foddi_frd_client::{Client, Error, Event, SignIn, button, lock};
 use foddi_tls::tls::Transport;
 use std::cell::RefCell;
@@ -28,9 +34,14 @@ const WM_TRUST: u32 = WM_APP + 1;
 /// How the connection goes: `wParam` a `status` code, `lParam` seconds
 /// for `WAIT`.
 const WM_STATUS: u32 = WM_APP + 2;
-/// An area of the picture changed: `wParam` x and y, `lParam` width and
-/// height, 16 bits each.
+/// An area of a picture changed: `wParam` x and y, 16 bits each, then
+/// the monitor's number; `lParam` width and height, 16 bits each.
 const WM_FRAME: u32 = WM_APP + 3;
+/// The server made new screens: every window is drawn again.
+const WM_LAYOUT: u32 = WM_APP + 4;
+/// A button of the bar was pressed: `wParam` its id. Posted, so that the
+/// bar is not rebuilt while it handles its own click.
+const WM_BAR: u32 = WM_APP + 5;
 
 mod status {
     pub const CONNECTED: usize = 0;
@@ -43,28 +54,58 @@ mod status {
     pub const LOST: usize = 7;
     pub const REFUSED: usize = 8;
     pub const OTHER_VERSION: usize = 9;
+    pub const LEFT: usize = 10;
 }
 
 /// The id of the Connect button; 1 is also what Enter sends in a form.
 const ID_CONNECT: usize = 1;
 const FORM_WIDTH: i32 = 360;
+/// The window menu's entry for full screen (the system keeps the low
+/// four bits of such ids for itself).
+const ID_FULL: usize = 0x0010;
+/// The bar's buttons: a monitor's number is added to the first.
+const ID_MONITOR: usize = 100;
+const ID_WINDOW: usize = 200;
+const ID_MINIMIZE: usize = 201;
+const ID_DISCONNECT: usize = 202;
 
 /// What the window tells the connection.
 enum Input {
-    Key { usage: u16, down: bool, locks: u8 },
-    Pointer { x: u16, y: u16, buttons: u8 },
-    Wheel { dy: i16, dx: i16 },
-    Resize { w: u16, h: u16 },
+    Key {
+        usage: u16,
+        down: bool,
+        locks: u8,
+    },
+    /// `monitor` counts in the list last sent.
+    Pointer {
+        monitor: u8,
+        x: u16,
+        y: u16,
+        buttons: u8,
+    },
+    Wheel {
+        monitor: u8,
+        dy: i16,
+        dx: i16,
+    },
+    Monitors(Vec<Monitor>),
     ReleaseAll,
     Leave,
 }
 
-/// The picture of the screen, shared by the two threads.
+/// What one monitor shows.
 #[derive(Default)]
-struct Shared {
+struct Shown {
     w: u16,
     h: u16,
     pixels: Vec<u32>,
+}
+
+/// The pictures of the screens, shared by the two threads: one for each
+/// monitor of the list last sent, in its order.
+#[derive(Default)]
+struct Shared {
+    monitors: Vec<Shown>,
 }
 
 struct Session {
@@ -75,8 +116,10 @@ struct Session {
     /// The user is dragging the window's border: the new size is sent
     /// when they let go.
     sizing: bool,
-    /// The size last asked for.
-    size: (u16, u16),
+    /// The monitors last asked for.
+    monitors: Vec<Monitor>,
+    /// The monitor the pointer was last on.
+    pointer: u8,
 }
 
 #[derive(Default)]
@@ -87,6 +130,26 @@ struct Ui {
     connect: HWND,
     status: HWND,
     session: Option<Session>,
+    /// The main window, and its font and dots per inch.
+    main: HWND,
+    font: HANDLE,
+    dpi: i32,
+    /// The windows that show screens, one per monitor of the list sent.
+    /// The first is the main window.
+    views: Vec<HWND>,
+    /// Full screen: the monitors in use, one per view, and every monitor
+    /// of the computer in the order of the bar's numbers.
+    full: bool,
+    places: Vec<Display>,
+    all: Vec<Display>,
+    /// Monitors the user turned off on the bar, by number.
+    off: Vec<bool>,
+    /// Where the window was before full screen.
+    restore: RECT,
+    bar: HWND,
+    hook: HANDLE,
+    /// System keys taken by the hook while down (virtual key codes).
+    taken: Vec<u32>,
 }
 
 thread_local! {
@@ -119,10 +182,37 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
-/// The size of the screen to ask for, for a window area of this size.
-fn screen_size((w, h): (i32, i32)) -> (u16, u16) {
-    let side = |v: i32| v.clamp(MIN_SIDE as i32, MAX_SIDE as i32) as u16;
-    (side(w), side(h))
+/// The one monitor to ask for in a window: as large as its inside.
+fn window_monitor(hwnd: HWND) -> Vec<Monitor> {
+    let (w, h) = client_size(hwnd);
+    // SAFETY: a window handle; no pointers.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    vec![Monitor {
+        x: 0,
+        y: 0,
+        w: screens::side(w),
+        h: screens::side(h),
+        scale: screens::scale(dpi),
+        primary: true,
+    }]
+}
+
+/// `v` pixels of a 96 dots per inch design, on the main window's monitor.
+fn scaled(v: i32) -> i32 {
+    v * ui(|u| u.dpi).max(96) / 96
+}
+
+/// Makes the font for the monitor the main window is on.
+fn make_font(hwnd: HWND) {
+    let face = wide("Segoe UI");
+    // SAFETY: the name is zero-terminated; the old font is no longer
+    // selected anywhere once every child has the new one (see callers).
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd) as i32;
+        let font =
+            CreateFontW(-(9 * dpi / 72), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, face.as_ptr());
+        ui(|u| (u.dpi, u.font) = (dpi, font));
+    }
 }
 
 fn set_text(hwnd: HWND, s: &str) {
@@ -162,7 +252,7 @@ fn child(parent: HWND, class: &str, label: &str, style: u32, ex: u32, id: usize)
             GetModuleHandleW(core::ptr::null()),
             core::ptr::null(),
         );
-        SendMessageW(h, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as usize, 1);
+        SendMessageW(h, WM_SETFONT, ui(|u| u.font) as usize, 1);
         h
     }
 }
@@ -192,19 +282,19 @@ fn create_form(hwnd: HWND) {
 fn place_form(hwnd: HWND) {
     let (labels, fields, connect, status) = ui(|u| (u.labels, u.fields, u.connect, u.status));
     let (w, h) = client_size(hwnd);
-    let x = (w - FORM_WIDTH) / 2;
-    let mut y = (h - 300).max(0) / 2;
+    let x = (w - scaled(FORM_WIDTH)) / 2;
+    let mut y = (h - scaled(300)).max(0) / 2;
     let put = |h: HWND, y: i32, height: i32| {
         // SAFETY: a child window of this thread.
-        unsafe { MoveWindow(h, x, y, FORM_WIDTH, height, 1) };
+        unsafe { MoveWindow(h, x, y, scaled(FORM_WIDTH), scaled(height), 1) };
     };
     for (label, field) in labels.iter().zip(fields) {
         put(*label, y, 18);
-        put(field, y + 20, 24);
-        y += 58;
+        put(field, y + scaled(20), 24);
+        y += scaled(58);
     }
-    put(connect, y + 4, 30);
-    put(status, y + 48, 72);
+    put(connect, y + scaled(4), 30);
+    put(status, y + scaled(48), 72);
 }
 
 fn show_form(hwnd: HWND, visible: bool) {
@@ -243,17 +333,23 @@ fn connect(hwnd: HWND) {
     enable_form(false);
     let (input, rx) = mpsc::channel();
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let size = screen_size(client_size(hwnd));
+    let monitors = window_monitor(hwnd);
     ui(|u| {
-        u.session =
-            Some(Session { input, shared: shared.clone(), active: false, sizing: false, size });
+        u.session = Some(Session {
+            input,
+            shared: shared.clone(),
+            active: false,
+            sizing: false,
+            monitors: monitors.clone(),
+            pointer: 0,
+        });
     });
     // SAFETY: asks for this thread's keyboard layout; no pointers.
     let layout = match unsafe { GetKeyboardLayout(0) } as usize & 0x3ff {
         0x10 => "it",
         _ => "us",
     };
-    let job = Job { hwnd, address: known::with_port(&address), user, layout, size };
+    let job = Job { hwnd, address: known::with_port(&address), user, layout, monitors };
     std::thread::spawn(move || {
         let code = job.run(password, rx, shared);
         // SAFETY: posting to a window handle is allowed from any thread;
@@ -311,7 +407,7 @@ struct Job {
     address: String,
     user: String,
     layout: &'static str,
-    size: (u16, u16),
+    monitors: Vec<Monitor>,
 }
 
 impl Job {
@@ -375,9 +471,7 @@ impl Job {
             Ok(SignIn::Off) => return (status::OFF, 0),
             Err(_) => return (status::LOST, 0),
         }
-        let monitor =
-            |(w, h): (u16, u16)| [Monitor { x: 0, y: 0, w, h, scale: 100, primary: true }];
-        if c.keyboard(self.layout).is_err() || c.monitors(&monitor(self.size)).is_err() {
+        if c.keyboard(self.layout).is_err() || c.monitors(&self.monitors).is_err() {
             return (status::LOST, 0);
         }
         // SAFETY: as in `connect`.
@@ -387,13 +481,21 @@ impl Job {
             loop {
                 let sent = match rx.try_recv() {
                     Ok(Input::Key { usage, down, locks }) => c.key(usage, down, locks),
-                    Ok(Input::Pointer { x, y, buttons }) => c.pointer(0, x, y, buttons),
-                    Ok(Input::Wheel { dy, dx }) => c.wheel(0, dy, dx),
-                    Ok(Input::Resize { w, h }) => c.monitors(&monitor((w, h))),
+                    // A monitor the server made no screen for (it
+                    // makes a limited number) takes no input.
+                    Ok(Input::Pointer { monitor, x, y, buttons }) => match screen_of(&c, monitor) {
+                        Some(screen) => c.pointer(screen, x, y, buttons),
+                        None => Ok(()),
+                    },
+                    Ok(Input::Wheel { monitor, dy, dx }) => match screen_of(&c, monitor) {
+                        Some(screen) => c.wheel(screen, dy, dx),
+                        None => Ok(()),
+                    },
+                    Ok(Input::Monitors(list)) => c.monitors(&list),
                     Ok(Input::ReleaseAll) => c.release_all(),
                     Ok(Input::Leave) | Err(TryRecvError::Disconnected) => {
                         c.leave();
-                        return (status::ENDED, 0);
+                        return (status::LEFT, 0);
                     }
                     Err(TryRecvError::Empty) => break,
                 };
@@ -406,24 +508,36 @@ impl Job {
             }
             match c.step() {
                 Ok(Event::Layout) => {
-                    if let (Some(s), Ok(mut p)) = (c.screen(0), shared.lock()) {
-                        (p.w, p.h) = (s.picture.width(), s.picture.height());
-                        p.pixels = vec![0; p.w as usize * p.h as usize];
+                    if let Ok(mut p) = shared.lock() {
+                        p.monitors.clear();
+                        for s in c.screens() {
+                            let m = s.place.monitor as usize;
+                            if p.monitors.len() <= m {
+                                p.monitors.resize_with(m + 1, Shown::default);
+                            }
+                            let (w, h) = (s.picture.width(), s.picture.height());
+                            p.monitors[m] =
+                                Shown { w, h, pixels: vec![0; w as usize * h as usize] };
+                        }
                     }
+                    // SAFETY: as in `connect`.
+                    unsafe { PostMessageW(self.hwnd, WM_LAYOUT, 0, 0) };
                 }
-                Ok(Event::Frame { screen: 0, changed }) => {
-                    let (Some(s), Ok(mut p)) = (c.screen(0), shared.lock()) else { continue };
+                Ok(Event::Frame { screen, changed }) => {
+                    let (Some(s), Ok(mut p)) = (c.screen(screen), shared.lock()) else { continue };
+                    let m = s.place.monitor as usize;
                     let stride = s.picture.width() as usize;
-                    if p.pixels.len() != s.picture.pixels().len() {
+                    let Some(shown) = p.monitors.get_mut(m) else { continue };
+                    if shown.pixels.len() != s.picture.pixels().len() {
                         continue;
                     }
                     for row in changed.y as usize..(changed.y + changed.h) as usize {
                         let at = row * stride + changed.x as usize;
                         let run = at..at + changed.w as usize;
-                        p.pixels[run.clone()].copy_from_slice(&s.picture.pixels()[run]);
+                        shown.pixels[run.clone()].copy_from_slice(&s.picture.pixels()[run]);
                     }
                     drop(p);
-                    let at = changed.x as usize | (changed.y as usize) << 16;
+                    let at = changed.x as usize | (changed.y as usize) << 16 | m << 32;
                     let size = changed.w as isize | (changed.h as isize) << 16;
                     // SAFETY: as in `connect`.
                     unsafe { PostMessageW(self.hwnd, WM_FRAME, at, size) };
@@ -434,6 +548,11 @@ impl Job {
             }
         }
     }
+}
+
+/// The number of the screen the server made for monitor `monitor`.
+fn screen_of(c: &Client<Tcp>, monitor: u8) -> Option<u8> {
+    c.screens().iter().position(|s| s.place.monitor == monitor).map(|i| i as u8)
 }
 
 /// This computer's name, shown on the FoddiOS machine.
@@ -455,15 +574,29 @@ fn active() -> bool {
     ui(|u| u.session.as_ref().is_some_and(|s| s.active))
 }
 
-/// Asks for a screen as large as the window, if that changed.
-fn resize(hwnd: HWND) {
-    let size = screen_size(client_size(hwnd));
+/// Which monitor of the list sent this window shows.
+fn view_of(hwnd: HWND) -> Option<usize> {
+    ui(|u| u.views.iter().position(|&v| v == hwnd))
+}
+
+/// Asks for `monitors`, if that is not what the server already has.
+fn ask(monitors: Vec<Monitor>) {
     ui(|u| {
-        if let Some(s) = u.session.as_mut().filter(|s| s.active && !s.sizing && s.size != size) {
-            s.size = size;
-            let _ = s.input.send(Input::Resize { w: size.0, h: size.1 });
+        if let Some(s) = u.session.as_mut().filter(|s| s.active && s.monitors != monitors) {
+            s.monitors = monitors.clone();
+            let _ = s.input.send(Input::Monitors(monitors));
         }
     });
+}
+
+/// In a window: asks for a screen as large as the window, if that
+/// changed and the user is not still dragging the border.
+fn resize(hwnd: HWND) {
+    let (main, full, sizing) =
+        ui(|u| (u.main, u.full, u.session.as_ref().is_some_and(|s| s.sizing)));
+    if hwnd == main && !full && !sizing {
+        ask(window_monitor(hwnd));
+    }
 }
 
 fn locks() -> u8 {
@@ -476,6 +609,7 @@ fn locks() -> u8 {
 
 fn paint(hwnd: HWND) {
     let shared = ui(|u| u.session.as_ref().map(|s| s.shared.clone()));
+    let view = view_of(hwnd).unwrap_or(0);
     // SAFETY: the paint structure is valid for BeginPaint and EndPaint;
     // the picture's pixels are `w * h` 32-bit values, which is what the
     // header says, and stay locked while the system reads them.
@@ -484,7 +618,8 @@ fn paint(hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut ps);
         let (cw, ch) = client_size(hwnd);
         let (mut pw, mut ph) = (0, 0);
-        if let Some(Ok(p)) = shared.as_ref().map(|s| s.lock())
+        if let Some(Ok(all)) = shared.as_ref().map(|s| s.lock())
+            && let Some(p) = all.monitors.get(view)
             && p.w > 0
             && p.pixels.len() == p.w as usize * p.h as usize
         {
@@ -552,10 +687,29 @@ fn pointer(hwnd: HWND, w: WPARAM, l: LPARAM) {
             ReleaseCapture();
         }
     }
-    let size = ui(|u| u.session.as_ref().map(|s| s.size)).unwrap_or((1, 1));
-    let x = low(l).clamp(0, size.0 as i32 - 1) as u16;
-    let y = high(l).clamp(0, size.1 as i32 - 1) as u16;
-    send(Input::Pointer { x, y, buttons });
+    let (full, places) = ui(|u| (u.full, u.places.clone()));
+    let (monitor, x, y) = if full {
+        // With a button down the pointer may be on another monitor than
+        // this window's (a FoddiOS window dragged from screen to screen):
+        // the monitor is found from the place on the Windows desktop.
+        let mut p = POINT { x: low(l), y: high(l) };
+        // SAFETY: `p` is valid for the call.
+        unsafe { ClientToScreen(hwnd, &mut p) };
+        let Some(found) = screens::at(&places, p.x, p.y) else { return };
+        found
+    } else {
+        let (w, h) = client_size(hwnd);
+        (0, low(l).clamp(0, (w - 1).max(0)) as u16, high(l).clamp(0, (h - 1).max(0)) as u16)
+    };
+    ui(|u| {
+        if let Some(s) = u.session.as_mut() {
+            s.pointer = monitor as u8;
+        }
+    });
+    send(Input::Pointer { monitor: monitor as u8, x, y, buttons });
+    if full && y == 0 && buttons == 0 {
+        show_bar(monitor);
+    }
 }
 
 /// For the AltGr key Windows reports a left Control first and then the
@@ -583,20 +737,44 @@ fn session_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT
             let (x, y) = ((w & 0xffff) as i32, (w >> 16 & 0xffff) as i32);
             let (cw, ch) = ((l & 0xffff) as i32, (l >> 16 & 0xffff) as i32);
             let r = RECT { left: x, top: y, right: x + cw, bottom: y + ch };
-            // SAFETY: `r` is valid for the call.
-            unsafe { InvalidateRect(hwnd, &r, 0) };
+            if let Some(view) = ui(|u| u.views.get(w >> 32).copied()) {
+                // SAFETY: `r` is valid for the call.
+                unsafe { InvalidateRect(view, &r, 0) };
+            }
+        }
+        WM_LAYOUT => {
+            for view in ui(|u| u.views.clone()) {
+                // SAFETY: a window of this thread; no rectangle means all.
+                unsafe { InvalidateRect(view, core::ptr::null(), 0) };
+            }
         }
         WM_MOUSEMOVE..=WM_XBUTTONUP if msg != WM_MOUSEWHEEL => pointer(hwnd, w, l),
         // Windows counts a turn away from the user as positive; the
         // protocol counts towards the user.
-        WM_MOUSEWHEEL => {
-            send(Input::Wheel { dy: (high(w as isize) as i16).saturating_neg(), dx: 0 })
+        WM_MOUSEWHEEL => send(Input::Wheel {
+            monitor: pointer_monitor(),
+            dy: (high(w as isize) as i16).saturating_neg(),
+            dx: 0,
+        }),
+        WM_MOUSEHWHEEL => {
+            send(Input::Wheel { monitor: pointer_monitor(), dy: 0, dx: high(w as isize) as i16 })
         }
-        WM_MOUSEHWHEEL => send(Input::Wheel { dy: 0, dx: high(w as isize) as i16 }),
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
-            // Alt+F4 stays this window's.
-            if msg == WM_SYSKEYDOWN && w == VK_F4 {
+            // In a window Alt+F4 stays this window's; in full screen
+            // it closes a window of the FoddiOS machine.
+            if msg == WM_SYSKEYDOWN && w == VK_F4 && !ui(|u| u.full) {
                 return None;
+            }
+            // Control, the left Alt and Enter: full screen and back.
+            // Not with the right Alt, which is how AltGr arrives.
+            // SAFETY: reads the state of keys; no pointers.
+            let held = |key| unsafe { GetKeyState(key) } < 0;
+            if w == VK_RETURN && held(VK_CONTROL as i32) && held(VK_LMENU) && !held(VK_RMENU) {
+                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                    send(Input::ReleaseAll);
+                    toggle_full();
+                }
+                return Some(0);
             }
             let (code, extended) = ((l >> 16 & 0xff) as u8, l >> 24 & 1 != 0);
             if w == VK_CONTROL && !extended && altgr_follows(hwnd) {
@@ -607,7 +785,17 @@ fn session_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT
                 send(Input::Key { usage, down, locks: locks() });
             }
         }
-        WM_KILLFOCUS => send(Input::ReleaseAll),
+        // Not when the keyboard goes to another of this session's
+        // windows: keys held across monitors stay held.
+        WM_KILLFOCUS => {
+            if !ui(|u| u.views.contains(&(w as HWND))) {
+                send(Input::ReleaseAll);
+            }
+        }
+        WM_DISPLAYCHANGE if ui(|u| u.full && u.main == hwnd) => {
+            ui(|u| u.off.clear());
+            enter_full();
+        }
         WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
             ui(|u| {
                 if let Some(s) = u.session.as_mut() {
@@ -622,9 +810,385 @@ fn session_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT
     Some(0)
 }
 
+fn pointer_monitor() -> u8 {
+    ui(|u| u.session.as_ref().map_or(0, |s| s.pointer))
+}
+
+// ---- full screen ---------------------------------------------------------------
+
+unsafe extern "system" fn add_display(monitor: HANDLE, _: HANDLE, _: *mut RECT, l: LPARAM) -> i32 {
+    let mut info =
+        MONITORINFO { cbSize: core::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut dpi_y) = (96u32, 96u32);
+    // SAFETY: `info` has its size set and the two numbers are valid
+    // places; `l` is the list `displays` passed, alive during the call.
+    unsafe {
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return 1;
+        }
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) != 0 {
+            dpi = 96;
+        }
+        let r = info.rcMonitor;
+        (*(l as *mut Vec<Display>)).push(Display {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+            dpi,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    1
+}
+
+/// This computer's monitors, in the order of the bar's numbers.
+fn displays() -> Vec<Display> {
+    let mut list: Vec<Display> = Vec::new();
+    // SAFETY: the callback gets the list's address and is only called
+    // before EnumDisplayMonitors returns.
+    unsafe {
+        EnumDisplayMonitors(0, core::ptr::null(), Some(add_display), &mut list as *mut _ as isize);
+    }
+    screens::order(&mut list);
+    list
+}
+
+fn toggle_full() {
+    if ui(|u| u.full) {
+        leave_full();
+    } else {
+        enter_full();
+    }
+}
+
+/// Goes to full screen, or lays it out again after the monitors in use
+/// changed: the main window covers the first monitor, a new window each
+/// of the others, and the FoddiOS machine is asked for a screen per
+/// monitor.
+fn enter_full() {
+    if !active() {
+        return;
+    }
+    let all = displays();
+    let (main, was_full, off, old) = ui(|u| (u.main, u.full, u.off.clone(), u.views.clone()));
+    let places = screens::chosen(&all, &off);
+    let Some(first) = places.first().copied() else { return };
+    hide_bar();
+    for view in old.into_iter().skip(1) {
+        // SAFETY: a window this thread made.
+        unsafe { DestroyWindow(view) };
+    }
+    let mut restore = RECT::default();
+    // SAFETY: `restore` is a valid place for the rectangle.
+    unsafe { GetWindowRect(main, &mut restore) };
+    // Set before the window moves: its new size is not a new window size.
+    ui(|u| {
+        if !was_full {
+            u.restore = restore;
+        }
+        u.full = true;
+        u.views = vec![main];
+    });
+    let (class, title) = (wide("FoddiOSRemoteScreen"), wide(text(lang(), T::Title)));
+    let style = WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN;
+    let mut views = vec![main];
+    // SAFETY: windows of this thread; the strings are zero-terminated
+    // and outlive the calls.
+    unsafe {
+        SetWindowLongPtrW(main, GWL_STYLE, style as isize);
+        SetWindowPos(main, 0, first.x, first.y, first.w, first.h, SWP_NOZORDER | SWP_FRAMECHANGED);
+        for d in &places[1..] {
+            // Owned by the main window: they stay above it and are
+            // minimized with it.
+            views.push(CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                style,
+                d.x,
+                d.y,
+                d.w,
+                d.h,
+                main,
+                0,
+                GetModuleHandleW(core::ptr::null()),
+                core::ptr::null(),
+            ));
+        }
+        if !was_full {
+            let hook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(key_hook),
+                GetModuleHandleW(core::ptr::null()),
+                0,
+            );
+            ui(|u| u.hook = hook);
+        }
+        SetFocus(main);
+    }
+    let list = screens::monitors(&places);
+    ui(|u| (u.views, u.places, u.all) = (views, places, all));
+    make_bar();
+    ask(list);
+}
+
+/// Back to one window where it was.
+fn leave_full() {
+    let (main, full, views, hook, restore) =
+        ui(|u| (u.main, u.full, u.views.clone(), u.hook, u.restore));
+    if !full {
+        return;
+    }
+    hide_bar();
+    ui(|u| {
+        (u.full, u.hook, u.views) = (false, 0, vec![main]);
+        u.places.clear();
+        u.taken.clear();
+    });
+    let r = restore;
+    // SAFETY: windows and the hook of this thread.
+    unsafe {
+        if hook != 0 {
+            UnhookWindowsHookEx(hook);
+        }
+        for view in views.into_iter().skip(1) {
+            DestroyWindow(view);
+        }
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE;
+        SetWindowLongPtrW(main, GWL_STYLE, style as isize);
+        SetWindowPos(
+            main,
+            0,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+        SetFocus(main);
+    }
+    resize(main);
+}
+
+// ---- system keys ------------------------------------------------------------------
+
+/// In full screen the keys Windows keeps for itself (the system key,
+/// Alt+Tab, Alt+Esc, Ctrl+Esc) go to the FoddiOS machine. Windows calls
+/// this on the window's thread, from its message loop, before it acts on
+/// a key; answering 1 means the key is used up.
+unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == 0 {
+        // SAFETY: for code 0, `l` points to the system's description of
+        // the key, valid during the call.
+        let key = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        if system_key(key, w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize) {
+            return 1;
+        }
+    }
+    // SAFETY: the arguments are the ones this procedure was given.
+    unsafe { CallNextHookEx(0, code, w, l) }
+}
+
+/// True when the key was sent to the FoddiOS machine and Windows must
+/// not see it.
+fn system_key(key: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    // SAFETY: no pointers.
+    let front = unsafe { GetForegroundWindow() };
+    if !active() || !ui(|u| u.full && u.views.contains(&front)) {
+        return false;
+    }
+    // SAFETY: reads the state of a key; no pointers.
+    let held = |vk: i32| unsafe { GetAsyncKeyState(vk) } < 0;
+    let take = if down {
+        match key.vkCode {
+            VK_LWIN | VK_RWIN => true,
+            VK_TAB => held(VK_MENU as i32),
+            VK_ESCAPE => held(VK_MENU as i32) || held(VK_CONTROL as i32),
+            _ => false,
+        }
+    } else {
+        // A key taken when it went down is taken when it comes up.
+        ui(|u| u.taken.contains(&key.vkCode))
+    };
+    if !take {
+        return false;
+    }
+    ui(|u| {
+        u.taken.retain(|&k| k != key.vkCode);
+        if down {
+            u.taken.push(key.vkCode);
+        }
+    });
+    if let Some(usage) = keys::usage(key.scanCode as u8, key.flags & LLKHF_EXTENDED != 0) {
+        send(Input::Key { usage, down, locks: locks() });
+    }
+    true
+}
+
+// ---- the bar ------------------------------------------------------------------------
+
+/// Makes the bar for full screen, hidden: a button for each monitor of
+/// the computer (pressed in when it is in use), then Window, Minimize
+/// and Disconnect.
+fn make_bar() {
+    let (main, old, all, places) = ui(|u| (u.main, u.bar, u.all.clone(), u.places.clone()));
+    let l = lang();
+    let class = wide("FoddiOSRemoteBar");
+    let pad = scaled(4);
+    let (small, large, height) = (scaled(36), scaled(120), scaled(30));
+    let width = pad + all.len() as i32 * (small + pad) + 3 * (large + pad);
+    // SAFETY: windows of this thread; zero-terminated strings.
+    let bar = unsafe {
+        if old != 0 {
+            DestroyWindow(old);
+        }
+        // It never takes the keyboard from the session's windows.
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            core::ptr::null(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            width,
+            height + 2 * pad,
+            main,
+            0,
+            GetModuleHandleW(core::ptr::null()),
+            core::ptr::null(),
+        )
+    };
+    if bar == 0 {
+        return;
+    }
+    let mut x = pad;
+    for (i, d) in all.iter().enumerate() {
+        let b = child(
+            bar,
+            "BUTTON",
+            &(i + 1).to_string(),
+            BS_AUTOCHECKBOX | BS_PUSHLIKE,
+            0,
+            ID_MONITOR + i,
+        );
+        // SAFETY: a child window of this thread.
+        unsafe {
+            MoveWindow(b, x, pad, small, height, 0);
+            SendMessageW(b, BM_SETCHECK, places.contains(d) as usize, 0);
+        }
+        x += small + pad;
+    }
+    for (t, id) in
+        [(T::Window, ID_WINDOW), (T::Minimize, ID_MINIMIZE), (T::Disconnect, ID_DISCONNECT)]
+    {
+        let b = child(bar, "BUTTON", text(l, t), 0, 0, id);
+        // SAFETY: a child window of this thread.
+        unsafe { MoveWindow(b, x, pad, large, height, 0) };
+        x += large + pad;
+    }
+    ui(|u| u.bar = bar);
+}
+
+/// Shows the bar at the top of monitor `view`, in the middle.
+fn show_bar(view: usize) {
+    let (bar, place) = ui(|u| (u.bar, u.places.get(view).copied()));
+    let (Some(d), true) = (place, bar != 0) else { return };
+    let mut r = RECT::default();
+    // SAFETY: a window of this thread; `r` is valid for the call.
+    unsafe {
+        GetWindowRect(bar, &mut r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        SetWindowPos(bar, 0, d.x + (d.w - w) / 2, d.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        ShowWindow(bar, SW_SHOWNOACTIVATE);
+        SetTimer(bar, 1, 300, 0);
+    }
+}
+
+fn hide_bar() {
+    let bar = ui(|u| u.bar);
+    if bar != 0 {
+        // SAFETY: a window of this thread.
+        unsafe {
+            KillTimer(bar, 1);
+            ShowWindow(bar, SW_HIDE);
+        }
+    }
+}
+
+unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND if w >> 16 == BN_CLICKED => {
+            // SAFETY: posting to a window of this thread.
+            unsafe { PostMessageW(ui(|u| u.main), WM_BAR, w & 0xffff, 0) };
+            0
+        }
+        // The bar goes away once the pointer has left it.
+        WM_TIMER => {
+            let (mut p, mut r) = (POINT::default(), RECT::default());
+            // SAFETY: valid places for the point and the rectangle.
+            unsafe {
+                GetCursorPos(&mut p);
+                GetWindowRect(hwnd, &mut r);
+            }
+            let near = scaled(24);
+            if p.x < r.left - near || p.x >= r.right + near || p.y >= r.bottom + near {
+                hide_bar();
+            }
+            0
+        }
+        // SAFETY: the arguments are the ones this procedure was given.
+        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    }
+}
+
+/// A button of the bar.
+fn on_bar(hwnd: HWND, id: usize) {
+    match id {
+        ID_WINDOW => leave_full(),
+        ID_MINIMIZE => {
+            hide_bar();
+            // SAFETY: this thread's window.
+            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+        }
+        ID_DISCONNECT => send(Input::Leave),
+        _ => {
+            let n = id.wrapping_sub(ID_MONITOR);
+            ui(|u| {
+                if n < u.all.len() {
+                    // The button turns a monitor in use off, another on.
+                    let mut off: Vec<bool> = u.all.iter().map(|d| !u.places.contains(d)).collect();
+                    off[n] = !off[n];
+                    u.off = off;
+                }
+            });
+            enter_full();
+        }
+    }
+}
+
+/// The windows of the other monitors in full screen.
+unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE {
+        // SAFETY: posting to a window of this thread.
+        unsafe { PostMessageW(ui(|u| u.main), WM_CLOSE, 0, 0) };
+        return 0;
+    }
+    if active()
+        && let Some(result) = session_message(hwnd, msg, w, l)
+    {
+        return result;
+    }
+    // SAFETY: the arguments are the ones this procedure was given.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
 /// The connection reported `code`: the desktop, or the form with a line
 /// that says why not.
 fn on_status(hwnd: HWND, code: usize, extra: isize) {
+    if code != status::CONNECTED {
+        leave_full();
+    }
     if code == status::CONNECTED {
         ui(|u| {
             if let Some(s) = u.session.as_mut() {
@@ -643,6 +1207,7 @@ fn on_status(hwnd: HWND, code: usize, extra: isize) {
         status::IN_USE => text(l, T::InUse).into(),
         status::OFF => text(l, T::Off).into(),
         status::ENDED => text(l, T::Ended).into(),
+        status::LEFT => text(l, T::Left).into(),
         status::LOST => text(l, T::Lost).into(),
         status::REFUSED => text(l, T::Refused).into(),
         status::OTHER_VERSION => text(l, T::OtherVersion).into(),
@@ -681,6 +1246,46 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             on_status(hwnd, w, l);
             return 0;
         }
+        WM_BAR => {
+            on_bar(hwnd, w);
+            return 0;
+        }
+        WM_SYSCOMMAND if w & 0xfff0 == ID_FULL => {
+            enter_full();
+            return 0;
+        }
+        WM_DPICHANGED => {
+            // The window moved to a monitor with another scale: the
+            // system proposes its new place, and the form gets a font
+            // of the new size.
+            // SAFETY: for this message `l` points to the proposed
+            // rectangle; the old font is deleted after every child has
+            // the new one.
+            unsafe {
+                let r = *(l as *const RECT);
+                let old = ui(|u| u.font);
+                make_font(hwnd);
+                let (labels, fields, connect, status, font) =
+                    ui(|u| (u.labels, u.fields, u.connect, u.status, u.font));
+                for h in labels.into_iter().chain(fields).chain([connect, status]) {
+                    SendMessageW(h, WM_SETFONT, font as usize, 1);
+                }
+                DeleteObject(old);
+                if !ui(|u| u.full) {
+                    SetWindowPos(
+                        hwnd,
+                        0,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            place_form(hwnd);
+            return 0;
+        }
         WM_CLOSE => {
             send(Input::Leave);
             // SAFETY: this thread's window.
@@ -688,13 +1293,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return 0;
         }
         WM_DESTROY => {
-            // SAFETY: no pointers.
-            unsafe { PostQuitMessage(0) };
+            let hook = ui(|u| core::mem::take(&mut u.hook));
+            // SAFETY: the hook this thread set, if any.
+            unsafe {
+                if hook != 0 {
+                    UnhookWindowsHookEx(hook);
+                }
+                PostQuitMessage(0)
+            };
             return 0;
         }
         WM_GETMINMAXINFO => {
             // Room for the smallest screen the server makes, and the form.
-            let mut r = RECT { left: 0, top: 0, right: 480, bottom: 360 };
+            let mut r = RECT { left: 0, top: 0, right: scaled(480), bottom: scaled(360) };
             // SAFETY: `r` is valid; for this message `l` points to the
             // system's MINMAXINFO.
             unsafe {
@@ -732,7 +1343,33 @@ pub fn run() {
     // SAFETY: the class and the strings it points to live until the
     // message loop ends; the window procedure has the required signature.
     unsafe {
+        // Sizes and positions in real pixels on every monitor, whatever
+        // its scale: a FoddiOS screen has the monitor's own pixels.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(core::ptr::null());
+        let (screen, bar) = (wide("FoddiOSRemoteScreen"), wide("FoddiOSRemoteBar"));
+        for (name, procedure, brush) in [
+            (&screen, view_proc as WNDPROC, GetStockObject(BLACK_BRUSH)),
+            (&bar, bar_proc as WNDPROC, COLOR_WINDOW + 1),
+        ] {
+            let wc = WNDCLASSEXW {
+                cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(procedure),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: instance,
+                hIcon: 0,
+                hCursor: LoadCursorW(0, IDC_ARROW),
+                hbrBackground: brush,
+                lpszMenuName: core::ptr::null(),
+                lpszClassName: name.as_ptr(),
+                hIconSm: 0,
+            };
+            if RegisterClassExW(&wc) == 0 {
+                return;
+            }
+        }
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -767,6 +1404,12 @@ pub fn run() {
         if hwnd == 0 {
             return;
         }
+        ui(|u| (u.main, u.views) = (hwnd, vec![hwnd]));
+        make_font(hwnd);
+        let entry = wide(text(lang(), T::FullScreen));
+        let menu = GetSystemMenu(hwnd, 0);
+        AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
+        AppendMenuW(menu, MF_STRING, ID_FULL, entry.as_ptr());
         create_form(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();

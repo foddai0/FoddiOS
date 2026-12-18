@@ -9,6 +9,15 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote for Windows, full screen (ADR-0063, days 10-11; written
+  and cross-built, not yet tried on a Windows computer): Ctrl+Alt+Enter
+  or the window's menu gives the FoddiOS machine one screen for each
+  monitor of the Windows computer, each with the monitor's own pixels
+  whatever its scale; a bar at the top edge turns single monitors on
+  and off, goes back to a window, minimizes or disconnects; a FoddiOS
+  window is dragged from monitor to monitor; the system key, Alt+Tab,
+  Alt+Esc, Ctrl+Esc and Alt+F4 go to the FoddiOS machine while in full
+  screen; the form follows the monitor's scale.
 - FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
   and cross-built, not yet tried on a Windows computer): `clients/windows`
   builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
