@@ -168,3 +168,83 @@ pub fn log_read(system: Handle, from: u64, buf: &mut [u8]) -> Result<(u64, usize
     buf[..n].copy_from_slice(&raw[8..8 + n]);
     Ok((start, n))
 }
+
+/// Most processors [`perf`] reports times for.
+pub const PERF_CPUS: usize = 16;
+
+/// Counters and sensors for the Task Manager's performance view
+/// ([`perf`], ADR-0061). Temperatures are in thousandths of a degree
+/// Celsius and 0 when the machine does not report them.
+#[derive(Clone, Copy, Default)]
+pub struct Perf {
+    flags: u64,
+    /// Thread switches, hardware interrupts and system calls since boot.
+    pub switches: u64,
+    pub interrupts: u64,
+    pub syscalls: u64,
+    pub core_mc: u64,
+    pub package_mc: u64,
+    /// The temperature at which the processor slows down (Intel), or 0.
+    pub critical_mc: u64,
+    /// Cycles at the real and at the base frequency (APERF and MPERF).
+    pub aperf: u64,
+    pub mperf: u64,
+    /// Base and highest frequency the processor reports, in MHz (0: not given).
+    pub base_mhz: u64,
+    pub max_mhz: u64,
+    pub uptime_us: u64,
+    /// Processors with times below.
+    pub cpus: usize,
+    /// Per processor: time idle and time in kernel threads, in microseconds.
+    pub idle_us: [u64; PERF_CPUS],
+    pub kernel_us: [u64; PERF_CPUS],
+}
+
+impl Perf {
+    /// APERF and MPERF are there: the effective frequency can be measured.
+    pub fn has_frequency(&self) -> bool {
+        self.flags & 4 != 0
+    }
+
+    /// The processor is slowing itself down because it is too hot.
+    pub fn throttling(&self) -> bool {
+        self.flags & 8 != 0
+    }
+
+    /// FoddiOS runs in a virtual machine (no thermal sensors there).
+    pub fn virtual_machine(&self) -> bool {
+        self.flags & 16 != 0
+    }
+}
+
+/// Reads the performance counters and sensors (open to every program).
+pub fn perf() -> Perf {
+    let mut raw = [0u8; (14 + 2 * PERF_CPUS) * 8];
+    let r = syscall2(SYS_PERF, raw.as_mut_ptr() as u64, raw.len() as u64);
+    if r < 0 {
+        return Perf::default();
+    }
+    let w = |i: usize| u64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap());
+    let cpus = (w(13) as usize).min(PERF_CPUS);
+    let mut p = Perf {
+        flags: w(1),
+        switches: w(2),
+        interrupts: w(3),
+        syscalls: w(4),
+        core_mc: w(5),
+        package_mc: w(6),
+        critical_mc: w(7),
+        aperf: w(8),
+        mperf: w(9),
+        base_mhz: w(10),
+        max_mhz: w(11),
+        uptime_us: w(12),
+        cpus,
+        ..Perf::default()
+    };
+    for i in 0..cpus {
+        p.idle_us[i] = w(14 + 2 * i);
+        p.kernel_us[i] = w(15 + 2 * i);
+    }
+    p
+}

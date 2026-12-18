@@ -216,6 +216,8 @@ fn main() -> i32 {
     println!("xhci: devices attached at start handled");
 
     let mut clients = Clients::new(CLIENTS_BASE);
+    // Reads and writes of the USB disk plugged in now.
+    let mut stats = fs::IoStats::default();
     let mut valid = Validated { badges: [0; 8], disk_generation: usb.storage_generation() };
     let mut repeat_armed = false;
     let mut msg = Message::new(0);
@@ -245,7 +247,9 @@ fn main() -> i32 {
             if gen_now != valid.disk_generation {
                 valid.disk_generation = gen_now;
                 valid.badges = [0; 8];
+                stats = fs::IoStats::default();
             }
+            let mut stats_reply = None;
             let result: Result<u64, i64> = match msg.label {
                 fs::BLK_ATTACH if msg.cap != NO_CAP => {
                     clients.attach(badge, msg.cap as Handle).map(|_| 0)
@@ -262,6 +266,12 @@ fn main() -> i32 {
                     }
                     None => Err(ENODEV),
                 },
+                fs::BLK_STATS => {
+                    let mut m = Message::new(0);
+                    stats.encode(&mut m);
+                    stats_reply = Some(m);
+                    Ok(stats.reads)
+                }
                 fs::BLK_READ | fs::BLK_WRITE
                     if usb.storage.is_none() || !valid.badges.contains(&badge) =>
                 {
@@ -276,7 +286,11 @@ fn main() -> i32 {
                             if write {
                                 usb.bulk_data()[..bytes].copy_from_slice(&buf[..bytes]);
                             }
+                            let start = fs::tsc();
                             let r = usb.storage_rw(sector, count, write);
+                            if r.is_ok() {
+                                stats.record(write, bytes, start);
+                            }
                             if r.is_ok() && !write {
                                 buf[..bytes].copy_from_slice(&usb.bulk_data()[..bytes]);
                             }
@@ -288,7 +302,7 @@ fn main() -> i32 {
                 }
                 _ => Err(EINVAL),
             };
-            let mut reply = Message::new(0);
+            let mut reply = stats_reply.unwrap_or(Message::new(0));
             match result {
                 Ok(v) => reply.data[0] = v,
                 Err(e) => reply.label = e as u64,

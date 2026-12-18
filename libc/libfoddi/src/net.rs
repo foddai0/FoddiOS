@@ -159,6 +159,10 @@ pub const NET_SET_DISCOVERY: u64 = 20;
 /// datagram left from. Reply: `data[0]` length of the answer, copied to
 /// the start of the buffer (`ETIMEDOUT` without one).
 pub const UDP_EXCHANGE: u64 = 21;
+/// netd: traffic on the network card since boot (ADR-0061). Reply:
+/// `data[0]` bytes received, `data[1]` bytes sent, `data[2]` frames
+/// received, `data[3]` frames sent, `data[4]` 1 when an address is set.
+pub const NET_COUNTERS: u64 = 22;
 /// Largest datagram of a `UDP_EXCHANGE`.
 pub const UDP_EXCHANGE_MAX: usize = 512;
 /// Length of the `NET_STATUS` record.
@@ -405,6 +409,16 @@ pub struct Ipv6Address {
     pub slaac: bool,
 }
 
+/// Traffic on the network card ([`NET_COUNTERS`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counters {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub online: bool,
+}
+
 /// Everything netd knows about the interface (`NET_STATUS`).
 #[derive(Clone, Copy, Debug)]
 pub struct Status {
@@ -560,6 +574,20 @@ impl Net {
     }
 
     /// Everything about the interface, both families.
+    /// Traffic on the network card since boot ([`NET_COUNTERS`]).
+    pub fn counters(&mut self) -> Result<Counters, i64> {
+        let mut msg = Message::new(NET_COUNTERS);
+        call(self.server, &mut msg)?;
+        let d = msg.data;
+        Ok(Counters {
+            rx_bytes: d[0],
+            tx_bytes: d[1],
+            rx_frames: d[2],
+            tx_frames: d[3],
+            online: d[4] == 1,
+        })
+    }
+
     pub fn status(&mut self) -> Result<Status, i64> {
         let mut msg = Message::new(NET_STATUS);
         call(self.server, &mut msg)?;

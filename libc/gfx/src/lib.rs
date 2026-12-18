@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod chart;
 pub mod font;
 pub mod fonts;
 pub mod icon;

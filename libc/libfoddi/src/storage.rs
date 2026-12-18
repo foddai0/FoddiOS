@@ -89,6 +89,10 @@ pub const STG_EJECT: u64 = 20;
 /// Space of volume `data[0]` (0: `/disk`). Reply: `data[0]` total bytes,
 /// `data[1]` free bytes.
 pub const STG_VOLUME_SPACE: u64 = 21;
+/// Reads and writes of disk `data[0]` since its driver started (ADR-0061).
+/// Reply: as [`crate::fs::BLK_STATS`]; `EINVAL` when the driver does not
+/// count them.
+pub const STG_IO: u64 = 40;
 
 /// The badge of the optimization service's capability: it may look and
 /// run maintenance (TRIM, analysis, defragmentation), never change
@@ -100,9 +104,13 @@ pub const RIGHT_VIEW: u8 = 1;
 pub const RIGHT_MAINTAIN: u8 = 2;
 pub const RIGHT_MANAGE: u8 = 4;
 
+/// The badge of the Task Manager's capability: it may only look (ADR-0061).
+pub const MONITOR_BADGE: u64 = 0x0972;
+
 pub fn rights_of(badge: u64) -> u8 {
     match badge {
         OPTIMIZE_BADGE => RIGHT_VIEW | RIGHT_MAINTAIN,
+        MONITOR_BADGE => RIGHT_VIEW,
         _ => RIGHT_VIEW | RIGHT_MAINTAIN | RIGHT_MANAGE,
     }
 }
@@ -292,6 +300,12 @@ impl Storage {
 
     pub fn identify(&self, disk: usize) -> Result<crate::fs::Identity, i64> {
         Ok(crate::fs::Identity::decode(&self.call1(STG_IDENTIFY, disk as u64, 0)?))
+    }
+
+    /// Reads and writes of `disk` since its driver started ([`STG_IO`]).
+    pub fn io(&self, disk: usize) -> Result<crate::fs::IoStats, i64> {
+        let r = self.call1(STG_IO, disk as u64, 0)?;
+        Ok(crate::fs::IoStats::decode(&r))
     }
 
     /// (total bytes, free bytes, volumes) of the volumes on `disk`.

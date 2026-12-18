@@ -31,6 +31,7 @@ mod rtc;
 mod sched;
 mod selftest;
 mod serial;
+mod stats;
 mod sync;
 mod syscall;
 mod timer;

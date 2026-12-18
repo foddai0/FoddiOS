@@ -452,6 +452,7 @@ fn main() -> i32 {
     let mut clients = Clients::new(CLIENTS_BASE);
     // The disk each client works on.
     let mut selected = [0usize; MAX_CLIENTS];
+    let mut stats = [fs::IoStats::default(); MAX_DISKS];
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
@@ -478,6 +479,10 @@ fn main() -> i32 {
                     Ok(reply.data[0])
                 }
                 fs::BLK_TRIM => d.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+                fs::BLK_STATS => {
+                    stats[current].encode(&mut reply);
+                    Ok(reply.data[0])
+                }
                 fs::BLK_SELECT => {
                     let index = msg.data[0] as usize;
                     if msg.data[0] >= disks.count as u64 {
@@ -502,7 +507,11 @@ fn main() -> i32 {
                                 d.data()[..bytes].copy_from_slice(&buf[..bytes]);
                             }
                             let op = if write { ATA_WRITE_DMA_EXT } else { ATA_READ_DMA_EXT };
+                            let start = fs::tsc();
                             let r = d.command(op, sector, count as u16, bytes, write);
+                            if r.is_ok() {
+                                stats[current].record(write, bytes, start);
+                            }
                             if r.is_ok() && !write {
                                 buf[..bytes].copy_from_slice(&d.data()[..bytes]);
                             }
