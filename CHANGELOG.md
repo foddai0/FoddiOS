@@ -102,6 +102,12 @@ release moves it under its version when `develop` is merged into `main`.
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
+  (Windows with Docker Desktop too), with the parts of `make test` side
+  by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
+  (`QEMU_ACCEL` in `tools/qemu-test.sh`); see
+  docs/LOCAL-GATE.md. The
+  Dockerfile now has every package the tests need.
 - Dell PowerEdge R710 support (ADR-0037): a MegaRAID driver for the Dell
   PERC 6/i and H700 RAID controllers (LSI SAS1078 and SAS2108), the kernel
   log on COM2 with `com2` (the iDRAC's serial over LAN; the ISO's hardware
@@ -194,8 +200,41 @@ release moves it under its version when `develop` is merged into `main`.
 
 - Task Manager: letters typed in quick succession select the first
   process whose name starts with all of them, as in Windows lists.
+- Windows programs, day 9: local time and the Central European time zone
+  with daylight saving (`GetLocalTime`, `GetTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`), the C runtime's `localtime`, `mktime`
+  and `strftime`, the real processor count, caches and memory
+  (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
+  profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
+
+- Windows programs, day 10: the COM runtime (`CoInitializeEx`,
+  `CoCreateInstance` with in-process servers registered under
+  `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
+  table, GUID strings and ProgIDs) and Automation basics: BSTR, VARIANT
+  (copies and type conversions) and SAFEARRAY.
+- Windows programs, day 11: the common controls of COMCTL32, part 1:
+  image lists, the toolbar (images, text, check buttons, drop-downs,
+  tooltips), the status bar, tooltips, the progress bar, the trackbar and
+  the up-down control, `SetWindowSubclass` and `TrackMouseEvent`.
+- Windows programs, day 12: the common controls of COMCTL32, part 2:
+  the list view (all four views, columns, callbacks, sorting, selection,
+  owner data, check boxes, custom draw), the tree view, the tab control
+  and the header control.
+- Windows programs, day 13: window management: `SetWindowPos` and its
+  messages, tracking sizes, minimizing, maximizing and restoring, window
+  placement, deferred positions, the z order of child and top-level
+  windows, windows under a point, the monitor, DPI awareness, DWMAPI
+  and UXTHEME basics.
 
 ### Fixed
+- The update test could fail when the installed system restarted into the
+  update within a second of printing its last expected line;
+  `tools/qemu-test.sh` now accepts a system that ends by itself once every
+  expected line is in its log.
+- The registry's lock between Windows programs never locked when its
+  mutex was the first named object (id 0 was taken for "none"), and the
+  named-object server let only 32 processes hold one object; with more
+  Windows programs at boot, registry writes were lost.
 - The boot test's check that `mem_unmap` gives memory back measures the
   test program's own memory instead of the system's free memory, which
   dozens of Windows test programs change at the same time.
@@ -209,6 +248,13 @@ release moves it under its version when `develop` is merged into `main`.
 - With the new services and Windows test programs starting together at
   boot, a filesystem server could run out of its 32 client slots and
   refuse a client; servers now take 64.
+- Many programs starting at once could find a filesystem server with no
+  free client slot, and a Windows program then failed to start: winrun
+  now waits for a slot, and a refused connection no longer leaves its
+  buffer mapped.
+- Two Windows programs changing the registry at the same time could lose
+  one of the changes: the hives are now changed in turn, under a named
+  mutex shared by all Windows programs.
 - Filesystem servers ran out of client slots after 32 programs had used
   them (for example after many Windows programs): the new `FS_DETACH`
   request frees a client's slot and closes its files, and winrun sends it
