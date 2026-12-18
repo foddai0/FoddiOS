@@ -28,7 +28,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
-use foddi_locale::{Lang, Text, tr};
+use foddi_locale::{Lang, Text, tr, tr_fmt};
 use fsutil::{Entry, MAX_ENTRIES, Path};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
@@ -1235,13 +1235,18 @@ impl Explorer<'_> {
             let _ = out.write_str(tr(self.lang, "files.type.exe"));
             return;
         }
-        let _ = out.write_str(tr(self.lang, "files.type.file"));
-        if !ext.is_empty() && ext.len() <= 8 {
-            let _ = out.write_str(" ");
-            for ch in ext.chars() {
-                let _ = out.write_char(ch.to_ascii_uppercase());
-            }
+        if ext.is_empty() || ext.len() > 8 || !ext.is_ascii() {
+            let _ = out.write_str(tr(self.lang, "files.type.file"));
+            return;
         }
+        // "TXT File" in English, "File TXT" in Italian.
+        let mut upper = [0u8; 8];
+        for (u, b) in upper.iter_mut().zip(ext.bytes()) {
+            *u = b.to_ascii_uppercase();
+        }
+        let upper = core::str::from_utf8(&upper[..ext.len()]).unwrap_or("");
+        let mut buf = [0u8; 24];
+        let _ = out.write_str(tr_fmt(self.lang, "files.type.ext", upper, &mut buf));
     }
 
     fn draw_list(&self, c: &mut Canvas) {
@@ -1670,11 +1675,16 @@ fn main() -> i32 {
         vol_count += 1;
     });
     let place = if disk.is_ok() { Place::Disk } else { Place::System };
+    // Started for a path (by a program, not by the user): the windows open
+    // centred, so they do not move the next windows of the cascade.
+    let open_len = (args[0] >> 32) & 0xffff;
+    let (wx, wy) =
+        if open_len > 0 { viewer::centre(&d, W, H) } else { (PLACE_AUTO, PLACE_AUTO) };
     let Ok(mut win) = d.create(
         W,
         H,
-        PLACE_AUTO,
-        PLACE_AUTO,
+        wx,
+        wy,
         LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
         tr(lang, "app.files"),
     ) else {
@@ -1727,8 +1737,8 @@ fn main() -> i32 {
     };
     // Started for a path: a folder opens in the window; a file opens in
     // the viewer alone, and Files ends when the viewer is closed.
-    let open_len = (args[0] >> 32) & 0xffff;
     let mut viewer_only = false;
+    x.viewer.centred = open_len > 0;
     if open_len > 0 && libfoddi::ipc::mem_map(OPEN_PATH, OPEN_BUF).is_ok() {
         // SAFETY: the object is mapped there, at least `open_len` bytes
         // long (the shell rounds it up to whole pages).

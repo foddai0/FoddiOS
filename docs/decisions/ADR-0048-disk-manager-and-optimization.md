@@ -1,4 +1,4 @@
-# ADR-0031: Disk Manager and automatic optimization with Claude
+# ADR-0048: Disk Manager and automatic optimization with Claude
 
 Status: accepted (2026-12-17)
 

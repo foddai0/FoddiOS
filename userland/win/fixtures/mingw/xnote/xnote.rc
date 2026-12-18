@@ -11,7 +11,7 @@ BEGIN
         MENUITEM "&Save\tCtrl+S", IDM_SAVE
         MENUITEM "Save &As...", IDM_SAVEAS
         MENUITEM SEPARATOR
-        MENUITEM "E&xit", IDM_EXIT
+        MENUITEM "E&xit\tCtrl+Q", IDM_EXIT
     END
     POPUP "&Edit"
     BEGIN
@@ -23,12 +23,12 @@ BEGIN
     END
     POPUP "F&ormat"
     BEGIN
-        MENUITEM "&Font...\tCtrl+Shift+F", IDM_FONT
-        MENUITEM "&Colour...\tCtrl+Shift+K", IDM_COLOUR
+        MENUITEM "&Font...\tCtrl+T", IDM_FONT
+        MENUITEM "&Colour...\tCtrl+K", IDM_COLOUR
     END
     POPUP "&View"
     BEGIN
-        MENUITEM "Open in &Files\tCtrl+Shift+V", IDM_VIEW
+        MENUITEM "Open in &Files\tCtrl+E", IDM_VIEW
     END
     POPUP "&Help"
     BEGIN
@@ -41,7 +41,8 @@ BEGIN
     "N", IDM_NEW, VIRTKEY, CONTROL
     "S", IDM_SAVE, VIRTKEY, CONTROL
     "O", IDM_OPEN, VIRTKEY, CONTROL
-    "F", IDM_FONT, VIRTKEY, CONTROL, SHIFT
-    "K", IDM_COLOUR, VIRTKEY, CONTROL, SHIFT
-    "V", IDM_VIEW, VIRTKEY, CONTROL, SHIFT
+    "Q", IDM_EXIT, VIRTKEY, CONTROL
+    "T", IDM_FONT, VIRTKEY, CONTROL
+    "K", IDM_COLOUR, VIRTKEY, CONTROL
+    "E", IDM_VIEW, VIRTKEY, CONTROL
 END

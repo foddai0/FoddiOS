@@ -5,8 +5,8 @@
  * loads and saves (C:\xnote.txt at first; Open and Save As choose another
  * through the common dialogs). The desktop test opens it from Files,
  * types, saves with Ctrl+S, picks a font and a text colour with the
- * common dialogs (Ctrl+Shift+F, Ctrl+Shift+K), opens the file in FoddiOS's
- * viewer through ShellExecute (Ctrl+Shift+V), saves a copy with Save As,
+ * common dialogs (Ctrl+T, Ctrl+K), opens the file in FoddiOS's
+ * viewer through ShellExecute (Ctrl+E), saves a copy with Save As,
  * and quits through the File menu.
  */
 #include <windows.h>
