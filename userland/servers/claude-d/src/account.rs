@@ -47,7 +47,7 @@ pub fn today() -> (u32, u32) {
 }
 
 /// Reads a whole file into `out`; the length read (0 when it is missing).
-fn read_file(disk: &mut Mount, path: &str, out: &mut [u8]) -> usize {
+pub fn read_file(disk: &mut Mount, path: &str, out: &mut [u8]) -> usize {
     let Ok(f) = disk.open(path) else { return 0 };
     let mut n = 0;
     while n < out.len() {

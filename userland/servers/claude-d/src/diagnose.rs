@@ -23,8 +23,10 @@ use libfoddi::syscall::{self, EEXIST, EIO, ENOENT};
 
 use crate::tools::{self, HEALTHD, Out};
 use crate::{
-    ANSWER, BODY, Endpoint, REAL, RESULT, TURNS, account, connect, connect_to, tls_error, wipe,
+    ANSWER, BODY, Endpoint, REAL, RESULT, TURNS, account, connect, connect_to, keys, tls_error,
+    wipe,
 };
+use foddi_agents::keys::KEY_MAX;
 
 /// Diagnoses sent per day at most, so a flood of incidents cannot run up
 /// the user's bill.
@@ -75,13 +77,6 @@ impl Budget {
 static mut TEXT: [u8; 6 * 1024] = [0; 6 * 1024];
 /// The answer stream of an OpenAI-compatible service.
 static mut CHAT: chatapi::Answer = chatapi::Answer::new();
-
-/// Where the key of the agent in slot N is kept: `FoddiOS/agent-keys/N`.
-/// (The Claude key keeps its own file; ADR-0064 step 3 moves them all
-/// into one encrypted store.)
-const KEYS_DIR: &str = "FoddiOS/agent-keys";
-/// The longest key kept.
-const KEY_MAX: usize = 256;
 
 const FAMILY_NAMES: [&str; 5] = foddi_health::FAMILIES;
 
@@ -337,19 +332,7 @@ fn ask_compatible(
     // "Bearer " and the key, wiped on every way out.
     let mut auth = [0u8; 7 + KEY_MAX];
     auth[..7].copy_from_slice(b"Bearer ");
-    let mut path_buf = [0u8; 40];
-    let mut p = Out { buf: &mut path_buf, len: 0 };
-    let _ = write!(p, "{KEYS_DIR}/{slot}");
-    let plen = p.len;
-    let key_path = core::str::from_utf8(&path_buf[..plen]).unwrap_or("");
-    let mut key_len = 0;
-    if let Ok(f) = disk.open(key_path) {
-        key_len = disk.read(&f, 0, &mut auth[7..]).unwrap_or(0);
-        disk.close(f);
-        while key_len > 0 && auth[7 + key_len - 1].is_ascii_whitespace() {
-            key_len -= 1;
-        }
-    }
+    let key_len = keys::get(disk, slot as u8, &mut auth[7..]);
     let result = (|| {
         // A service on the user's own network may need no key.
         let auth = match key_len {

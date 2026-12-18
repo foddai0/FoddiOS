@@ -892,7 +892,10 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "foddios-test-key-not-real" || exit 1; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is on the disk as text"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | head -c 4 | grep -qx "FAK1" || { echo "FAIL: no key store"; exit 1; }; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "foddios-test-key" || { echo "FAIL: the key is readable in the key store"; exit 1; }; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/device-key | wc -c)" -eq 32 || { echo "FAIL: no device key"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
@@ -1210,9 +1213,17 @@ test-boot: test-deps
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis went to Claude, not to the agent of the analysis task"; exit 1; }; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: a key in the serial log"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is still on the disk as text"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "$$(cat build/test-keys/second-agent-key)" || { echo "FAIL: a key is readable in the key store"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis custom second-model 1 210 0 0 25 3350000 1$$" || { echo "FAIL: the second agent's diagnosis is not in the usage ledger"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Secondo's diagnosis:" || { echo "FAIL: the report does not name the agent"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (second stand-in): a leak" || { echo "FAIL: the second agent's request was malformed"; exit 1; }; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=refused-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
+	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
+	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  cp $(DISK) build/disk-health-$$fw.img; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \

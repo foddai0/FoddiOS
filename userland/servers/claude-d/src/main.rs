@@ -2,7 +2,7 @@
 //! the Claude API (ADR-0011). Programs ask it questions through the
 //! protocol in `libfoddi::claude`; they never see the key.
 //!
-//! The key is saved in `/disk/FoddiOS/claude-key`. When
+//! The key is kept in the encrypted key store (`keys`, ADR-0064). When
 //! `/disk/claude-test-server` exists, it talks instead to the
 //! stand-in API of `tools/nethelper.py` ("foddios.test", port 8445, DNS on
 //! the QEMU host), trusting the test root made by `tools/mktestkeys.sh`: that is how
@@ -33,6 +33,7 @@
 
 mod account;
 mod diagnose;
+mod keys;
 mod tools;
 
 use core::fmt::Write;
@@ -101,7 +102,6 @@ impl Clients {
 }
 
 const KEY_DIR: &str = "FoddiOS";
-const KEY_PATH: &str = "FoddiOS/claude-key";
 const TEST_MARK: &str = "claude-test-server";
 /// The badge init gives Settings' capability.
 const SETTINGS_BADGE: u64 = 2;
@@ -506,14 +506,8 @@ fn main() -> i32 {
     };
     let ep = if disk.open(TEST_MARK).map(|f| disk.close(f)).is_ok() { &TEST } else { &REAL };
     let mut key = [0u8; 512];
-    let mut key_len = match disk.open(KEY_PATH) {
-        Ok(f) => {
-            let n = disk.read(&f, 0, &mut key).unwrap_or(0);
-            disk.close(f);
-            n
-        }
-        Err(_) => 0,
-    };
+    keys::load(&mut disk);
+    let mut key_len = keys::get(&mut disk, keys::CLAUDE, &mut key);
     let mut full_control = match disk.open(SETTINGS_PATH) {
         Ok(f) => {
             let mut s = [0u8; 64];
@@ -588,7 +582,7 @@ fn main() -> i32 {
                             return Err(if status == 401 || status == 403 { EACCES } else { EIO });
                         }
                         // Without a disk the key works until the next start.
-                        match ensure_dir(&mut disk).and_then(|()| disk.save(KEY_PATH, k)) {
+                        match keys::set(&mut disk, keys::CLAUDE, k) {
                             Ok(()) => println!("claude-d: key saved"),
                             Err(ENODEV) => {
                                 println!("claude-d: no disk, key kept until restart");
@@ -604,10 +598,7 @@ fn main() -> i32 {
                         session = None;
                         wipe(&mut key);
                         key_len = 0;
-                        match disk.remove(KEY_PATH) {
-                            Ok(()) | Err(ENOENT) | Err(ENODEV) => {}
-                            Err(e) => return Err(e),
-                        }
+                        keys::remove(&mut disk, keys::CLAUDE)?;
                         println!("claude-d: key removed");
                         Ok(())
                     }
