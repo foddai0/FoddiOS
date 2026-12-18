@@ -7,6 +7,9 @@
 //! users are refused. The boot tests add an account `test` with a
 //! password made up for each run (see `main.rs`).
 //!
+//! The parsed accounts (names and salted hashes, never passwords) stay
+//! in memory until the next attempt replaces them.
+//!
 //! Wrong passwords are counted over all connections. After
 //! `MAX_FAILURES` of them sign-in pauses for a minute, then for twice as
 //! long after each further round, up to an hour, until someone signs in.
@@ -18,7 +21,8 @@ use libfoddi::fs::Mount;
 
 const ACCOUNTS_FILE: &str = "FoddiOS/accounts";
 /// Used for names that are not administrators, so that the answer takes
-/// as long as for one.
+/// as long as for one while stored passwords use this count (the web
+/// panel's `ITERATIONS`; keep the two equal).
 const ITERATIONS: u32 = 50_000;
 const TEST: &str = "test";
 const MAX_FAILURES: u32 = 5;
@@ -63,8 +67,9 @@ fn users(disk: &mut Mount) -> Option<&'static Users> {
         }
     }
     disk.close(f);
-    *users = core::str::from_utf8(&file[..n]).ok().and_then(Users::parse)?;
+    let parsed = core::str::from_utf8(&file[..n]).ok().and_then(Users::parse);
     foddi_crypto::wipe(file);
+    *users = parsed?;
     Some(users)
 }
 
@@ -109,7 +114,8 @@ impl Accounts {
             return SignIn::Off;
         }
         // Every check runs whatever the name, so the time an answer takes
-        // does not tell which names exist.
+        // does not tell which names exist (while the stored passwords use
+        // `ITERATIONS`, see there).
         let hash = users
             .and_then(|u| u.user(u.find_user(user)?))
             .filter(|x| x.admin)

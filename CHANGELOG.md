@@ -18,7 +18,7 @@ release moves it under its version when `develop` is merged into `main`.
   the client's keyboard, typed text, and windows dragged between the
   client's screens, checked at boot.
 - FoddiOS Remote Desktop sign-in (ADR-0063, day 3): the machine's
-  administrator signs in, wrong passwords pause sign-in, and the server
+  administrators (users marked so in `FoddiOS/accounts`, ADR-0067) sign in, wrong passwords pause sign-in, and the server
   keeps its key and certificate so its fingerprint stays the same.
 - FoddiOS Remote Desktop, first working server (ADR-0063, day 2):
   `remoted` shares the desktop over TLS with the protocol of

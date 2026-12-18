@@ -108,8 +108,10 @@ a password yet; the server then ends the connection. Wrong passwords are counted
 the server answers result 2 with the seconds to wait, to everybody and
 whatever the password, for one minute, then twice as long after each
 further five, up to an hour, until someone signs in. The server ends a
-connection after its fifth refused attempt. It does not log the names of
-refused attempts.
+connection after its fifth refused attempt. It logs the account name and the client's address of a
+successful sign-in in the system journal (kept on the machine like every
+other log line); it does not log the names of refused attempts, because
+people type passwords into the name field.
 
 Known limit of this draft: the pause is shared, so any device on the
 local network can keep everybody out of remote desktop by sending wrong
