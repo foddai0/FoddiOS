@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -18,7 +18,7 @@ OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
 WORKSPACES := kernel userland
 # Libraries also tested on the host (cargo test).
-HOST_CRATES := libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
+HOST_CRATES := libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -54,12 +54,17 @@ userland: $(TEST_KEYS)
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt bundled-apps.txt
 
-# The update server built into the image (ADR-0018), such as
-# https://updates.example.org/stable; empty: none (installed systems then
-# check only if /system/foddios/server names one).
-UPDATE_URL ?=
+# Bundled apps (ADR-0052): each apps/<id>/app.txt names the app and its
+# version; /boot/bundled-apps.txt lists them for updated ("<id> <version>").
+BUNDLED_APPS := $(patsubst apps/%/app.txt,%,$(wildcard apps/*/app.txt))
+app_version = $(shell sed -n 's/^version //p' apps/$(1)/app.txt)
+
+# The update server built into the image (ADR-0018, ADR-0051): by default
+# the newest GitHub Release of the project; empty: none (installed systems
+# then check only if /system/foddios/server names one).
+UPDATE_URL ?= https://github.com/foddai0/foddios/releases/latest/download
 
 initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
@@ -70,6 +75,8 @@ initrd: userland kernel limine $(WIN_FIXTURES)
 	tools/mkbootcode.sh build/initrd >/dev/null
 	tools/version.sh > build/initrd/version
 	printf '%s\n' "$(UPDATE_URL)" > build/initrd/update-server
+	printf '' > build/initrd/bundled-apps.txt; for a in $(BUNDLED_APPS); do \
+	  printf '%s %s\n' "$$a" "$$(sed -n 's/^version //p' apps/$$a/app.txt)" >> build/initrd/bundled-apps.txt; done
 	tools/mknotices.sh build/initrd/notices.txt
 	tar --format=ustar --owner=0 --group=0 -cf $(INITRD) -C build/initrd $(USER_PROGRAMS) $(notdir $(WIN_FIXTURES)) $(SYSTEM_FILES)
 
@@ -467,6 +474,28 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   delete until:taskmgr:_ended_'welcome' wait:1.5 move:-2000,-2000 move:508,776 press release wait:1 \
   move:-2000,-2000 move:713,724 press release
 
+# Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
+# app to the stand-in service of tools/nethelper.py. The Calculator (window
+# content at 326,80) adds 12 + 30 from the keyboard, switches to Scientific
+# and works out 2^10 - sqrt(9) (1.021 in Italian). Weather (content at
+# 72,80) looks up "cagliari", opens the first place, saves it with the
+# star, opens the map, switches to the temperature layer, clicks a point
+# and asks for the forecast there; the host then checks the saved place in
+# FoddiOS/weather.conf.
+APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
+  1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
+  move:-2000,-2000 move:540,110 press release until:calculator:_mode_Scientific wait:0.5 \
+  2 shift-6 1 0 minus 9 shift-2 ret until:calculator:_result_1.021 wait:0.5 dump:build/screen-calculator-$$fw.ppm \
+  app:weather until:weather:_ready wait:1 \
+  move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
+  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
+  move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
+  move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
+  move:-2000,-2000 move:636,450 press release until:weather:_point_at wait:1 dump:build/screen-weather-point-$$fw.ppm \
+  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1
+
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
@@ -830,6 +859,17 @@ test-boot: test-deps
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=ec7a32 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=3f2b20 has=ffb27c has=ec7a32 || exit 1; \
+	  cp $(DISK) build/disk-apps-$$fw.img; \
+	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
+	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
+	      "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
+	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
+	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=ec7a32 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-map-$$fw.ppm has=ec7a32 || exit 1; \
+	  mtype -i build/disk-apps-$$fw.img ::/FoddiOS/weather.conf | grep -q '^place=Cagliari|Sardegna, Italia|39.23|9.12' || { echo "weather.conf: no saved place"; exit 1; }; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
@@ -1096,9 +1136,11 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # Settings > Updates on the installed system: first-run profile, then open
 # the page and check now.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
-  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm
+  move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
+  move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
+  app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
 	mkdir -p build/test
@@ -1123,17 +1165,19 @@ test-install: $(TEST_KEYS)
 	  mtype -i $$ESP ::/boot/limine/limine.conf | sed 's/cmdline: slot=a$$/cmdline: slot=a updatetest/' > build/install-limine.conf && \
 	  mcopy -o -i $$ESP build/install-limine.conf ::/boot/limine/limine.conf && \
 	  (mtype -i $$ESP ::/foddios/state; echo test) > build/install-state && mcopy -o -i $$ESP build/install-state ::/foddios/state && \
-	  echo https://foddios.test:8449/stable | mcopy -o -i $$ESP - ::/foddios/server
-	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1))
+	  echo https://foddios.test:8449/releases/latest/download | mcopy -o -i $$ESP - ::/foddios/server
+	tools/release.py $(INITRD) build/test-keys/test-update.key build/updates --check-key build/test-keys/test-update.pub --name 0.2.2 --build $$(($$(cut -d' ' -f2 build/initrd/version) + 1)) \
+	  --app browser=$(USER_BIN)/browser:1.0.1 --app-build $$(($$(cut -d' ' -f2 build/initrd/version) + 2))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/stable" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
-	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.2" "shell: ready" || exit 1; \
+	    "updated: trial boot of slot b" "updated: slot b confirmed" "updated: up to date (0.2.2" \
+	    "updated: downloading app browser 1.0.1" "updated: installed app browser 1.0.1" "shell: ready" || exit 1; \
 	dd if=build/install-bios.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	fsck.fat -n build/install-esp.img || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
@@ -1143,7 +1187,13 @@ test-install: $(TEST_KEYS)
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
-	    "settings: page updates" "updated: check asked by the user" "settings: updates: UpToDate, 0.2.2" || exit 1
+	    "updated: app browser 1.0.1" "(installed)" "settings: page updates" "updated: check asked by the user" \
+	    "settings: updates: UpToDate, 0.2.2" "settings: updates: app browser 1.0.1" "updated on its own" \
+	    "updated: restart into updates at night by itself" \
+	    "shell: browser runs its update" "browser: ready" || exit 1; \
+	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
+	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
+	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
 
 # Two disks: the first one belongs to another system (a GPT disk with
 # an EFI system partition, as Windows makes it) and must stay untouched;
@@ -1242,7 +1292,8 @@ release: iso
 	@test -n "$(RELEASE_KEY)" || { echo "make release needs RELEASE_KEY=<private key file>"; exit 1; }
 	@test -n "$(UPDATE_URL)" || echo "note: UPDATE_URL is empty; installed systems will only update if /system/foddios/server names a server"
 	rm -rf build/release && mkdir -p build/release/stable
-	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub
+	tools/release.py $(INITRD) $(RELEASE_KEY) build/release/stable --check-key tools/keys/release-update.pub \
+	  $(foreach a,$(BUNDLED_APPS),--app $(a)=$(USER_BIN)/$(a):$(call app_version,$(a)))
 	cp $(ISO) build/release/foddios.iso
 
 lint: $(TEST_KEYS)

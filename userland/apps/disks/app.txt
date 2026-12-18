@@ -1,0 +1,8 @@
+id disks
+name.en Disk Manager
+name.it Gestione dischi
+icon HARD_DRIVE
+color 10b981
+service storage
+order 80
+pinned no

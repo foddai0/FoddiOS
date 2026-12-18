@@ -42,7 +42,9 @@ members = [
     "servers/nfsd",
     "servers/storaged",
     "servers/mirror",
-    "apps/browser",
+    "../apps/browser",
+    "../apps/weather",
+    "../apps/calculator",
     "vm/vmm",
     "vm/guest",
 ]

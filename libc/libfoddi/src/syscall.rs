@@ -16,6 +16,7 @@ pub const TIME_NOW: u64 = 6;
 pub const TIME_SET: u64 = 53;
 pub const TIME_ZONE: u64 = 54;
 pub const TIME_ZONE_SET: u64 = 55;
+pub const PROC_SPAWN_IMAGE: u64 = 56;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
 pub const SET_FAULT_HANDLER: u64 = 9;

@@ -9,7 +9,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
   "/chunked" a chunked page.
 - HTTPS on TCP 127.0.0.1:8449: the update server of the update test
-  (ADR-0018): files from build/updates/ under /stable/. The first request
+  (ADR-0018): files from build/updates/ under /stable/, also reached
+  through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
@@ -202,6 +203,109 @@ WEB = {
 WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
 
 
+# A stand-in for Open-Meteo's geocoding and forecast APIs (weather app,
+# M34, ADR-0057). Searching "Cagliari" finds two places; any other name
+# finds none. Forecasts are made up from the coordinates and the hour, so
+# the map has wind, rain and temperature that vary from place to place;
+# several coordinates give one forecast each, in an array, as the real
+# service does. Answers are gzip-compressed.
+WEATHER_PLACES = {
+    "cagliari": [
+        {"id": 2525473, "name": "Cagliari", "latitude": 39.23054, "longitude": 9.11917,
+         "country": "Italia", "admin1": "Sardegna", "timezone": "Europe/Rome"},
+        {"id": 2525474, "name": "Cagliari Elmas", "latitude": 39.25, "longitude": 9.05,
+         "country": "Italia", "admin1": "Sardegna", "timezone": "Europe/Rome"},
+    ],
+}
+
+
+def weather_search(path):
+    import urllib.parse
+    q = urllib.parse.parse_qs(path.partition("?")[2])
+    name = q.get("name", [""])[0].strip().lower()
+    body = {"generationtime_ms": 0.5}
+    if name in WEATHER_PLACES and q.get("count") == ["8"]:
+        body["results"] = WEATHER_PLACES[name]
+    return json.dumps(body).encode()
+
+
+def weather_point(lat, lon, hourly, hours, current, daily):
+    import math
+    start = int(time.time()) // 3600 * 3600
+    out = {"latitude": lat, "longitude": lon, "utc_offset_seconds": 3600, "timezone": "Europe/Rome",
+           "timezone_abbreviation": "GMT+1", "elevation": 10.0}
+    def value(var, t, k):
+        phase = (lat * 0.7 + lon * 0.4) + k * 0.25
+        if var == "temperature_2m" or var == "apparent_temperature":
+            v = 14 - (lat - 40) * 0.8 + 5 * math.sin(phase + t / 3.8)
+            return round(v - (1.5 if var == "apparent_temperature" else 0), 1)
+        if var == "precipitation":
+            v = 3 * math.sin(lon * 0.5 + lat * 0.3 + k * 0.3)
+            return round(max(0.0, v), 1)
+        if var == "precipitation_probability":
+            return int(max(0, min(100, 50 + 50 * math.sin(lon * 0.5 + lat * 0.3 + k * 0.3))))
+        if var == "cloud_cover":
+            return int(max(0, min(100, 50 + 50 * math.cos(lat * 0.4 + k * 0.2))))
+        if var in ("wind_speed_10m", "wind_gusts_10m"):
+            v = 18 + 12 * math.sin(lat * 0.5 + lon * 0.2 + k * 0.1)
+            return round(v * (1.6 if var == "wind_gusts_10m" else 1), 1)
+        if var == "wind_direction_10m":
+            return int((290 + 40 * math.sin(lon * 0.3 + k * 0.05)) % 360)
+        if var == "pressure_msl":
+            return round(1013 + 12 * math.sin(lat * 0.2 - lon * 0.15 + k * 0.05), 1)
+        if var == "relative_humidity_2m":
+            return 65
+        if var == "weather_code":
+            return [0, 2, 3, 61, 80, 95][k % 6]
+        if var == "is_day":
+            return 1 if 7 <= (t // 3600 + 1) % 24 < 17 else 0
+        return 0
+    if hourly:
+        times = [start + 3600 * k for k in range(hours)]
+        out["hourly"] = {"time": times}
+        for var in hourly:
+            out["hourly"][var] = [value(var, times[k], k) for k in range(hours)]
+    if current:
+        out["current"] = {"time": start, "interval": 900}
+        for var in current:
+            out["current"][var] = value(var, start, 0)
+    if daily:
+        day0 = (start + 3600) // 86400 * 86400 - 3600
+        days = [day0 + 86400 * k for k in range(10)]
+        out["daily"] = {"time": days}
+        for var in daily:
+            if var == "sunrise":
+                out["daily"][var] = [d + 7 * 3600 + 51 * 60 for d in days]
+            elif var == "sunset":
+                out["daily"][var] = [d + 16 * 3600 + 49 * 60 for d in days]
+            elif var == "temperature_2m_max":
+                out["daily"][var] = [round(16 + 2 * math.sin(k), 1) for k in range(10)]
+            elif var == "temperature_2m_min":
+                out["daily"][var] = [round(8 + 2 * math.sin(k), 1) for k in range(10)]
+            elif var == "uv_index_max":
+                out["daily"][var] = [2.5 for _ in range(10)]
+            else:
+                base = var.replace("_max", "").replace("_sum", "").replace("_dominant", "")
+                out["daily"][var] = [value(base, d, k if base == "weather_code" else k * 24) for k, d in enumerate(days)]
+    return out
+
+
+def weather_forecast(path):
+    import urllib.parse
+    q = urllib.parse.parse_qs(path.partition("?")[2])
+    lats = [float(v) for v in q.get("latitude", ["0"])[0].split(",")]
+    lons = [float(v) for v in q.get("longitude", ["0"])[0].split(",")]
+    hourly = q.get("hourly", [""])[0].split(",") if "hourly" in q else []
+    current = q.get("current", [""])[0].split(",") if "current" in q else []
+    daily = q.get("daily", [""])[0].split(",") if "daily" in q else []
+    hours = int(q.get("forecast_hours", ["240"])[0])
+    # The app must ask for Unix times and, for the map, at most 48 hours.
+    if q.get("timeformat") != ["unixtime"] or len(lats) != len(lons) or hours > 240:
+        return None
+    points = [weather_point(a, b, hourly, hours, current, daily) for a, b in zip(lats, lons)]
+    return json.dumps(points if len(points) > 1 else points[0]).encode()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -243,6 +347,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path.startswith("/nvd/rest/json/cves/2.0?"):
             self.send_page(nvd_answer(self.path), ctype="application/json")
+            return
+        if self.path.startswith("/v1/search?") or self.path.startswith("/v1/forecast?"):
+            body = weather_search(self.path) if "/search?" in self.path else weather_forecast(self.path)
+            if body is None:
+                self.send_response(400)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            body = gzip.compress(body, mtime=0)
+            self.send_page(body, ctype="application/json; charset=utf-8", extra=[("Content-Encoding", "gzip")])
             return
         if self.path in WEB:
             ctype, body = WEB[self.path]
@@ -521,7 +637,24 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        name = self.path.removeprefix("/stable/")
+        # GitHub Releases' layout (ADR-0051): /releases/latest/download/<file>
+        # redirects (relative) to the newest release, which redirects
+        # (absolute, with a long signed query) to the file's storage.
+        path = self.path
+        for prefix, target in (
+            ("/releases/latest/download/", "/releases/download/v-test/"),
+            ("/releases/download/v-test/", "https://foddios.test:8449/stable/"),
+        ):
+            if path.startswith(prefix):
+                location = target + path.removeprefix(prefix)
+                if target.startswith("https://"):
+                    location += "?sig=" + "a" * 900 + "&response-content-type=application%2Foctet-stream"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        name = path.split("?", 1)[0].removeprefix("/stable/")
         path = os.path.join(UPDATES, name)
         if "/" in name or name.startswith(".") or not os.path.isfile(path):
             self.send_response(404)

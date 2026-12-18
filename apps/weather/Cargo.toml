@@ -1,0 +1,16 @@
+[package]
+name = "weather"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: weather forecasts and maps (data from Open-Meteo)"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-tls = { path = "../../libc/tls" }
+foddi-json = { path = "../../libc/json" }
+foddi-image = { path = "../../libc/image" }
+foddi-math = { path = "../../libc/math" }

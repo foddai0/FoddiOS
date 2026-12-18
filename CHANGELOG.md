@@ -9,6 +9,25 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
+  `https://github.com/foddai0/foddios/releases/latest/download` by default,
+  and the updater follows HTTPS redirects.
+- Bundled apps that update on their own (ADR-0052): the browser lives in
+  `apps/browser` with its own version (1.0.0) and package; installed
+  systems install newer apps from the release without a system update, the
+  shell starts the newest copy, and Settings > Updates lists the apps. New
+  system call `proc_spawn_image` (56).
+- The app registry (ADR-0054): every app has an `app.txt` (names in
+  English and Italian, icon, colour, service, order, pinned); the Start
+  menu and the taskbar are built from them, and apps can keep their own
+  string catalogs. The Start menu searches as you type, and Ctrl+Escape
+  opens it from anywhere. Boot tests open apps with `app:<id>`.
+- Settings > Updates: "Restart by itself at night", for servers (off by
+  default).
+- Calculator app (standard and scientific, memory, history, degrees, radians
+  and grads) and Weather app with Open-Meteo data (place search, saved places,
+  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  cloud and pressure layers), on a new math library (ADR-0057, M34).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
   disk kind, temperature, wear and usage per disk, safe eject, RAID 1
   creation, defragmentation of hard disks and TRIM of SSD/NVMe/virtio
@@ -246,6 +265,9 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0051).
 - The Claude app's mark uses its own indigo instead of a colour close to
   Anthropic's brand; the test API key no longer looks like a real key.
 - The frame allocator keeps memory below 4 GiB for DMA buffers on machines
