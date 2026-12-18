@@ -42,6 +42,7 @@ pub mod repo;
 pub mod retention;
 pub mod store;
 pub mod tree;
+pub mod webdav;
 
 #[cfg(test)]
 mod tests;
