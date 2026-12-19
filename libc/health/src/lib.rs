@@ -10,6 +10,8 @@
 
 #![no_std]
 
+pub mod history;
+
 use core::fmt;
 
 /// Processes followed at once.
@@ -36,6 +38,11 @@ pub struct Limits {
     /// Memory growth of a program younger than this (since it was first
     /// seen) is its start-up, not a leak.
     pub warm_up_ms: u64,
+    /// Idle memory (ADR-0061): a desktop program with no window shown for
+    /// at least this long ...
+    pub idle_ms: u64,
+    /// ... that holds at least this much memory.
+    pub idle_bytes: u64,
 }
 
 impl Limits {
@@ -46,7 +53,13 @@ impl Limits {
         low_memory_percent: 8,
         low_disk_percent: 5,
         warm_up_ms: 20_000,
+        idle_ms: 15 * 60_000,
+        idle_bytes: 128 << 20,
     };
+
+    /// Short limits for the `healthtest` boot, so a test sees an idle
+    /// program within seconds.
+    pub const TEST: Limits = Limits { idle_ms: 20_000, idle_bytes: 2 << 20, ..Limits::DEFAULT };
 }
 
 /// One process in a sample.
@@ -57,6 +70,10 @@ pub struct Proc {
     pub memory: u64,
     /// Processor time used since it started, in microseconds.
     pub cpu_us: u64,
+    /// For a desktop program (started by the shell): how long it has had
+    /// no window on the screen, `Some(0)` while one is shown. `None` for
+    /// everything else, which is never idle.
+    pub hidden_ms: Option<u64>,
 }
 
 impl Proc {
@@ -64,7 +81,7 @@ impl Proc {
         let mut n = [0u8; 32];
         let len = name.len().min(32);
         n[..len].copy_from_slice(&name.as_bytes()[..len]);
-        Proc { pid, name: n, memory, cpu_us }
+        Proc { pid, name: n, memory, cpu_us, hidden_ms: None }
     }
 
     pub fn name(&self) -> &str {
@@ -99,6 +116,9 @@ pub enum Kind {
     LowMemory { free: u64, total: u64 },
     /// Little free disk space left.
     LowDisk { free: u64, total: u64 },
+    /// A desktop program with no window shown for `hidden_ms` holds
+    /// `memory` bytes.
+    IdleMemory { memory: u64, hidden_ms: u64 },
 }
 
 /// An incident starting or ending.
@@ -124,6 +144,7 @@ impl Incident {
             Kind::CpuHog { .. } => "cpu-hog",
             Kind::LowMemory { .. } => "low-memory",
             Kind::LowDisk { .. } => "low-disk",
+            Kind::IdleMemory { .. } => "idle-memory",
         }
     }
 }
@@ -172,6 +193,14 @@ impl fmt::Display for Incident {
                 free / MIB,
                 total / MIB
             ),
+            Kind::IdleMemory { memory, hidden_ms } => write!(
+                f,
+                "{state}: incident {over}idle-memory: {} (pid {}) holds {} MiB with no window shown for {} s",
+                self.name(),
+                self.pid,
+                memory / MIB,
+                hidden_ms / 1000
+            ),
         }
     }
 }
@@ -190,6 +219,7 @@ struct Track {
     busy_since: Option<u64>,
     growing: bool,
     hogging: bool,
+    idling: bool,
     seen: bool,
 }
 
@@ -204,6 +234,7 @@ impl Track {
         busy_since: None,
         growing: false,
         hogging: false,
+        idling: false,
         seen: false,
     };
 
@@ -323,6 +354,19 @@ impl Monitor {
                 }
             }
             t.last_cpu = (s.t_ms, p.cpu_us);
+
+            // A desktop program out of sight that holds a lot of memory.
+            // It is fine again once a window is shown or half the memory
+            // is given back.
+            let hidden = p.hidden_ms.unwrap_or(0);
+            let kind = Kind::IdleMemory { memory: p.memory, hidden_ms: hidden };
+            if !t.idling && hidden >= limits.idle_ms && p.memory >= limits.idle_bytes {
+                t.idling = true;
+                report(incident(t, kind, true));
+            } else if t.idling && (hidden == 0 || p.memory < limits.idle_bytes / 2) {
+                t.idling = false;
+                report(incident(t, kind, false));
+            }
         }
         // Processes that ended: their incidents end with them.
         for t in self.tracks.iter_mut().filter(|t| t.pid != 0 && !t.seen) {
@@ -338,6 +382,14 @@ impl Monitor {
             if t.hogging {
                 report(Incident {
                     kind: Kind::CpuHog { permille: 0, for_ms: 0 },
+                    pid: t.pid,
+                    name: t.name,
+                    started: false,
+                });
+            }
+            if t.idling {
+                report(Incident {
+                    kind: Kind::IdleMemory { memory: 0, hidden_ms: 0 },
                     pid: t.pid,
                     name: t.name,
                     started: false,
@@ -407,6 +459,32 @@ mod tests {
         assert!(!over[0].started);
         assert!(over[0].to_string().starts_with("notice: incident over: memory-growth: leak"));
         assert_eq!(m.active().count(), 0);
+    }
+
+    #[test]
+    fn idle_desktop_program() {
+        let mut m = Monitor::new(Limits::TEST);
+        let app = |memory, hidden| Proc { hidden_ms: hidden, ..Proc::new(9, "files", memory, 0) };
+        // A service is never idle, a shown window is not idle.
+        assert!(run(&mut m, 0, 200 * MIB, None, &[Proc::new(3, "netd", 64 * MIB, 0)]).is_empty());
+        assert!(run(&mut m, 1000, 200 * MIB, None, &[app(64 * MIB, Some(0))]).is_empty());
+        // Hidden, but not long enough, then long enough.
+        assert!(run(&mut m, 2000, 200 * MIB, None, &[app(64 * MIB, Some(10_000))]).is_empty());
+        let all = run(&mut m, 3000, 200 * MIB, None, &[app(64 * MIB, Some(20_000))]);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].started);
+        assert_eq!(all[0].family(), "idle-memory");
+        assert_eq!(
+            all[0].to_string(),
+            "warning: incident idle-memory: files (pid 9) holds 64 MiB with no window shown for 20 s"
+        );
+        // Once only, then over when its window is shown again.
+        assert!(run(&mut m, 4000, 200 * MIB, None, &[app(64 * MIB, Some(21_000))]).is_empty());
+        let all = run(&mut m, 5000, 200 * MIB, None, &[app(64 * MIB, Some(0))]);
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].started);
+        // Small programs are left alone.
+        assert!(run(&mut m, 6000, 200 * MIB, None, &[app(MIB, Some(60_000))]).is_empty());
     }
 
     #[test]
@@ -503,7 +581,8 @@ impl Mode {
 
 /// The families of incidents that have a repair, in the order Settings
 /// shows them.
-pub const FAMILIES: [&str; 4] = ["memory-growth", "cpu-hog", "low-memory", "low-disk"];
+pub const FAMILIES: [&str; 5] =
+    ["memory-growth", "cpu-hog", "low-memory", "low-disk", "idle-memory"];
 
 /// The user's repair rules, one mode per family, and whether Claude is
 /// asked to explain incidents. Saved as lines `family=mode` and
@@ -603,7 +682,9 @@ pub fn decide(rules: &Rules, i: &Incident) -> Option<(Repair, bool)> {
     }
     let mode = rules.mode(i.family());
     let repair = match i.kind {
-        Kind::MemoryGrowth { .. } | Kind::CpuHog { .. } if i.pid != 0 => Repair::End { pid: i.pid },
+        Kind::MemoryGrowth { .. } | Kind::CpuHog { .. } | Kind::IdleMemory { .. } if i.pid != 0 => {
+            Repair::End { pid: i.pid }
+        }
         _ => return None,
     };
     match mode {
@@ -638,7 +719,7 @@ mod rule_tests {
         r.write(&mut s).unwrap();
         assert_eq!(
             s,
-            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\ndiagnose=off\n"
+            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\ndiagnose=off\n"
         );
         assert_eq!(Rules::parse(&s), r);
         assert!(!r.diagnose);
@@ -649,6 +730,11 @@ mod rule_tests {
     #[test]
     fn decisions() {
         let auto = Rules::parse("memory-growth=auto");
+        let idle = Incident {
+            kind: Kind::IdleMemory { memory: 200 * MIB, hidden_ms: 1_000_000 },
+            ..growth(8, "files")
+        };
+        assert_eq!(decide(&Rules::DEFAULT, &idle), Some((Repair::End { pid: 8 }, false)));
         assert_eq!(decide(&auto, &growth(7, "leak")), Some((Repair::End { pid: 7 }, true)));
         // System services are only proposed, never ended automatically.
         assert_eq!(decide(&auto, &growth(3, "netd")), Some((Repair::End { pid: 3 }, false)));

@@ -34,6 +34,10 @@ name = "fs-check"
 path = "src/fs_check.rs"
 
 [[bin]]
+name = "backup-check"
+path = "src/backup_check.rs"
+
+[[bin]]
 name = "disk-check"
 path = "src/disk_check.rs"
 

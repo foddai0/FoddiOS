@@ -19,6 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "backupd"
+version = "0.1.0"
+dependencies = [
+ "foddi-backup",
+ "foddi-locale",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
 name = "browser"
 version = "0.1.0"
 dependencies = [
@@ -27,6 +37,16 @@ dependencies = [
  "foddi-locale",
  "foddi-tls",
  "foddi-web",
+ "libfoddi",
+]
+
+[[package]]
+name = "calculator"
+version = "1.0.0"
+dependencies = [
+ "foddi-calc",
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 
@@ -44,6 +64,7 @@ dependencies = [
 name = "claude-d"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-claude",
  "foddi-events",
  "foddi-health",
@@ -118,6 +139,24 @@ name = "foddi-accounts"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-agents"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-backup"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
+
+[[package]]
+name = "foddi-calc"
+version = "0.1.0"
+dependencies = [
+ "foddi-math",
+]
+
+[[package]]
 name = "foddi-claude"
 version = "0.1.0"
 dependencies = [
@@ -171,6 +210,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-locale"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-math"
 version = "0.1.0"
 
 [[package]]
@@ -367,7 +410,9 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
+ "foddi-health",
  "foddi-lan",
  "foddi-locale",
  "foddi-scan",
@@ -487,6 +532,19 @@ version = "0.1.0"
 name = "vmm"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "weather"
+version = "1.0.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-image",
+ "foddi-json",
+ "foddi-locale",
+ "foddi-math",
+ "foddi-tls",
  "libfoddi",
 ]
 

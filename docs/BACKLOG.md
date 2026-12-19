@@ -27,6 +27,10 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls (opt-in, local and encrypted, no screenshots: see tier W), `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
 | A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
 - A4: an optional NVD API key typed by the user (stored like the Anthropic key), for higher NVD limits; recheck NVD's public rate limit before a release (legal review, 2026-12-17).
+- ADR-0061 step 4 (legal review): the `exposed-service` rule text (EN/IT) says other devices
+  will no longer reach the service until the user undoes it; no new family defaults to Automatic.
+- ADR-0061 step 5 (legal review): update the diagnosis switch's EN/IT description and the README
+  "Privacy" paragraph to cover Claude's explanations of notices.
 
 ## Tier 0 — asked by Valerio on 2026-12-12
 
@@ -35,7 +39,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | UI1 | **Windows-style window buttons**: minimize, maximize/restore and close as square glyph buttons at the top right of every title bar (close turns red on hover), replacing the round coloured dots; double click on the title bar maximizes; maximized windows fill the work area above the taskbar; restore from the taskbar. Same buttons in winrun's console window | The desktop test minimizes a window and restores it from the taskbar, maximizes and restores it, and closes it with the X; screenshots checked | S | todo |
 | UI2 | **Resizing windows** from edges and corners, minimum size per window, a `Resized` event for apps; Files, Settings, Claude and the browser relayout | The test drags a corner of Files and the list shows more rows | M | done (PR #67; Settings still keeps its fixed layout) |
 | NET1 | **Network cards on real hardware**: interrupt-driven e1000/e1000e/igb (the polled driver comes with M19), Realtek RTL8111/8168, then RTL8139 and PCnet for old VMs | `make test-nics` gets DHCP, ping and HTTPS on each QEMU model | M | todo |
-| NET2 | **TCP that holds up on the real internet**: retransmission with RTO, window scaling, out-of-order queue, MSS clamping, keep-alive, clean close in every state; several connections per client without leaks | A 20 MB download through a lossy link (`tc netem` or the nethelper loss option) arrives byte for byte | M | todo |
+| NET2 | **TCP that holds up on the real internet**: retransmission with RTO, window scaling, out-of-order queue, MSS clamping, keep-alive, clean close in every state; several connections per client without leaks | A 20 MB download through a lossy link (`tc netem` or the nethelper loss option) arrives byte for byte | M | doing (branch `net2-tcp`, ADR-0076: early segments kept and joined, measured timeout, fast retransmit, the 20 MB loss test; left: congestion window, SACK, keep-alive, window scaling) |
 | NET3 | **Listening sockets** in netd (`listen`, `accept`), needed by the firewall, the server panel and file sharing | A host client connects to a FoddiOS echo server in `net-check` | S | done (PR #30) |
 | NET4 | **TLS for most sites**: AES-128/256-GCM, secp256r1 key exchange, TLS 1.2 (ECDHE + AES-GCM) | The browser opens a page from a server that offers only AES-GCM over P-256, and one that offers only TLS 1.2 (local test servers) | M | done except AES-256-GCM (8446: AES-128-GCM over P-256; 8447/8448: TLS 1.2 only) |
 | NET5 | **Network settings**: Settings > Network (address, gateway, DNS, static IP, card status, data counters) | The test sets a static address and pings the gateway | S | done (branch `net5-static-address`: manual IPv4 on the Connection page; data counters not yet) |
@@ -45,6 +49,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | SEC4 | **Least privilege for apps**: each app gets only the capabilities in its manifest (network, disk folders, Claude, display); the shell enforces it; Settings shows them per app | An app without the network capability gets "access denied" from netd in the tests | M | todo |
 | SEC5 | **User password and secrets**: password on the sign-in screen (Argon2id hash), automatic lock after idle; the Claude API key and other secrets encrypted on the disk with a key derived from the password | The key file on the test disk is not readable as text; a wrong password does not sign in | M | todo |
 | SEC6 | **Security log and update hygiene**: security events (refused connections, failed sign-ins, capability denials, update signature failures) in `FoddiOS/security.log`, shown in Settings | The test triggers each event and finds it in the log | S | todo |
+| SEC7 | **Performance counters and side channels** (ADR-0072 legal review): `sys_perf` gives every program APERF/MPERF, temperatures and per-processor idle time; gate the fine-grained fields behind a system-information capability or coarsen them for unprivileged callers | A program without the capability gets coarse or no APERF/MPERF; the Task Manager still shows speed and temperature | S | todo |
 | LEG1 | **Remote services off until turned on** (legal review 2026-12-17): the web admin panel and SMB start on every machine with a network and the default firewall opens them to the local network; start them only when a "Server and sharing" switch in Settings is on (off by default), or at least say on the first screen that they are on | A fresh test disk boots with no listener on ports 80 and 445; after the switch both answer | S | done (ADR-0051, 1.0.0) |
 | LEG2 | **Windows test programs out of release images** (legal review 2026-12-17): the MinGW-built test programs ship in every ISO, which brings the MinGW-w64 runtime notices along; build them only into test images | `make iso` has no `build/win/*.exe`; `make test` still runs them | S | todo (the release image no longer runs them, ADR-0050) |
 | LEG4 | **Default time server** that may be used as an OS default (ADR-0045): instead of an NTP Pool vendor zone, the default is now `time.cloudflare.com` with `time.google.com` as fallback, public services that need no registration (ADR-0046) | Default server in `timed` | S | done |
@@ -71,6 +76,8 @@ Weekly research in `docs/research/windows-feedback/` (ADR-0066). Each item answe
 | WF9 | **Files never waits in its window** (C12): directory listings, sizes, thumbnails and the right-click menu are built in a worker thread; a slow or missing volume shows "Loading..." instead of freezing | With a test disk delayed by 2 s per read, the Files window still answers a click within 100 ms | M | todo |
 | WF10 | **Minimum requirements, tested** (C13): `docs/REQUIREMENTS.md` (CPU, memory, disk, no TPM needed); `make test-lowmem` boots the desktop with the published minimum memory | The low-memory test reaches the desktop and opens Files | S | todo |
 - A6 (activity memory) takes these requirements from C8: opt-in at first use, no screenshots, stored only on the machine and encrypted (with SEC5), never sent to Claude except when the user asks in that moment, per-app exclusions on by default for password managers and private browser windows, a retention limit (default 30 days) and "Delete all activity" in Settings, one timeline per user account, never readable by another account.
+| LEG8 | **Open-Meteo for commercial use** (ADR-0057): the free API is for non-commercial use only; if FoddiOS is ever sold, bundled commercially or used by a company, take an Open-Meteo API plan or run our own Open-Meteo server Also ask a lawyer whether the national weather services behind Open-Meteo need their own credits | A decision before any commercial step | S | todo (needs Valerio, LAWYER) |
+| WX1 | **Clickable data credits in Weather** (legal review 2026-12-18): the Open-Meteo, CC BY 4.0 and GeoNames credits open their pages in the Browser, once apps can ask the shell to open a URL | A click on the credit opens open-meteo.com | S | todo |
 
 ## Tier 1 — the Windows programs track (always available, needs nothing from Valerio)
 
@@ -101,6 +108,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D7 | M26 Claude search; M27 Documents and Sheets; M28 setup and account (with SEC5's password) | As in `ROADMAP.md` | L | todo |
 | D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | todo |
 | D9 | Date and time: clock set automatically from internet time servers (SNTP over IPv4/IPv6), time zones with daylight saving, Settings > Date & time (automatic on/off, server, zone, sync now), calendar flyout from the taskbar clock (asked by Valerio on 2026-12-17, ADR-0045) | The boot test syncs with a stand-in time server 300 s ahead, opens the calendar from the clock, opens Settings from it and changes the zone to London | S | done (ADR-0045) |
+| D10 | Moving wallpapers (ADR-0068): pause them while a maximized or full-screen window hides the wallpaper (the display server tells the shell what is visible), and skip covered surfaces when composing | With a maximized window the shell draws no wallpaper frames | S | todo |
 
 ## Tier 3 — drivers and real hardware
 
@@ -123,7 +131,16 @@ Server/NAS (S1–S6, PR #30 and ADR in that branch) and virtual machines (V2–V
 
 From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" the default once the setup flow shows the certificate fingerprint on `srvcon` and in the setup page (today `FoddiOS/panel` starts with `https_only=0` and the overview says "not encrypted"); make `..` at the root of an NFS-exported shared folder stay at the folder's root, so ticking NFS on one folder does not expose the rest of its disk; add macOS and Linux to the README's trademark notes when it is next changed.
 
+## Legal review follow-ups for A14 step 2 (ADR-0064)
+
+- When another provider becomes usable: name OpenAI and Moonshot AI in About (`about.trademarks`, with "Other names are trademarks of their owners"), in the README Trademarks section and in the website footer, and extend "not affiliated with" to them.
+- Before the first send to a new provider, show its company, country and terms (Moonshot AI is a Chinese company; a custom host can be anyone). Read each provider's API terms and brand guidelines then, and add its prices only with the exact source page.
+
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
+
+## S7: Settings > Backup (from the legal review of step 2)
+- An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
+- Settings > Backup network form (WebDAV, S3): say before saving that the password or secret key is stored unencrypted on this disk (FoddiOS has no disk encryption yet) and removed by Forget; recommend an app password (Nextcloud) or a key limited to one bucket (S3, B2, MEGA S4).

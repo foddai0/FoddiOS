@@ -113,6 +113,9 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    if frame.vector >= 32 {
+        crate::stats::bump(&crate::stats::INTERRUPTS);
+    }
     handle(frame);
     if frame.cs & 3 == 3 && crate::sched::current_killed() {
         // The process ended, or was asked to end (`proc_kill`), while this

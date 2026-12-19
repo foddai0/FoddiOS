@@ -170,6 +170,102 @@ fn http_on(net: &mut Net, sock: u64, host: &str, label: &str) -> Result<(), i64>
     Ok(())
 }
 
+/// Byte `k` of the bulk server's stream (`tools/nethelper.py`, port 8098):
+/// a pattern with a period of 1 MiB, so data out of place shows.
+fn bulk_byte(k: u64) -> u8 {
+    let k = k % (1 << 20);
+    (k * 7 + (k >> 8)) as u8
+}
+
+/// Bytes downloaded from and uploaded to the bulk server.
+const BULK_DOWN: u64 = 20_000_000;
+const BULK_UP: u64 = 4_000_000;
+
+/// Downloads `BULK_DOWN` bytes and uploads `BULK_UP` bytes through the loss
+/// test; every byte is checked against the pattern.
+fn bulk_check(net: &mut Net) -> Result<(), i64> {
+    let start = libfoddi::syscall::uptime_ms();
+    let sock = net.tcp_connect(HOST, 8098)?;
+    let mut line = [0u8; 32];
+    let n = fmt_line(&mut line, b"GET ", BULK_DOWN);
+    net.tcp_send(sock, &line[..n])?;
+    let mut buf = [0u8; 4096];
+    let mut at = 0u64;
+    loop {
+        let got = net.tcp_recv(sock, &mut buf)?;
+        if got == 0 {
+            break;
+        }
+        for (k, &b) in buf[..got].iter().enumerate() {
+            if b != bulk_byte(at + k as u64) {
+                println!("net-check: bulk: wrong byte at {}", at + k as u64);
+                net.tcp_close(sock);
+                return Err(-5);
+            }
+        }
+        at += got as u64;
+    }
+    net.tcp_close(sock);
+    let ms = libfoddi::syscall::uptime_ms() - start;
+    if at != BULK_DOWN {
+        println!("net-check: bulk: only {at} of {BULK_DOWN} bytes arrived");
+        return Err(-5);
+    }
+    println!("net-check: bulk: {at} bytes received intact in {ms} ms");
+
+    let start = libfoddi::syscall::uptime_ms();
+    let sock = net.tcp_connect(HOST, 8098)?;
+    let n = fmt_line(&mut line, b"PUT ", BULK_UP);
+    net.tcp_send(sock, &line[..n])?;
+    let mut sent = 0u64;
+    while sent < BULK_UP {
+        let n = (BULK_UP - sent).min(buf.len() as u64) as usize;
+        for (k, b) in buf[..n].iter_mut().enumerate() {
+            *b = bulk_byte(sent + k as u64);
+        }
+        net.tcp_send(sock, &buf[..n])?;
+        sent += n as u64;
+    }
+    let mut answer = [0u8; 64];
+    let mut len = 0;
+    loop {
+        let got = net.tcp_recv(sock, &mut answer[len..])?;
+        len += got;
+        if got == 0 || len == answer.len() || answer[..len].contains(&b'\n') {
+            break;
+        }
+    }
+    net.tcp_close(sock);
+    let ms = libfoddi::syscall::uptime_ms() - start;
+    let text = core::str::from_utf8(&answer[..len]).unwrap_or("").trim();
+    println!("net-check: bulk: upload of {sent} bytes: server says {text} ({ms} ms)");
+    Ok(())
+}
+
+/// Writes `word` and `n` and a newline into `out`; returns the length.
+fn fmt_line(out: &mut [u8], word: &[u8], n: u64) -> usize {
+    out[..word.len()].copy_from_slice(word);
+    let mut len = word.len();
+    let mut digits = [0u8; 20];
+    let mut d = 0;
+    let mut v = n;
+    loop {
+        digits[d] = b'0' + (v % 10) as u8;
+        d += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    while d > 0 {
+        d -= 1;
+        out[len] = digits[d];
+        len += 1;
+    }
+    out[len] = b'\n';
+    len + 1
+}
+
 /// A TCP connection through netd, as a TLS transport.
 struct Tcp<'a> {
     net: &'a mut Net,
@@ -457,6 +553,12 @@ fn main() -> i32 {
         }
         https_get(&mut net, HOST, 8443, "foddios.test", "/", TEST_ROOT, "https-ecdsa");
         https_get(&mut net, HOST, 8444, "www.foddios.test", "/big", TEST_ROOT, "https-rsa");
+        // Bulk transfers through netd's loss test (backlog NET2): netd
+        // drops some data segments each way on this port.
+        match bulk_check(&mut net) {
+            Ok(()) => {}
+            Err(e) => println!("net-check: bulk: FAILED: error {e}"),
+        }
         // A server that only offers TLS_AES_128_GCM_SHA256.
         https_get(&mut net, HOST, 8446, "foddios.test", "/", TEST_ROOT, "https-aes");
         // TLS 1.2 only: ECDSA with ChaCha20 over X25519, and RSA (PKCS#1

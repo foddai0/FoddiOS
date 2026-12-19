@@ -205,9 +205,14 @@ fn main() -> i32 {
     let securityd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // Backups to WebDAV and S3 destinations (ADR-0058).
+    let backupd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
     // timed's endpoint: Settings (through the shell) reads and changes the
     // time settings.
     let timed_ep = ipc::endpoint_create().expect("init: endpoint");
+    // backupd's endpoint (ADR-0058): Settings (through the shell) and
+    // the boot test call it.
+    let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -435,7 +440,8 @@ fn main() -> i32 {
                 // The firewall's rules are saved on the disk.
                 Grant::only(vfs_ep, rights::SEND),
             ],
-            [0; 4],
+            // The network test also runs netd's loss test (backlog NET2).
+            [u64::from(net_test), 0, 0, 0],
             false,
         ),
         // Holds the Claude API key; exits when there is no network.
@@ -518,6 +524,17 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Backups to the destinations the user picks (ADR-0058).
+        Service::new(
+            "backupd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(backupd_ep, rights::RECV),
+                Grant::all(backupd_net),
+            ],
+            [u64::from(net_test), 0, 0, 0],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -552,6 +569,8 @@ fn main() -> i32 {
                 Grant::only(timed_ep, rights::SEND | rights::GRANT),
                 // The Security Center, passed on to Settings.
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
+                // The backup service, passed on to Settings.
+                Grant::only(backupd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -565,6 +584,13 @@ fn main() -> i32 {
             true,
         ),
         Service::new("fs-check", &[Grant::only(vfs_ep, rights::SEND)], [0; 4], false),
+        // Checks backups when a USB disk is attached (the USB test).
+        Service::new(
+            "backup-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(backupd_ep, rights::SEND)],
+            [0; 4],
+            false,
+        ),
         // Checks disk management on a scratch disk (only tests attach one).
         Service::new(
             "disk-check",
@@ -865,9 +891,21 @@ fn main() -> i32 {
             continue;
         }
         if text_mode
-            && matches!(s.name, "fs-check" | "disk-check" | "remote-check" | "winrun" | "net-check")
+            && matches!(
+                s.name,
+                "fs-check"
+                    | "disk-check"
+                    | "backup-check"
+                    | "remote-check"
+                    | "winrun"
+                    | "net-check"
+            )
         {
             continue;
+        }
+        // The health test uses short limits for idle programs (ADR-0061).
+        if health_test && s.name == "healthd" {
+            s.args[0] = 1;
         }
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
@@ -889,7 +927,7 @@ fn main() -> i32 {
         if health_test && s.name == "winrun" {
             continue;
         }
-        if s.start(events, 1 << i) {
+        if s.start(events, service_bit(i)) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
     }
@@ -946,11 +984,14 @@ fn main() -> i32 {
             println!("init: cannot shut down: error {e}");
         }
         for (i, s) in services.iter_mut().enumerate() {
-            if bits & (1 << i) == 0 {
+            if bits & service_bit(i) == 0 {
                 continue;
             }
-            let Some(p) = s.process.take() else { continue };
-            let code = process::exit_code(p).unwrap_or(0);
+            let Some(p) = s.process else { continue };
+            // Services can share a bit (there are more of them than bits):
+            // leave the ones that still run.
+            let Some(code) = process::exit_code(p) else { continue };
+            s.process = None;
             let pid = process::pid(p);
             let _ = ipc::cap_close(p);
             if !s.keep_alive {
@@ -971,11 +1012,18 @@ fn main() -> i32 {
                 continue;
             }
             s.restarts += 1;
-            if s.start(events, 1 << i) {
+            if s.start(events, service_bit(i)) {
                 println!("init: restarted {} (pid {})", s.name, process::pid(s.process.unwrap()));
             }
         }
     }
+}
+
+/// Notification bit of service `i` when it ends: bits 0 to 61, shared
+/// when there are more services than that (62 is the power button, 63
+/// would read as an error from `notify_wait`).
+fn service_bit(i: usize) -> u64 {
+    1 << (i % 62)
 }
 
 /// Notification bit of a power button press (the services use the low

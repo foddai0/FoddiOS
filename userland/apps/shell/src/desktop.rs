@@ -14,7 +14,7 @@ use core::fmt::Write;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, State, color};
-use foddi_gfx::{Canvas, Color, Rect, icons};
+use foddi_gfx::{Canvas, Color, Rect, aurora, icons};
 use foddi_keymap::Layout;
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
@@ -31,8 +31,9 @@ use crate::health_card::HealthCard;
 use crate::notice::{Click, Notice};
 use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH};
+use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_WALL};
 use libfoddi::fs::Mount;
+use libfoddi::health;
 
 /// The taskbar surface: a strip at the bottom of the main screen holding
 /// the taskbar and, above it, the name of the button under the pointer.
@@ -76,7 +77,6 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // `Display` is for apps that need no service (none yet)
 enum Service {
     /// Nothing besides the display (`service none` in `app.txt`).
     Display,
@@ -91,12 +91,17 @@ enum Service {
     Installer,
     /// The update service (About shows the running version).
     Updates,
-    /// System control (the process list, ending processes).
-    System,
+    /// System control (the process list, ending processes), plus a netd
+    /// badge of its own and storaged's look-only badge for the
+    /// performance graphs (the Task Manager, ADR-0072).
+    Monitor,
     /// netd, with a badge of its own for each start (the browser).
     Net,
     /// Disk management (`storaged`): the Disk Manager.
     Storage,
+    /// netd with a badge of its own, and the vfs (`service netfiles`: the
+    /// weather app's forecasts and saved places).
+    NetFiles,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -140,6 +145,8 @@ struct Running {
     process: Handle,
     client: u64,
     app: usize,
+    /// What healthd was last told: a window of it is on the screen.
+    shown: Option<bool>,
 }
 
 /// An open window, from the display server's list.
@@ -148,6 +155,8 @@ struct Task {
     id: u32,
     focused: bool,
     visible: bool,
+    /// The owner's client id.
+    client: u64,
     title: [u8; 32],
     title_len: usize,
 }
@@ -168,6 +177,8 @@ pub struct Desktop<'a> {
     height: i32,
     /// One wallpaper per screen, with the screen's rectangle.
     walls: [Option<(Surface, Rect)>; MAX_OUTPUTS],
+    /// The moving wallpaper's clock.
+    motion: WallClock,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -235,6 +246,7 @@ impl<'a> Desktop<'a> {
             width: w,
             height: h,
             walls: [const { None }; MAX_OUTPUTS],
+            motion: WallClock::new(),
             bar,
             menu,
             menu_open: false,
@@ -257,6 +269,8 @@ impl<'a> Desktop<'a> {
         desk.calendar =
             Calendar::new(d, cx, cy).map_err(|e| println!("shell: no calendar: error {e}")).ok();
         desk.place_walls(d, &outputs);
+        println!("shell: wallpaper {}", foddi_gfx::theme::get().wallpaper.id());
+        desk.motion.arm(d, aurora::FRAME_MS);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
@@ -288,6 +302,7 @@ impl<'a> Desktop<'a> {
         d: &mut Display,
         outputs: &[Option<libfoddi::display::Output>; MAX_OUTPUTS],
     ) {
+        let t = self.motion.now();
         for (slot, o) in self.walls.iter_mut().zip(outputs) {
             let old = slot.take();
             let Some(o) = o else {
@@ -311,7 +326,7 @@ impl<'a> Desktop<'a> {
                     let Ok(mut s) = d.create(r.w, r.h, r.x, r.y, LAYER_BACKGROUND, "") else {
                         continue;
                     };
-                    draw_wallpaper(&mut s);
+                    draw_wallpaper(&mut s, t);
                     let _ = d.show(&s, true);
                     *slot = Some((s, r));
                 }
@@ -342,11 +357,19 @@ impl<'a> Desktop<'a> {
     /// Settings changed the theme or the mode: redraw everything and save
     /// it for the next boot.
     fn restyle(&mut self, d: &mut Display, code: u32) {
+        let old = foddi_gfx::theme::get().wallpaper;
         foddi_gfx::theme::apply(code);
+        let new = foddi_gfx::theme::get().wallpaper;
+        if new != old {
+            println!("shell: wallpaper {}", new.id());
+            self.motion.frames = 0;
+        }
+        let t = self.motion.now();
         for (s, _) in self.walls.iter_mut().flatten() {
-            draw_wallpaper(s);
+            draw_wallpaper(s, t);
             let _ = d.present_all(s);
         }
+        self.motion.arm(d, aurora::FRAME_MS);
         self.draw_bar(d);
         self.draw_menu(d);
         if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
@@ -381,6 +404,32 @@ impl<'a> Desktop<'a> {
         let n = outputs.iter().flatten().count();
         println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
         self.log_bar();
+    }
+
+    /// Draws the next frame of a moving wallpaper and asks for the one
+    /// after it. The wait grows with the time the frame took (drawing it
+    /// and composing the screen, see [`frame_wait`]), so the wallpaper
+    /// never takes more than about an eighth of one processor, and far
+    /// less on a slow computer.
+    fn wall_frame(&mut self, d: &Display) {
+        self.motion.fired();
+        if !wallpaper_moves() {
+            return;
+        }
+        let start = syscall::uptime_ms();
+        let t = self.motion.now();
+        for (s, _) in self.walls.iter_mut().flatten() {
+            draw_wallpaper(s, t);
+            let _ = d.present_all(s);
+        }
+        let took = syscall::uptime_ms().saturating_sub(start);
+        self.motion.frames += 1;
+        match self.motion.frames {
+            2 => println!("shell: wallpaper moving, {took} ms a frame"),
+            3 => println!("shell: wallpaper still moving"),
+            _ => {}
+        }
+        self.motion.arm(d, frame_wait(took));
     }
 
     // ---- layout -------------------------------------------------------------
@@ -888,6 +937,7 @@ impl<'a> Desktop<'a> {
                 id: w.id,
                 focused: w.focused,
                 visible: w.visible,
+                client: w.client,
                 title,
                 title_len: t.len(),
             });
@@ -896,6 +946,25 @@ impl<'a> Desktop<'a> {
         self.draw_bar(d);
         let open = self.tasks.iter().flatten().count();
         println!("shell: {open} window(s) open");
+        self.report_windows();
+    }
+
+    /// Tells healthd which desktop programs have a window on the screen,
+    /// so it can tell when one is kept out of sight (ADR-0061).
+    fn report_windows(&mut self) {
+        // The installer is never a candidate: ending it could leave a
+        // half-written installation.
+        for r in self.running.iter_mut().flatten().filter(|r| r.app != INSTALLER) {
+            let client = r.client & 0xffff_ffff;
+            let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
+            if r.shown != Some(shown) {
+                let pid = process::pid(r.process);
+                match health::app_window(crate::HEALTH, pid, shown) {
+                    Ok(()) => r.shown = Some(shown),
+                    Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
+                }
+            }
+        }
     }
 
     fn log_bar(&self) {
@@ -923,7 +992,10 @@ impl<'a> Desktop<'a> {
             args[0] |= core::mem::take(&mut self.settings_page) << 24;
         }
         let mut net_cap = None;
+        let mut storage_cap = None;
         let net_grants;
+        let monitor_grants;
+        let net_files_grants;
         let settings_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
@@ -958,6 +1030,7 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::OPTIMIZE, rights::SEND),
                             Grant::only(crate::TIME, rights::SEND),
                             Grant::only(crate::SECURITY, rights::SEND),
+                            Grant::only(crate::BACKUP, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
@@ -974,8 +1047,52 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
-            Service::System => &[Grant::all(cap), Grant::all(crate::SYSTEM)],
+            Service::Monitor => {
+                // Without either capability the Task Manager still lists
+                // processes; its network and disk graphs say "not available".
+                self.net_badge += 1;
+                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+                    .inspect_err(|e| println!("shell: no network capability for taskmgr: {e}"))
+                    .ok();
+                // GRANT too: spawning passes only capabilities that have it.
+                let monitor = libfoddi::storage::MONITOR_BADGE;
+                storage_cap = ipc::cap_mint(crate::STORAGE, rights::SEND | rights::GRANT, monitor)
+                    .inspect_err(|e| println!("shell: no storage capability for taskmgr: {e}"))
+                    .ok();
+                // Handle 2 is netd and handle 3 storaged; bits 16 and 17
+                // of argument 0 say which were given.
+                let mut n = 2;
+                let mut grants =
+                    [Grant::all(cap), Grant::all(crate::SYSTEM), Grant::all(cap), Grant::all(cap)];
+                if let Some(h) = net_cap {
+                    grants[n] = Grant::all(h);
+                    n += 1;
+                    args[0] |= 1 << 16;
+                }
+                if let Some(h) = storage_cap {
+                    grants[n] = Grant::only(h, rights::SEND);
+                    n += 1;
+                    args[0] |= 1 << 17;
+                }
+                monitor_grants = grants;
+                &monitor_grants[..n]
+            }
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
+            Service::NetFiles => {
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        net_files_grants =
+                            [Grant::all(cap), Grant::all(h), Grant::only(crate::VFS, rights::SEND)];
+                        &net_files_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        &[Grant::all(cap)][..]
+                    }
+                }
+            }
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
@@ -997,7 +1114,7 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: index });
+                self.running[slot] = Some(Running { process: p, client, app: index, shown: None });
             }
             Err(e) => {
                 println!("shell: cannot start {}: error {e}", app.program);
@@ -1006,6 +1123,9 @@ impl<'a> Desktop<'a> {
         }
         let _ = ipc::cap_close(cap);
         if let Some(h) = net_cap {
+            let _ = ipc::cap_close(h);
+        }
+        if let Some(h) = storage_cap {
             let _ = ipc::cap_close(h);
         }
     }
@@ -1027,7 +1147,8 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started winrun (pid {})", process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: WINDOWS_PROGRAM });
+                self.running[slot] =
+                    Some(Running { process: p, client, app: WINDOWS_PROGRAM, shown: None });
                 Ok(())
             }
             Err(e) => {
@@ -1062,7 +1183,8 @@ impl<'a> Desktop<'a> {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started installer (pid {})", process::pid(p));
-                self.running[slot] = Some(Running { process: p, client, app: INSTALLER });
+                self.running[slot] =
+                    Some(Running { process: p, client, app: INSTALLER, shown: None });
                 Ok(())
             }
             Err(e) => {
@@ -1366,6 +1488,9 @@ impl<'a> Desktop<'a> {
                 }
                 self.arm_clock(d);
             }
+            if bits & TIMER_WALL != 0 {
+                self.wall_frame(d);
+            }
             if bits & TIMER_DISKS != 0 {
                 self.check_disks(d);
             }
@@ -1422,16 +1547,75 @@ fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
     c.fill_round_rect_alpha(r, 6, color::overlay(), alpha);
 }
 
-/// The wallpaper: the theme's gradient lit by soft glows of its colour.
-fn draw_wallpaper(s: &mut Surface) {
-    let (w, h) = (s.width, s.height);
-    let mut c = Canvas::new(s.pixels(), w, h, w as usize);
-    paint_wallpaper(&mut c, w, h);
+/// True while the wallpaper should be animated: it is one that moves and
+/// the user has not turned animations off (ADR-0062).
+fn wallpaper_moves() -> bool {
+    let look = foddi_gfx::theme::get();
+    look.motion && look.wallpaper.moves()
 }
 
-/// Paints the wallpaper on a `w` x `h` canvas (see `ui::wallpaper`).
-pub fn paint_wallpaper(c: &mut Canvas, w: i32, h: i32) {
-    ui::wallpaper(c, Rect::new(0, 0, w, h));
+/// A moving wallpaper may use one part in this many of a processor: an
+/// eighth where a frame is quick, much less where it is slow (an old
+/// computer, or an emulated one), since there the frames are few anyway
+/// and each one holds up the display server for longer.
+const WALL_SHARE: u64 = 8;
+const WALL_SHARE_SLOW: u64 = 40;
+/// A frame that takes longer than this many milliseconds is slow.
+const SLOW_FRAME_MS: u64 = 50;
+/// The longest wait between two frames, however slow they are.
+const WALL_WAIT_MAX_MS: u64 = 10_000;
+
+/// How long to wait for the next frame after one that took `took` ms to
+/// draw and compose.
+pub fn frame_wait(took: u64) -> u64 {
+    let share = if took > SLOW_FRAME_MS { WALL_SHARE_SLOW } else { WALL_SHARE };
+    (took * share).clamp(aurora::FRAME_MS, WALL_WAIT_MAX_MS)
+}
+
+/// The clock of the moving wallpapers: where in their motion they are,
+/// and whether the timer for the next frame is running.
+pub struct WallClock {
+    /// Frames drawn since the wallpaper was chosen.
+    pub frames: u32,
+    armed: bool,
+}
+
+impl WallClock {
+    pub const fn new() -> WallClock {
+        WallClock { frames: 0, armed: false }
+    }
+
+    /// The moment to draw: the time since boot, so the lock screen and the
+    /// desktop continue each other's motion.
+    pub fn now(&self) -> u64 {
+        syscall::uptime_ms()
+    }
+
+    /// Asks for the next frame in `ms`, when the wallpaper moves and no
+    /// frame is on its way already.
+    pub fn arm(&mut self, d: &Display, ms: u64) {
+        if self.armed || !wallpaper_moves() {
+            return;
+        }
+        self.armed = ipc::notify_after(d.notification, TIMER_WALL, ms).is_ok();
+    }
+
+    /// The timer fired.
+    pub fn fired(&mut self) {
+        self.armed = false;
+    }
+}
+
+/// Draws the current wallpaper as it looks at time `t` (milliseconds).
+fn draw_wallpaper(s: &mut Surface, t: u64) {
+    let (w, h) = (s.width, s.height);
+    let mut c = Canvas::new(s.pixels(), w, h, w as usize);
+    paint_wallpaper(&mut c, w, h, t);
+}
+
+/// Paints the wallpaper on a `w` x `h` canvas (see `ui::wallpaper_at`).
+pub fn paint_wallpaper(c: &mut Canvas, w: i32, h: i32, t: u64) {
+    ui::wallpaper_at(c, Rect::new(0, 0, w, h), t);
 }
 
 /// The catalog keys of the taskbar's layout indicator and its tooltip.
