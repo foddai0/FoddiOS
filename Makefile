@@ -571,7 +571,7 @@ DISKS_SCRIPT = move:-2000,-2000 move:508,776 press release wait:1 move:-2000,-20
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
-  move:-2000,-2000 move:600,350 press release until:settings:_page_displays wait:1 \
+  move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
@@ -660,7 +660,7 @@ test-boot: test-deps
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
@@ -1258,7 +1258,7 @@ test-install: $(TEST_KEYS)
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running 0.2.1" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" "updated: restarting into the update" || exit 1; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
@@ -1306,7 +1306,7 @@ test-install-disks: $(DISK)
 	sgdisk -v build/install2.img | grep -q "No problems found"
 	QEMU_BOOT_DISK=2 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/other.img QEMU_DISK2=build/install2.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed2.iso bios timeout 'Command line: "slot=a"' "fat-system: it is on disk 2 of 2" \
-	    "fat: it is on disk 2 of 2" "updated: running 0.2.1" "shell: ready"
+	    "fat: it is on disk 2 of 2" "updated: running $(shell cat VERSION)" "shell: ready"
 	sha256sum -c build/other.sha256
 	# The same with the second disk on NVMe: two controllers, joined by
 	# devmgr's disk multiplexer; FoddiOS boots from the NVMe disk. Under

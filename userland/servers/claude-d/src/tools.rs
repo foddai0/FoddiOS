@@ -133,7 +133,7 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
     if !allowed {
         let _ = write!(
             out,
-            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network & internet > Devices"
+            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network > Devices"
         );
         return Ok(());
     }

@@ -4,7 +4,7 @@
 //! The taskbar spans the bottom of the main screen. In the middle sit the
 //! Start button (the FoddiOS mark, it opens the Start menu above it) and one
 //! icon per app: a short bar under an icon marks a running app, a longer
-//! orange bar the app in front, and a click opens the app or brings its
+//! accent-coloured bar the app in front, and a click opens the app or brings its
 //! window to the front. At the right are the system icons (Claude, the
 //! language) and the time and date; a click on the time and date opens
 //! the calendar flyout (`calendar`).
