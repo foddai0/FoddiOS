@@ -135,8 +135,9 @@ only the task the system really routes today (the diagnosis of incidents) and sa
 others still use Claude. A key never follows its slot to another service: `claude-d` forgets it
 when the slot's kind, host or path changes (`Config::keys_to_forget`). A provider written into
 `FoddiOS/agents.conf` by hand still gets no notice from the system. Provider and model names are used only to say which service the user
-connected; FoddiOS stays independent of all of them, and the trademark notice in About will list
-each provider added.
+connected; FoddiOS stays independent of all of them, and the trademark notice in About names
+the providers the page offers (OpenAI, Moonshot AI); a host of the user's choice is covered by
+"Other names are trademarks of their owners".
 
 ## Steps
 1. (this change) `foddi-agents`; usage in `foddi-claude`; ledger, budget, cheaper models, prompt

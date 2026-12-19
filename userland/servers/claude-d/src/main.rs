@@ -815,11 +815,14 @@ fn main() -> i32 {
                         // Slot 0 is Claude: its key goes through
                         // CLAUDE_SET_KEY, which checks it first.
                         let slot = msg.data[0] as usize;
-                        let agent = account::agent(slot).filter(|_| slot > 0).ok_or(EINVAL)?;
-                        if agent.kind == foddi_agents::Provider::Local {
+                        let len = msg.data[1] as usize;
+                        let agent = account::agent(slot)
+                            .filter(|a| slot > 0 && a.kind != foddi_agents::Provider::Local);
+                        if agent.is_none() || len > buf.len() {
+                            // The key does not stay in the shared buffer.
+                            wipe(buf);
                             return Err(EINVAL);
                         }
-                        let len = msg.data[1] as usize;
                         if len == 0 {
                             keys::remove(&mut disk, slot as u8)?;
                             println!("claude-d: key of agent {slot} removed");

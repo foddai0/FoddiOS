@@ -617,12 +617,17 @@ impl Settings<'_> {
             tr(l, "settings.agents.notice"),
             color::foreground(),
         );
-        let mut text = Text::<1100>::new();
+        let mut text = Text::<1600>::new();
         let _ =
             write!(text, "{} {}", tr(l, KINDS[form.kind].3), tr(l, "settings.agents.notice.sent"));
         if form.kind != CUSTOM {
             // What FoddiOS says about a known service was read on a day.
-            let _ = write!(text, " {} {CHECKED}.", tr(l, "settings.agents.notice.checked"));
+            let _ = write!(
+                text,
+                " {} {CHECKED}. {}",
+                tr(l, "settings.agents.notice.checked"),
+                tr(l, "settings.agents.notice.current")
+            );
         }
         let old = c.set_clip(card.intersect(&c.clip()));
         f.regular14.draw_wrapped(
