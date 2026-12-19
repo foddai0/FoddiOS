@@ -1370,30 +1370,46 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 2 220 0 0 60 52000 0$$" || { echo "FAIL: the two diagnoses (leak, idle program) are not in the usage ledger"; exit 1; }; \
 	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
-	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" || exit 1; \
-	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
-	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
-	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
+	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
+	      move:-2000,-2000 move:856,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
+	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
+	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
+	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
+	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
+	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
+	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
+	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
+	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0$$" || { echo "FAIL: the diagnosis is not assigned to the new agent first"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -v "^budget " > build/agents-$$fw.conf; mcopy -o -i build/disk-health-$$fw.img build/agents-$$fw.conf ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
 	    "claude-d: usage diagnosis second-model: 210 input (0 cached, 0 written to the cache), 25 output" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis went to Claude, not to the agent of the analysis task"; exit 1; }; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: a key in the serial log"; exit 1; }; \
-	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is still on the disk as text"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "$$(cat build/test-keys/second-agent-key)" || { echo "FAIL: a key is readable in the key store"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis custom second-model 1 210 0 0 25 3350000 1$$" || { echo "FAIL: the second agent's diagnosis is not in the usage ledger"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Secondo's diagnosis:" || { echo "FAIL: the report does not name the agent"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (second stand-in): a leak" || { echo "FAIL: the second agent's request was malformed"; exit 1; }; \
 	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=refused-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
 	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \

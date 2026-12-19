@@ -34,7 +34,13 @@ release moves it under its version when `develop` is merged into `main`.
 - AI agents (ADR-0064, step 2, first part): a client for services with an
   OpenAI-compatible API (`foddi-chatapi`), and the diagnosis of an incident
   goes to the agents the user assigned to the analysis task, in order,
-  with Claude as one of them. No page to add such an agent yet.
+  with Claude as one of them.
+- Settings > AI agents > Agents and tasks (ADR-0064, step 2): add OpenAI,
+  Kimi (Moonshot AI) or any service with a compatible API as an agent,
+  with its key, and choose which agents diagnose incidents and in which
+  order. Before an agent is saved the page says where the requests go and
+  under whose terms. The key goes straight into the encrypted store and is
+  forgotten when the agent is removed or pointed at another service.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked

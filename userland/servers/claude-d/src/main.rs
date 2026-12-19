@@ -800,7 +800,9 @@ fn main() -> i32 {
                         for slot in 1..foddi_agents::route::PROVIDERS as u8 {
                             if forget & (1 << slot) != 0 && keys::has(slot) {
                                 keys::remove(&mut disk, slot)?;
-                                println!("claude-d: agent {slot} changed service: its key is forgotten");
+                                println!(
+                                    "claude-d: agent {slot} changed service: its key is forgotten"
+                                );
                             }
                         }
                         println!("claude-d: agents and tasks saved");
@@ -826,12 +828,15 @@ fn main() -> i32 {
                         let k = buf.get_mut(..len).ok_or(EINVAL)?;
                         let ok = len <= foddi_agents::keys::KEY_MAX
                             && k.iter().all(|b| b.is_ascii_graphic());
-                        let saved = if ok { keys::set(&mut disk, slot as u8, k) } else { Err(EINVAL) };
+                        let saved =
+                            if ok { keys::set(&mut disk, slot as u8, k) } else { Err(EINVAL) };
                         wipe(k);
                         match saved {
                             Ok(()) => println!("claude-d: key of agent {slot} saved"),
                             Err(ENODEV) => {
-                                println!("claude-d: no disk, key of agent {slot} kept until restart");
+                                println!(
+                                    "claude-d: no disk, key of agent {slot} kept until restart"
+                                );
                                 reply.data[0] = 1;
                             }
                             Err(e) => return Err(e),
