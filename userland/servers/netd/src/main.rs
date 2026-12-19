@@ -37,6 +37,7 @@ mod nat;
 mod switch;
 mod tcp;
 mod udp;
+mod udpsock;
 mod wire;
 
 use core::fmt::Write;
@@ -189,6 +190,7 @@ pub struct Stack {
     ping_seq: u16,
     dns: dns::Resolver,
     udp: udp::Exchanges,
+    udps: &'static mut udpsock::Sockets,
     pub v6: ipv6::State,
     dhcp6: dhcp6::Client,
     pub fw: Firewall,
@@ -698,9 +700,17 @@ impl Stack {
         if let Some(slot) = self.udp_match(&v4_mapped(src), src_port, dst_port) {
             return self.udp_answer(slot, data);
         }
-        // Anything else is unasked. No program receives datagrams yet,
-        // so an allowed one still has nowhere to go.
-        self.admit(Proto::Udp, src, src_port, dst_port, dst);
+        // Answers to a program's UDP socket pass; anything else is
+        // unasked, and goes to a socket only if the firewall lets it in.
+        let socket = self.udp_socket_for(&v4_mapped(src), src_port, dst_port);
+        if let Some((i, true)) = socket {
+            return self.udp_deliver(i, &v4_mapped(src), src_port, data);
+        }
+        if self.admit(Proto::Udp, src, src_port, dst_port, dst)
+            && let Some((i, _)) = socket
+        {
+            self.udp_deliver(i, &v4_mapped(src), src_port, data);
+        }
     }
 
     /// An IPv6 datagram (checksum checked): only answers to our DHCPv6 and
@@ -716,6 +726,9 @@ impl Stack {
             self.dns_input(slot, k, data);
         } else if let Some(slot) = self.udp_match(src, src_port, dst_port) {
             self.udp_answer(slot, data);
+        } else if let Some((i, true)) = self.udp_socket_for(src, src_port, dst_port) {
+            // Answers to what a program's socket sent.
+            self.udp_deliver(i, src, src_port, data);
         }
     }
 
@@ -850,12 +863,19 @@ impl Stack {
         self.check_waits(now);
     }
 
+    /// `NET_WAIT` bits of a client's TCP and UDP sockets.
+    fn ready(&self, badge: u64, want_write: u64) -> (u64, u64) {
+        let (r, w) = tcp::ready(self, badge, want_write);
+        let (ur, uw) = self.udp_ready(badge, want_write);
+        (r | ur, w | uw)
+    }
+
     /// Answers the `NET_WAIT` calls whose sockets became ready or whose
     /// time ran out.
     fn check_waits(&mut self, now: u64) {
         for i in 0..self.waits.len() {
             let Some(w) = self.waits[i] else { continue };
-            let (r, wr) = tcp::ready(self, w.pending.badge, w.want_write);
+            let (r, wr) = self.ready(w.pending.badge, w.want_write);
             if r != 0 || wr != 0 || now >= w.deadline {
                 reply_ok(w.pending, &[r, wr]);
                 self.waits[i] = None;
@@ -1304,6 +1324,20 @@ impl Stack {
                 data[..len].copy_from_slice(&buf[16..16 + len]);
                 self.udp_exchange(pending, to, d[1] as u16, &data[..len], d[2], buf)
             }
+            proto::UDP_OPEN => self.udp_open(pending, d[0] as u16),
+            proto::UDP_SENDTO => {
+                let len = d[1] as usize;
+                if len > udpsock::MAX_DATA || 16 + len > buf.len() {
+                    return reply_err(pending, EINVAL);
+                }
+                let mut to = [0u8; 16];
+                to.copy_from_slice(&buf[..16]);
+                let mut data = [0u8; udpsock::MAX_DATA];
+                data[..len].copy_from_slice(&buf[16..16 + len]);
+                self.udp_sendto(pending, d[0], to, d[2] as u16, &data[..len])
+            }
+            proto::UDP_RECVFROM => self.udp_recvfrom(pending, d[0], d[1] as usize, buf),
+            proto::UDP_CLOSE => self.udp_close(pending, d[0]),
             proto::NET_PING => self.ping(pending, v4_mapped(d[0] as u32)),
             proto::NET_PING6 => self.ping(pending, addr_from_words(d[0], d[1])),
             proto::TCP_CONNECT => self.connect(pending, v4_mapped(d[0] as u32), d[1] as u16, d[2]),
@@ -1324,7 +1358,7 @@ impl Stack {
                 tcp::accept(self, pending, msg.data[0], msg.data[1] & proto::NOWAIT != 0)
             }
             proto::NET_WAIT => {
-                let (r, w) = tcp::ready(self, badge, msg.data[0]);
+                let (r, w) = self.ready(badge, msg.data[0]);
                 if r != 0 || w != 0 || msg.data[1] == 0 {
                     return reply_ok(pending, &[r, w]);
                 }
@@ -1348,6 +1382,8 @@ impl Stack {
 
 /// TCP sockets with their buffers: too large for the stack, so static.
 static mut SOCKETS: tcp::Sockets = tcp::Sockets::new();
+/// UDP sockets with their queues, static for the same reason.
+static mut UDP_SOCKETS: udpsock::Sockets = udpsock::Sockets::new();
 static mut STACK: Option<Stack> = None;
 static mut SWITCH: switch::Switch = switch::Switch::new();
 
@@ -1423,6 +1459,7 @@ fn main() -> i32 {
             ping_seq: 0,
             dns: dns::Resolver::new(),
             udp: udp::Exchanges::new(),
+            udps: &mut *core::ptr::addr_of_mut!(UDP_SOCKETS),
             v6: ipv6::State::new(mac),
             dhcp6: dhcp6::Client::new(),
             fw: Firewall::new(),
