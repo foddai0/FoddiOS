@@ -8,6 +8,19 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- Encrypted key store (ADR-0064, step 3): the Claude key and the keys of
+  other agents are kept sealed with ChaCha20-Poly1305 under a device key in
+  `FoddiOS/agent-keys.bin`, no longer as text; a key saved as text by an
+  earlier version is moved into the store at the next start. The device
+  key is on the same disk (`FoddiOS/device-key`): this keeps keys out of a
+  copy of the store file, not from someone who has the whole disk (see
+  ADR-0064, Keys).
+- AI agents (ADR-0064, step 2, first part): a client for services with an
+  OpenAI-compatible API (`foddi-chatapi`), and the diagnosis of an incident
+  goes to the agents the user assigned to the analysis task, in order,
+  with Claude as one of them. No page to add such an agent yet.
+
 ### Changed
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share
