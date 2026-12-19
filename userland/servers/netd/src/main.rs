@@ -40,6 +40,7 @@ mod udp;
 mod wire;
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU64, Ordering};
 use foddi_netfilter::{Firewall, Packet, Proto, Rule, RuleError, Scope, Verdict};
 use ipv6::Fmt6;
 use libfoddi::fs::{BUF_SIZE, Clients, Mount};
@@ -149,6 +150,18 @@ fn addr_from_words(hi: u64, lo: u64) -> Addr {
     a
 }
 
+/// Bytes and frames that crossed the card, for the Task Manager
+/// (`NET_COUNTERS`).
+static RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static TX_BYTES: AtomicU64 = AtomicU64::new(0);
+static RX_FRAMES: AtomicU64 = AtomicU64::new(0);
+static TX_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+fn count(bytes: &AtomicU64, frames: &AtomicU64, len: usize) {
+    bytes.fetch_add(len as u64, Ordering::Relaxed);
+    frames.fetch_add(1, Ordering::Relaxed);
+}
+
 pub struct Stack {
     nic: &'static mut [u8],
     pub mac: [u8; 6],
@@ -237,6 +250,7 @@ impl Stack {
 
     /// Sends the frame in the NIC buffer on the physical card.
     fn wire_send(&mut self, len: usize) {
+        count(&TX_BYTES, &TX_FRAMES, len);
         let mut msg = Message::new(proto::NIC_SEND);
         msg.data[0] = len as u64;
         let _ = ipc::call(NIC, &mut msg);
@@ -800,6 +814,7 @@ impl Stack {
                 return;
             }
             let n = (msg.data[0] as usize).min(frame.len());
+            count(&RX_BYTES, &RX_FRAMES, n);
             frame[..n].copy_from_slice(&self.nic[..n]);
             if self.sw.has_ports()
                 && !self.sw.forward(&frame[..n], None, true, self.mac, nat::GATEWAYS).local
@@ -1242,6 +1257,12 @@ impl Stack {
             let n = tcp::listening(self, buf);
             return reply_ok(pending, &[n as u64]);
         }
+        if msg.label == proto::NET_COUNTERS {
+            let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+            let online = u64::from(self.has_v4_lease() || self.v6.global().is_some());
+            let words = [get(&RX_BYTES), get(&TX_BYTES), get(&RX_FRAMES), get(&TX_FRAMES), online];
+            return reply_ok(pending, &words);
+        }
         if msg.label == proto::NET_STATUS {
             let n = self.status(buf);
             return reply_ok(pending, &[n as u64]);
@@ -1331,6 +1352,11 @@ static mut STACK: Option<Stack> = None;
 static mut SWITCH: switch::Switch = switch::Switch::new();
 
 fn main() -> i32 {
+    // Start argument 0, bit 0: the network test's loss test (tcp::LOSS_PORT).
+    if libfoddi::start_args()[0] & 1 != 0 {
+        tcp::LOSS_TEST.store(true, core::sync::atomic::Ordering::Relaxed);
+        println!("netd: loss test: dropping data segments to and from port {}", tcp::LOSS_PORT);
+    }
     // Share a buffer with the driver and learn our MAC.
     let setup = (|| {
         let mem = ipc::mem_create(BUF_SIZE as u64)?;

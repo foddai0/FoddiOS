@@ -1,19 +1,25 @@
 //! Settings > Appearance: light or dark mode and the colour theme
 //! (ADR-0031). Each choice is a tile with a small picture of the desktop
 //! drawn with that choice's own tokens. Picking one asks the display
-//! server to switch every program; the shell saves it.
+//! server to switch every program; the shell saves it. The Background
+//! sub-page picks the wallpaper (ADR-0068): each one is shown in the
+//! current theme's colours, since they all follow it.
 
-use foddi_gfx::theme::{self, Appearance, Mode, Theme};
+use foddi_gfx::theme::{self, Appearance, Mode, Theme, Wallpaper};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Rect, icon, icons};
 use foddi_locale::tr;
 use libfoddi::display::Display;
 use libfoddi::println;
 
-use crate::{CARD_RADIUS, CONTENT_W, CONTENT_X, Settings, Target};
+use crate::{CARD_RADIUS, CONTENT_W, CONTENT_X, H, Settings, Target};
 
 pub const MODE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 214);
 pub const THEME_CARD: Rect = Rect::new(CONTENT_X, 310, CONTENT_W, 230);
+/// The row that opens the Background page.
+pub const BACKGROUND_ROW: Rect = Rect::new(CONTENT_X, 556, CONTENT_W, 56);
+/// Background: the card with the wallpapers, two by two.
+pub const WALLPAPER_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, H - 80 - 24);
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 const LABEL_H: i32 = 34;
 
@@ -25,6 +31,14 @@ fn mode_tile(i: usize) -> Rect {
 fn theme_tile(i: usize) -> Rect {
     let w = (THEME_CARD.w - 40 - 2 * 12) / 3;
     Rect::new(THEME_CARD.x + 20 + i as i32 * (w + 12), THEME_CARD.y + 76, w, 134)
+}
+
+fn wallpaper_tile(i: usize) -> Rect {
+    let c = WALLPAPER_CARD;
+    let w = (c.w - 40 - 16) / 2;
+    let h = (c.h - 76 - 20 - 12) / 2;
+    let (col, row) = ((i % 2) as i32, (i / 2) as i32);
+    Rect::new(c.x + 20 + col * (w + 16), c.y + 76 + row * (h + 12), w, h)
 }
 
 /// A small desktop in appearance `a`: wallpaper, a window with a sidebar,
@@ -77,12 +91,35 @@ impl Settings<'_> {
         if let Some(i) = (0..MODES.len()).find(|&i| mode_tile(i).contains(x, y)) {
             return Some(Target::Mode(i));
         }
+        if BACKGROUND_ROW.contains(x, y) {
+            return Some(Target::BackgroundRow);
+        }
         (0..Theme::ALL.len()).find(|&i| theme_tile(i).contains(x, y)).map(Target::Theme)
+    }
+
+    pub fn background_target(&self, x: i32, y: i32) -> Option<Target> {
+        if self.crumb_rect().contains(x, y) {
+            return Some(Target::Crumb);
+        }
+        (0..Wallpaper::ALL.len()).find(|&i| wallpaper_tile(i).contains(x, y)).map(Target::Wallpaper)
     }
 
     /// A choice: its picture, a radio mark and its name; the chosen one
     /// has an accent outline.
     fn choice(&self, c: &mut Canvas, r: Rect, a: Appearance, label: &str, on: bool, t: Target) {
+        self.choice_with(c, r, label, on, t, |c, pic| preview(c, pic, a));
+    }
+
+    /// [`Self::choice`] with any picture.
+    fn choice_with(
+        &self,
+        c: &mut Canvas,
+        r: Rect,
+        label: &str,
+        on: bool,
+        t: Target,
+        picture: impl Fn(&mut Canvas, Rect),
+    ) {
         let state = self.state(t);
         let edge = if on {
             color::primary()
@@ -98,7 +135,7 @@ impl Settings<'_> {
         c.fill_round_rect(inner, CARD_RADIUS - 2, fill);
         let pic = Rect::new(r.x + 6, r.y + 6, r.w - 12, r.h - 12 - LABEL_H + 6);
         c.fill_round_rect(pic, 5, color::separator());
-        preview(c, pic.inset(1), a);
+        picture(c, pic.inset(1));
         // Radio mark and label.
         let (cx, cy) = (r.x + 18, r.bottom() - LABEL_H / 2 - 2);
         if on {
@@ -144,6 +181,53 @@ impl Settings<'_> {
             let label = tr(lang, t.name_key());
             self.choice(c, theme_tile(i), a, label, t == look.theme, Target::Theme(i));
         }
+        // The row to the Background page: the wallpaper small, its name.
+        let r = BACKGROUND_ROW;
+        Self::card(c, r, self.state(Target::BackgroundRow));
+        let pic = Rect::new(r.x + 20, r.y + 10, 58, 36);
+        c.fill_round_rect(pic, 6, color::control_border());
+        let old = c.set_clip(pic.inset(1).intersect(&c.clip()));
+        ui::wallpaper(c, pic.inset(1));
+        c.set_clip(old);
+        self.f.medium14.draw(
+            c,
+            r.x + 94,
+            r.y + 25,
+            tr(lang, "appearance.wallpaper"),
+            color::foreground(),
+        );
+        let name = tr(lang, look.wallpaper.name_key());
+        self.f.regular14.draw(c, r.x + 94, r.y + 44, name, color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+    }
+
+    pub fn draw_background(&self, c: &mut Canvas) {
+        let lang = self.lang;
+        let look = theme::get();
+        self.crumb_title(c, tr(lang, "appearance.wallpaper"));
+        self.head(
+            c,
+            WALLPAPER_CARD,
+            icons::IMAGE,
+            tr(lang, "appearance.wallpaper"),
+            tr(lang, "appearance.wallpaper.desc"),
+        );
+        for (i, w) in Wallpaper::ALL.into_iter().enumerate() {
+            let r = wallpaper_tile(i);
+            let label = tr(lang, w.name_key());
+            let on = w == look.wallpaper;
+            self.choice_with(c, r, label, on, Target::Wallpaper(i), |c, pic| {
+                let old = c.set_clip(pic.intersect(&c.clip()));
+                ui::paint_wallpaper(c, pic, w, ui::WALLPAPER_STILL_MS);
+                c.set_clip(old);
+            });
+            if w.moves() {
+                // Say which ones move, at the right of the name.
+                let note = tr(lang, "appearance.wallpaper.moves");
+                let x = r.right() - 14 - self.f.regular14.width(note);
+                self.f.regular14.draw_centered_v(c, x, r.bottom() - 33, 28, note, color::muted());
+            }
+        }
     }
 
     /// Asks the display server to switch every program to `a`.
@@ -152,7 +236,12 @@ impl Settings<'_> {
             return;
         }
         match d.set_appearance(a.code()) {
-            Ok(()) => println!("settings: appearance {} {}", a.theme.id(), a.mode.id()),
+            Ok(()) => println!(
+                "settings: appearance {} {}, wallpaper {}",
+                a.theme.id(),
+                a.mode.id(),
+                a.wallpaper.id()
+            ),
             Err(e) => println!("settings: cannot change the appearance: error {e}"),
         }
     }
@@ -164,6 +253,7 @@ pub fn chosen(t: Target) -> Option<Appearance> {
     match t {
         Target::Mode(i) => Some(Appearance { mode: MODES[i], ..look }),
         Target::Theme(i) => Some(Appearance { theme: Theme::ALL[i], ..look }),
+        Target::Wallpaper(i) => Some(Appearance { wallpaper: Wallpaper::ALL[i], ..look }),
         _ => None,
     }
 }

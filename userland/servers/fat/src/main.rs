@@ -41,7 +41,7 @@ const CLIENTS_BASE: u64 = 0x4000_0000;
 /// Cluster scratch space (a cluster is at most 64 KiB).
 static mut CLUSTER: [u8; BUF_SIZE] = [0; BUF_SIZE];
 
-/// The open files: kept out of the 64 KiB stack, which the volume code
+/// The open files: kept out of the 128 KiB stack, which the volume code
 /// needs for itself.
 static mut OPEN_FILES: Open = Open::new();
 

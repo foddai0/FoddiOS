@@ -1,0 +1,9 @@
+id calculator
+version 1.0.0
+name.en Calculator
+name.it Calcolatrice
+icon CALCULATOR
+color 475569
+service none
+order 66
+pinned no

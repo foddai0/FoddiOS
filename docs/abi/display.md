@@ -20,6 +20,7 @@ badge identifies it:
 | 1 | PS/2 driver (from init) | `INPUT_*` |
 | 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 | 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
+| 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY`, `INPUT_CODE` |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
 | 16+ with bit 32 | System apps (Settings), minted with `CLIENT_NEW` bit 0 | `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 
@@ -136,17 +137,18 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 2 | `DISPLAY_EVENTS` | `cap` = notification (`SEND`), `data[0]` bits | – |
 | 3 | `SURFACE_CREATE` | `cap` = pixels, `data[0]` w,h, `data[1]` x,y (`i32::MIN` = let the server place a window), `data[2]` layer \| flags | `data[0]` surface id (hidden) |
 | 4 | `SURFACE_TITLE` | `data[0]` id, `data[1]` length ≤ 32, `data[2..6]` UTF-8 | – |
-| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates | – once on screen |
+| 5 | `SURFACE_PRESENT` | `data[0]` id, `data[1..5]` x, y, w, h in surface coordinates; `data[5]` 0, or `dx << 32 \| dy` when the program scrolled the rectangle's content that far (a hint for remote screens) | – once on screen |
 | 6 | `SURFACE_SHOW` | `data[0]` id, `data[1]` 1 show / 0 hide | – |
 | 7 | `SURFACE_MOVE` | `data[0]` id, `data[1]` x,y | – |
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
 | 10 | `SURFACE_CURSOR` | `data[0]` id, `data[1]` pointer shape: 0 arrow, 1 text (I-beam), 2 wait, 3 cross, 4 hand, 5 resize left-right, 6 resize up-down, 7 resize top-left to bottom-right, 8 resize top-right to bottom-left, 9 move, 10 not allowed, 11 none (hidden); other values give the arrow | – (shown while the pointer is over the surface's content, and while a press on it holds the pointer) |
-| 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, `data[2..6]` title |
+| 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, owner's client id `<< 32`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
 | 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer |
+| 29 | `DISPLAY_STATS` | – | `data[0]` frames composed since start, `data[1]` pixels composed, `data[2]` time spent composing (time-stamp counter ticks), `data[3]` 1 when a GPU driver drives the screens, `data[4]` number of screens (any client, ADR-0072) |
 | 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen | – (`EINVAL` if screens would overlap or not all touch) |
 | 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
@@ -164,7 +166,9 @@ the wrong badge), `ENOMEM` (no free slot).
 
 The server keeps the appearance every program draws with (ADR-0031): a
 code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
-mode in bits 8–15 (0 dark, 1 light), as `foddi_gfx::theme::Appearance`
+mode in bits 8–15 (0 dark, 1 light), bit 16 set when animations are off
+(ADR-0062) and the wallpaper in bits 20–23
+(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068), as `foddi_gfx::theme::Appearance`
 encodes it. Programs read it from `DISPLAY_HELLO` and apply it with
 `foddi_gfx::theme::apply` before drawing; the server draws window frames
 with the same tokens. The shell sets the saved appearance at boot and
@@ -207,3 +211,52 @@ The server sets up every connected output, places them left to right with
 the first one as main screen, stops using the bootloader framebuffer and
 sends `OutputsChanged`. The arrangement is not saved yet: it is lost at
 reboot until FAT32 writing (M14) gives settings a place on disk.
+
+### Remote screens
+
+Screens that exist only in memory, for a remote desktop session
+(ADR-0063): one per monitor of the client. The remote desktop server
+(badge 4) lists them and the desktop moves onto them; the machine's own
+screens keep their last picture and get the desktop back when the session
+ends. The display server never calls the remote desktop server: that one
+gives the memory and polls, so a slow network cannot hold up the desktop.
+
+| Label | Name | Request | Reply |
+|-------|------|---------|-------|
+| 34 | `REMOTE_BEGIN` | `cap` = 4 KiB of memory for the damage ring | – (a list started earlier and not committed is dropped) |
+| 35 | `REMOTE_OUTPUT` | `cap` = memory of `w * h * 4` bytes (`0x00RRGGBB`, rows of `w` pixels), `data[0]` x,y, `data[1]` w,h, `data[2]` bit 0 primary | – (`EINVAL` without a ring or for a side outside 320–7680, `ENOMEM` after 5 screens) |
+| 36 | `REMOTE_COMMIT` | – | – (`EINVAL` if the screens overlap or do not all touch: the list is dropped and nothing changes) |
+| 37 | `REMOTE_END` | – | – |
+| 38 | `INPUT_POINTER` | `data[0]` x,y in desktop coordinates, `data[1]` buttons (bit 0 left, 1 right, 2 middle), `data[2]` wheel steps, `data[4]` time of the event in ms since boot (0 = now) | – |
+| 39 | `INPUT_CODE` | `data[0]` a key code of `foddi_keymap` (a character, or a named key with its modifier bits): the remote server translated the key with the layout of the client's keyboard | – (`EINVAL` above 32 bits) |
+
+`REMOTE_COMMIT` makes the listed screens the desktop's screens, numbered
+in the order they were listed, with one primary (the first marked, else
+the first). The pointer goes to the middle of the primary screen, windows
+left on no screen move to it, and every client gets `OutputsChanged`. A
+commit during a session replaces the session's screens. `REMOTE_END`
+brings back the machine's own screens.
+
+The server draws each remote screen into its memory exactly as into a
+scanout buffer, pointer included, and notes every rectangle it changed in
+the **damage ring** (`libfoddi::display::remote::Damage`): `head: u32`
+(next slot the display server writes), `tail: u32` (next slot the reader
+takes), `lost: u32`, 4 reserved bytes, then 254 entries of 16 bytes:
+`output: u32` (the screen's number in bits 0–30), `x, y, w, h: u16` in
+that screen's own coordinates, `from_x, from_y: u16`. With bit 31 of
+`output` set the entry is a **move**: the rectangle is about to show what
+the same screen had at (`from_x`, `from_y`), because a window was moved
+or a program presented scrolled content. A move is only a hint for
+sending a copy: the changed rectangles that follow cover the same pixels,
+and the reader checks the pixels before relying on it. When the ring is full the display
+server sets `lost` instead of waiting, and the reader then treats every
+screen as changed.
+
+A remote pointer sends positions, not movements: `INPUT_POINTER` puts the
+pointer at a point of the desktop (clamped to the screens) and reports
+buttons and the wheel as `INPUT_MOUSE` does. Keys come as `INPUT_KEY`.
+
+Not yet: telling the server when the process holding badge 4 dies during
+a session (the remote screens then stay until the next `REMOTE_END`), a
+lock picture on the machine's own screens during a session, and a machine
+with no screen of its own at boot.

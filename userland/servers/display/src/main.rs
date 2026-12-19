@@ -21,6 +21,8 @@
 mod output;
 mod pointer;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use output::Output;
 use pointer::Cursor;
 
@@ -35,6 +37,12 @@ use libfoddi::println;
 use libfoddi::syscall::{self, EINVAL, ENOMEM, EPERM};
 
 libfoddi::entry!(main);
+
+/// Composition counters for the Task Manager (`DISPLAY_STATS`): frames
+/// composed, pixels composed and time spent, in time-stamp counter ticks.
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static PIXELS: AtomicU64 = AtomicU64::new(0);
+static BUSY: AtomicU64 = AtomicU64::new(0);
 
 const ENDPOINT: Handle = 0;
 const FRAMEBUFFER: Handle = 1;
@@ -263,6 +271,12 @@ struct Server {
     outputs: [Option<Output>; MAX_OUTPUTS],
     /// The GPU driver's endpoint, once it registered.
     gpu: Option<Handle>,
+    /// Remote screens being listed by the remote desktop server, and the
+    /// address of their damage ring (ADR-0063).
+    remote_pending: [Option<Output>; MAX_OUTPUTS],
+    remote_pending_ring: u64,
+    /// The machine's own screens while the desktop is on remote ones.
+    local_outputs: Option<[Option<Output>; MAX_OUTPUTS]>,
     /// Eased pointer movement between screens.
     ease: bool,
     fonts: Fonts,
@@ -466,6 +480,7 @@ impl Server {
             stride: rect.w as usize,
             shifts: (16, 8, 0),
             gpu: Some(g),
+            damage: 0,
         })
     }
 
@@ -487,12 +502,18 @@ impl Server {
             return Err(EINVAL);
         }
         self.outputs = new;
+        self.rescue();
+        self.outputs_changed();
+        Ok(())
+    }
+
+    /// After the screens changed: the pointer and the windows left on no
+    /// screen come back to the primary one.
+    fn rescue(&mut self) {
+        let p = self.primary();
         if !self.on_screen(self.x, self.y) {
-            let p = self.primary();
             (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
         }
-        // Windows left on no screen come back to the primary one.
-        let p = self.primary();
         for s in self.surfaces.iter_mut().flatten() {
             if s.layer == LAYER_NORMAL
                 && !self.outputs.iter().flatten().any(|o| !o.rect.intersect(&s.frame()).is_empty())
@@ -501,8 +522,135 @@ impl Server {
                 s.rect.y = p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 40;
             }
         }
+    }
+
+    // ---- remote screens (ADR-0063) ---------------------------------------
+
+    /// Unmaps the buffers of remote screens and their damage ring.
+    fn free_remote(&mut self, outputs: [Option<Output>; MAX_OUTPUTS], ring: u64) {
+        for o in outputs.iter().flatten() {
+            let size = o.rect.w as u64 * o.rect.h as u64 * 4;
+            self.slots.unmap(o.scan, size);
+            self.slots.unmap(o.back, size);
+        }
+        if ring != 0 {
+            self.slots.unmap(ring, 4096);
+        }
+    }
+
+    fn remote_begin(&mut self, ring: Handle) -> Result<(), i64> {
+        let pending = core::mem::replace(&mut self.remote_pending, [None; MAX_OUTPUTS]);
+        let old = core::mem::replace(&mut self.remote_pending_ring, 0);
+        self.free_remote(pending, old);
+        let (addr, size) = self.slots.map(ring, 4096)?;
+        if size < 4096 {
+            self.slots.unmap(addr, size);
+            return Err(EINVAL);
+        }
+        self.remote_pending_ring = addr;
+        Ok(())
+    }
+
+    fn remote_output(&mut self, mem: Handle, rect: Rect, primary: bool) -> Result<(), i64> {
+        let index = self.remote_pending.iter().position(|o| o.is_none()).ok_or(ENOMEM)?;
+        if self.remote_pending_ring == 0
+            || !(320..=7680).contains(&rect.w)
+            || !(320..=7680).contains(&rect.h)
+        {
+            return Err(EINVAL);
+        }
+        let size = rect.w as u64 * rect.h as u64 * 4;
+        let (scan, mapped) = self.slots.map(mem, size)?;
+        if mapped < size {
+            self.slots.unmap(scan, mapped);
+            return Err(EINVAL);
+        }
+        let back = ipc::mem_create(size).and_then(|m| {
+            let r = self.slots.map(m, size);
+            let _ = ipc::cap_close(m);
+            r
+        });
+        let back = match back {
+            Ok((addr, _)) => addr,
+            Err(e) => {
+                self.slots.unmap(scan, mapped);
+                return Err(e);
+            }
+        };
+        self.remote_pending[index] = Some(Output {
+            index,
+            rect,
+            primary,
+            back,
+            scan,
+            stride: rect.w as usize,
+            shifts: (16, 8, 0),
+            gpu: None,
+            damage: self.remote_pending_ring,
+        });
+        Ok(())
+    }
+
+    fn remote_commit(&mut self) -> Result<(), i64> {
+        let mut new = core::mem::replace(&mut self.remote_pending, [None; MAX_OUTPUTS]);
+        let ring = core::mem::replace(&mut self.remote_pending_ring, 0);
+        if new.iter().flatten().count() == 0 || !valid_layout(&new) {
+            self.free_remote(new, ring);
+            return Err(EINVAL);
+        }
+        // Exactly one primary screen: the first one marked, else the first.
+        let primary = new.iter().position(|o| o.is_some_and(|o| o.primary)).unwrap_or(0);
+        for (i, o) in new.iter_mut().enumerate() {
+            if let Some(o) = o {
+                o.primary = i == primary;
+            }
+        }
+        let old = core::mem::replace(&mut self.outputs, new);
+        if self.local_outputs.is_none() {
+            self.local_outputs = Some(old);
+        } else {
+            // A new layout during a session replaces the previous one.
+            let old_ring = old.iter().flatten().next().map_or(0, |o| o.damage);
+            self.free_remote(old, old_ring);
+        }
+        let p = self.primary();
+        (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
+        self.rescue();
+        for o in self.outputs.iter().flatten() {
+            let r = o.rect;
+            println!("display: remote screen {} at {},{} size {}x{}", o.index, r.x, r.y, r.w, r.h);
+        }
         self.outputs_changed();
         Ok(())
+    }
+
+    fn remote_end(&mut self) {
+        let pending = core::mem::replace(&mut self.remote_pending, [None; MAX_OUTPUTS]);
+        let ring = core::mem::replace(&mut self.remote_pending_ring, 0);
+        self.free_remote(pending, ring);
+        let Some(local) = self.local_outputs.take() else { return };
+        let old = core::mem::replace(&mut self.outputs, local);
+        let old_ring = old.iter().flatten().next().map_or(0, |o| o.damage);
+        self.free_remote(old, old_ring);
+        self.rescue();
+        println!("display: remote screens gone, the desktop is back on this machine's screens");
+        self.outputs_changed();
+    }
+
+    /// The remote pointer is at (x, y) of the desktop.
+    fn pointer_at(&mut self, x: i32, y: i32, buttons: u64) {
+        let b = self.bounds();
+        let (nx, ny) = (x.clamp(b.x, b.right() - 1), y.clamp(b.y, b.bottom() - 1));
+        if self.on_screen(nx, ny) && (nx, ny) != (self.x, self.y) {
+            self.move_pointer(nx, ny);
+        }
+        let changed = buttons ^ self.buttons;
+        self.buttons = buttons;
+        for b in 0..3 {
+            if changed & (1 << b) != 0 {
+                self.button(b, buttons & (1 << b) != 0);
+            }
+        }
     }
 
     /// Redraws every screen and tells the shell.
@@ -566,9 +714,21 @@ impl Server {
         (order, n)
     }
 
+    /// Tells remote screens that `to` is about to show what was (`dx`,
+    /// `dy`) before it. Call it before composing the area.
+    fn moved(&self, to: Rect, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        for o in self.outputs.iter().flatten() {
+            o.moved(to, dx, dy);
+        }
+    }
+
     /// Recomposes `r` (desktop coordinates) on every screen it touches
     /// and shows it.
     fn compose(&mut self, r: Rect) {
+        let start = libfoddi::fs::tsc();
         let (order, n) = self.order();
         for o in self.outputs.iter().flatten() {
             let area = r.intersect(&o.rect);
@@ -599,7 +759,10 @@ impl Server {
                 copy_content(&mut c, &t, local);
             }
             o.flush(area, self.x, self.y, self.cursor.shape());
+            PIXELS.fetch_add(area.w as u64 * area.h as u64, Ordering::Relaxed);
         }
+        FRAMES.fetch_add(1, Ordering::Relaxed);
+        BUSY.fetch_add(libfoddi::fs::tsc().wrapping_sub(start), Ordering::Relaxed);
     }
 
     fn compose_surface(&mut self, i: usize) {
@@ -987,6 +1150,9 @@ impl Server {
                 .clamp(b.y + MENU_BAR_SPACE + TITLE_HEIGHT, b.bottom() - TASKBAR_SPACE - 8);
             self.surfaces[i].as_mut().unwrap().rect = Rect::new(x, y, s.rect.w, s.rect.h);
             let after = self.surfaces[i].unwrap().footprint();
+            // The frame without its shadow, which changes with what is
+            // under it.
+            self.moved(self.surfaces[i].unwrap().frame(), x - s.rect.x, y - s.rect.y);
             self.compose(before.union(&after));
             return;
         }
@@ -1400,6 +1566,13 @@ impl Server {
                     [msg.data[1], msg.data[2], msg.data[3], msg.data[4]].map(|v| v as i32);
                 if s.visible {
                     let r = Rect::new(s.rect.x + x, s.rect.y + y, w, h).intersect(&s.rect);
+                    // Scrolled content: what stays in the rectangle
+                    // after the move can be a copy on remote screens.
+                    let (dx, dy) = unpack(msg.data[5]);
+                    if dx.abs() < r.w && dy.abs() < r.h {
+                        let kept = r.intersect(&Rect::new(r.x + dx, r.y + dy, r.w, r.h));
+                        self.moved(kept, dx, dy);
+                    }
                     self.compose(r);
                 }
             }
@@ -1415,6 +1588,8 @@ impl Server {
                 s.rect = Rect::new(x, y, s.rect.w, s.rect.h);
                 let (after, visible) = (s.footprint(), s.visible);
                 if visible {
+                    let frame = self.surfaces[i].unwrap().frame();
+                    self.moved(frame, after.x - before.x, after.y - before.y);
                     self.compose(before.union(&after));
                 }
             }
@@ -1453,7 +1628,8 @@ impl Server {
                     reply.data[0] = s.id as u64;
                     reply.data[1] = (self.focus == Some(i)) as u64
                         | (s.visible as u64) << 1
-                        | (s.title_len as u64) << 8;
+                        | (s.title_len as u64) << 8
+                        | (s.owner & 0xffff_ffff) << 32;
                     for (k, w) in s.title.chunks(8).enumerate() {
                         reply.data[2 + k] = u64::from_le_bytes(w.try_into().unwrap());
                     }
@@ -1508,6 +1684,14 @@ impl Server {
                     reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
                 }
             }
+            DISPLAY_STATS => {
+                let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
+                reply.data[0] = get(&FRAMES);
+                reply.data[1] = get(&PIXELS);
+                reply.data[2] = get(&BUSY);
+                reply.data[3] = self.gpu.is_some() as u64;
+                reply.data[4] = self.outputs().count() as u64;
+            }
             OUTPUT_CONFIGURE if system => {
                 let (x, y) = unpack(msg.data[1]);
                 self.configure(msg.data[0] as usize, x, y, msg.data[2] & 1 != 0)?;
@@ -1524,7 +1708,36 @@ impl Server {
             GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
                 self.gpu = Some(msg.cap as Handle);
             }
-            INPUT_KEY if badge == BADGE_INPUT => {
+            REMOTE_BEGIN if badge == BADGE_REMOTE && msg.cap != ipc::NO_CAP => {
+                let cap = msg.cap as Handle;
+                let result = self.remote_begin(cap);
+                let _ = ipc::cap_close(cap);
+                result?;
+            }
+            REMOTE_OUTPUT if badge == BADGE_REMOTE && msg.cap != ipc::NO_CAP => {
+                let cap = msg.cap as Handle;
+                let (x, y) = unpack(msg.data[0]);
+                let (w, h) = unpack(msg.data[1]);
+                let result = self.remote_output(cap, Rect::new(x, y, w, h), msg.data[2] & 1 != 0);
+                let _ = ipc::cap_close(cap);
+                result?;
+            }
+            REMOTE_COMMIT if badge == BADGE_REMOTE => self.remote_commit()?,
+            REMOTE_END if badge == BADGE_REMOTE => self.remote_end(),
+            INPUT_POINTER if badge == BADGE_REMOTE => {
+                self.input_time = match msg.data[4] {
+                    0 => syscall::uptime_ms(),
+                    t => t,
+                };
+                let (x, y) = unpack(msg.data[0]);
+                self.pointer_at(x, y, msg.data[1]);
+                self.wheel(msg.data[2] as i64);
+            }
+            INPUT_CODE if badge == BADGE_REMOTE => {
+                let code = u32::try_from(msg.data[0]).map_err(|_| EINVAL)?;
+                self.key(code);
+            }
+            INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
                 match code {
@@ -1583,7 +1796,8 @@ impl Server {
                 reply.data[1] = self.clip_seq;
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
-            | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE => {
+            | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE | REMOTE_BEGIN
+            | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER | INPUT_CODE => {
                 return Err(EPERM);
             }
             _ => return Err(EINVAL),
@@ -1748,10 +1962,14 @@ fn main() -> i32 {
         stride: pitch as usize / 4,
         shifts,
         gpu: None,
+        damage: 0,
     });
     let mut s = Server {
         outputs,
         gpu: None,
+        remote_pending: [None; MAX_OUTPUTS],
+        remote_pending_ring: 0,
+        local_outputs: None,
         ease: true,
         fonts: Fonts::load(),
         clients: [None; MAX_CLIENTS],

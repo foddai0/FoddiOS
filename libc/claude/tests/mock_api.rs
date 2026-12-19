@@ -1,7 +1,7 @@
 //! Runs the client against the stand-in Claude API of
 //! `tools/nethelper.py` (port 8445) from the host.
 
-use foddi_claude::{Answer, Event, Stop, Turn, build_request, check_key};
+use foddi_claude::{Answer, Event, Request, Stop, Turn, Usage, build_request, check_key};
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -37,8 +37,14 @@ static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
 fn connect(bufs: &mut Buffers) -> Client<'_, Tcp> {
     let tcp = TcpStream::connect("127.0.0.1:8445").unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    let cfg =
-        Config { host: "foddios.test", now, random, roots: TEST_ROOT, alpn: Some(b"http/1.1") };
+    let cfg = Config {
+        host: "foddios.test",
+        now,
+        random,
+        roots: TEST_ROOT,
+        alpn: Some(b"http/1.1"),
+        pin: None,
+    };
     Client::connect(Tcp(tcp), bufs, &cfg).expect("handshake")
 }
 
@@ -73,8 +79,13 @@ fn ask_the_stand_in() {
         Turn { from_user: true, text: "Cerca sul web \"FoddiOS\"" },
     ];
     let mut body = vec![0u8; 8192];
-    let n =
-        build_request(&turns, "You are Claude inside FoddiOS.", true, "", &[], &mut body).unwrap();
+    let n = build_request(
+        &Request::chat("You are Claude inside FoddiOS.", true, ""),
+        &turns,
+        &[],
+        &mut body,
+    )
+    .unwrap();
     let mut tls = connect(&mut bufs);
     let mut err = [0u8; 256];
     let mut answer = Box::new(Answer::new());
@@ -96,6 +107,9 @@ fn ask_the_stand_in() {
     assert!(searched);
     assert_eq!(stop, Some(Stop::EndTurn));
     assert!(text.contains("messaggio 3: \"Cerca sul web \"FoddiOS\"\""), "{text}");
+    // The tokens the API reported: the cached prefix was written, the
+    // three messages were plain input.
+    assert_eq!(answer.usage(), Usage { input: 130, cache_write: 1200, cache_read: 0, output: 30 });
 
     // Wrong key on a message: the error message comes back.
     let mut tls = connect(&mut bufs);
@@ -113,7 +127,8 @@ fn ask_the_stand_in() {
     let mut tail = Vec::new();
     let mut rounds = 0;
     let final_text = loop {
-        let n = build_request(&turns, "sys", false, tools, &tail, &mut body).unwrap();
+        let n =
+            build_request(&Request::chat("sys", false, tools), &turns, &tail, &mut body).unwrap();
         let mut tls = connect(&mut bufs);
         answer
             .start(&mut tls, "foddios.test", "foddios-test-key-not-real", &body[..n], &mut err)
@@ -150,5 +165,8 @@ fn ask_the_stand_in() {
         assert!(rounds < 10);
     };
     assert_eq!(rounds, 5);
+    // The last round read the prefix back from the cache.
+    let u = answer.usage();
+    assert_eq!((u.cache_write, u.cache_read, u.output), (0, 1200, 20));
     assert_eq!(final_text, "Fatto. Ultimo risultato: ok 4");
 }

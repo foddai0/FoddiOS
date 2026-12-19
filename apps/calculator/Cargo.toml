@@ -1,0 +1,13 @@
+[package]
+name = "calculator"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: calculator (standard and scientific)"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-calc = { path = "../../libc/calc" }

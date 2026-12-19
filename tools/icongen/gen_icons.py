@@ -42,6 +42,10 @@ ICONS = [
     "mouse-pointer-2", "mouse", "sun", "sun-moon", "monitor-smartphone", "bot",
     "brain", "message-circle", "layers", "sliders-horizontal", "calendar",
     "picture-in-picture", "type", "server", "package",
+    # Weather and Calculator
+    "calculator", "cloud", "cloud-sun", "cloud-moon", "cloud-rain", "cloud-drizzle",
+    "cloud-snow", "cloud-lightning", "cloud-fog", "wind", "droplets", "thermometer",
+    "umbrella", "map-pin", "navigation-2", "gauge", "sunrise", "sunset", "map", "delete",
     # Games
     "gamepad-2",
 ]
