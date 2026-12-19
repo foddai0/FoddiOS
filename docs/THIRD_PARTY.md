@@ -44,5 +44,6 @@ sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic are
 trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft group of
 companies. Docker and Docker Hub are trademarks or registered trademarks of
 Docker, Inc. in the United States and/or other countries. GitHub is a trademark
-of GitHub, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
+of GitHub, Inc. Qwen is a trademark of Alibaba Cloud. Hugging Face and SmolLM
+are trademarks of Hugging Face, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
 are trademarks of their owners and are used only to describe compatibility.
