@@ -376,7 +376,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
-  move:-2000,-2000 move:740,225 press release wait:0.3 move:-2000,-2000 move:930,225 press release wait:0.3 \
+  move:-2000,-2000 move:740,225 press release until:new_rule_protocol_UDP wait:0.3 move:-2000,-2000 move:930,225 press release until:new_rule_scope_anyone wait:0.3 \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
   move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
@@ -423,11 +423,29 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
-WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
+WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
   dump:build/screen-wallpaper-glow-$$fw.ppm \
   move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
-  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm
+  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm \
+  $(TASKBAR_SCRIPT)
+
+# Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
+# to the top, make it a floating pill (which also picks one-colour icons)
+# with round icons, then put everything back: bar, coloured rounded
+# squares, bottom. The tests after this one click the bar at the bottom.
+TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
+  move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
+  move:-2000,-2000 move:725,280 press release until:shell:_taskbar_top_docked wait:1 \
+  dump:build/screen-taskbar-top-$$fw.ppm \
+  move:-2000,-2000 move:1023,383 press release until:shell:_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
+  dump:build/screen-taskbar-floating-$$fw.ppm \
+  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
+  dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -741,7 +759,7 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
-	  QEMU_IDLE_TIMEOUT=540 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=660 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
@@ -983,6 +1001,8 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "taskbar=bottom" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "icons=square" || exit 1; \
 	  python3 tools/check-screen.py build/screen-wallpaper-later-$$fw.ppm moved=build/screen-wallpaper-aurora-$$fw.ppm || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=4565a6 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
@@ -1322,7 +1342,7 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
-	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480!=000000 || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \

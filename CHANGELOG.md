@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Changed
+- Settings: the user at the foot of the menu is on one line, so it no
+  longer sits on the last menu row (Backup), and Home's status line for
+  the AI section uses its new name, "AI agents".
 - A program can be started with up to 32 capabilities (was 16): the shell
   now holds 18, with the backup, virtual machine and local model services.
 - init: with more than 62 services, the end of smbd (sharing off) read as
@@ -27,6 +30,16 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
+- A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
+  Taskbar puts it at the bottom, at the top (slimmer), on the left or on
+  the right; "Floating" turns it into a pill with round ends; icons can be
+  coloured tiles or minimal one-colour icons, rounded squares or circles,
+  on the bar only or in the whole system. Maximized windows, the Start
+  menu, the calendar and the cards follow the bar.
+- Frosted glass (ADR-0070): the taskbar, the Start menu, the calendar and
+  the cards blur what is behind them. Programs ask the display server for
+  it with `SURFACE_GLASS`; the blur (`foddi_gfx::frost`) reads and writes
+  each pixel once, so its cost grows only with the area.
 - An animated first start (ADR-0075): the welcome screen sits on the
   moving wallpaper, its panel rises into place, and after the name a
   greeting ("Hello, <name>") rises over the wallpaper before the desktop
