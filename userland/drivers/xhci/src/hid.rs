@@ -117,6 +117,13 @@ impl Usb {
         {
             self.kbd.repeat = None;
         }
+        // Keys in the last report and not in this one were released.
+        for &usage in &prev[2..] {
+            if (4..FIRST_MODIFIER).contains(&usage) && usage != USAGE_CAPS_LOCK && !held(usage) {
+                let m = key_mods(mods, self.kbd.caps);
+                send(self.display, INPUT_KEY, &[usage as u64, m as u64, 1]);
+            }
+        }
         for &usage in &r[2..] {
             if usage < 4 || prev[2..].contains(&usage) {
                 continue;

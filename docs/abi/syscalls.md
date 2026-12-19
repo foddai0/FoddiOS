@@ -131,7 +131,7 @@ a double word. The whole access must lie inside the capability's range.
 ## Spawning a process
 
 `proc_spawn` reads an 8-word request: program name pointer and length (a
-file in the initrd), capability list pointer and length (at most 8), and the
+file in the initrd), capability list pointer and length (at most 32), and the
 four start arguments. Each capability entry is `handle | rights << 32`; the
 caller needs `GRANT` on each handle and the child receives a copy with
 `rights ∩ original`, at handles 0, 1, 2, ... in list order. The result is a

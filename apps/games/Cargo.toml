@@ -1,0 +1,13 @@
+[package]
+name = "games"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS app: chess, draughts and a 3D drive"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-games = { path = "../../libc/games" }

@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Changed
+- A program can be started with up to 32 capabilities (was 16): the shell
+  now holds 18, with the backup, virtual machine and local model services.
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share
   notification bits and init checks which one really ended.
@@ -25,6 +27,15 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
+- An animated first start (ADR-0075): the welcome screen sits on the
+  moving wallpaper, its panel rises into place, and after the name a
+  greeting ("Hello, <name>") rises over the wallpaper before the desktop
+  opens. With animations off both are skipped.
+- Settings has a Home of its own: a greeting, a "This computer" card with
+  one status line each for displays, Claude and updates, and four shortcut
+  tiles. The sidebar shows FoddiOS and its version (two lines) on top and
+  the user at the foot; "Network & internet" is now "Network". The Home
+  page has its own layout and wording.
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >
@@ -82,6 +93,10 @@ Release (`docs/RELEASING.md`).
   FoddiOS Talk protocol library with the Noise XX handshake and transport
   (checked against the Cacophony test vector), message framing, chat
   messages, the 20-digit safety code and the contact list format.
+- Updates without a restart (ADR-0053): when an update changes only apps and restartable
+  services (`timed`, `healthd`, `securityd`), FoddiOS applies it at once; init restarts the
+  services from the new image and Settings > Updates says so. Other changes still wait for a
+  restart. `tools/release.py --member` replaces one program in a release.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
@@ -96,6 +111,59 @@ Release (`docs/RELEASING.md`).
 - Settings > Backup (S7 step 2b): set up backups of the disk to a folder
   with an optional second copy, see the recovery code, the destinations and
   the versions, back up now and restore a version.
+- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
+  HTTPS; checked in the network boot test against stand-in servers, not yet
+  tried against the real services.
+- Settings > Backup can set up WebDAV and S3-compatible destinations (S7
+  step 3b: address, account, password or keys, region) and has a Forget
+  button (a second click confirms) that forgets the plan with its saved
+  passphrase and secrets (the backups themselves stay where they are);
+  the Claude API key and the web panel key are left out of the backups.
+- Backups to SMB shared folders (S7 step 4): meant for a NAS, a Windows PC or
+  another FoddiOS, over SMB 3 with signing and, when the server agrees,
+  encryption; tested so far only against FoddiOS's own SMB server (network
+  boot test).
+
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
+### Added
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
+  keeps each virtual machine's settings in its own folder on the disk,
+  runs one monitor per running machine and starts the machines marked
+  "start with FoddiOS" at boot. The Virtual machines app (English and
+  Italian) lists the machines, creates new ones, changes their guest,
+  network switch, memory and start option, starts and stops them, and
+  shows a machine's screen in a window.
+- Games (ADR-0079), a new app in the Start menu: chess and Italian
+  draughts against the computer at three levels (pick a side, take moves
+  back), and Sunset Lap, a calm 3D drive against five other cars on a coast
+  road at sunset (arrows to steer, accelerate and reverse, space to brake).
+  All game graphics are drawn by FoddiOS, the drive by a new software 3D
+  renderer.
+  New display event `KeyUp` (14): programs now see key releases.
+- Local language models, first step (ADR-0055, milestone A13): `libc/llm`, an
+  engine for GGUF model files written from scratch (weight formats F32, F16,
+  BF16, Q4_0 to Q8_0, Q4_K, Q5_K, Q6_K; SentencePiece and byte-level BPE
+  tokenizers; Llama and Qwen 2 models; chat formats; SSE2 inner loops), checked
+  against a Python reference on tiny random models (`tools/llm/mktiny.py`).
+- `llmd`, the local model service (ADR-0055): loads GGUF models from
+  `FoddiOS/models` and writes answers in short slices, reusing the cache of
+  earlier turns (`libfoddi::llm`); a heap for programs that use `alloc`
+  (`libfoddi::heap`). llmd also downloads models over HTTPS, resumes broken
+  downloads and keeps a file only when its size and SHA-256 match.
+- Local models app (`apps/models`, ADR-0055): catalog of three Apache-2.0
+  models with pinned SHA-256, download with progress and resume, and a chat
+  with the chosen model; a notice that downloads come from Hugging Face.
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
+- Automatic updates from GitHub Releases (ADR-0051): every image checks
 - AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
   Settings is now "AI agents", with a "Usage and budget" page: tokens and
   estimated cost of each feature (diagnosis, storage optimization, the
@@ -217,6 +285,10 @@ Release (`docs/RELEASING.md`).
   a push is refused if a new commit uses any identity other than the GitHub
   noreply address, or the changes hold a key, a token or a personal e-mail
   address (ADR-0043).
+- Terminal: a new app in the Start menu with `ls`, `cd`, `pwd`, `cat`,
+  `echo`, `ps`, `kill`, `ping`, `uptime` and `clear`, command history and
+  paste; `ask` or any sentence goes to Claude, which answers in the
+  terminal. Its messages are in English and Italian.
 - A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
   health and self-repair with Claude, a security center, a home network
   manager, activity memory and voice.
@@ -282,6 +354,10 @@ Release (`docs/RELEASING.md`).
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Notifications: new notices show as a card above the taskbar and stay in
+  a list behind the new bell icon (dot for unseen ones, "Clear all"); a
+  failed check for updates and an update ready to install are notified,
+  as disk alerts already were (ADR-0065).
 - Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
   (Windows with Docker Desktop too), with the parts of `make test` side
   by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
@@ -437,6 +513,11 @@ Release (`docs/RELEASING.md`).
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.
+- The Linux VM test no longer fails when a late kernel message lands in the guest's
+  prompt: the guest's init keeps kernel messages off the console.
+- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
+  when they are complete, so a failed initramfs build is redone by the next
+  `make` instead of leaving a guest that panics.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"

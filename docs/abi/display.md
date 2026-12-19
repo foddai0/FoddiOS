@@ -51,6 +51,7 @@ notification after queueing.
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
 | 12 Resize | The user maximized or restored a resizable window, or resized it by its edges: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 for maximize and restore, else the edges being dragged (1 left, 2 right, 4 top, 8 bottom) | new width, height |
 | 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
+| 14 KeyUp | A key was released while the surface had the focus (every key that sends Key). Programs that only type ignore it; games use it to follow held keys, and take every key as released when they lose the focus | key code, with the modifiers held at the release | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -155,7 +156,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 26 | `CLIPBOARD_GET` | `cap` (optional) = memory to copy the text into, as much as fits | `data[0]` text length in bytes, `data[1]` sequence number |
 | 27 | `APPEARANCE_SET` | `data[0]` appearance code (shell and system clients) | – (every client gets `AppearanceChanged`) |
 | 28 | `KEYBOARD_LAYOUT` | `data[0]` layout (0 US English, 1 Italian; `u64::MAX` only asks). Setting needs a system client | `data[0]` the layout in use |
-| 32 | `INPUT_KEY` | `data[0]` key position (a usage of the HID keyboard page), `data[1]` modifiers (bit 0 Shift, 1 Ctrl, 2 AltGr, 3 Caps Lock) | – (the server applies the keyboard layout, ADR-0041) |
+| 32 | `INPUT_KEY` | `data[0]` key position (a usage of the HID keyboard page), `data[1]` modifiers (bit 0 Shift, 1 Ctrl, 2 AltGr, 3 Caps Lock), `data[2]` 1 when the key was released (0 or absent: pressed) | – (the server applies the keyboard layout, ADR-0041) |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from

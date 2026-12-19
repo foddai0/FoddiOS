@@ -11,7 +11,10 @@
 //! made for that run by the Makefile, also given to the stand-in servers
 //! of `tools/nethelper.py`). Then the plan has a WebDAV primary and an S3
 //! replica instead, and the second snapshot is restored from the S3
-//! replica alone.
+//! replica alone. Last, an SMB leg: the check adds an account with a
+//! random password to `FoddiOS/accounts` and backs up to the `Disk` share
+//! of this same machine's smbd, reached through the host's port forward
+//! (`smb://10.0.2.2:18445/Disk/...`), then restores from it.
 //!
 //! Capabilities: 0 = vfs, 1 = backupd.
 
@@ -412,6 +415,86 @@ fn run_net(disk: &mut Mount, c: &NetCreds) -> i32 {
         return fail("files restored from S3 differ");
     }
     println!("backup-check: first snapshot restored from S3, files match");
+    run_smb(disk, &mut text, pass.as_str(), tag.as_str())
+}
+
+/// Backs up to this machine's own SMB server and restores from it.
+fn run_smb(disk: &mut Mount, text: &mut TextBuf, pass: &str, tag: &str) -> i32 {
+    // An administrator account for the check, with a password made now.
+    let mut raw = [0u8; 40];
+    syscall::random(&mut raw);
+    let mut smb_pass = Buf::<32>::new();
+    for b in &raw[..10] {
+        let _ = write!(smb_pass, "{b:02x}");
+    }
+    let nt = foddi_smb::ntlm::nt_hash(smb_pass.as_str());
+    // The web panel password hash is random bytes: nobody can sign in
+    // there with it.
+    let mut acc = Buf::<512>::new();
+    let _ = write!(acc, "foddios-accounts 1\nuser backup admin pbkdf2=pbkdf2-sha256$1$");
+    for b in &raw[10..26] {
+        let _ = write!(acc, "{b:02x}");
+    }
+    let _ = write!(acc, "$");
+    for b in raw[10..40].iter().chain(&raw[10..12]) {
+        let _ = write!(acc, "{b:02x}");
+    }
+    let _ = write!(acc, " nt=");
+    for b in nt {
+        let _ = write!(acc, "{b:02x}");
+    }
+    let _ = write!(acc, " groups=\nend\n");
+    if let Ok(f) = disk.create("FoddiOS", true) {
+        disk.close(f);
+    }
+    if !write_file(disk, "FoddiOS/accounts", acc.as_str().as_bytes()) {
+        return fail("cannot write the accounts");
+    }
+    let mut req = Buf::<512>::new();
+    let _ = write!(
+        req,
+        "{pass}\nname Nas\nsource /disk/BackupTest\nschedule manual\n\
+         destination smb smb://10.0.2.2:18445/Disk/BackupSmb-{tag} user=backup\nsecret 1 {}\n",
+        smb_pass.as_str()
+    );
+    match text.call(BACKUPD, bk::BK_SETUP, req.as_str()) {
+        Ok(r) => {
+            let n = text.text(&r).len();
+            println!("backup-check: SMB set up, recovery code of {n} characters");
+        }
+        Err(e) => {
+            println!("backup-check: SMB setup refused: error {e}");
+            return 1;
+        }
+    }
+    text.clear();
+    let Ok(r) = text.call(BACKUPD, bk::BK_RUN, "") else { return fail("SMB run") };
+    println!(
+        "backup-check: SMB run: {} files, {} bytes, SMB {}",
+        r.data[1],
+        r.data[2],
+        bk::outcome(r.data[5], 0)
+    );
+    if r.data[1] != 2 || r.data[5] != bk::OUT_WRITTEN {
+        return fail("SMB run results");
+    }
+    if text.call(BACKUPD, bk::BK_RESTORE, "0\nBackupTest\n/disk/BackupRestoreSmb\n").is_err() {
+        return fail("restore from SMB");
+    }
+    if !same_text(disk, "BackupRestoreSmb/BackupTest/a.txt", b"second version")
+        || !same_big(disk, "BackupRestoreSmb/BackupTest/big.bin")
+    {
+        return fail("files restored from SMB differ");
+    }
+    println!("backup-check: restored from SMB, files match");
+    let mut dir = Buf::<64>::new();
+    let _ = write!(dir, "BackupSmb-{tag}");
+    if remove_all(disk, dir.as_str()).is_err()
+        || remove_all(disk, "BackupRestoreSmb").is_err()
+        || disk.remove("FoddiOS/accounts").is_err()
+    {
+        return fail("cleaning up the SMB leg");
+    }
     0
 }
 

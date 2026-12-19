@@ -45,7 +45,7 @@ The CI uploads `foddios.iso` as an artifact on every push. You can also boot it 
     interrupt line; the log says `devmgr: started e1000 ... with INTx interrupts`.
     With *NAT* the machine gets 10.0.2.15 by DHCP; with *Bridged Adapter* it gets an
     address from the home router, and an IPv6 address too when the router offers one.
-    Settings > Network & internet > Connection shows both.
+    Settings > Network > Connection shows both.
   - *Storage*: add a disk of at least 2 GB to the **SATA** (AHCI) controller, then choose
     *Install FoddiOS* on the welcome screen to install it there. Remove the ISO afterwards and
     the VM boots from the disk, keeping files, the Claude key and settings across restarts.

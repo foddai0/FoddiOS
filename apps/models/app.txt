@@ -1,0 +1,9 @@
+id models
+version 1.0.0
+name.en Local models
+name.it Modelli locali
+icon CPU
+color 8b5cf6
+service models
+order 55
+pinned no

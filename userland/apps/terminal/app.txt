@@ -1,0 +1,8 @@
+id terminal
+name.en Terminal
+name.it Terminale
+icon TERMINAL
+color 475569
+service terminal
+order 90
+pinned no
