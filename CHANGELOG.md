@@ -110,6 +110,9 @@ release moves it under its version when `develop` is merged into `main`.
   another FoddiOS, over SMB 3 with signing and, when the server agrees,
   encryption; tested so far only against FoddiOS's own SMB server (network
   boot test).
+- Claude can read the state of the backups (S7 step 6, tool `backup_status`,
+  read only: it cannot change, run or restore backups).
+- The desktop shows a notification when a backup fails (S7 step 6).
 - Games (ADR-0079), a new app in the Start menu: chess and Italian
   draughts against the computer at three levels (pick a side, take moves
   back), and Sunset Lap, a calm 3D drive against five other cars on a coast

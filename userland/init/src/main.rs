@@ -241,6 +241,10 @@ fn main() -> i32 {
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // claude-d reads the state of the backups (and may do nothing else).
+    let backupd_claude =
+        ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
+            .expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -490,6 +494,7 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::SEND),
                 Grant::only(health_claude, rights::SEND),
                 Grant::only(security_claude, rights::SEND),
+                Grant::only(backupd_claude, rights::SEND),
             ],
             [0; 4],
             false,

@@ -505,6 +505,7 @@ APP_STEPS = [
     ("system_events", {"min_severity": "warning"}),
     ("system_health", {}),
     ("security_status", {}),
+    ("backup_status", {}),
     ("network_devices", {}),
     ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
     ("focus_window", {"title": "Claude"}),
@@ -687,6 +688,7 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                                        "message": f"round {j}: tool results for {ids}"}})
             want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
                     "security_status": "FoddiOS security report",
+                    "backup_status": "no backup is set up",
                     "network_devices": "network discovery is off",
                     "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
             if steps[j][0] in want:
