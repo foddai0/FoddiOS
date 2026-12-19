@@ -25,6 +25,15 @@ machine. Installed systems update themselves from the newest GitHub
 Release (`docs/RELEASING.md`).
 
 ### Added
+- An animated first start (ADR-0075): the welcome screen sits on the
+  moving wallpaper, its panel rises into place, and after the name a
+  greeting ("Hello, <name>") rises over the wallpaper before the desktop
+  opens. With animations off both are skipped.
+- Settings has a Home of its own: a greeting, a "This computer" card with
+  one status line each for displays, Claude and updates, and four shortcut
+  tiles. The sidebar shows FoddiOS and its version (two lines) on top and
+  the user at the foot; "Network & internet" is now "Network". The Home
+  page has its own layout and wording.
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >

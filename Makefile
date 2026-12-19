@@ -647,7 +647,7 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
-  move:-2000,-2000 move:600,350 press release until:settings:_page_displays wait:1 \
+  move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
@@ -754,7 +754,7 @@ test-boot: test-deps
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
-	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "claude-d: tool delete Claude (ok)" \
+	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
