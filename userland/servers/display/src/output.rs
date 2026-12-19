@@ -4,7 +4,7 @@
 //! scanout buffer, so moving it needs no recomposition.
 
 use foddi_gfx::{Color, Rect};
-use libfoddi::display::gpu;
+use libfoddi::display::{gpu, remote};
 use libfoddi::ipc::{self, Handle, Message};
 
 use crate::pointer::{self, Shape};
@@ -25,6 +25,9 @@ pub struct Output {
     pub shifts: (u32, u32, u32),
     /// GPU driver to tell about changes, if the scanout belongs to one.
     pub gpu: Option<Handle>,
+    /// For a remote screen (ADR-0063): where the damage ring shared with
+    /// the remote desktop server is mapped. 0 for other screens.
+    pub damage: u64,
 }
 
 impl Output {
@@ -100,6 +103,29 @@ impl Output {
         }
     }
 
+    /// For a remote screen: says that the part of `to` (desktop
+    /// coordinates) on this screen is about to show what the screen had
+    /// (`dx`, `dy`) before it, so the remote desktop server can send a
+    /// copy. Small areas are not worth a hint.
+    pub fn moved(&self, to: Rect, dx: i32, dy: i32) {
+        if self.damage == 0 {
+            return;
+        }
+        let screen = Rect::new(0, 0, self.rect.w, self.rect.h);
+        let to = Rect::new(to.x - self.rect.x, to.y - self.rect.y, to.w, to.h).intersect(&screen);
+        let from = Rect::new(to.x - dx, to.y - dy, to.w, to.h).intersect(&screen);
+        if from.w < 32 || from.h < 32 {
+            return;
+        }
+        // SAFETY: as in `push`.
+        let ring = unsafe { &mut *(self.damage as *mut remote::Damage) };
+        ring.push(remote::Dirty::moved(
+            self.index as u32,
+            ((from.x + dx) as u16, (from.y + dy) as u16, from.w as u16, from.h as u16),
+            (from.x as u16, from.y as u16),
+        ));
+    }
+
     /// Tells the GPU driver that `local` changed.
     pub fn push(&self, local: Rect) {
         if let Some(g) = self.gpu {
@@ -112,6 +138,20 @@ impl Output {
                 local.h as u64,
             ]);
             let _ = ipc::call(g, &mut msg);
+        }
+        if self.damage != 0 && !local.is_empty() {
+            // SAFETY: `damage` is where the server mapped 4 KiB of memory
+            // for this session's ring, which stays mapped as long as an
+            // output refers to it; only this single-threaded server
+            // writes the producer side.
+            let ring = unsafe { &mut *(self.damage as *mut remote::Damage) };
+            ring.push(remote::Dirty::new(
+                self.index as u32,
+                local.x as u16,
+                local.y as u16,
+                local.w as u16,
+                local.h as u16,
+            ));
         }
     }
 }

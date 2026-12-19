@@ -69,3 +69,7 @@ foddi-smb = { path = "../../libc/smb" }
 [[bin]]
 name = "leak"
 path = "src/leak.rs"
+
+[[bin]]
+name = "remote-check"
+path = "src/remote_check.rs"

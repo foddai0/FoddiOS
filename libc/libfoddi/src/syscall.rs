@@ -244,6 +244,8 @@ pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
 pub const EACCES: i64 = -13;
 pub const ENAMETOOLONG: i64 = -36;
+/// A budget or quota is used up.
+pub const EDQUOT: i64 = -122;
 /// No such device (for example no disk attached).
 pub const ENODEV: i64 = -19;
 pub const MSI_ALLOC: u64 = 35;
@@ -259,5 +261,6 @@ pub const PROC_KILL: u64 = 47;
 pub const PROC_PRIORITY: u64 = 48;
 pub const POWER: u64 = 49;
 pub const POWER_BUTTON: u64 = 57;
+pub const SYS_PERF: u64 = 60;
 /// No such process.
 pub const ESRCH: i64 = -3;

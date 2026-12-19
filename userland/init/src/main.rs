@@ -137,6 +137,11 @@ fn main() -> i32 {
     let display_input =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_INPUT)
             .expect("init: mint");
+    // The remote desktop server lists remote screens and sends input
+    // (ADR-0063); until it exists the capability goes to its test.
+    let display_remote =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_REMOTE)
+            .expect("init: mint");
     let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
         .expect("init: mint");
     let display_shell =
@@ -188,6 +193,11 @@ fn main() -> i32 {
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN)
             .expect("init: mint");
     let webadmin_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
+    // The remote desktop server opens its own firewall rule while it is
+    // on (ADR-0063), so its capability may change the firewall.
+    let remoted_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, libfoddi::net::BADGE_ADMIN | 9)
+            .expect("init: mint");
     let smbd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
@@ -434,7 +444,8 @@ fn main() -> i32 {
                 // The firewall's rules are saved on the disk.
                 Grant::only(vfs_ep, rights::SEND),
             ],
-            [0; 4],
+            // The network test also runs netd's loss test (backlog NET2).
+            [u64::from(net_test), 0, 0, 0],
             false,
         ),
         // Holds the Claude API key; exits when there is no network.
@@ -589,6 +600,14 @@ fn main() -> i32 {
         Service::new(
             "disk-check",
             &[Grant::only(vfs_ep, rights::SEND), Grant::only(storaged_test, rights::SEND)],
+            [0; 4],
+            false,
+        ),
+        // Checks the display server's remote screens (only when the test
+        // disk asks for it).
+        Service::new(
+            "remote-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::only(display_remote, rights::SEND)],
             [0; 4],
             false,
         ),
@@ -841,6 +860,18 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // FoddiOS Remote Desktop server: ends at once unless it was
+        // turned on.
+        Service::new(
+            "remoted",
+            &[
+                Grant::all(remoted_net),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(display_remote, rights::SEND),
+            ],
+            [0; 4],
+            false,
+        ),
         // SMB file server: shares the disk with other computers; it
         // stops by itself without a network.
         Service::new(
@@ -865,9 +896,21 @@ fn main() -> i32 {
             continue;
         }
         if text_mode
-            && matches!(s.name, "fs-check" | "disk-check" | "backup-check" | "winrun" | "net-check")
+            && matches!(
+                s.name,
+                "fs-check"
+                    | "disk-check"
+                    | "backup-check"
+                    | "remote-check"
+                    | "winrun"
+                    | "net-check"
+            )
         {
             continue;
+        }
+        // The health test uses short limits for idle programs (ADR-0061).
+        if health_test && s.name == "healthd" {
+            s.args[0] = 1;
         }
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
@@ -889,7 +932,7 @@ fn main() -> i32 {
         if health_test && s.name == "winrun" {
             continue;
         }
-        if s.start(events, 1 << i) {
+        if s.start(events, service_bit(i)) {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
     }
@@ -946,11 +989,14 @@ fn main() -> i32 {
             println!("init: cannot shut down: error {e}");
         }
         for (i, s) in services.iter_mut().enumerate() {
-            if bits & (1 << i) == 0 {
+            if bits & service_bit(i) == 0 {
                 continue;
             }
-            let Some(p) = s.process.take() else { continue };
-            let code = process::exit_code(p).unwrap_or(0);
+            let Some(p) = s.process else { continue };
+            // Services can share a bit (there are more of them than bits):
+            // leave the ones that still run.
+            let Some(code) = process::exit_code(p) else { continue };
+            s.process = None;
             let pid = process::pid(p);
             let _ = ipc::cap_close(p);
             if !s.keep_alive {
@@ -971,11 +1017,18 @@ fn main() -> i32 {
                 continue;
             }
             s.restarts += 1;
-            if s.start(events, 1 << i) {
+            if s.start(events, service_bit(i)) {
                 println!("init: restarted {} (pid {})", s.name, process::pid(s.process.unwrap()));
             }
         }
     }
+}
+
+/// Notification bit of service `i` when it ends: bits 0 to 61, shared
+/// when there are more services than that (62 is the power button, 63
+/// would read as an error from `notify_wait`).
+fn service_bit(i: usize) -> u64 {
+    1 << (i % 62)
 }
 
 /// Notification bit of a power button press (the services use the low

@@ -116,6 +116,7 @@ impl Http for Https {
             random: syscall::random,
             roots: if test { TEST_ROOT } else { x509::ROOTS },
             alpn: Some(b"http/1.1"),
+            pin: None,
         };
         // SAFETY: one thread and one connection at a time.
         let (bufs, buf) = unsafe {

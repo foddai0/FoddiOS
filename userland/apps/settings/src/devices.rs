@@ -117,7 +117,7 @@ impl Settings<'_> {
         let mut names = [0u8; 4096];
         let mut map = [0u8; 8192];
         let (mut n1, mut n2) = (0, 0);
-        if let Ok(mut m) = libfoddi::fs::Mount::connect(crate::VFS, "disk", crate::DISK_BUF) {
+        if let Ok(mut m) = crate::disk() {
             let mut read = |path: &str, buf: &mut [u8]| {
                 let Ok(f) = m.open(path) else { return 0 };
                 let mut n = 0;
