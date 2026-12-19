@@ -322,11 +322,11 @@ fn ask_compatible(
     let name = agent.name.as_str();
     let model = agent.model.as_str();
     let Some((host, path)) = service(agent) else {
-        println!("claude-d: {name} has no host: set one in Settings > AI agents");
+        println!("claude-d: {name} has no host: set one in FoddiOS/agents.conf");
         return Err(ENOENT);
     };
     if model.is_empty() {
-        println!("claude-d: {name} has no model: set one in Settings > AI agents");
+        println!("claude-d: {name} has no model: set one in FoddiOS/agents.conf");
         return Err(ENOENT);
     }
     // "Bearer " and the key, wiped on every way out.
