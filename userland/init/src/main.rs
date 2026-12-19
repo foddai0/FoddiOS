@@ -558,6 +558,10 @@ fn main() -> i32 {
                 Grant::all(HYPERVISOR),
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
                 Grant::only(vmmd_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
         // Local language models (ADR-0055).
         Service::new(
             "llmd",
