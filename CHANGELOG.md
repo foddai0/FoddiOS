@@ -35,6 +35,7 @@ release moves it under its version when `develop` is merged into `main`.
   boot test).
 - Claude can read the state of the backups (S7 step 6, tool `backup_status`,
   read only: it cannot change, run or restore backups).
+- The desktop shows a notification when a backup fails (S7 step 6).
 
 ## [1.0.0] — 2026-12-18
 

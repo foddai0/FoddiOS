@@ -1366,6 +1366,9 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
+                if let Some(n) = &mut self.notice {
+                    n.check_backup(&mut self.disk, d, self.fonts, self.lang);
+                }
             }
             if bits & TIMER_DISKS != 0 {
                 self.check_disks(d);

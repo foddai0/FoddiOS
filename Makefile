@@ -497,6 +497,8 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
   mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
+  move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 move:-2000,-2000 move:904,208 press release until:settings:_backup:_run_failed wait:1 \
+  until:shell:_notification:_the_last_backup_failed wait:1 dump:build/screen-backup-failed-$$fw.ppm \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
@@ -960,7 +962,7 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
-	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
 	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
@@ -973,7 +975,7 @@ test-boot: test-deps
 	      "backup-check: set up, recovery code of 30 characters" "backup-check: first run: 3 files, 300013 bytes, primary 1, replica 2" \
 	      "backup-check: 2 snapshots" "backup-check: first snapshot restored, files match" \
 	      "backupd: joined the backup in /disk/FoddiOS-Replica" "backup-check: restored from the replica alone" "backupd: plan forgotten" "backup-check: done" \
-	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Smb" "settings: backup: kind Folder" "settings: backup: forget armed" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
+	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Smb" "settings: backup: kind Folder" "settings: backup: run failed" "shell: notification: the last backup failed" "settings: backup: forget armed" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
 	      "settings: backup: run now" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
 	  mdir -i build/usb-$$fw.img ::/BackupCheck/config >/dev/null || exit 1; \
