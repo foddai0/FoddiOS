@@ -2449,9 +2449,13 @@ impl Settings<'_> {
             Target::V4Field(i) => self.v4_focus = i,
             Target::V4Save => self.save_manual(),
             Target::PortField => {}
-            Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
+            Target::RuleProto(i) => {
+                self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp };
+                println!("settings: new rule protocol {}", if i == 0 { "TCP" } else { "UDP" });
+            }
             Target::RuleScope(i) => {
-                self.rule_scope = if i == 0 { Scope::Local } else { Scope::Anyone }
+                self.rule_scope = if i == 0 { Scope::Local } else { Scope::Anyone };
+                println!("settings: new rule scope {}", if i == 0 { "local" } else { "anyone" });
             }
             Target::AddRule => self.add_rule(),
             Target::RemoveRule(i) => {
