@@ -35,6 +35,9 @@ pub const LOG_SHOWN: usize = 9;
 /// How much of the end of `security.log` is read.
 const LOG_TAIL: usize = 8 * 1024;
 const LOG: &str = "FoddiOS/security.log";
+/// The window of the security log's own mount (the Devices and Network
+/// pages keep theirs at `DISK_BUF`).
+const LOG_BUF: u64 = 0x2400_0000;
 
 /// One line of `security.log`, split for drawing.
 pub struct LogLine {
@@ -72,10 +75,13 @@ impl Page {
     /// Reads the end of `FoddiOS/security.log`.
     pub fn reload_log(&mut self) {
         self.log = Log { lines: [const { None }; LOG_SHOWN], counts: [0; 4], found: false };
-        let Ok(mut m) = libfoddi::fs::Mount::connect(crate::VFS, "disk", crate::DISK_BUF) else {
+        let Ok(mut m) = libfoddi::fs::Mount::connect(crate::VFS, "disk", LOG_BUF) else {
             return;
         };
-        let Ok(f) = m.open(LOG) else { return };
+        let Ok(f) = m.open(LOG) else {
+            m.detach();
+            return;
+        };
         let mut buf = [0u8; LOG_TAIL];
         let start = f.size.saturating_sub(LOG_TAIL as u64);
         let mut n = 0;
@@ -86,6 +92,7 @@ impl Page {
             }
         }
         m.close(f);
+        m.detach();
         self.log.found = true;
         let mut text = &buf[..n];
         if start > 0 {
