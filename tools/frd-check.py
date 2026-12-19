@@ -489,6 +489,19 @@ def check_headless(log, port, program, password, fingerprint, prefix):
         if len(theirs) == 3:
             check(mine == theirs, f"the headless client's screens are not the server's: {mine} {theirs}")
             print("frd-check: the headless client's three screens equal the server's, pixel for pixel")
+            # The server logs the end of the connection a little after
+            # the screens: only then is it free for the next client, and
+            # only then can the next closed connection be told from
+            # this one.
+            end = time.time() + 30
+            while True:
+                with open(log, "rb") as f:
+                    tail = f.read()[start:]
+                last = tail.rfind(b"remoted: test: screen 2 ended as")
+                if tail.find(b"remoted: 10.0.2.2: disconnected (", last) >= 0:
+                    break
+                check(time.time() < end, "the server did not close the headless client's connection")
+                time.sleep(0.3)
             # A wrong fingerprint must stop it before sign-in.
             closed = disconnections(log)
             r = subprocess.run(

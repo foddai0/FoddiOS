@@ -41,8 +41,22 @@ release moves it under its version when `develop` is merged into `main`.
   their colours from the theme and the mode. Settings > Appearance >
   Background picks one; the lock and sign-in screens show it too. A moving
   wallpaper never uses more than about an eighth of one processor.
-- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
-  and cross-built, not yet tried on a Windows computer): `clients/windows`
+- FoddiOS Remote for Windows, full screen (ADR-0063, days 10-11; tried
+  with one monitor under Wine, not yet on a Windows computer): Ctrl+Alt+Enter
+  or the window's menu gives the FoddiOS machine one screen for each
+  monitor of the Windows computer, each with the monitor's own pixels
+  whatever its scale; a bar at the top edge turns single monitors on
+  and off, goes back to a window, minimizes or disconnects; a FoddiOS
+  window is dragged from monitor to monitor; the system key, Alt+Tab,
+  Alt+Esc, Ctrl+Esc and Alt+F4 go to the FoddiOS machine while in full
+  screen; the form follows the monitor's scale. While in full screen
+  the program asks Windows to show it every key press so that it can
+  take these keys; it looks at them only while a FoddiOS Remote window
+  is in front, passes all others on untouched, and stores nothing.
+  Ctrl+Alt+Del always stays with Windows; Ctrl+Alt+Enter or the bar
+  leaves full screen.
+- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; tried
+  under Wine, not yet on a Windows computer): `clients/windows`
   builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
   resizable window with a form for the computer, the user and the
   password, a question about the server's fingerprint the first time
@@ -200,8 +214,6 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
-- A program can be started with up to 32 capabilities (was 16): the shell
-  now holds 18, with the backup, virtual machine and local model services.
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share
   notification bits and init checks which one really ended.
@@ -209,6 +221,8 @@ release moves it under its version when `develop` is merged into `main`.
   wallpaper preview, the usage page and the repair history, ran out of the
   old one and was killed when it opened.
 - The README no longer shows the Settings home page, which is being redesigned.
+- A program can be started with up to 32 capabilities (was 16): the shell
+  now holds 18, with the backup, virtual machine and local model services.
 
 ### Fixed
 - The kernel frees an ended thread's memory as soon as another thread has
