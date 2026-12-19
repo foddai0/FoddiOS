@@ -41,6 +41,9 @@ release moves it under its version when `develop` is merged into `main`.
   generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
 
 ### Changed
+- A new process can start with up to 24 capabilities (was 16): the shell
+  needs 17 now that Settings gets both the backup service and the NVIDIA
+  driver (`libfoddi::process::MAX_GRANTS`).
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share
   notification bits and init checks which one really ended.

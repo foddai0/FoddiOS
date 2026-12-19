@@ -44,7 +44,7 @@ const STABLE_MS: u64 = 60_000;
 
 /// The most capabilities a service starts with (the kernel's limit for
 /// `PROC_SPAWN`).
-const MAX_GRANTS: usize = 16;
+const MAX_GRANTS: usize = libfoddi::process::MAX_GRANTS;
 
 struct Service {
     name: &'static str,

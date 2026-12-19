@@ -562,7 +562,9 @@ fn spawn_from(name: &str, image: &[u8], caps: Vec<Capability>, req: &[u64]) -> R
 /// The name and the capabilities of a spawn request.
 fn spawn_request(req: &[u64]) -> Result<(alloc::string::String, Vec<Capability>), i64> {
     let (name_ptr, name_len, caps_ptr, caps_len) = (req[0], req[1], req[2], req[3]);
-    if name_len == 0 || name_len > 64 || caps_len > 16 {
+    // At most 24 capabilities: the shell needs 17 since the backup service
+    // and the NVIDIA driver joined the ones it passes on to Settings.
+    if name_len == 0 || name_len > 64 || caps_len > 24 {
         return Err(EINVAL);
     }
     let name_bytes = copy_from_user(name_ptr, name_len)?;
