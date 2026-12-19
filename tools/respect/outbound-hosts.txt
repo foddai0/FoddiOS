@@ -1,0 +1,38 @@
+# Internet hosts that FoddiOS itself may contact or show (ADR-0066, C14;
+# the list WF3's "What FoddiOS sends" page is built from).
+# tools/check-respect.sh fails when the system's code names a host that is
+# not listed here, so every new outbound host is a reviewed choice. The
+# check sees host names written in the code; hosts reached by a redirect or
+# named by a server must be added here by hand.
+# Hosts the user types or configures (browser addresses, backup
+# destinations, other AI providers, a custom time or update server) are the
+# user's choice and are not listed.
+# Format: <host> <service> <when>   (one host per line; the rest is free text)
+
+# Default connections, made without the user asking
+time.cloudflare.com    timed      on by default: when the network gets an address, then about every hour (retries up to every 15 minutes); off when automatic time is turned off in Settings > Date and time
+time.google.com        timed      when the default time server does not answer, or when picked in Settings > Date and time
+github.com             updated    on an installed system only (never the live ISO): once the network is up, then every 6 hours (every 30 minutes after an error) and from Settings > Updates; fetches the signed manifest and, when newer, the update; off with "off" in /system/foddios/server
+release-assets.githubusercontent.com  updated  GitHub's download host that github.com redirects update downloads to
+
+# Connections after a choice by the user
+api.anthropic.com      claude-d   only with a saved API key: once to check the key when it is added; for each question in the Claude app; and, when the user turned them on, incident diagnoses (health report and journal excerpts, at most 12 a day) and the optimization report
+www.cisa.gov           securityd  automatically once a day (retried hourly), only when network discovery is on; downloads the KEV catalog and sends nothing but the request
+services.nvd.nist.gov  securityd  automatically once a day, only when network discovery is on; searches by the maker and product names of devices found on the home network (up to 8 a day)
+ntp1.inrim.it          timed      clock synchronisation, only when picked in Settings > Date and time
+time.windows.com       timed      clock synchronisation, only when picked in Settings > Date and time
+api.open-meteo.com     weather    when the Weather app opens and every 30 minutes while it is open; sends the place's coordinates rounded to about 1 km
+geocoding-api.open-meteo.com  weather  when the user searches a place in the Weather app; sends the typed name
+lite.duckduckgo.com    browser    web search, only when the user types words (not an address) in the address field; also a link on the browser's home page
+en.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
+it.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
+huggingface.co         models     only when the user picks a model to download in the Models app
+gitlab.com             nvgpu      downloads NVIDIA's GSP firmware (NVIDIA's licence, pinned by hash) for a supported card; see the Nvidia driver's ADR for when
+registry-1.docker.io   oci        library only, used by no service yet: will be contacted when the user pulls a container image without naming a registry; Docker Hub then also sends the client to its token server (auth.docker.io) and a download host
+
+# Names in the code that are not contacted
+console.anthropic.com  claude     a link shown in the Claude app to create a key
+docker.io              oci        the default registry name in container image references
+index.docker.io        oci        an alias of docker.io accepted in image references
+pool.ntp.org           timed      the old default; a saved setting naming it means the current default
+open-meteo.com         weather    the data source named in the Weather app's log

@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- `make lint` runs `tools/check-respect.sh` (WF2, ADR-0066): it fails when a
+  string in `locale/` reads as advertising (reviewed phrases in English and
+  Italian in `tools/respect/promo-words.txt`) or when the system's code
+  names an internet host missing from `tools/respect/outbound-hosts.txt`,
+  which says for each host which service contacts it and when.
 - Encrypted key store (ADR-0064, step 3): the Claude key and the keys of
   other agents are kept sealed with ChaCha20-Poly1305 under a device key in
   `FoddiOS/agent-keys.bin`, no longer as text; a key saved as text by an
