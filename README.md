@@ -125,6 +125,13 @@ The Weather app sends Open-Meteo.com only the names you search for, the
 places you save or open, and the area of the map you are looking at (as
 coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
 policy, keeps request logs for up to 90 days.
+If you download a model in the Local models app, FoddiOS fetches it from the
+publisher's repository on Hugging Face (huggingface.co, a US company, and its
+storage servers). Like any web request, Hugging Face sees your internet
+address and which model files you download, under its
+[privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
+account, no key, only the request for the file. What you write to a local
+model never leaves your computer.
 
 ## Security
 
@@ -148,7 +155,9 @@ country's rules before redistributing it.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
-group of companies. Other names are trademarks of their owners and are used
+group of companies. Qwen is a trademark of Alibaba Cloud; Hugging Face and
+SmolLM are trademarks of Hugging Face, Inc.; FoddiOS is not affiliated with or
+endorsed by them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or

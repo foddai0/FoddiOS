@@ -141,6 +141,19 @@ Release (`docs/RELEASING.md`).
   All game graphics are drawn by FoddiOS, the drive by a new software 3D
   renderer.
   New display event `KeyUp` (14): programs now see key releases.
+- Local language models, first step (ADR-0055, milestone A13): `libc/llm`, an
+  engine for GGUF model files written from scratch (weight formats F32, F16,
+  BF16, Q4_0 to Q8_0, Q4_K, Q5_K, Q6_K; SentencePiece and byte-level BPE
+  tokenizers; Llama and Qwen 2 models; chat formats; SSE2 inner loops), checked
+  against a Python reference on tiny random models (`tools/llm/mktiny.py`).
+- `llmd`, the local model service (ADR-0055): loads GGUF models from
+  `FoddiOS/models` and writes answers in short slices, reusing the cache of
+  earlier turns (`libfoddi::llm`); a heap for programs that use `alloc`
+  (`libfoddi::heap`). llmd also downloads models over HTTPS, resumes broken
+  downloads and keeps a file only when its size and SHA-256 match.
+- Local models app (`apps/models`, ADR-0055): catalog of three Apache-2.0
+  models with pinned SHA-256, download with progress and resume, and a chat
+  with the chosen model; a notice that downloads come from Hugging Face.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

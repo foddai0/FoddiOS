@@ -217,6 +217,13 @@ fn main() -> i32 {
     // vmmd's endpoint: the Virtual machines app (through the shell) lists,
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // llmd's endpoint (local models, ADR-0055): the engine check uses
+    // badge 1, the shell passes badge 2 on to the Models app.
+    let llmd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Model downloads (netd badge 55, after the ADR's number).
+    let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
+    let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -551,6 +558,13 @@ fn main() -> i32 {
                 Grant::all(HYPERVISOR),
                 Grant::only(netd_ep, rights::SEND | rights::GRANT),
                 Grant::only(vmmd_ep, rights::RECV),
+        // Local language models (ADR-0055).
+        Service::new(
+            "llmd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(llmd_ep, rights::RECV),
+                Grant::all(llmd_net),
             ],
             [0; 4],
             true,
@@ -594,6 +608,8 @@ fn main() -> i32 {
                 // The virtual machine manager, passed on to the Virtual
                 // machines app.
                 Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
+                // Local models, passed on to the Models app.
+                Grant::all(llmd_apps),
             ],
             [slot, 0, 0, 0],
             true,
@@ -631,6 +647,14 @@ fn main() -> i32 {
         ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
+        // Checks the local model engine on the tiny test models, when the
+        // disk has them (only tests put them there; ADR-0055).
+        Service::new(
+            "llm-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check)],
+            [0; 4],
+            false,
+        ),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.
@@ -940,7 +964,10 @@ fn main() -> i32 {
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
         if RELEASE
-            && matches!(s.name, "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check")
+            && matches!(
+                s.name,
+                "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check" | "llm-check"
+            )
         {
             continue;
         }

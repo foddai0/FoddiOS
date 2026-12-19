@@ -26,6 +26,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | todo |
 | A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls (opt-in, local and encrypted, no screenshots: see tier W), `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
 | A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
+| A13 | **Local models** (ADR-0055): engine `libc/llm`, `llmd`, Models app with catalog, download and chat; then threads, local API, GPU | A tiny test model answers in the Models app as the Python reference predicts; a download with a wrong hash is refused | L | doing (steps 1-3 done: engine, llmd, downloads, Local models app) |
 - A4: an optional NVD API key typed by the user (stored like the Anthropic key), for higher NVD limits; recheck NVD's public rate limit before a release (legal review, 2026-12-17).
 - ADR-0061 step 4 (legal review): the `exposed-service` rule text (EN/IT) says other devices
   will no longer reach the service until the user undoes it; no new family defaults to Automatic.

@@ -219,6 +219,10 @@ name = "foddi-lan"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-llm"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-locale"
 version = "0.1.0"
 
@@ -337,6 +341,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "llmd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-llm",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
 name = "megaraid"
 version = "0.1.0"
 dependencies = [
@@ -348,6 +362,15 @@ name = "mirror"
 version = "0.1.0"
 dependencies = [
  "foddi-part",
+ "libfoddi",
+]
+
+[[package]]
+name = "models"
+version = "1.0.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 
@@ -521,6 +544,8 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
+ "foddi-llm",
  "foddi-smb",
  "foddi-tls",
  "libfoddi",
