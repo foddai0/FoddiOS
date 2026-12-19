@@ -307,8 +307,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
-  move:-2000,-2000 move:415,127 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:913,227 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:415,117 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:913,217 press release until:about_exited wait:1 \
   move:-2000,-2000 move:605,185 press release until:Benvenuto'_minimized wait:0.5 \
   move:-2000,-2000 move:552,776 press release until:Benvenuto'_shown wait:0.5 \
   move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
@@ -404,7 +404,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1025,613 press release until:settings:_optimization_on,_suggestions_only wait:0.3 \
   move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:0.5 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
-  move:-2000,-2000 move:780,454 press release until:settings:_page_usage wait:0.5 \
+  move:-2000,-2000 move:950,454 press release until:settings:_page_usage wait:0.5 \
   move:-2000,-2000 move:681,342 press release until:settings:_AI_budget_50_cent wait:1 dump:build/screen-settings-usage-$$fw.ppm \
   $(APPEARANCE_SCRIPT) \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -798,7 +798,7 @@ test-boot: test-deps
 	      "models: ready, 3 in the catalog, 2 on the disk" "models: loaded tiny-" "models: asked (" "models: answer done (" \
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
-	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
+	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,98" \
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
@@ -1100,7 +1100,7 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,204=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300!=1c1b1f 400,300!=242328 723,762=14b8a6 || exit 1; \
 	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
