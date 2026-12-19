@@ -158,6 +158,12 @@ fn launch(
     let lang = libfoddi::start_args()[1];
     let mut grants =
         alloc::vec![Grant::only(crate::VFS, rights::SEND | rights::GRANT), Grant::all(mem)];
+    // The network goes on to the child (start argument 3, bit 62), right
+    // before the standard handles.
+    let net = crate::net_cap();
+    if let Some(cap) = net {
+        grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
+    }
     // Standard handles that are pipes: capabilities 2, 3... and two bits
     // each in start argument 3 (see `adopt_std_handles`).
     let mut passed = alloc::vec::Vec::new();
@@ -173,6 +179,9 @@ fn launch(
             let kind = if is_console { 3 } else { 1 + end.write as u64 };
             bits |= kind << (2 * i);
         }
+    }
+    if net.is_some() {
+        bits |= crate::NET_FLAG;
     }
     let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
     let _ = ipc::cap_close(mem);

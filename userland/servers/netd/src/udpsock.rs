@@ -159,7 +159,12 @@ impl Stack {
 
     /// The socket a datagram to `dst_port` is for, and whether it answers
     /// something the socket sent (then the firewall is not asked).
-    pub fn udp_socket_for(&self, src: &Addr, src_port: u16, dst_port: u16) -> Option<(usize, bool)> {
+    pub fn udp_socket_for(
+        &self,
+        src: &Addr,
+        src_port: u16,
+        dst_port: u16,
+    ) -> Option<(usize, bool)> {
         let i = self.udps.list.iter().position(|s| s.in_use && s.port == dst_port)?;
         let answer = self.udps.list[i].peers.contains(&Some((*src, src_port)));
         Some((i, answer))

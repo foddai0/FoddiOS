@@ -1155,18 +1155,28 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        // GRANT: winrun passes the filesystem and the shell on to the
-        // programs it starts. Capability 3 lets ShellExecute open
-        // documents (`SHELL_OPEN_PATH`).
+        // GRANT: winrun passes the filesystem, the shell and the network
+        // on to the programs it starts. Capability 3 lets ShellExecute
+        // open documents (`SHELL_OPEN_PATH`); capability 4 is netd, with a
+        // badge of its own, for Windows Sockets.
+        self.net_badge += 1;
+        let net = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+            .inspect_err(|e| println!("shell: no network capability for winrun: {e}"))
+            .ok();
         let grants = [
             Grant::only(crate::VFS, rights::SEND | rights::GRANT),
             Grant::all(path),
             Grant::all(cap),
             Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT),
+            Grant::only(net.unwrap_or(crate::VFS), rights::SEND | rights::GRANT),
         ];
-        // Bit 63 of argument 3: the shell capability is there.
-        let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 1 << 63]);
+        // Bit 63 of argument 3: the shell capability is there; bit 62: netd.
+        let (flags, count) = if net.is_some() { (3u64 << 62, 5) } else { (1u64 << 63, 4) };
+        let result = process::spawn("winrun", &grants[..count], [len, self.lang.index(), 1, flags]);
         let _ = ipc::cap_close(cap);
+        if let Some(h) = net {
+            let _ = ipc::cap_close(h);
+        }
         match result {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));

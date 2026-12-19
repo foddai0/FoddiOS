@@ -328,6 +328,10 @@ fn main() -> i32 {
     let fonts_exe = text_object(FONTS_EXE, 0x5002_0000);
     const SHELL_EXE: &[u8] = b"/boot/shell.exe";
     let shell_exe = text_object(SHELL_EXE, 0x5002_1000);
+    const WINSOCK_EXE: &[u8] = b"/boot/winsock.exe";
+    let winsock_exe = text_object(WINSOCK_EXE, 0x5002_2000);
+    // Windows Sockets reach netd with a badge of their own.
+    let winsock_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -853,6 +857,18 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(shell_exe, rights::READ)],
             [SHELL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows Sockets: name lookups, TCP and UDP on the test network.
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winsock_exe, rights::READ),
+                Grant::only(winsock_net, rights::SEND | rights::GRANT),
+            ],
+            // Bit 62 of argument 3: capability 2 is netd.
+            [WINSOCK_EXE.len() as u64, 0, 0, 1 << 62],
             false,
         ),
         Service::new(

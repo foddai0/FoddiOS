@@ -264,7 +264,7 @@ impl Ipv6 {
         self.0 == [0; 16]
     }
 
-    fn words(&self) -> (u64, u64) {
+    pub fn words(&self) -> (u64, u64) {
         let mut hi = [0u8; 8];
         let mut lo = [0u8; 8];
         hi.copy_from_slice(&self.0[..8]);
@@ -740,7 +740,13 @@ impl Net {
     }
 
     /// Sends `data` from UDP socket `socket` to `to`:`port`.
-    pub fn udp_sendto(&mut self, socket: u64, to: IpAddr, port: u16, data: &[u8]) -> Result<usize, i64> {
+    pub fn udp_sendto(
+        &mut self,
+        socket: u64,
+        to: IpAddr,
+        port: u16,
+        data: &[u8],
+    ) -> Result<usize, i64> {
         if data.len() > UDP_MAX {
             return Err(EINVAL);
         }

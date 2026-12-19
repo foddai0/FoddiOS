@@ -43,6 +43,7 @@ pub mod ucrt;
 pub mod user32;
 pub mod version;
 pub mod winposapi;
+pub mod winsock;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -86,6 +87,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
     Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
+    Dll { name: "ws2_32.dll", lookup: winsock::lookup },
+    Dll { name: "wsock32.dll", lookup: winsock::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
