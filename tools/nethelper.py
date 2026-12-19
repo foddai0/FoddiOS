@@ -36,6 +36,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   without a Range header stops half way, so the download must resume;
   /lfs/broken.gguf is tiny-llama-f32.gguf with one byte changed, which
   FoddiOS must refuse.
+  It also stands in for a second AI service with an OpenAI-compatible
+  API (ADR-0064): POST /v1/chat/completions, with the key that the test
+  made in build/test-keys/second-agent-key as the bearer token.
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
@@ -119,6 +122,9 @@ CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", 
 
 
 TEST_KEY = "foddios-test-key-not-real"
+# The key of the second AI service: made by the test run, never written
+# in the repository.
+SECOND_KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys", "second-agent-key")
 
 def test_png():
     """A 160x40 PNG for the browser test: violet with a teal band on the
@@ -602,9 +608,60 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def chat_completions(self, request):
+        """The second AI service: an OpenAI-compatible chat completion."""
+        try:
+            with open(SECOND_KEY) as f:
+                key = f.read().strip()
+        except OSError:
+            key = None
+        def refuse(status, message):
+            self.reply_json(status, {"error": {"message": message, "type": "invalid_request_error"}})
+        if not key or self.headers.get("Authorization") != "Bearer " + key:
+            return refuse(401, "Incorrect API key provided.")
+        if self.headers.get("x-api-key"):
+            return refuse(400, "the Claude key was sent to another service")
+        messages = request.get("messages") or []
+        if (request.get("model") != "second-model" or request.get("stream") is not True
+                or request.get("stream_options") != {"include_usage": True}
+                or request.get("max_tokens") != 2048 or len(messages) != 2
+                or messages[0].get("role") != "system" or messages[1].get("role") != "user"):
+            return refuse(400, "bad chat completions request")
+        question = messages[1]["content"]
+        ok = ("diagnosis service" in messages[0]["content"]
+              and "Incident found by the health monitor" in question
+              and "FoddiOS health report" in question and "Recent warnings and errors" in question
+              and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
+        answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
+                  if ok else "Diagnosis request malformed.")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        def chunk(obj):
+            data = f"data: {obj if isinstance(obj, str) else json.dumps(obj)}\n\n".encode()
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            self.wfile.flush()
+        def piece(delta, reason=None):
+            return {"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+        chunk(piece({"role": "assistant", "content": ""}))
+        for i in range(0, len(answer), 12):
+            chunk(piece({"content": answer[i:i + 12]}))
+        chunk(piece({}, "stop"))
+        chunk({"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model", "choices": [],
+               "usage": {"prompt_tokens": 210, "completion_tokens": 25, "total_tokens": 235,
+                         "prompt_tokens_details": {"cached_tokens": 0}}})
+        chunk("[DONE]")
+        self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         request = json.loads(self.rfile.read(length) or b"{}")
+        if self.path == "/v1/chat/completions":
+            return self.chat_completions(request)
         if not self.authorized():
             return
         if not request.get("stream") or not request.get("model") or not request.get("messages"):

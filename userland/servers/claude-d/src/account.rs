@@ -10,7 +10,7 @@
 
 use core::fmt::Write;
 use foddi_agents::budget::{self, Caps, Verdict};
-use foddi_agents::route::Config;
+use foddi_agents::route::{Agent, Config, PER_TASK, Task};
 use foddi_agents::usage::{Feature, Ledger, Usage};
 
 use foddi_agents::{Out, Provider, write_money};
@@ -47,7 +47,7 @@ pub fn today() -> (u32, u32) {
 }
 
 /// Reads a whole file into `out`; the length read (0 when it is missing).
-fn read_file(disk: &mut Mount, path: &str, out: &mut [u8]) -> usize {
+pub fn read_file(disk: &mut Mount, path: &str, out: &mut [u8]) -> usize {
     let Ok(f) = disk.open(path) else { return 0 };
     let mut n = 0;
     while n < out.len() {
@@ -126,7 +126,22 @@ pub fn allowed(what: &str) -> bool {
     }
 }
 
-/// Records the tokens of one request and saves the ledger.
+/// The agents of a task, in the user's order of preference: the slot of
+/// each in the configuration and the agent.
+pub fn agents_for(task: Task) -> [Option<(usize, Agent)>; PER_TASK] {
+    let mut out = [None; PER_TASK];
+    for (i, (slot, agent)) in config().agents_for(task).take(PER_TASK).enumerate() {
+        out[i] = Some((slot, *agent));
+    }
+    out
+}
+
+/// Whether the user configured an agent besides Claude.
+pub fn has_other_agents() -> bool {
+    config().agents.iter().flatten().any(|a| a.kind != Provider::Anthropic)
+}
+
+/// Records the tokens of one request to Claude and saves the ledger.
 pub fn record(disk: &mut Mount, feature: Feature, model: &str, u: foddi_claude::Usage) {
     let usage = Usage {
         input: u.input,
@@ -134,11 +149,22 @@ pub fn record(disk: &mut Mount, feature: Feature, model: &str, u: foddi_claude::
         cache_read: u.cache_read,
         output: u.output,
     };
+    record_for(disk, feature, Provider::Anthropic, model, &usage);
+}
+
+/// Records the tokens of one request to a provider and saves the ledger.
+pub fn record_for(
+    disk: &mut Mount,
+    feature: Feature,
+    provider: Provider,
+    model: &str,
+    usage: &Usage,
+) {
     if usage.total() == 0 {
         return;
     }
     let (day, _) = today();
-    let cost = ledger().record(day, feature, Provider::Anthropic, model, &usage);
+    let cost = ledger().record(day, feature, provider, model, usage);
     let mut money = [0u8; 24];
     let mut out = Out::new(&mut money);
     let _ = write_money(&mut out, cost);
