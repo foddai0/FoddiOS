@@ -18,8 +18,9 @@
 //! (passed on to Settings), 12 = the optimization service `optimd`
 //! (passed on to Settings), 13 = the time service `timed` (SEND and
 //! GRANT, passed on to Settings), 14 = the Security Center (passed on to
-//! Settings), 15 = the NVIDIA driver (SEND and GRANT, passed on to Settings
-//! only, ADR-0049). Start argument 0: the system slot (0
+//! Settings), 15 = the backup service `backupd` (passed on to Settings),
+//! 16 = the NVIDIA driver (SEND and GRANT, passed on to Settings only,
+//! ADR-0049). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -75,8 +76,10 @@ pub const OPTIMIZE: ipc::Handle = 12;
 pub const TIME: ipc::Handle = 13;
 /// The Security Center (`securityd`), passed on to Settings.
 pub const SECURITY: ipc::Handle = 14;
+/// The backup service, passed on to Settings.
+pub const BACKUP: ipc::Handle = 15;
 /// The NVIDIA driver (ADR-0049): passed on to Settings and to nothing else.
-pub const NVGPU: ipc::Handle = 15;
+pub const NVGPU: ipc::Handle = 16;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -90,6 +93,8 @@ pub const TIMER_CLOCK: u64 = 1 << 2;
 pub const TIMER_DISKS: u64 = 1 << 3;
 /// healthd signals it when its repair proposals change.
 pub const TIMER_HEALTH: u64 = 1 << 4;
+/// The next frame of a moving wallpaper.
+pub const TIMER_WALL: u64 = 1 << 5;
 /// The kernel signals it when the power button is pressed.
 pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.

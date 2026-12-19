@@ -212,6 +212,7 @@ fn fetch(server: &Server, file: &File, mut sink: impl FnMut(u64, &[u8])) -> Resu
         random: syscall::random,
         roots: server.roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     // SAFETY: only the worker thread downloads, one file at a time.
     let (bufs, stream, chunk) = unsafe {

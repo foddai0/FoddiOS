@@ -26,7 +26,7 @@ use libfoddi::syscall::EPIPE;
 
 /// The NVIDIA driver's endpoint (SEND and GRANT: the licence buffer goes
 /// with a call).
-pub const GPU: Handle = 10;
+pub const GPU: Handle = 11;
 /// Where the licence text is copied.
 const LICENCE_BUF: u64 = 0x2300_0000;
 

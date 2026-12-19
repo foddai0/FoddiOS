@@ -1,0 +1,8 @@
+[package]
+name = "foddi-agents"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS AI agents: providers, routing of tasks, token usage, price estimates and budgets"
+publish = false
+
+[dependencies]

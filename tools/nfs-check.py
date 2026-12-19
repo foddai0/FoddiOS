@@ -22,7 +22,9 @@ import sys
 import tempfile
 import time
 
-PASSWORD = "foddios-test-pw"
+# The administrator password of the test machine: made up for each run by
+# the Makefile, never kept in the repository.
+PASSWORD = os.environ.get("FODDIOS_TEST_PASSWORD") or sys.exit("set FODDIOS_TEST_PASSWORD (the Makefile does)")
 failures = 0
 
 

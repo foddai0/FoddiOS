@@ -69,6 +69,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 | 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
 | 57 | `power_button` | `system`, notification, bits | 1 if the machine has a power button the kernel armed (ACPI fixed power button), 0 if not; from then on each press sets `bits` on the notification (needs `SEND` on it and the system control capability). Only the last binding is kept (ADR-0071) |
+| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0072) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -102,6 +103,24 @@ CPU time divided by the growth of the time since boot between two readings.
 A process that is ended while it waits in `ipc_call` or `ipc_recv` leaves that call with
 `EPIPE` inside the kernel; it never sees the result, because it ends before returning to user
 mode.
+
+## Performance record
+
+`sys_perf` (ADR-0072) feeds the Task Manager's Performance view. Its record is little-endian
+64-bit words: the record's length in words (46); flags (bit 0 core temperature present, bit 1
+package temperature present, bit 2 APERF/MPERF present, bit 3 the processor throttles because
+of heat, bit 4 running under a hypervisor); thread switches, hardware interrupts and system
+calls since boot; core temperature, package temperature and throttling point in thousandths of
+a degree Celsius (0 when not reported); APERF and MPERF of the processor that answered; base and
+highest frequency from CPUID leaf 16H in MHz (0 when not given); time since boot in
+microseconds; the number of processors that follow (1 until SMP); then two words per processor,
+16 at most: idle time and time in kernel threads, in microseconds.
+
+Temperatures come from the Intel digital thermal sensors (`IA32_THERM_STATUS`,
+`IA32_PACKAGE_THERM_STATUS`, `MSR_TEMPERATURE_TARGET`) or from AMD's `Tctl` (SMN 0x59800 on
+families 17h and later, D18F3xA4 before), read only when CPUID reports them and never under a
+hypervisor. The effective frequency is the base frequency (or the time-stamp counter's) times
+the growth of APERF over the growth of MPERF between two readings.
 
 ## Port width
 
@@ -234,7 +253,7 @@ in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT.
 ## Program layout
 
 User programs are static ELF64 executables linked at `0x400000`
-(`userland/user.ld`). The kernel maps a 64 KiB stack ending at
+(`userland/user.ld`). The kernel maps a 128 KiB stack ending at
 `0x7fff_ffff_0000` and starts the program at its ELF entry point with all
 general-purpose registers cleared. `libfoddi` provides the `_start` entry
 point (`libfoddi::entry!(main)`), the system call wrappers and

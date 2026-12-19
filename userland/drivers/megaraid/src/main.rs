@@ -466,6 +466,7 @@ fn main() -> i32 {
     let mut clients = Clients::new(CLIENTS_BASE);
     // The disk each client works on.
     let mut selected = [0usize; MAX_CLIENTS];
+    let mut stats = [fs::IoStats::default(); MAX_DISKS];
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
@@ -482,6 +483,10 @@ fn main() -> i32 {
                 fs::BLK_INFO => {
                     DiskInfo::new(d.sectors, mega.count, &d.model).encode(&mut reply);
                     Ok(d.sectors)
+                }
+                fs::BLK_STATS => {
+                    stats[current].encode(&mut reply);
+                    Ok(reply.data[0])
                 }
                 fs::BLK_SELECT => {
                     if msg.data[0] >= mega.count as u64 {
@@ -506,7 +511,9 @@ fn main() -> i32 {
                             if write {
                                 mega.data()[..bytes].copy_from_slice(&buf[..bytes]);
                             }
+                            let start = fs::tsc();
                             mega.io(write, d.target, sector, count)?;
+                            stats[current].record(write, bytes, start);
                             if !write {
                                 buf[..bytes].copy_from_slice(&mega.data()[..bytes]);
                             }
