@@ -454,6 +454,7 @@ def check_headless(log, port, program, password, fingerprint, prefix):
     for attempt in range(3):
         with open(log, "rb") as f:
             start = len(f.read())
+        before = disconnections(log)
         r = subprocess.run(
             [program, f"127.0.0.1:{port}", fingerprint, "test", f"{prefix}-headless"],
             env={**os.environ, "FRD_PASSWORD": password.decode()},
@@ -477,6 +478,14 @@ def check_headless(log, port, program, password, fingerprint, prefix):
         if len(theirs) == 3:
             check(mine == theirs, f"the headless client's screens are not the server's: {mine} {theirs}")
             print("frd-check: the headless client's three screens equal the server's, pixel for pixel")
+            # The server logs the end of the connection a little after
+            # the screens: only then is it free for the next client, and
+            # only then can the next closed connection be told from
+            # this one.
+            end = time.time() + 30
+            while disconnections(log) == before:
+                check(time.time() < end, "the server did not close the headless client's connection")
+                time.sleep(0.3)
             # A wrong fingerprint must stop it before sign-in.
             closed = disconnections(log)
             r = subprocess.run(
