@@ -103,11 +103,71 @@ impl Mode {
     }
 }
 
-/// A theme in a mode, and whether the interface animates.
+/// The desktop background (ADR-0068). Every one takes its colours from
+/// the theme and the mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Wallpaper {
+    /// Curtains of light over a night sky; it moves.
+    Aurora = 0,
+    /// Large soft lights drifting through each other; it moves.
+    Currents = 1,
+    /// A still gradient lit by soft glows (the wallpaper before 1.0).
+    Glow = 2,
+    /// A plain, still gradient.
+    Plain = 3,
+}
+
+impl Wallpaper {
+    pub const ALL: [Wallpaper; 4] =
+        [Wallpaper::Aurora, Wallpaper::Currents, Wallpaper::Glow, Wallpaper::Plain];
+
+    pub const fn from_index(i: u32) -> Wallpaper {
+        match i {
+            1 => Wallpaper::Currents,
+            2 => Wallpaper::Glow,
+            3 => Wallpaper::Plain,
+            _ => Wallpaper::Aurora,
+        }
+    }
+
+    /// The key of its name in the locale catalogs.
+    pub const fn name_key(self) -> &'static str {
+        match self {
+            Wallpaper::Aurora => "appearance.wallpaper.aurora",
+            Wallpaper::Currents => "appearance.wallpaper.currents",
+            Wallpaper::Glow => "appearance.wallpaper.glow",
+            Wallpaper::Plain => "appearance.wallpaper.plain",
+        }
+    }
+
+    /// The word used in the saved setting (`FoddiOS/appearance`).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Wallpaper::Aurora => "aurora",
+            Wallpaper::Currents => "currents",
+            Wallpaper::Glow => "glow",
+            Wallpaper::Plain => "plain",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Wallpaper> {
+        Wallpaper::ALL.into_iter().find(|w| w.id() == s)
+    }
+
+    /// True for the wallpapers that change over time.
+    pub const fn moves(self) -> bool {
+        matches!(self, Wallpaper::Aurora | Wallpaper::Currents)
+    }
+}
+
+/// A theme in a mode, with a wallpaper, and whether the interface
+/// animates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Appearance {
     pub theme: Theme,
     pub mode: Mode,
+    pub wallpaper: Wallpaper,
     /// False when the user turned animations off (Settings > Appearance):
     /// every transition is then instant and the wallpaper stands still
     /// (ADR-0062).
@@ -116,20 +176,29 @@ pub struct Appearance {
 
 impl Appearance {
     /// What FoddiOS looks like until the user picks something else:
-    /// Maestrale blue in dark mode (Valerio, ADR-0062).
-    pub const DEFAULT: Appearance =
-        Appearance { theme: Theme::Maestrale, mode: Mode::Dark, motion: true };
+    /// Maestrale blue in dark mode (Valerio, ADR-0062) with the aurora.
+    pub const DEFAULT: Appearance = Appearance {
+        theme: Theme::Maestrale,
+        mode: Mode::Dark,
+        wallpaper: Wallpaper::Aurora,
+        motion: true,
+    };
 
     /// The form the display protocol carries: theme in bits 0-7, mode in
-    /// bits 8-15, bit 16 set when animations are off.
+    /// bits 8-15, bit 16 set when animations are off, wallpaper in bits
+    /// 20-23.
     pub const fn code(self) -> u32 {
-        self.theme as u32 | (self.mode as u32) << 8 | (!self.motion as u32) << 16
+        self.theme as u32
+            | (self.mode as u32) << 8
+            | (!self.motion as u32) << 16
+            | (self.wallpaper as u32) << 20
     }
 
     pub const fn from_code(code: u32) -> Appearance {
         Appearance {
             theme: Theme::from_index(code & 0xff),
             mode: Mode::from_index(code >> 8 & 0xff),
+            wallpaper: Wallpaper::from_index(code >> 20 & 0xf),
             motion: code >> 16 & 1 == 0,
         }
     }
@@ -138,9 +207,17 @@ impl Appearance {
     pub fn write(self, out: &mut [u8]) -> usize {
         let motion = if self.motion { "on" } else { "off" };
         let mut len = 0;
-        for part in
-            ["theme=", self.theme.id(), "\nmode=", self.mode.id(), "\nanimations=", motion, "\n"]
-        {
+        for part in [
+            "theme=",
+            self.theme.id(),
+            "\nmode=",
+            self.mode.id(),
+            "\nwallpaper=",
+            self.wallpaper.id(),
+            "\nanimations=",
+            motion,
+            "\n",
+        ] {
             let n = part.len().min(out.len() - len);
             out[len..len + n].copy_from_slice(&part.as_bytes()[..n]);
             len += n;
@@ -148,9 +225,9 @@ impl Appearance {
         len
     }
 
-    /// Parses the saved setting: `theme=<id>`, `mode=<id>` and
-    /// `animations=on|off` lines; missing or unknown values keep the
-    /// default.
+    /// Parses the saved setting: `theme=<id>`, `mode=<id>`,
+    /// `wallpaper=<id>` and `animations=on|off` lines; missing or unknown
+    /// values keep the default.
     pub fn parse(text: &str) -> Appearance {
         let mut a = Appearance::DEFAULT;
         for line in text.lines() {
@@ -158,6 +235,9 @@ impl Appearance {
             match k.trim() {
                 "theme" => a.theme = Theme::from_id(v.trim()).unwrap_or(a.theme),
                 "mode" => a.mode = Mode::from_id(v.trim()).unwrap_or(a.mode),
+                "wallpaper" => {
+                    a.wallpaper = Wallpaper::from_id(v.trim()).unwrap_or(a.wallpaper);
+                }
                 "animations" => a.motion = v.trim() != "off",
                 _ => {}
             }
@@ -385,6 +465,9 @@ pub struct Brand {
     pub wall_top: Color,
     pub wall_bottom: Color,
     pub wall_glows: [Color; 3],
+    /// The moving wallpapers (ADR-0068): sky top and bottom, three lights.
+    pub aurora_sky: [Color; 2],
+    pub aurora_lights: [Color; 3],
 }
 
 use palette::graphite as g;
@@ -475,7 +558,13 @@ pub static NEUTRAL_LIGHT: Neutral = Neutral {
 };
 
 /// Brand tokens for dark mode: a light accent with dark text on it.
-const fn brand_dark(r: &palette::Ramp, on: u32, glows: [u32; 3], wall: [u32; 2]) -> Brand {
+const fn brand_dark(
+    r: &palette::Ramp,
+    on: u32,
+    glows: [u32; 3],
+    wall: [u32; 2],
+    aurora: [u32; 5],
+) -> Brand {
     Brand {
         primary: r.s500,
         primary_hover: r.s400,
@@ -489,11 +578,18 @@ const fn brand_dark(r: &palette::Ramp, on: u32, glows: [u32; 3], wall: [u32; 2])
         wall_top: Color::hex(wall[0]),
         wall_bottom: Color::hex(wall[1]),
         wall_glows: [Color::hex(glows[0]), Color::hex(glows[1]), Color::hex(glows[2])],
+        aurora_sky: [Color::hex(aurora[0]), Color::hex(aurora[1])],
+        aurora_lights: [Color::hex(aurora[2]), Color::hex(aurora[3]), Color::hex(aurora[4])],
     }
 }
 
 /// Brand tokens for light mode: a deep accent with white text on it.
-const fn brand_light(r: &palette::Ramp, glows: [u32; 3], wall: [u32; 2]) -> Brand {
+const fn brand_light(
+    r: &palette::Ramp,
+    glows: [u32; 3],
+    wall: [u32; 2],
+    aurora: [u32; 5],
+) -> Brand {
     Brand {
         primary: r.s600,
         primary_hover: r.s700,
@@ -507,6 +603,8 @@ const fn brand_light(r: &palette::Ramp, glows: [u32; 3], wall: [u32; 2]) -> Bran
         wall_top: Color::hex(wall[0]),
         wall_bottom: Color::hex(wall[1]),
         wall_glows: [Color::hex(glows[0]), Color::hex(glows[1]), Color::hex(glows[2])],
+        aurora_sky: [Color::hex(aurora[0]), Color::hex(aurora[1])],
+        aurora_lights: [Color::hex(aurora[2]), Color::hex(aurora[3]), Color::hex(aurora[4])],
     }
 }
 
@@ -518,8 +616,14 @@ pub static BRANDS: [[Brand; 2]; 3] = [
             0x22120a,
             [0xc45a22, 0xf4a25a, 0x4a2418],
             [0x161012, 0x2b1810],
+            [0x0e0806, 0x1d100a, 0xff7a2e, 0xffb347, 0xd6345a],
         ),
-        brand_light(&palette::ORANGE, [0xf2a673, 0xf8c9a4, 0xfbe2d0], [0xf7f3f1, 0xf6e4d8]),
+        brand_light(
+            &palette::ORANGE,
+            [0xf2a673, 0xf8c9a4, 0xfbe2d0],
+            [0xf7f3f1, 0xf6e4d8],
+            [0xfbf6f2, 0xf4e2d5, 0xf6a46c, 0xf9cf8a, 0xee9fb0],
+        ),
     ],
     [
         brand_dark(
@@ -527,8 +631,14 @@ pub static BRANDS: [[Brand; 2]; 3] = [
             0x111a2c,
             [0x3a5a9a, 0x86a1d6, 0x1e2a44],
             [0x101217, 0x161d2b],
+            [0x060a15, 0x0b1428, 0x2f6bff, 0x35c4e8, 0x5b3fd0],
         ),
-        brand_light(&palette::MAESTRALE, [0xa9bde6, 0xc9d6ef, 0xdde5f3], [0xf3f5f9, 0xe4eaf5]),
+        brand_light(
+            &palette::MAESTRALE,
+            [0xa9bde6, 0xc9d6ef, 0xdde5f3],
+            [0xf3f5f9, 0xe4eaf5],
+            [0xf3f6fb, 0xdde5f4, 0x8fb0f5, 0x9cdcef, 0xb5a7f0],
+        ),
     ],
     [
         brand_dark(
@@ -536,8 +646,14 @@ pub static BRANDS: [[Brand; 2]; 3] = [
             0x1a1230,
             [0x6a4cb8, 0xb39ae8, 0x30224f],
             [0x121016, 0x1f1729],
+            [0x0a0713, 0x150e26, 0x8b5cf6, 0xd16ff0, 0x4a6cf0],
         ),
-        brand_light(&palette::VIOLET, [0xc2afef, 0xdacdf5, 0xe8e1f7], [0xf6f4fa, 0xebe4f6]),
+        brand_light(
+            &palette::VIOLET,
+            [0xc2afef, 0xdacdf5, 0xe8e1f7],
+            [0xf6f4fa, 0xebe4f6],
+            [0xf7f4fc, 0xe7dff6, 0xbfa7f5, 0xe5aff2, 0xa9b8f5],
+        ),
     ],
 ];
 
@@ -564,7 +680,12 @@ mod tests {
             .into_iter()
             .flat_map(|theme| [Mode::Dark, Mode::Light].map(|mode| (theme, mode)))
             .flat_map(|(theme, mode)| {
-                [true, false].map(|motion| Appearance { theme, mode, motion })
+                [true, false].map(|motion| Appearance {
+                    theme,
+                    mode,
+                    wallpaper: Wallpaper::Aurora,
+                    motion,
+                })
             })
     }
 
@@ -647,10 +768,16 @@ mod tests {
     fn codes_and_saved_text_round_trip() {
         for a in all() {
             assert_eq!(Appearance::from_code(a.code()), a);
-            let mut buf = [0u8; 64];
-            let n = a.write(&mut buf);
-            assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
+            for wallpaper in Wallpaper::ALL {
+                let a = Appearance { wallpaper, ..a };
+                assert_eq!(Appearance::from_code(a.code()), a);
+                let mut buf = [0u8; 96];
+                let n = a.write(&mut buf);
+                assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
+            }
         }
+        // A setting saved before wallpapers existed keeps the default one.
+        assert_eq!(Appearance::parse("theme=violet\nmode=light\n").wallpaper, Wallpaper::Aurora);
         assert_eq!(Appearance::parse("junk"), Appearance::DEFAULT);
         // Files saved before animations could be turned off.
         let old = Appearance::parse("theme=orange\nmode=light\n");

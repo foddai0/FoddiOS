@@ -243,6 +243,7 @@ fn main() -> i32 {
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
+    let mut stats = fs::IoStats::default();
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
         let mut reply = Message::new(0);
@@ -261,6 +262,10 @@ fn main() -> i32 {
                 Ok(reply.data[0])
             }
             fs::BLK_TRIM => dev.discard(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+            fs::BLK_STATS => {
+                stats.encode(&mut reply);
+                Ok(reply.data[0])
+            }
             fs::BLK_SELECT if msg.data[0] == 0 && clients.index(badge).is_some() => Ok(0),
             fs::BLK_SELECT => Err(libfoddi::syscall::ENODEV),
             fs::BLK_READ | fs::BLK_WRITE => {
@@ -278,7 +283,11 @@ fn main() -> i32 {
                         if write {
                             dev.data()[..bytes].copy_from_slice(&buf[..bytes]);
                         }
+                        let start = fs::tsc();
                         let r = dev.transfer(write, sector, count);
+                        if r.is_ok() {
+                            stats.record(write, bytes, start);
+                        }
                         if r.is_ok() && !write {
                             buf[..bytes].copy_from_slice(&dev.data()[..bytes]);
                         }

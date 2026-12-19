@@ -1,0 +1,9 @@
+[package]
+name = "foddi-calc"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS calculator engine: keys to expressions, precedence, functions, memory and history, without a heap"
+publish = false
+
+[dependencies]
+foddi-math = { path = "../math" }

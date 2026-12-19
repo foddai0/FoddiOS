@@ -28,13 +28,13 @@ English and Italian.
 The code is written by Claude through Claude Code. Every feature is asked for,
 directed and tested by me.
 
-| Files | Settings |
+| Files | A Windows program (Win32, built with MinGW) |
 |---|---|
-| ![Files](docs/screenshots/files.png) | ![Settings](docs/screenshots/settings.png) |
-| **A Windows program (Win32, built with MinGW)** | **Web browser** |
-| ![A Windows program](docs/screenshots/windows-program.png) | ![Browser](docs/screenshots/browser.png) |
-| **Task Manager** | **Signed automatic updates** |
-| ![Task Manager](docs/screenshots/task-manager.png) | ![Updates](docs/screenshots/updates.png) |
+| ![Files](docs/screenshots/files.png) | ![A Windows program](docs/screenshots/windows-program.png) |
+| **Web browser** | **Task Manager** |
+| ![Browser](docs/screenshots/browser.png) | ![Task Manager](docs/screenshots/task-manager.png) |
+| **Signed automatic updates** | |
+| ![Updates](docs/screenshots/updates.png) | |
 
 The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
 theme in dark mode.
@@ -101,6 +101,9 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+FoddiOS keeps a local record of how many tokens each AI feature used and
+their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
+and no key and is never sent anywhere.
 To look for updates, an installed FoddiOS downloads a small signed file from
 the project's GitHub Releases (github.com, which redirects to GitHub's storage
 server release-assets.githubusercontent.com) when it starts and then every six
@@ -118,11 +121,16 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+The Weather app sends Open-Meteo.com only the names you search for, the
+places you save or open, and the area of the map you are looking at (as
+coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
+policy, keeps request logs for up to 90 days.
 
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
-AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
+its backups is experimental and unaudited too. Do not rely on them to
 protect real data. Remote administration (the web panel) and file sharing
 (SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
@@ -142,6 +150,9 @@ sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
 group of companies. Other names are trademarks of their owners and are used
 only to describe compatibility.
+Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
+Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
+endorsed by them and uses them only to name the services it can connect to.
 
 ## Disclaimer
 

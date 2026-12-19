@@ -1,0 +1,15 @@
+[package]
+name = "remoted"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Remote Desktop server (ADR-0063): the desktop on the screens of a remote client"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-accounts = { path = "../../../libc/accounts" }
+foddi-crypto = { path = "../../../libc/crypto" }
+foddi-frd = { path = "../../../libc/frd" }
+foddi-keymap = { path = "../../../libc/keymap" }
+foddi-netfilter = { path = "../../../libc/netfilter" }
+foddi-tls = { path = "../../../libc/tls" }
