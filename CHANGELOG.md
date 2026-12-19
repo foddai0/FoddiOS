@@ -326,6 +326,10 @@ Release (`docs/RELEASING.md`).
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
+- Notifications: new notices show as a card above the taskbar and stay in
+  a list behind the new bell icon (dot for unseen ones, "Clear all"); a
+  failed check for updates and an update ready to install are notified,
+  as disk alerts already were (ADR-0065).
 - Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
   (Windows with Docker Desktop too), with the parts of `make test` side
   by side (about 20 min instead of 31 on a 12-core PC), and KVM on request

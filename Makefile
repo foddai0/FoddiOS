@@ -1414,12 +1414,18 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
 
 # Settings > Updates on the installed system: first-run profile, then open
-# the page and check now.
+# the page and check now, turn on restarting at night, then check again:
+# the update server fails the second check (HTTP 503), so the shell shows a
+# notification card; the bell opens the list, which is cleared. Last, the
+# browser runs its own update.
 UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
+  move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
+  move:-2000,-2000 move:1066,776 press release until:shell:_notification_list_open wait:1 \
+  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,579 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
@@ -1469,8 +1475,11 @@ test-install: $(TEST_KEYS)
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
 	    "updated: app browser 1.0.1" "(installed)" "settings: page updates" "updated: check asked by the user" \
 	    "settings: updates: UpToDate, 0.2.2" "settings: updates: app browser 1.0.1" "updated on its own" \
-	    "updated: restart into updates at night by itself" \
-	    "shell: browser runs its update" "browser: ready" || exit 1; \
+	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
+	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
+	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,660=27262b || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
