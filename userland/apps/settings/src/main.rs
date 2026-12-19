@@ -352,6 +352,8 @@ enum Target {
     HealthDiagnose,
     /// The Health page's History button.
     HealthHistory,
+    /// The Undo button of the `n`-th history row shown.
+    HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
@@ -736,7 +738,9 @@ impl Settings<'_> {
                 }
                 None
             }
-            Page::History => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::History => self
+                .history_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -2508,6 +2512,7 @@ impl Settings<'_> {
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::HealthHistory => self.open(Page::History),
+            Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)

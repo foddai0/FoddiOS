@@ -152,6 +152,12 @@ release moves it under its version when `develop` is merged into `main`.
 - Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
   minutes while it holds 128 MiB or more is proposed for ending (or ended,
   under the Automatic rule).
+- Disguised downloads moved to the quarantine under the new
+  `suspicious-file` rule (ADR-0061), with Undo in Settings > System > Health >
+  History; every quarantine is logged in the history.
+- Unused network services closed under the new `exposed-service` rule
+  (ADR-0061): the NFS ports while NFS allows no network, with Undo in the
+  History.
 - Task Manager Performance view (ADR-0072): live animated charts of the
   processor (per core), memory, each disk, the network, graphics and the
   sensors, with processor speed, temperatures (Intel and AMD), interrupts,
