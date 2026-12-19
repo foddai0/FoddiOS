@@ -361,7 +361,7 @@ Release (`docs/RELEASING.md`).
   official Claude Desktop app is no longer the benchmark (ADR-0013 update).
 - FoddiOS no longer restarts into an update by itself at night: it waits
   for the user to restart from Settings > Updates, unless the new switch
-  is on (ADR-0051).
+  is on (ADR-0077).
 - The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
 - The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
 - The Claude app's mark uses its own indigo instead of a colour close to
