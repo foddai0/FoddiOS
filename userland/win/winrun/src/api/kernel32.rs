@@ -242,7 +242,24 @@ extern "win64" fn WriteConsoleW(
     _r: u64,
 ) -> BOOL {
     if handle != STDOUT && handle != STDERR {
-        return fail(error::INVALID_HANDLE, FALSE);
+        // A pipe that carries the parent's console takes the text as UTF-8.
+        let p = process::get();
+        if handle == 0 || (Some(handle) != p.console_out && Some(handle) != p.console_err) {
+            return fail(error::INVALID_HANDLE, FALSE);
+        }
+        let text = if data.is_null() {
+            alloc::string::String::new()
+        } else {
+            // SAFETY: the program passed `count` UTF-16 units.
+            let units = unsafe { core::slice::from_raw_parts(data, count as usize) };
+            alloc::string::String::from_utf16_lossy(units)
+        };
+        let mut done = 0;
+        let ok = super::fileapi::WriteFile(handle, text.as_ptr(), text.len() as u32, &mut done, 0);
+        if ok != FALSE {
+            store(written, count);
+        }
+        return ok;
     }
     if !data.is_null() {
         // SAFETY: the program passed `count` UTF-16 units.
@@ -777,7 +794,7 @@ extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
 }
 
 /// Null on success, the handle itself on failure.
-extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
+pub(crate) extern "win64" fn LocalFree(mem: *mut u8) -> *mut u8 {
     if mem.is_null() || HEAP.free(mem) { core::ptr::null_mut() } else { mem }
 }
 

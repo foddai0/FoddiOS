@@ -23,6 +23,11 @@ pub const SHELL_RUN_WINDOWS: u64 = 4;
 /// apps may ask (badge [`BADGE_APPS`]).
 pub const SHELL_INSTALL: u64 = 5;
 
+/// Opens a document or a folder with the FoddiOS app for it (Files: a
+/// folder in its window, a file in its viewer). `cap` and `data[0]` as
+/// for [`SHELL_RUN_WINDOWS`]. Only apps may ask (badge [`BADGE_APPS`]).
+pub const SHELL_OPEN_PATH: u64 = 6;
+
 /// The badge of the capability apps (Files) use to call the shell;
 /// claude-d's capability has none.
 pub const BADGE_APPS: u64 = 1;
@@ -92,6 +97,17 @@ pub fn window(shell: Handle, index: usize) -> Result<Option<Window>, i64> {
 /// in a fresh memory object mapped at `scratch` (a free page-aligned
 /// address of the caller; it stays mapped).
 pub fn run_windows(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
+    send_path(shell, SHELL_RUN_WINDOWS, path, scratch)
+}
+
+/// Asks the shell to open the document or folder at `path`
+/// ([`SHELL_OPEN_PATH`]); `scratch` is a free page of address space.
+pub fn open_path(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
+    send_path(shell, SHELL_OPEN_PATH, path, scratch)
+}
+
+/// Sends `path` in a memory object of one page mapped at `scratch`.
+fn send_path(shell: Handle, label: u64, path: &str, scratch: u64) -> Result<(), i64> {
     if path.is_empty() || path.len() > 4096 {
         return Err(crate::syscall::EINVAL);
     }
@@ -101,7 +117,7 @@ pub fn run_windows(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
         // SAFETY: the page was just mapped writable at `scratch` and is
         // ours alone; the path fits in it.
         unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), scratch as *mut u8, path.len()) };
-        let mut msg = Message::new(SHELL_RUN_WINDOWS);
+        let mut msg = Message::new(label);
         msg.data[0] = path.len() as u64;
         msg.cap = mem as u64;
         call(shell, &mut msg)

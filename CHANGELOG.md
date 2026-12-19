@@ -189,6 +189,12 @@ release moves it under its version when `develop` is merged into `main`.
   the Common Item Dialog (`IFileOpenDialog`, `IFileSaveDialog`,
   `IShellItem`). Text in Windows programs advances by whole pixels, so
   character widths add up to text extents. xnote.exe has a Format menu.
+- Windows programs, day 16: the shell. `ShellExecute(Ex)` opens folders
+  and documents in Files and starts programs; `SHFileOperation` copies,
+  moves, renames and deletes with wildcards; shell links (`.lnk`) through
+  `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
+  `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
+  and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
 
 ### Changed
 - A program can be started with up to 32 capabilities (was 16): the shell
@@ -202,6 +208,9 @@ release moves it under its version when `develop` is merged into `main`.
 - The README no longer shows the Settings home page, which is being redesigned.
 
 ### Fixed
+- The kernel frees an ended thread's memory as soon as another thread has
+  waited for it, so the user tests no longer fail now and then with "out
+  of memory" right after `hog`.
 - `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
   when they are complete, so a failed initramfs build is redone by the next
   `make` instead of leaving a guest that panics.

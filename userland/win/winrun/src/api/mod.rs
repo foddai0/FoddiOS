@@ -34,6 +34,8 @@ pub mod procapi;
 pub mod rsrc;
 pub mod seh;
 pub mod shell32;
+pub mod shellapi;
+pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
 pub mod timeapi;
@@ -113,7 +115,10 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
 
 /// SHELL32.dll: command lines and the known folders.
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
-    shell32::lookup(name).or_else(|| folders::lookup(name)).or_else(|| filedialog::lookup(name))
+    shell32::lookup(name)
+        .or_else(|| folders::lookup(name))
+        .or_else(|| filedialog::lookup(name))
+        .or_else(|| shellapi::lookup(name))
 }
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
