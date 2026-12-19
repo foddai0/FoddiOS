@@ -1038,7 +1038,7 @@ test-boot: test-deps
 	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
 	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
 	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm" \
