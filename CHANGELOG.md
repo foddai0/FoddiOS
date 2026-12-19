@@ -125,7 +125,7 @@ Release (`docs/RELEASING.md`).
   Italian) lists the machines, creates new ones, changes their guest,
   network switch, memory and start option, starts and stops them, and
   shows a machine's screen in a window.
-- Games (ADR-0078), a new app in the Start menu: chess and Italian
+- Games (ADR-0079), a new app in the Start menu: chess and Italian
   draughts against the computer at three levels (pick a side, take moves
   back), and Sunset Lap, a calm 3D drive against five other cars on a coast
   road at sunset (arrows to steer, accelerate and reverse, space to brake).

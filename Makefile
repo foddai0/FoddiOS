@@ -518,7 +518,7 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
 
-# Games (ADR-0078): a chess move and the computer's reply, the same in
+# Games (ADR-0079): a chess move and the computer's reply, the same in
 # Italian draughts, then the drive: Enter starts it, the Up arrow held for
 # five seconds takes the car past 30 km/h (which needs the key to stay
 # down: the release is its own event), Escape pauses. Under BIOS the

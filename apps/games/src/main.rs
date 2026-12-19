@@ -1,4 +1,4 @@
-//! Games: chess, Italian draughts and a 3D drive in one window (ADR-0078).
+//! Games: chess, Italian draughts and a 3D drive in one window (ADR-0079).
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge). Start
 //! arguments: as for the welcome app (language in argument 0).
