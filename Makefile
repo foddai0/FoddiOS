@@ -706,7 +706,6 @@ test-boot: test-deps
 	      "llmd: tiny-llama-f32.gguf saved and verified (" "llm-check: download resumed and verified (" "llm-check: downloaded model loaded" \
 	      "llmd: broken.gguf refused: SHA-256 differs" "llm-check: damaged download refused" "llm-check: downloaded model deleted, 2 models left" "llm-check: done" \
 	      "models: ready, 3 in the catalog, 2 on the disk" "models: loaded tiny-" "models: asked (" "models: answer done (" \
-
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
 	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \

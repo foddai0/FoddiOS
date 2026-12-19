@@ -159,6 +159,7 @@ fn open(url: &str, from: u64) -> Result<(Client<'static, Tcp>, u16), i64> {
             random: syscall::random,
             roots: if test { TEST_ROOT } else { x509::ROOTS },
             alpn: Some(b"http/1.1"),
+            pin: None,
         };
         // SAFETY: llmd has one thread and one download at a time; the
         // previous connection (if any) was dropped before this one starts,
