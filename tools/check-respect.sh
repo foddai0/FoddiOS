@@ -12,7 +12,8 @@
 # repository (comments and test code skipped), and in URL defaults
 # of the Makefile that are built into images. Locale keys (such as
 # `settings.net`) and reserved test names (.test, example.com) are not
-# hosts.
+# hosts. The check sees host names written in the code: hosts reached by a
+# redirect or named by a server must be added to the list by hand.
 # Usage: tools/check-respect.sh [catalogs...]   (default: every catalog)
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"

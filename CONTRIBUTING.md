@@ -29,7 +29,8 @@ Read `CLAUDE.md` (working rules), `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md
   is contacted, in `tools/respect/outbound-hosts.txt`. `make lint` runs
   `tools/check-respect.sh`, which checks the catalogs against the reviewed
   phrases in `tools/respect/promo-words.txt` and looks for host names in the
-  string literals of the system's code. A new host gets a line in the list
+  string literals of the system's code (it sees only names written in the
+  code: add hosts reached by a redirect or named by a server by hand). A new host gets a line in the list
   in the same pull request; a phrase leaves the word list only when an
   honest string needs it and the pull request says why.
 - **`unsafe` needs a reason**: every `unsafe` block has a `// SAFETY:` comment
