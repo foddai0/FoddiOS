@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows
+HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -517,6 +517,22 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
+
+# Games (ADR-0078): a chess move and the computer's reply, the same in
+# Italian draughts, then the drive: Enter starts it, the Up arrow held for
+# five seconds takes the car past 30 km/h (which needs the key to stay
+# down: the release is its own event), Escape pauses. Under BIOS the
+# keys come from the PS/2 keyboard, under UEFI from a USB one behind a
+# hub. The window's content starts at 140,44.
+GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 app:games until:games:_ready wait:2 dump:build/screen-games-$$fw.ppm \
+  move:-2000,-2000 move:328,598 press release until:games:_chess wait:1 move:-2000,-2000 move:494,534 press release wait:0.5 \
+  move:-2000,-2000 move:494,398 press release until:games:_chess_reply wait:1 dump:build/screen-games-chess-$$fw.ppm esc until:games:_home \
+  move:-2000,-2000 move:640,598 press release until:games:_draughts wait:1 move:-2000,-2000 move:290,466 press release wait:0.5 \
+  move:-2000,-2000 move:358,398 press release until:games:_draughts_reply wait:1 dump:build/screen-games-draughts-$$fw.ppm esc until:games:_home \
+  move:-2000,-2000 move:952,598 press release until:games:_drive wait:1 dump:build/screen-games-drive-menu-$$fw.ppm \
+  ret until:games:_drive_go mon:sendkey+up+5000 until:games:_drive_moving wait:3 dump:build/screen-games-drive-$$fw.ppm \
+  esc until:games:_drive_paused wait:1 dump:build/screen-games-paused-$$fw.ppm
 
 # USB (xHCI controller, keyboard, mouse and a stick; under UEFI the
 # keyboard and mouse sit behind a USB hub): QEMU's input goes to the USB

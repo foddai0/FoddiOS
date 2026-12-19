@@ -182,6 +182,15 @@ name = "foddi-frd"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-games"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-keymap",
+ "foddi-locale",
+]
+
+[[package]]
 name = "foddi-gfx"
 version = "0.1.0"
 
@@ -273,6 +282,16 @@ dependencies = [
 [[package]]
 name = "foddi-web"
 version = "0.1.0"
+
+[[package]]
+name = "games"
+version = "0.1.0"
+dependencies = [
+ "foddi-games",
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
 
 [[package]]
 name = "healthd"

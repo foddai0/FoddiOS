@@ -1386,6 +1386,15 @@ impl Server {
         }
     }
 
+    /// A key was released: the focused window hears of it (games follow
+    /// held keys). System shortcuts and the shell's popups only act on
+    /// presses.
+    fn key_up(&mut self, code: u32) {
+        if let Some(i) = self.focus {
+            self.send_to(i, EventKind::KeyUp, code, self.x, self.y);
+        }
+    }
+
     // ---- requests -------------------------------------------------------
 
     fn create(&mut self, badge: u64, msg: &Message) -> Result<u64, i64> {
@@ -1731,8 +1740,10 @@ impl Server {
             INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
-                if let Some(code) = code {
-                    self.key(code);
+                match code {
+                    Some(code) if msg.data[2] == 1 => self.key_up(code),
+                    Some(code) => self.key(code),
+                    None => {}
                 }
             }
             KEYBOARD_LAYOUT => {

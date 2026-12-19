@@ -1,0 +1,9 @@
+id games
+version 1.0.0
+name.en Games
+name.it Giochi
+icon GAMEPAD_2
+color 2f6fe6
+service none
+order 90
+pinned no
