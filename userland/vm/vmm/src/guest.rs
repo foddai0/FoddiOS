@@ -6,6 +6,8 @@
 pub const PML4: u64 = 0x1000;
 const PDPT: u64 = 0x2000;
 const PD: u64 = 0x3000;
+/// The page directory of the test guest's screen (`map_screen`).
+const SCREEN_PD: u64 = 0x4000;
 
 pub struct Memory {
     base: *mut u8,
@@ -78,6 +80,22 @@ pub fn identity_map(mem: &mut Memory) {
     put(PDPT, PD | 3);
     for i in 0..512u64 {
         put(PD + 8 * i, (i << 21) | 0x83);
+    }
+}
+
+/// Adds the GiB that holds `at` to the identity map (2 MiB pages, through
+/// a second page directory), so the test guest can draw on its screen
+/// there. `at` is above the first GiB.
+pub fn map_screen(mem: &mut Memory, at: u64) {
+    let gib = at >> 30;
+    let mut put = |a: u64, v: u64| {
+        if let Some(s) = mem.slice_mut(a as usize, 8) {
+            s.copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    put(PDPT + 8 * gib, SCREEN_PD | 3);
+    for i in 0..512u64 {
+        put(SCREEN_PD + 8 * i, (gib << 30) | (i << 21) | 0x83);
     }
 }
 

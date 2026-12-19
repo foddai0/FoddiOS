@@ -14,6 +14,8 @@ FoddiOS code is written from scratch. The following third-party components are u
 | [Natural Earth](https://www.naturalearthdata.com) | World map of the Weather app (1:50m land, lakes, country borders, populated places), converted into `assets/maps/world-50m.fmap` by `tools/mapgen/gen_map.py` | Public domain (Natural Earth terms of use); credited as "Map: Natural Earth" on the map page |
 | [Cacophony](https://github.com/haskell-cryptography/cacophony) test vectors | One `Noise_XX_25519_ChaChaPoly_SHA256` vector, copied as hex strings into `libc/talk/src/test_vectors.rs`, used only by the host tests of `libc/talk/src/noise.rs` (test code only, not in the images) | Public domain (Unlicense) |
 
+The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
+
 ### Test guest built at build time (not stored in the repository or the images)
 
 | Component | Used for | License |
@@ -27,6 +29,7 @@ FoddiOS code is written from scratch. The following third-party components are u
 | [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The Security Center's daily match against the home network's devices (ADR-0035) | CC0 / public domain |
 | [NVD CVE API 2.0](https://nvd.nist.gov/developers) | Keyword searches for the devices' makers and programs (ADR-0035) | NVD terms of use: "This product uses the NVD API but is not endorsed or certified by the NVD." Shown in the security report, Settings > Devices and the README; public rate limit, no key |
 | [Open-Meteo](https://open-meteo.com) forecast and geocoding APIs | The Weather app's forecasts, map layers and place search (ADR-0057) | Free for non-commercial use (fewer than 10,000 calls a day); data under CC BY 4.0, credited with the licence address next to the data, with a note on the map that the values are interpolated; place search data from GeoNames (CC BY 4.0), credited under the search results. Organisations using the Weather app commercially need their own Open-Meteo plan |
+| [Hugging Face Hub](https://huggingface.co) model repositories: Qwen/Qwen2.5-0.5B-Instruct-GGUF, Qwen/Qwen2.5-1.5B-Instruct-GGUF, HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF | Models the user chooses to download in the Local models app (ADR-0055); pinned size and SHA-256 in `apps/models/src/catalog.rs` | Each model under its own licence (all Apache-2.0, checked 2026-12-17 on the model pages); Hugging Face [terms](https://huggingface.co/terms-of-service) and [privacy policy](https://huggingface.co/privacy). Not stored in the repository or the images. |
 
 ## Notices in the images
 
@@ -41,5 +44,6 @@ sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic are
 trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft group of
 companies. Docker and Docker Hub are trademarks or registered trademarks of
 Docker, Inc. in the United States and/or other countries. GitHub is a trademark
-of GitHub, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
+of GitHub, Inc. Qwen is a trademark of Alibaba Cloud. Hugging Face and SmolLM
+are trademarks of Hugging Face, Inc. FoddiOS is not affiliated with or endorsed by them. Other names
 are trademarks of their owners and are used only to describe compatibility.

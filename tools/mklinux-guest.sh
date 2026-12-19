@@ -52,7 +52,6 @@ if [[ ! -f "$BUILD/.config" ]] || ! cmp -s "$FRAGMENT" "$BUILD/fragment.config";
 fi
 echo "mklinux-guest: building the kernel (the first time takes a few minutes)"
 make -s -C "$SRC" O="$BUILD" -j"$(nproc)" bzImage >/dev/null
-cp "$BUILD/arch/x86/boot/bzImage" "$OUT/bzImage"
 
 # The initramfs: BusyBox, /init and the DHCP client's script.
 STAGE="$(mktemp -d)"
@@ -63,5 +62,11 @@ cp "$STAGE/deb/usr/bin/busybox" "$STAGE/root/bin/busybox"
 cp "$ROOT/tools/linux-guest/init" "$STAGE/root/init"
 cp "$ROOT/tools/linux-guest/udhcpc.script" "$STAGE/root/usr/share/udhcpc/default.script"
 chmod 755 "$STAGE/root/init" "$STAGE/root/usr/share/udhcpc/default.script"
-(cd "$STAGE/root" && find . | LC_ALL=C sort | cpio -o -H newc --owner 0:0 --quiet) | gzip -9n > "$OUT/initramfs.gz"
+# Built into temporary files and moved into place only when complete,
+# bzImage (make's target) last: a failed step leaves no half-made guest
+# that make would take as up to date.
+(cd "$STAGE/root" && find . | LC_ALL=C sort | cpio -o -H newc --owner 0:0 --quiet) | gzip -9n > "$OUT/initramfs.gz.tmp"
+mv "$OUT/initramfs.gz.tmp" "$OUT/initramfs.gz"
+cp "$BUILD/arch/x86/boot/bzImage" "$OUT/bzImage.tmp"
+mv "$OUT/bzImage.tmp" "$OUT/bzImage"
 echo "mklinux-guest: $OUT/bzImage ($(stat -c %s "$OUT/bzImage") bytes), $OUT/initramfs.gz ($(stat -c %s "$OUT/initramfs.gz") bytes)"

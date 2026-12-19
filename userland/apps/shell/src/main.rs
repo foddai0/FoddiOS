@@ -11,13 +11,15 @@
 //! and GRANT, passed on to the installer), 7 = system control (power off
 //! and restart from the Start menu; passed on to the Task Manager and the
 //! installer), 8 = the update service's endpoint (SEND and GRANT, passed on
-//! to Settings and About), 9 = netd's endpoint without a badge (SEND and
+//! to Settings and About; the notification centre watches it), 9 = netd's endpoint without a badge (SEND and
 //! GRANT): the shell mints a new badge from it for each start of the
 //! browser, 10 = `storaged` (SEND and GRANT): disk alerts for the
-//! notification card, passed on to Settings, 11 = the health monitor
-//! (passed on to Settings), 12 = the optimization service `optimd`
-//! (passed on to Settings), 13 = the time service `timed` (SEND and
-//! GRANT, passed on to Settings). Start argument 0: the system slot (0
+//! notification centre, passed on to Settings, 11 = the health monitor
+//! (passed on to Settings), 12 = the optimization service (passed on to
+//! Settings), 13 = the time service `timed` (SEND and GRANT, passed on to
+//! Settings), 14 = the Security Center
+//! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
+//! Local models app). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -33,7 +35,7 @@ mod calendar;
 mod desktop;
 mod health_card;
 mod lock;
-mod notice;
+mod notify;
 mod profile;
 mod setup;
 
@@ -75,6 +77,11 @@ pub const TIME: ipc::Handle = 13;
 pub const SECURITY: ipc::Handle = 14;
 /// The backup service, passed on to Settings.
 pub const BACKUP: ipc::Handle = 15;
+/// The virtual machine manager (`vmmd`), passed on to the Virtual
+/// machines app.
+pub const VMS: ipc::Handle = 16;
+/// The local model service (`llmd`), passed on to the Local models app.
+pub const LLMD: ipc::Handle = 17;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -90,6 +97,8 @@ pub const TIMER_DISKS: u64 = 1 << 3;
 pub const TIMER_HEALTH: u64 = 1 << 4;
 /// The next frame of a moving wallpaper.
 pub const TIMER_WALL: u64 = 1 << 5;
+/// updated signals it when the update state changes.
+pub const TIMER_UPDATES: u64 = 1 << 7;
 /// The kernel signals it when the power button is pressed.
 pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.

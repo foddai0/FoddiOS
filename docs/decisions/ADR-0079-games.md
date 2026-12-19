@@ -1,4 +1,4 @@
-# ADR-0078: The Games app
+# ADR-0079: The Games app
 
 - Status: accepted (2026-12-18; asked for by Valerio)
 

@@ -1,0 +1,9 @@
+[package]
+name = "vmmd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS virtual machine manager: keeps the machines' settings and runs one monitor per running machine"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

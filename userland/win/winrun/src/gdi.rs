@@ -219,9 +219,21 @@ pub fn match_face(height: i32, weight: u32, fixed: bool) -> usize {
     best.1
 }
 
+/// The weight and pitch of bundled face `i`, and how many there are.
+pub fn face_style(i: usize) -> Option<(u32, bool)> {
+    FACES.get(i).map(|f| (f.1, f.2))
+}
+
+/// Advance of `c` in whole pixels in face `f`. As in Windows GDI, each
+/// character moves the pen a whole number of pixels, so the widths of
+/// the characters add up to the width of the text.
+pub fn char_advance(f: usize, c: char) -> i32 {
+    face(f).glyph(c).map_or(0, |g| (g.advance + 32) / 64)
+}
+
 /// Width of `text` in pixels in face `f`.
 pub fn text_width(f: usize, text: &str) -> i32 {
-    face(f).width(text)
+    text.chars().map(|c| char_advance(f, c)).sum()
 }
 
 /// Draws `text` with the top-left of its first cell at (x, y) in pixel
@@ -229,10 +241,10 @@ pub fn text_width(f: usize, text: &str) -> i32 {
 fn draw_text(v: &View, f: usize, x: i32, y: i32, text: &str, colour: u32) -> i32 {
     let font = face(f);
     let baseline = y + font.ascent;
-    let mut pen = x * 64;
+    let mut pen = x;
     for c in text.chars() {
         let Some(g) = font.glyph(c) else { continue };
-        let gx = (pen + 32) / 64 + g.left;
+        let gx = pen + g.left;
         let gy = baseline - g.top;
         for row in 0..g.height {
             for col in 0..g.width {
@@ -240,9 +252,9 @@ fn draw_text(v: &View, f: usize, x: i32, y: i32, text: &str, colour: u32) -> i32
                 v.blend(gx + col, gy + row, colour, a);
             }
         }
-        pen += g.advance;
+        pen += (g.advance + 32) / 64;
     }
-    (pen + 63) / 64
+    pen
 }
 
 // ---- Objects ---------------------------------------------------------------

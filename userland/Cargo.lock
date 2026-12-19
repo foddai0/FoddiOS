@@ -147,6 +147,7 @@ name = "foddi-backup"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-smb",
 ]
 
 [[package]]
@@ -215,6 +216,10 @@ version = "0.1.0"
 
 [[package]]
 name = "foddi-lan"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-llm"
 version = "0.1.0"
 
 [[package]]
@@ -336,6 +341,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "llmd"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-llm",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
 name = "megaraid"
 version = "0.1.0"
 dependencies = [
@@ -347,6 +362,15 @@ name = "mirror"
 version = "0.1.0"
 dependencies = [
  "foddi-part",
+ "libfoddi",
+]
+
+[[package]]
+name = "models"
+version = "1.0.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 
@@ -487,6 +511,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
 name = "timed"
 version = "0.1.0"
 dependencies = [
@@ -511,6 +544,9 @@ dependencies = [
 name = "usertests"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
+ "foddi-llm",
+ "foddi-smb",
  "foddi-tls",
  "libfoddi",
 ]
@@ -551,6 +587,22 @@ version = "0.1.0"
 name = "vmm"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "vmmd"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "vms"
+version = "0.1.0"
+dependencies = [
+ "foddi-gfx",
+ "foddi-locale",
  "libfoddi",
 ]
 

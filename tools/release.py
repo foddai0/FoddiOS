@@ -4,7 +4,7 @@
     tools/release.py <initrd.tar> <key-file> <out-dir> [--build N] [--name X.Y.Z]
                      [--check-key <public-key-file>]
                      [--app <id>=<elf>:<version>]... [--app-build N]
-                     [--keep-system <old manifest>]
+                     [--keep-system <old manifest>] [--member <name>=<file>]...
 
 Writes <out-dir>/initrd-<build>.tar and <out-dir>/manifest. The version
 comes from the initrd's `version` member; --build and --name replace it
@@ -18,6 +18,10 @@ an `app` line in the manifest. Its build is --app-build, or the system's.
 --keep-system <old manifest> keeps the system lines of an earlier release
 (an app-only update): the old system package must be uploaded again next
 to the new manifest.
+
+Each --member replaces one member of the initrd with a file (a fix to one
+program, or the boot test's update that changes only some programs, which
+FoddiOS applies without a restart, ADR-0053).
 """
 import argparse
 import hashlib
@@ -39,10 +43,19 @@ def main():
     ap.add_argument("--app", action="append", default=[], help="<id>=<elf>:<version>")
     ap.add_argument("--app-build", type=int)
     ap.add_argument("--keep-system", help="manifest whose system lines to keep")
+    ap.add_argument("--member", action="append", default=[], help="<name>=<file>")
     a = ap.parse_args()
 
     with tarfile.open(a.initrd, format=tarfile.USTAR_FORMAT) as src:
         members = [(m, src.extractfile(m).read() if m.isfile() else None) for m in src.getmembers()]
+    replace = {}
+    for spec in a.member:
+        member, path = spec.split("=", 1)
+        with open(path, "rb") as f:
+            replace[member] = f.read()
+    unknown = set(replace) - {m.name for m, _ in members}
+    if unknown:
+        raise SystemExit(f"release.py: no member {', '.join(sorted(unknown))} in {a.initrd}")
     version = next(d for m, d in members if m.name == "version").decode().split()
     if a.name:
         version[0] = a.name
@@ -56,6 +69,9 @@ def main():
         for m, data in members:
             if m.name == "version":
                 data = (line + "\n").encode()
+                m.size = len(data)
+            elif m.name in replace:
+                data = replace[m.name]
                 m.size = len(data)
             dst.addfile(m, io.BytesIO(data) if data is not None else None)
     package = buf.getvalue()

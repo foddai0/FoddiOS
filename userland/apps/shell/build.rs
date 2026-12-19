@@ -71,6 +71,9 @@ fn service(s: &str) -> &'static str {
         "monitor" => "Monitor",
         "netfiles" => "NetFiles",
         "storage" => "Storage",
+        "terminal" => "Terminal",
+        "vms" => "Vms",
+        "models" => "Models",
         other => panic!("unknown service `{other}` in an app.txt"),
     }
 }
@@ -122,7 +125,8 @@ fn main() {
     let bundled: Vec<String> =
         apps.iter().filter(|a| a.bundled).map(|a| format!("{:?}", a.id)).collect();
     writeln!(s, "/// Bundled apps (ADR-0052): they may run from a newer copy that `updated`\n/// installed on the boot partition.").unwrap();
-    writeln!(s, "const BUNDLED: &[&str] = &[{}];", bundled.join(", ")).unwrap();
+    writeln!(s, "#[allow(dead_code)]\nconst BUNDLED: &[&str] = &[{}];", bundled.join(", "))
+        .unwrap();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     fs::write(out.join("registry.rs"), s).unwrap();
 }
