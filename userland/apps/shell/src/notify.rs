@@ -101,7 +101,9 @@ impl Kind {
 
     fn glyph(self) -> Icon {
         match self {
-            Kind::DiskFailing(_) | Kind::DiskAttention(_) | Kind::BackupFailed => icons::CIRCLE_ALERT,
+            Kind::DiskFailing(_) | Kind::DiskAttention(_) | Kind::BackupFailed => {
+                icons::CIRCLE_ALERT
+            }
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
         }
     }
