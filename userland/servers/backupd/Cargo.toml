@@ -1,0 +1,12 @@
+[package]
+name = "backupd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS backup service: encrypted, deduplicated backups to the destinations the user picks (ADR-0058)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-backup = { path = "../../../libc/backup" }
+foddi-locale = { path = "../../../libc/locale" }
+foddi-tls = { path = "../../../libc/tls" }

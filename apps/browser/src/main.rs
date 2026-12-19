@@ -132,6 +132,8 @@ struct App<'a> {
     /// The URL the page's links are relative to.
     base: Url,
     scroll: i32,
+    /// How far the page moved on the screen since it was last shown.
+    scrolled: i32,
     /// What the status line says when no link is under the pointer.
     status: String,
     hover_link: Option<String>,
@@ -578,7 +580,9 @@ impl App<'_> {
 
     fn scroll_to(&mut self, y: i32) -> bool {
         let y = y.clamp(0, self.max_scroll());
-        core::mem::replace(&mut self.scroll, y) != y
+        let old = core::mem::replace(&mut self.scroll, y);
+        self.scrolled += old - y;
+        old != y
     }
 
     // ---- drawing ------------------------------------------------------------
@@ -670,6 +674,7 @@ impl App<'_> {
             c.set_clip(old);
         }
         if parts == ALL {
+            self.scrolled = 0;
             let _ = d.present_all(&self.win);
             return;
         }
@@ -678,9 +683,18 @@ impl App<'_> {
             (PAGE, Rect::new(0, TOOLBAR_H, W, VIEW.h)),
             (STATUS, sr),
         ] {
-            if parts & bit != 0 {
-                let _ = d.present(&self.win, r.x, r.y, r.w, r.h);
+            if parts & bit == 0 {
+                continue;
             }
+            // After scrolling, the page area says how far its content
+            // moved (a remote desktop then sends a copy).
+            let moved = if bit == PAGE { core::mem::take(&mut self.scrolled) } else { 0 };
+            let _ = if moved != 0 {
+                d.present_scrolled(&self.win, (VIEW.x, VIEW.y, VIEW.w, VIEW.h), (0, moved))
+                    .and_then(|_| d.present(&self.win, VIEW.right(), r.y, SCROLLBAR_W, r.h))
+            } else {
+                d.present(&self.win, r.x, r.y, r.w, r.h)
+            };
         }
     }
 
@@ -925,6 +939,7 @@ fn main() -> i32 {
         jar: Jar::new(),
         base: home.clone(),
         scroll: 0,
+        scrolled: 0,
         status: String::new(),
         hover_link: None,
         hover: None,

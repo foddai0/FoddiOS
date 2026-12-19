@@ -3,7 +3,8 @@
 //! screen with the user's picture, name and a Sign in button. There are no
 //! passwords yet (one local user): signing in just opens the desktop.
 //! They appear at boot once a profile is saved on the disk, and from the
-//! F menu ("Lock").
+//! F menu ("Lock"). A moving wallpaper keeps moving behind them
+//! (ADR-0068), at the pace the desktop uses.
 
 use core::fmt::Write;
 
@@ -12,13 +13,14 @@ use foddi_gfx::icon;
 use foddi_gfx::icons;
 use foddi_gfx::theme::{self, Appearance, Mode};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
-use foddi_gfx::{Canvas, Color, Rect};
+use foddi_gfx::{Canvas, Color, Rect, aurora};
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{Display, EventKind, LAYER_TOP, Surface, key};
 use libfoddi::{ipc, println, syscall};
 
-use crate::TIMER_CLOCK;
+use crate::desktop::{WallClock, frame_wait};
 use crate::setup::Name;
+use crate::{TIMER_CLOCK, TIMER_WALL};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -77,11 +79,11 @@ impl Lock<'_> {
             _ => State::Normal,
         };
         let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
-        crate::desktop::paint_wallpaper(&mut c, w, h);
+        crate::desktop::paint_wallpaper(&mut c, w, h, syscall::uptime_ms());
         let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         match stage {
             Stage::Clock => {
-                c.fill_rect_alpha(Rect::new(0, 0, w, h), Color::hex(0x000000), 40);
+                c.dim(Rect::new(0, 0, w, h), 216);
                 let mut clock = Text::<8>::new();
                 let _ = write!(clock, "{:02}:{:02}", now.hour, now.minute);
                 let cw = f.clock112.width(clock.as_str());
@@ -112,7 +114,7 @@ impl Lock<'_> {
                 f.regular14.draw(&mut c, (w - hw) / 2, h - 52, hint, Color::hex(0xd8d6dc));
             }
             Stage::SignIn => {
-                c.fill_rect_alpha(Rect::new(0, 0, w, h), Color::hex(0x0c0b0d), 150);
+                c.dim(Rect::new(0, 0, w, h), 110);
                 // Picture, name, Sign in.
                 let (cx, cy) = (w / 2, h / 2 - 60);
                 c.fill_circle(cx, cy, 62, Color::hex(0xffffff));
@@ -204,6 +206,8 @@ pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()>
     s.draw(d);
     let _ = d.show(&s.surface, true);
     arm_clock(d);
+    let mut motion = WallClock::new();
+    motion.arm(d, aurora::FRAME_MS);
     println!("shell: locked");
     loop {
         let bits = d.wait().ok()?;
@@ -250,6 +254,15 @@ pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()>
         if bits & TIMER_CLOCK != 0 {
             arm_clock(d);
             dirty = true;
+        }
+        if bits & TIMER_WALL != 0 {
+            // The next frame of a moving wallpaper, paced like the desktop's.
+            motion.fired();
+            let start = syscall::uptime_ms();
+            s.draw(d);
+            dirty = false;
+            let took = syscall::uptime_ms().saturating_sub(start);
+            motion.arm(d, frame_wait(took));
         }
         if dirty {
             s.draw(d);

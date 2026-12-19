@@ -1,0 +1,8 @@
+[package]
+name = "foddi-math"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS elementary functions on f64 (square root, exponentials, logarithms, trigonometry) in plain arithmetic"
+publish = false
+
+[dependencies]

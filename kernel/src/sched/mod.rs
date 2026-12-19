@@ -707,6 +707,7 @@ pub fn schedule() {
                 return;
             };
             sched.account();
+            crate::stats::bump(&crate::stats::SWITCHES);
             if cur_state == State::Running {
                 sched.make_ready(current);
             }

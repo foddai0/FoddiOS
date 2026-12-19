@@ -29,7 +29,9 @@ import ssl
 import sys
 import time
 
-PASSWORD = "foddios-test-pw"
+# The administrator password of the test machine: made up for each run by
+# the Makefile, never kept in the repository.
+PASSWORD = os.environ.get("FODDIOS_TEST_PASSWORD") or sys.exit("set FODDIOS_TEST_PASSWORD (the Makefile does)")
 
 
 def wait_for_code(log, limit=150):

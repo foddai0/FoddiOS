@@ -70,7 +70,7 @@ fn get(
 ) -> Result<http::Response, Error> {
     let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut bufs = Box::new(Buffers::new());
-    let cfg = Config { host, now: now(), random, roots, alpn: Some(b"http/1.1") };
+    let cfg = Config { host, now: now(), random, roots, alpn: Some(b"http/1.1"), pin: None };
     let mut tls = Client::connect(Tcp(tcp), &mut bufs, &cfg)?;
     let r = http::request(&mut tls, "GET", host, path, &[], &[], body)?;
     tls.close();
@@ -104,6 +104,23 @@ fn handshake_and_http() {
             Error::UnknownIssuer
         );
     }
+    // Trust by fingerprint, without roots, host name or dates: the
+    // function sees the certificate's SHA-256 and decides.
+    let seen = std::cell::Cell::new([0u8; 32]);
+    let pinned = |accept: bool| {
+        let pin = |f: &[u8; 32]| {
+            seen.set(*f);
+            accept
+        };
+        let tcp = TcpStream::connect(("127.0.0.1", 8443)).unwrap();
+        let mut bufs = Box::new(Buffers::new());
+        let cfg = Config { host: "", now: 0, random, roots: &[], alpn: None, pin: Some(&pin) };
+        Client::connect(Tcp(tcp), &mut bufs, &cfg).map(|mut c| c.close())
+    };
+    assert_eq!(pinned(true), Ok(()));
+    assert_ne!(seen.get(), [0u8; 32]);
+    assert_eq!(pinned(false).unwrap_err(), Error::UnknownIssuer);
+
     // The server on 8446 only speaks TLS_AES_128_GCM_SHA256 with the
     // P-256 key exchange; its status page names the cipher in use.
     let r = get(8446, "foddios.test", "/", TEST_ROOT, &mut body).expect("AES-GCM request");

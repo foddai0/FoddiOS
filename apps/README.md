@@ -34,3 +34,5 @@ stable, versioned interface the apps move to a repository of their own
 | App | Folder | Since |
 |-----|--------|-------|
 | Browser | `browser/` | 1.0.0 |
+| Weather | `weather/` | 1.0.0 |
+| Calculator | `calculator/` | 1.0.0 |

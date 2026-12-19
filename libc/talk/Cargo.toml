@@ -1,0 +1,9 @@
+[package]
+name = "foddi-talk"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS chat and calls between devices (A11, ADR-0059): Noise XX sessions, messages, safety codes, contacts"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }

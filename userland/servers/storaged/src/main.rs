@@ -141,6 +141,12 @@ impl Disks {
         }
     }
 
+    /// The disk's reads and writes since its driver started.
+    fn io(&mut self, disk: usize) -> Result<fs::IoStats, i64> {
+        let block = self.select(disk)?;
+        fs::disk_stats(block)
+    }
+
     /// Reads `count` sectors (at most a buffer) of `disk` at `lba`.
     pub fn read(&mut self, disk: usize, lba: u64, count: usize) -> Result<&[u8], i64> {
         let block = self.select(disk)?;
@@ -1374,6 +1380,7 @@ fn main() -> i32 {
                     None => Err(ENOENT),
                 }
             }
+            stg::STG_IO if disk < s.count => s.disks.io(disk).map(|io| io.encode(&mut reply)),
             stg::STG_HEALTH if disk < s.count => s.disks.health(disk).map(|mut h| {
                 match s.alerts.forced[disk] {
                     Some(stg::Verdict::Failing) => h.failing = true,

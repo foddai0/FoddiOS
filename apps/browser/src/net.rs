@@ -180,6 +180,7 @@ fn get_once(
         random,
         roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     // SAFETY: one thread, and one connection at a time: the client holding
     // this borrow is dropped before this function returns.

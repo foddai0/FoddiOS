@@ -1,0 +1,8 @@
+[package]
+name = "foddi-frd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Remote Desktop protocol (docs/abi/frd.md): messages and screen layout, no I/O"
+publish = false
+
+[dependencies]

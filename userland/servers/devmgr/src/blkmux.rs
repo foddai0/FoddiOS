@@ -109,7 +109,8 @@ pub fn serve(drivers: usize) -> i32 {
                 | fs::BLK_WRITE
                 | fs::BLK_HEALTH
                 | fs::BLK_IDENTIFY
-                | fs::BLK_TRIM => {
+                | fs::BLK_TRIM
+                | fs::BLK_STATS => {
                     // Clients that did not attach (BLK_INFO only) see the
                     // first disk through the multiplexer's own capability.
                     let cap = match slot.and_then(|s| clients[s].as_mut()) {

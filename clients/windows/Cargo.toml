@@ -1,0 +1,14 @@
+[package]
+name = "foddios-remote"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Remote: the remote desktop client for Windows (ADR-0063)"
+publish = false
+
+[dependencies]
+foddi-frd = { path = "../../libc/frd" }
+foddi-frd-client = { path = "../core" }
+foddi-tls = { path = "../../libc/tls" }
+
+[profile.release]
+panic = "abort"

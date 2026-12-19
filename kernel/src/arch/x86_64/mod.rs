@@ -11,6 +11,7 @@ pub mod ioapic;
 mod isr;
 pub mod pic;
 pub mod port;
+pub mod sensors;
 pub mod syscall;
 
 use core::arch::asm;

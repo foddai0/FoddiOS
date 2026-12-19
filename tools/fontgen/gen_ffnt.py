@@ -24,12 +24,14 @@ from PIL import Image, ImageDraw, ImageFont
 CHARS = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x100)] + [
     0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026,
     0x20AC, 0x2190, 0x2192, 0x2713,
+    # Calculator signs: pi, minus, square root, infinity, almost equal.
+    0x03C0, 0x2212, 0x221A, 0x221E, 0x2248,
 ]
 
 
 def main():
     path, size, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    chars = CHARS
+    chars = sorted(CHARS)
     if len(sys.argv) > 4 and sys.argv[4] == "digits":
         chars = [0x20, 0x3A] + list(range(0x30, 0x3A))
         chars.sort()
