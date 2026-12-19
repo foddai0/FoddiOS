@@ -21,10 +21,10 @@ These rules come from RFC 9293, RFC 6298 and RFC 5681.
 ## Step 2: congestion control (2026-12-19)
 These rules come from RFC 5681.
 - **Congestion window.** Each connection keeps `cwnd` and `ssthresh` in bytes. Data in flight is limited by the smallest of the peer's window, `cwnd` (at least one segment) and eight segments (the send buffer's share, as before).
-- **Initial window (3.1).** When the connection opens, `cwnd` is two, three or four segments by segment size (RFC 5681 equation 3); `ssthresh` starts arbitrarily high.
-- **Growth (3.1).** For each acknowledgement of new data, `cwnd` grows by the bytes acknowledged, at most one segment, while it is below `ssthresh` (slow start), and by `SMSS·SMSS/cwnd`, at least one byte, above it (congestion avoidance: about one segment per round trip).
+- **Initial window (3.1).** When the connection opens, `cwnd` is two, three or four segments by segment size (RFC 5681 3.1); `ssthresh` starts arbitrarily high.
+- **Growth (3.1).** For each acknowledgement of new data, `cwnd` grows by the bytes acknowledged, at most one segment, while it is below `ssthresh` (slow start, equation 2), and by `SMSS·SMSS/cwnd`, at least one byte, above it (congestion avoidance, equation 3: about one segment per round trip).
 - **Fast retransmit (3.2).** `ssthresh` becomes half of the data in flight (counted up to `snd_max`), at least two segments, and `cwnd` becomes `ssthresh`. There is no fast recovery with window inflation: the resend is still go-back-N, so all the missing data goes out again inside the new window.
-- **Timeout (3.1).** `cwnd` becomes one segment. `ssthresh` is halved only at the first timeout of a segment, not again when the same segment times out once more.
+- **Timeout (3.1).** `cwnd` becomes one segment. `ssthresh` becomes half of the data in flight (at least two segments) only at the first timeout of a segment, not again when the same segment times out once more.
 - **Restart after idle (4.1).** When nothing is in flight and nothing was sent for longer than the retransmission timeout, `cwnd` goes back to at most the initial window.
 - **Test.** The loss test prints the first cut of a congestion window and, when an uploading connection with at least 1,000,000 acknowledged bytes ends, how often its window was cut by fast retransmit and by timeout and its peak. The network boot test expects both lines for the 4,000,000-byte upload, which still arrives intact.
 
