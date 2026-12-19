@@ -8,6 +8,12 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
+  congestion window with slow start and congestion avoidance limits the
+  data in flight, and is cut after a loss, so a lossy link is not flooded
+  again right after a drop.
+
 ### Changed
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share

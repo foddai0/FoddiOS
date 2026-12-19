@@ -8,7 +8,12 @@
 //! retransmitted one, Karn's rule); three duplicate acknowledgements resend
 //! from the oldest unacknowledged byte without waiting for the timer (the
 //! fast retransmit of RFC 5681); acknowledgements for data sent before such
-//! a resend are accepted (`snd_max`).
+//! a resend are accepted (`snd_max`). Congestion control (RFC 5681): a
+//! congestion window limits the data in flight next to the peer's window;
+//! it starts at the initial window of RFC 5681 3.1, grows by slow start up
+//! to the slow-start threshold and by congestion avoidance past it, is cut
+//! to half the data in flight on a fast retransmit and to one segment on a
+//! timeout, and falls back to the initial window after an idle period.
 //!
 //! Server side: a listening socket accepts connections on a port; each
 //! connection becomes its own socket, owned by the listener's client.
@@ -18,6 +23,7 @@
 use crate::wire::*;
 use crate::{PROTO_TCP, Pending, Stack, reply_err, reply_ok};
 use libfoddi::net::{ECONNREFUSED, ETIMEDOUT};
+use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EBADF, EEXIST, EINVAL, ENOMEM, EPIPE};
 
 pub const MAX_SOCKETS: usize = 32;
@@ -36,6 +42,11 @@ const RTO_MIN: u64 = 200;
 const RTO_MAX: u64 = 8000;
 /// Duplicate acknowledgements that trigger a fast retransmit.
 const DUP_ACKS: u32 = 3;
+/// Upper bound of the congestion window: it only has to stay above what
+/// the send buffer and `MAX_FLIGHT` allow.
+const CWND_MAX: u32 = 1 << 20;
+/// Most bytes in flight, whatever the windows allow.
+const MAX_FLIGHT: usize = 8 * MSS;
 /// Ranges of early data kept per connection.
 const MAX_ISLANDS: usize = 4;
 /// The loss test (`nettest` boots only): data segments of connections to
@@ -135,9 +146,20 @@ struct Socket {
     /// Early data in the receive ring: sequence ranges past `rcv_nxt`.
     islands: [(u32, u32); MAX_ISLANDS],
     island_count: usize,
+    /// Congestion window and slow-start threshold (RFC 5681), in bytes.
+    cwnd: u32,
+    ssthresh: u32,
+    /// When data last went out, for the restart after idle (RFC 5681 4.1).
+    last_send: u64,
     /// Data segments seen each way, for the loss test.
     loss_in: u32,
     loss_out: u32,
+    /// For the loss test's report: bytes acknowledged, cuts of the
+    /// congestion window by fast retransmit and by timeout, its peak.
+    acked: u64,
+    fast_cuts: u32,
+    timeout_cuts: u32,
+    cwnd_peak: u32,
     /// A connect call waiting for the handshake, or (listeners) an accept
     /// call waiting for a connection.
     connect: Option<Pending>,
@@ -182,8 +204,15 @@ impl Socket {
             dup_acks: 0,
             islands: [(0, 0); MAX_ISLANDS],
             island_count: 0,
+            cwnd: 0,
+            ssthresh: u32::MAX,
+            last_send: 0,
             loss_in: 0,
             loss_out: 0,
+            acked: 0,
+            fast_cuts: 0,
+            timeout_cuts: 0,
+            cwnd_peak: 0,
             connect: None,
             waiting: None,
         }
@@ -225,8 +254,15 @@ impl Socket {
         self.rtt_timing = false;
         self.dup_acks = 0;
         self.island_count = 0;
+        self.cwnd = 0;
+        self.ssthresh = u32::MAX;
+        self.last_send = 0;
         self.loss_in = 0;
         self.loss_out = 0;
+        self.acked = 0;
+        self.fast_cuts = 0;
+        self.timeout_cuts = 0;
+        self.cwnd_peak = 0;
         self.connect = None;
         self.waiting = None;
     }
@@ -270,6 +306,46 @@ impl Socket {
                 self.state = State::CloseWait;
             }
         }
+    }
+
+    /// The initial window of RFC 5681 3.1 for this connection's segment size.
+    fn initial_window(&self) -> u32 {
+        let smss = self.mss as u32;
+        if smss > 2190 {
+            2 * smss
+        } else if smss > 1095 {
+            3 * smss
+        } else {
+            4 * smss
+        }
+    }
+
+    /// The connection is open: congestion control starts (RFC 5681 3.1;
+    /// the threshold starts arbitrarily high).
+    fn start_congestion(&mut self) {
+        self.cwnd = self.initial_window();
+        self.ssthresh = u32::MAX;
+        self.cwnd_peak = self.cwnd;
+    }
+
+    /// `n` new bytes were acknowledged: slow start below the threshold,
+    /// congestion avoidance above it (about one segment per round trip).
+    fn grow_cwnd(&mut self, n: u32) {
+        let smss = self.mss as u32;
+        let grow = if self.cwnd < self.ssthresh {
+            n.min(smss)
+        } else {
+            (smss * smss / self.cwnd.max(1)).max(1)
+        };
+        self.cwnd = (self.cwnd + grow).min(CWND_MAX);
+        self.cwnd_peak = self.cwnd_peak.max(self.cwnd);
+    }
+
+    /// A loss: the threshold becomes half the data in flight, at least two
+    /// segments (RFC 5681, equation 4).
+    fn halve_threshold(&mut self) {
+        let flight = self.snd_max.wrapping_sub(self.snd_una);
+        self.ssthresh = (flight / 2).max(2 * self.mss as u32);
     }
 
     /// Records the early range `a..b` (already written into the ring),
@@ -456,13 +532,21 @@ fn output(st: &mut Stack, i: usize, now: u64) {
         }
         State::Closed | State::Listen => return,
         _ => {
+            // Restart after idle (RFC 5681 4.1): nothing in flight for longer
+            // than the timeout, so what the network carried may have changed.
+            let s = &mut st.tcp.list[i];
+            if s.in_flight() == 0 && s.last_send != 0 && now.saturating_sub(s.last_send) > s.rto {
+                s.cwnd = s.cwnd.min(s.initial_window());
+            }
             loop {
                 let s = &st.tcp.list[i];
                 let offset = s.snd_nxt.wrapping_sub(s.tx_seq) as usize;
                 if s.fin_sent || offset >= s.tx_len {
                     break;
                 }
-                let window = (s.snd_wnd.max(1) as usize).min(8 * MSS);
+                let window = (s.snd_wnd.max(1) as usize)
+                    .min(s.cwnd.max(s.mss as u32) as usize)
+                    .min(MAX_FLIGHT);
                 let room = window.saturating_sub(s.in_flight() as usize);
                 let n = (s.tx_len - offset).min(s.mss).min(room);
                 if n == 0 {
@@ -472,6 +556,7 @@ fn output(st: &mut Stack, i: usize, now: u64) {
                 segment(st, i, seq, ACK | PSH, offset, n);
                 let s = &mut st.tcp.list[i];
                 s.snd_nxt = seq.wrapping_add(n as u32);
+                s.last_send = now;
                 // Time one segment of new data at a time.
                 if !s.rtt_timing && !seq_lt(seq, s.snd_max) {
                     s.rtt_timing = true;
@@ -506,9 +591,28 @@ fn output(st: &mut Stack, i: usize, now: u64) {
     }
 }
 
+/// The loss test's first cut of a congestion window, printed once.
+static LOSS_CUT_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Reports the first congestion window cut of the loss test.
+fn loss_note(s: &Socket) {
+    if lossy(s.remote_port) && !LOSS_CUT_SEEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        println!(
+            "netd: loss test: congestion window cut to {} bytes after a loss (threshold {})",
+            s.cwnd, s.ssthresh
+        );
+    }
+}
+
 /// Ends the connection of socket `i`, answering whatever waits on it.
 fn release(st: &mut Stack, i: usize, error: i64) {
     let s = &mut st.tcp.list[i];
+    if lossy(s.remote_port) && s.acked >= 1_000_000 {
+        println!(
+            "netd: loss test: {} bytes sent and acknowledged, congestion window cut {} times by fast retransmit and {} by timeout, peak {} bytes",
+            s.acked, s.fast_cuts, s.timeout_cuts, s.cwnd_peak
+        );
+    }
     if let Some(p) = s.connect.take() {
         reply_err(p, error);
     }
@@ -713,6 +817,7 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
                 s.retransmit_at = 0;
                 s.retries = 0;
                 s.rto = RTO_START;
+                s.start_congestion();
                 if let Some(p) = s.connect.take() {
                     reply_ok(p, &[i as u64]);
                 }
@@ -741,6 +846,7 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
             s.retransmit_at = 0;
             s.retries = 0;
             s.rto = RTO_START;
+            s.start_congestion();
             offer(st, i);
             // Data may ride on the handshake's last ACK: go on.
         }
@@ -756,7 +862,10 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
             tx(i).copy_within(data_acked..s.tx_len, 0);
             s.tx_len -= data_acked;
             s.tx_seq = s.tx_seq.wrapping_add(data_acked as u32);
+            let newly = ack.wrapping_sub(s.snd_una);
             s.snd_una = ack;
+            s.acked += data_acked as u64;
+            s.grow_cwnd(newly);
             if seq_lt(s.snd_nxt, ack) {
                 s.snd_nxt = ack;
             }
@@ -796,6 +905,13 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
             // A duplicate: the peer got something past a lost segment.
             s.dup_acks += 1;
             if s.dup_acks == DUP_ACKS {
+                // Fast retransmit: the window restarts at the new threshold
+                // (no window inflation: the resend is go-back-N, so all of
+                // the missing data goes out again within that window).
+                s.halve_threshold();
+                s.cwnd = s.ssthresh;
+                s.fast_cuts += 1;
+                loss_note(s);
                 s.go_back();
                 s.retransmit_at = now + s.rto;
                 st.tcp.list[i].snd_wnd = window;
@@ -884,7 +1000,15 @@ pub fn tick(st: &mut Stack, now: u64) {
             release(st, i, ETIMEDOUT);
             continue;
         }
-        // Go back: resend everything from the oldest unacknowledged byte.
+        // Go back: resend everything from the oldest unacknowledged byte,
+        // starting again from one segment (RFC 5681 3.1: the threshold is
+        // set only when a segment times out for the first time).
+        if s.retries == 1 {
+            s.halve_threshold();
+        }
+        s.cwnd = s.mss as u32;
+        s.timeout_cuts += 1;
+        loss_note(s);
         s.rto = (s.rto * 2).min(RTO_MAX);
         s.retransmit_at = 0;
         s.go_back();
