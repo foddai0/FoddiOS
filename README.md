@@ -115,7 +115,7 @@ under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/priv
 The live system from the ISO does not check. A different update server can be
 set in `/system/foddios/server`, checks are turned off by writing `off` there,
 and an image built with `make UPDATE_URL=` never checks. If you turn on network
-discovery (Settings > Network & internet > Devices), the Security Center
+discovery (Settings > Network > Devices), the Security Center
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
@@ -131,6 +131,13 @@ The Weather app sends Open-Meteo.com only the names you search for, the
 places you save or open, and the area of the map you are looking at (as
 coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
 policy, keeps request logs for up to 90 days.
+If you download a model in the Local models app, FoddiOS fetches it from the
+publisher's repository on Hugging Face (huggingface.co, a US company, and its
+storage servers). Like any web request, Hugging Face sees your internet
+address and which model files you download, under its
+[privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
+account, no key, only the request for the file. What you write to a local
+model never leaves your computer.
 
 ## Security
 
@@ -159,7 +166,9 @@ Claude and Anthropic are trademarks of Anthropic, PBC. Windows is a trademark
 of the Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
 NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
 trademarks of Docker, Inc. in the United States and/or other countries.
-GitHub is a trademark of GitHub, Inc. FoddiOS is not affiliated with or
+GitHub is a trademark of GitHub, Inc. Qwen is a trademark of Alibaba Cloud;
+Hugging Face and SmolLM are trademarks of Hugging Face, Inc.; FoddiOS is not
+affiliated with or
 endorsed by them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,

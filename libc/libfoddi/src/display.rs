@@ -121,7 +121,8 @@ pub const KEYBOARD_LAYOUT: u64 = 28;
 /// Input driver: a key press. `data[0]` is where the key is (a usage of
 /// the HID keyboard page, see [`foddi_keymap::usage`]), `data[1]` the
 /// modifiers held ([`foddi_keymap::mods`]); the server turns it into a
-/// [`key`] code with the keyboard layout.
+/// [`key`] code with the keyboard layout. `data[2]` is 1 when the key was
+/// released instead (sent on as [`EventKind::KeyUp`]).
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
 /// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
@@ -266,6 +267,12 @@ pub enum EventKind {
     /// client): `code` is the new appearance code. Apply it and redraw
     /// everything.
     AppearanceChanged = 13,
+    /// A key was released while the surface had the focus; `code` is its
+    /// [`key`] code with the modifiers held at that moment. Sent for
+    /// every key that sends [`EventKind::Key`]; programs that only type
+    /// ignore it, games use it to know how long a key is held. A program
+    /// that loses the focus should take every key as released.
+    KeyUp = 14,
 }
 
 /// One input event.

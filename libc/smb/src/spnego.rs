@@ -204,6 +204,58 @@ pub fn resp(out: &mut [u8], state: u8, first: bool, token: &[u8], mic: &[u8]) ->
     Some(n)
 }
 
+/// The DER MechTypeList a client offers (NTLMSSP only), which its
+/// mechListMIC signs.
+pub const CLIENT_MECH_LIST: &[u8] =
+    &[0x30, 0x0c, 0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a];
+
+/// A client's negTokenInit offering NTLMSSP with its NEGOTIATE message,
+/// written at the start of `out`. Returns its length.
+pub fn client_init(out: &mut [u8], token: &[u8]) -> Option<usize> {
+    let mut tmp = [0u8; 256];
+    let mut d = Der::new(&mut tmp);
+    let outer = d.start;
+    let m = d.start;
+    d.bytes(token)?;
+    d.wrap(m, 0x04)?;
+    d.wrap(m, 0xa2)?; // mechToken [2]
+    let m = d.start;
+    d.bytes(CLIENT_MECH_LIST)?;
+    d.wrap(m, 0xa0)?; // mechTypes [0]
+    d.wrap(outer, 0x30)?; // NegTokenInit
+    d.wrap(outer, 0xa0)?; // negTokenInit [0]
+    d.bytes(SPNEGO_OID)?;
+    d.wrap(outer, 0x60)?; // GSS-API InitialContextToken
+    let (s, e) = d.done();
+    let n = e - s;
+    out.get_mut(..n)?.copy_from_slice(&tmp[s..e]);
+    Some(n)
+}
+
+/// A client's negTokenResp with its AUTHENTICATE message and a
+/// mechListMIC, written at the start of `out`. Returns its length.
+pub fn client_resp(out: &mut [u8], token: &[u8], mic: &[u8]) -> Option<usize> {
+    let mut tmp = [0u8; 1024];
+    let mut d = Der::new(&mut tmp);
+    let outer = d.start;
+    if !mic.is_empty() {
+        let m = d.start;
+        d.bytes(mic)?;
+        d.wrap(m, 0x04)?;
+        d.wrap(m, 0xa3)?;
+    }
+    let m = d.start;
+    d.bytes(token)?;
+    d.wrap(m, 0x04)?;
+    d.wrap(m, 0xa2)?;
+    d.wrap(outer, 0x30)?;
+    d.wrap(outer, 0xa1)?;
+    let (s, e) = d.done();
+    let n = e - s;
+    out.get_mut(..n)?.copy_from_slice(&tmp[s..e]);
+    Some(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +326,23 @@ mod tests {
         assert_eq!(&out[..9], &[0xa1, 0x1b, 0x30, 0x19, 0xa0, 0x03, 0x0a, 0x01, 0x00]);
         assert!(parse_resp(b"NTLMSSP\0rest").is_some());
         assert!(parse_init(&[0x60, 0x05, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn client_tokens_round_trip() {
+        let mut out = [0u8; 256];
+        let token = b"NTLMSSP\0\x01\0\0\0rest";
+        let n = client_init(&mut out, token).unwrap();
+        let init = parse_init(&out[..n]).unwrap();
+        assert_eq!(init.token, token);
+        assert_eq!(init.mech_list, CLIENT_MECH_LIST);
+        assert!(init.ntlm_first);
+        let mut hint = [0u8; 64];
+        let h = init_hint(&mut hint).unwrap();
+        assert_eq!(parse_init(&hint[..h]).unwrap().mech_list, CLIENT_MECH_LIST);
+        let n = client_resp(&mut out, b"NTLMSSP\0\x03", &[1; 16]).unwrap();
+        let (t, mic) = parse_resp(&out[..n]).unwrap();
+        assert_eq!(t, b"NTLMSSP\0\x03");
+        assert_eq!(mic, &[1; 16]);
     }
 }

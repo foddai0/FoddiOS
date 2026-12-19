@@ -77,21 +77,29 @@ impl Font {
         u32_at(self.data, HEADER + i * ENTRY)
     }
 
+    /// Index of the glyph of code point `cp`, if the face has one.
+    fn index(&self, cp: u32) -> Option<usize> {
+        let (mut lo, mut hi) = (0, self.count);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match self.code_point(mid).cmp(&cp) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    /// Whether the face draws `c` itself, rather than with the `?` that
+    /// `glyph` falls back to.
+    pub fn has_glyph(&self, c: char) -> bool {
+        self.index(c as u32).is_some()
+    }
+
     /// The glyph for `c`, or for '?' when the font lacks it.
     pub fn glyph(&self, c: char) -> Option<Glyph<'_>> {
-        let find = |cp: u32| {
-            let (mut lo, mut hi) = (0, self.count);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                match self.code_point(mid).cmp(&cp) {
-                    core::cmp::Ordering::Less => lo = mid + 1,
-                    core::cmp::Ordering::Greater => hi = mid,
-                    core::cmp::Ordering::Equal => return Some(mid),
-                }
-            }
-            None
-        };
-        let i = find(c as u32).or_else(|| find('?' as u32))?;
+        let i = self.index(c as u32).or_else(|| self.index('?' as u32))?;
         let e = HEADER + i * ENTRY;
         let (width, height) = (u16_at(self.data, e + 12) as i32, u16_at(self.data, e + 14) as i32);
         let start = self.offsets[i] as usize;

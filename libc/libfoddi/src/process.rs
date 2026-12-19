@@ -52,7 +52,7 @@ pub fn spawn_image(
 
 /// The most capabilities a new process can start with (the kernel's limit
 /// for `PROC_SPAWN` and `PROC_SPAWN_IMAGE`).
-pub const MAX_GRANTS: usize = 24;
+pub const MAX_GRANTS: usize = 32;
 
 fn grant_entries(grants: &[Grant]) -> Result<[u64; MAX_GRANTS], i64> {
     let mut entries = [0u64; MAX_GRANTS];

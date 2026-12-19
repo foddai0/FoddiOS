@@ -1,0 +1,12 @@
+[package]
+name = "models"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: download local language models and chat with them (ADR-0055)"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }

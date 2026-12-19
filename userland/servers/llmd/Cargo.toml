@@ -1,0 +1,12 @@
+[package]
+name = "llmd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS local model service: loads GGUF language models from the disk and writes answers on the CPU (ADR-0055)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-llm = { path = "../../../libc/llm" }
+foddi-tls = { path = "../../../libc/tls" }
+foddi-crypto = { path = "../../../libc/crypto" }

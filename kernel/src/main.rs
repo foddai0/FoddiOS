@@ -253,7 +253,8 @@ extern "C" fn kmain() -> ! {
             | (has_flag("healthtest") as u64) << 6
             | (has_flag("server") as u64) << 7
             | (has_flag("vmlinuxtest") as u64) << 8
-            | (has_flag("readonlydisks") as u64) << 9,
+            | (has_flag("vmmdtest") as u64) << 9
+            | (has_flag("readonlydisks") as u64) << 10,
     );
 
     kprintln!();
@@ -323,7 +324,7 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     // 59, text mode (bit 3) in 58, the VM network test (bit 4) in 57, the
     // IPv6-only network test (bit 5) in 56, the health test (bit 6) in 55,
     // the server console (bit 7) in 54, the Linux VM test (bit 8) in 53,
-    // read-only disks (bit 9) in 52.
+    // the VM manager test (bit 9) in 52, read-only disks (bit 10) in 51.
     args[3] |= (slot_flags & 3) << 60
         | (slot_flags >> 2 & 1) << 59
         | (slot_flags >> 3 & 1) << 58
@@ -332,7 +333,8 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         | (slot_flags >> 6 & 1) << 55
         | (slot_flags >> 7 & 1) << 54
         | (slot_flags >> 8 & 1) << 53
-        | (slot_flags >> 9 & 1) << 52;
+        | (slot_flags >> 9 & 1) << 52
+        | (slot_flags >> 10 & 1) << 51;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) if text_mode => {
             log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));

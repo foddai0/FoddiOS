@@ -10,15 +10,17 @@
 /// of the repository, checked by `make lint`).
 pub const VERSION: &str = "1.0.0";
 
-pub mod backup;
 pub mod apps;
+pub mod backup;
 pub mod claude;
 pub mod device;
 pub mod display;
 pub mod fs;
 pub mod gpu;
 pub mod health;
+pub mod heap;
 pub mod ipc;
+pub mod llm;
 pub mod net;
 pub mod optimize;
 pub mod process;
@@ -26,11 +28,13 @@ pub mod security;
 pub mod sharing;
 pub mod shell;
 pub mod storage;
+pub mod supervisor;
 pub mod syscall;
 pub mod system;
 pub mod timesvc;
 pub mod update;
 pub mod vm;
+pub mod vmsvc;
 pub mod volumes;
 pub mod winobj;
 

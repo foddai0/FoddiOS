@@ -16,7 +16,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   (ADR-0018): files from build/updates/ under /stable/, also reached
   through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
-  refuse before it tries again.
+  refuse before it tries again; the sixth (the second check asked by hand in the
+  last boot) gets HTTP 503.
 - HTTPS on TCP 127.0.0.1:8450: a stand-in for the firmware server of
   the NVIDIA driver (ADR-0049): the files of build/nvgpu-test/files
   (random bytes made by tools/nvgen/mktestfw.py, never NVIDIA's) under
@@ -36,6 +37,11 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- On 8443, local model downloads (ADR-0055): /models/NAME redirects to
+  /lfs/NAME, which serves build/llm/NAME with range requests. A request
+  without a Range header stops half way, so the download must resume;
+  /lfs/broken.gguf is tiny-llama-f32.gguf with one byte changed, which
+  FoddiOS must refuse.
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
@@ -95,6 +101,25 @@ def dns_server():
 
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
+LLM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "llm")
+
+
+def llm_file(name):
+    """The bytes of a test model, or None."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.gguf", name):
+        return None
+    broken = name == "broken.gguf"
+    path = os.path.join(LLM_DIR, "tiny-llama-f32.gguf" if broken else name)
+    try:
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+    except OSError:
+        return None
+    if broken:
+        data[len(data) // 2] ^= 0x5a
+    return bytes(data)
+
+
 BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
@@ -357,7 +382,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
+    def model_download(self):
+        name = self.path.rsplit("/", 1)[1]
+        if self.path.startswith("/models/"):
+            self.send_response(302)
+            self.send_header("Location", "/lfs/" + name)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        data = llm_file(name)
+        if data is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        start = int(m.group(1)) if m else 0
+        self.send_response(206 if m else 200)
+        if m:
+            self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data) - start))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        body = data[start:]
+        # A download from the start (no Range) always breaks off half way,
+        # so every boot (BIOS, then UEFI, against the same helper) must
+        # resume it; the damaged copy is sent whole, to be refused.
+        cut = not m and name != "broken.gguf"
+        self.wfile.write(body[:len(body) // 2] if cut else body)
+        self.wfile.flush()
+        self.close_connection = True
+
     def do_GET(self):
+        if self.path.startswith("/models/") or self.path.startswith("/lfs/"):
+            self.model_download()
+            return
         if self.path == "/web/form.html":
             self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
                                              ("Set-Cookie", "altro=1; Path=/elsewhere")])
@@ -729,6 +793,14 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
             update_requests["manifest"] += 1
             if update_requests["manifest"] == 1:
                 data = data.replace(b"size ", b"size 1", 1)
+            elif update_requests["manifest"] == 6:
+                # The check asked by the user in the last boot of the
+                # update test: the server is down for a moment, so the
+                # shell shows a notification (backlog D8).
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
