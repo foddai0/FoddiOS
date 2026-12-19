@@ -8,6 +8,13 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
 ### Added
 - Updates without a restart (ADR-0053): when an update changes only apps and restartable
   services (`timed`, `healthd`, `securityd`), FoddiOS applies it at once; init restarts the
@@ -346,6 +353,12 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- The README shows FoddiOS 1.0.0 in English with its default Maestrale dark
+  look, links an English demo video (`docs/media/`), and describes the AI
+  assistant without tying it to one provider (Claude models through the
+  user's API key today, local models in development).
+- Milestone M25 aims at Chromium and open-source Electron sample apps; the
+  official Claude Desktop app is no longer the benchmark (ADR-0013 update).
 - FoddiOS no longer restarts into an update by itself at night: it waits
   for the user to restart from Settings > Updates, unless the new switch
   is on (ADR-0051).

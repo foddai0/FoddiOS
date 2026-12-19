@@ -129,7 +129,7 @@ day's items forward.
 | 27 | Wed 13 Jan | r/osdev, r/rust | Valerio posts from the drafts; hot-fix release `v1.1.1` if needed (OTA) |
 | 28 | Thu 14 Jan | OSDev.org forum, Lobsters | Drafts for Valerio; dev blog post 3 ("how the self-healing loop works") |
 | 29 | Fri 15 Jan | Listen | Triage of every outside issue and PR; backlog re-ordered by what launch users asked for; dev blog post 4 |
-| 30 | Sat 16 Jan | Retrospective | Results against the targets above, lessons, the next 30-day plan (Claude Desktop path M24–M25, voice A7–A8, activity memory A6, own bootloader M30) |
+| 30 | Sat 16 Jan | Retrospective | Results against the targets above, lessons, the next 30-day plan (Chromium and Electron path M24–M25, voice A7–A8, activity memory A6, own bootloader M30) |
 
 ## Launch and marketing plan
 
