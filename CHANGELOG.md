@@ -91,6 +91,10 @@ Release (`docs/RELEASING.md`).
   FoddiOS Talk protocol library with the Noise XX handshake and transport
   (checked against the Cacophony test vector), message framing, chat
   messages, the 20-digit safety code and the contact list format.
+- Updates without a restart (ADR-0053): when an update changes only apps and restartable
+  services (`timed`, `healthd`, `securityd`), FoddiOS applies it at once; init restarts the
+  services from the new image and Settings > Updates says so. Other changes still wait for a
+  restart. `tools/release.py --member` replaces one program in a release.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).

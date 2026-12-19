@@ -989,6 +989,7 @@ impl Settings<'_> {
     /// The update service's state in short: icon, colour and catalog key.
     fn update_summary(&self) -> (Icon, foddi_gfx::Color, &'static str) {
         use update::State::*;
+        let live = self.update_status.is_some_and(|s| s.applied_live);
         match self.update_status.map(|s| s.state) {
             _ if self.checking => {
                 (icons::REFRESH_CW, color::primary(), "settings.updates.checking")
@@ -997,6 +998,10 @@ impl Settings<'_> {
             Some(Live) => (icons::INFO, color::muted(), "settings.updates.live"),
             Some(NoServer) => (icons::INFO, color::muted(), "settings.updates.no_server"),
             Some(NotChecked) => (icons::REFRESH_CW, color::muted(), "settings.updates.not_checked"),
+            // Updated while it ran: no restart was needed (ADR-0053).
+            Some(UpToDate) if live => {
+                (icons::CIRCLE_CHECK, color::success(), "settings.updates.applied_live")
+            }
             Some(UpToDate) => {
                 (icons::CIRCLE_CHECK, color::success(), "settings.updates.up_to_date")
             }
@@ -1665,12 +1670,17 @@ impl Settings<'_> {
         self.title(c, tr(l, "settings.nav.updates"));
         let r = UPDATE_CARD;
         Self::card(c, r, State::Normal);
+        let live = self.update_status.is_some_and(|s| s.applied_live);
         let (glyph, tint, title) = self.update_summary();
         let t = Rect::new(r.x + 20, r.y + 34, 40, 40);
         c.fill_round_rect(t, 10, color::nav_fill());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, tint);
         let mut buf = [0u8; 96];
-        let pending = self.update_status.as_ref().map_or("", |s| s.pending_name());
+        // The version the title names: the waiting one, or the one just
+        // applied without a restart.
+        let pending = self.update_status.as_ref().map_or("", |s| {
+            if live && s.state == update::State::UpToDate { s.name() } else { s.pending_name() }
+        });
         let title = tr_fmt(l, title, pending, &mut buf);
         f.semibold16.draw(c, r.x + 76, r.y + 42, title, color::foreground());
         // "FoddiOS 0.19.0 (build ...)", then "Last checked at 14:05".
@@ -1715,7 +1725,7 @@ impl Settings<'_> {
             );
         }
         // How updates work.
-        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 208);
+        let info = Rect::new(CONTENT_X, UPDATE_AUTO.bottom() + 16, CONTENT_W, 228);
         Self::card(c, info, State::Normal);
         f.semibold16.draw(
             c,
@@ -1933,7 +1943,13 @@ impl Settings<'_> {
         let result = if check { self.updates.check() } else { self.updates.status() };
         self.update_status = result.ok();
         match self.update_status {
-            Some(s) => println!("settings: updates: {:?}, {} build {}", s.state, s.name(), s.build),
+            Some(s) => println!(
+                "settings: updates: {:?}, {} build {}{}",
+                s.state,
+                s.name(),
+                s.build,
+                if s.applied_live { " (applied without a restart)" } else { "" }
+            ),
             None => println!("settings: the update service did not answer"),
         }
         self.update_apps = [None; 8];
