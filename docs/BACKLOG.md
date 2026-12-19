@@ -85,7 +85,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | W5 | M22: Winsock 2 over netd, `getaddrinfo`, iphlpapi basics, WinHTTP/WinINet basics over `libc/tls`, certificate store APIs | A fixture downloads a page over HTTPS | M | todo |
 | W6 | M23: audio (virtio-sound, Intel HD Audio, audio server), then WASAPI, winmm, MMDevice | A fixture plays a tone and records the microphone (QEMU audio capture compared in the test) | L | todo |
 | W7 | M24: COM runtime, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software | D3D11 triangle and DirectWrite text samples match reference screenshots | L | todo |
-| W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; Electron samples; the official Claude Desktop installer | Claude Desktop for Windows installs and opens | L | todo |
+| W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; open-source Electron sample apps | An open-source Electron sample app installs and opens | L | todo |
 | W9 | **Windows app compatibility list**: `docs/WINDOWS-APPS.md` with real freeware programs tried at each step, what fails and the missing function (from winrun's stub log) | Updated at the end of every W step | S | ongoing |
 
 ## Tier 2 — desktop, installer and everyday use
@@ -127,4 +127,3 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
-- His choice of a Claude Desktop alternative if Microsoft-only APIs make W8 impractical (we report when we reach it).
