@@ -481,9 +481,12 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # pasted into its message field with Ctrl+V (15 characters, no line break).
 # This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
+# Files lists the disk's top folders in its sidebar when it opens, so it
+# waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
+# during the boot) has ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
