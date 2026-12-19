@@ -863,6 +863,13 @@ impl Stack {
         self.check_waits(now);
     }
 
+    /// Whether an app (`proto::is_app`) is kept off `port`: ports below
+    /// 1024 and those with a firewall allow rule are the system services'.
+    pub fn port_reserved(&self, badge: u64, kind: Proto, port: u16) -> bool {
+        proto::is_app(badge)
+            && (port < 1024 || self.fw.rules().any(|r| r.proto == kind && r.port == port))
+    }
+
     /// `NET_WAIT` bits of a client's TCP and UDP sockets.
     fn ready(&self, badge: u64, want_write: u64) -> (u64, u64) {
         let (r, w) = tcp::ready(self, badge, want_write);

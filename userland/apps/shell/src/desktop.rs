@@ -110,7 +110,7 @@ const WINDOWS_PROGRAM: usize = usize::MAX;
 const INSTALLER: usize = usize::MAX - 1;
 
 /// netd badges for apps start above this (init uses 1 and 2).
-const NET_BADGE_BASE: u64 = 0x1000;
+const NET_BADGE_BASE: u64 = libfoddi::net::APP_BADGE_BASE;
 
 /// An app tile in the theme's accent colour instead of its own.
 const BRAND_TILE: Color = Color(1 << 24);

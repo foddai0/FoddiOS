@@ -73,6 +73,7 @@ const NI_NUMERICHOST: i32 = 2;
 
 /// Windows Sockets error codes (WinError.h).
 mod wsa {
+    pub const EACCES: u32 = 10013;
     pub const EFAULT: u32 = 10014;
     pub const EINVAL: u32 = 10022;
     pub const EMFILE: u32 = 10024;
@@ -86,6 +87,7 @@ mod wsa {
     pub const EOPNOTSUPP: u32 = 10045;
     pub const EAFNOSUPPORT: u32 = 10047;
     pub const EADDRINUSE: u32 = 10048;
+    pub const EADDRNOTAVAIL: u32 = 10049;
     pub const ENETDOWN: u32 = 10050;
     pub const ENETUNREACH: u32 = 10051;
     pub const ECONNRESET: u32 = 10054;
@@ -114,6 +116,7 @@ fn wsa_error(e: i64) -> u32 {
         syscall::ENOMEM => wsa::ENOBUFS,
         syscall::ENOENT => wsa::HOST_NOT_FOUND,
         syscall::EPIPE => wsa::ECONNRESET,
+        syscall::EACCES => wsa::EACCES,
         _ => wsa::EINVAL,
     }
 }
@@ -137,6 +140,8 @@ struct Sock {
     /// The netd socket, once there is one.
     id: Option<u64>,
     nonblocking: bool,
+    /// `SO_BROADCAST`: may send to broadcast and multicast addresses.
+    broadcast: bool,
     local: Option<(IpAddr, u16)>,
     peer: Option<(IpAddr, u16)>,
     listening: bool,
@@ -389,6 +394,14 @@ extern "win64" fn WSACleanup() -> i32 {
         return fail(wsa::NOTINITIALISED, SOCKET_ERROR);
     }
     st.started -= 1;
+    if st.started == 0 {
+        // The last cleanup closes what is still open.
+        for i in 0..st.sockets.len() {
+            if st.sockets[i].is_some() {
+                closesocket(SOCKET_BASE + 4 * i as u64);
+            }
+        }
+    }
     0
 }
 
@@ -439,6 +452,7 @@ extern "win64" fn socket(family: i32, kind: i32, protocol: i32) -> SOCKET {
         family,
         id,
         nonblocking: false,
+        broadcast: false,
         local,
         peer: None,
         listening: false,
@@ -481,6 +495,15 @@ extern "win64" fn closesocket(s: SOCKET) -> i32 {
 extern "win64" fn bind(s: SOCKET, addr: u64, len: i32) -> i32 {
     let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
     let Some((ip, port)) = read_addr(addr, len) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
+    // netd has no loopback interface yet: a socket bound to it would be
+    // open on the network instead, so it is refused.
+    let loopback = match ip {
+        IpAddr::V4(v4) => v4.0 >> 24 == 127,
+        IpAddr::V6(v6) => v6.0 == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    };
+    if loopback {
+        return fail(wsa::EADDRNOTAVAIL, SOCKET_ERROR);
+    }
     if k.listening || k.peer.is_some() {
         return fail(wsa::EINVAL, SOCKET_ERROR);
     }
@@ -796,6 +819,14 @@ fn udp_send(s: SOCKET, buf: u64, len: i32, ip: IpAddr, port: u16) -> i32 {
     if len as usize > net::UDP_MAX {
         return fail(wsa::EMSGSIZE, SOCKET_ERROR);
     }
+    // Broadcast and multicast need SO_BROADCAST, as on Windows.
+    let wide = match ip {
+        IpAddr::V4(v4) => v4.0 == u32::MAX || v4.0 >> 28 == 0xe,
+        IpAddr::V6(v6) => v6.0[0] == 0xff,
+    };
+    if wide && !k.broadcast {
+        return fail(wsa::EACCES, SOCKET_ERROR);
+    }
     let Ok(net) = net() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
     match net.udp_sendto(id, ip, port, bytes(buf, len as usize)) {
         Ok(n) => n as i32,
@@ -872,10 +903,11 @@ extern "win64" fn setsockopt(s: SOCKET, level: i32, name: i32, value: u64, len: 
     }
     let v = if len >= 4 { rd32(value, 0) } else { bytes(value, 1)[0] as u32 };
     match (level, name) {
+        (SOL_SOCKET, SO_BROADCAST) => k.broadcast = v != 0,
         (SOL_SOCKET, SO_RCVTIMEO) => k.rcvtimeo = v,
         (SOL_SOCKET, SO_SNDTIMEO) => k.sndtimeo = v,
         // Accepted; netd decides these for itself.
-        (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE | SO_BROADCAST | SO_LINGER)
+        (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE | SO_LINGER)
         | (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF)
         | (IPPROTO_TCP, TCP_NODELAY) => {}
         _ => return fail(wsa::ENOPROTOOPT, SOCKET_ERROR),
@@ -901,7 +933,8 @@ extern "win64" fn getsockopt(s: SOCKET, level: i32, name: i32, value: u64, len: 
         (SOL_SOCKET, SO_RCVTIMEO) => k.rcvtimeo,
         (SOL_SOCKET, SO_SNDTIMEO) => k.sndtimeo,
         (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF) => 16384,
-        (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE | SO_BROADCAST) | (IPPROTO_TCP, TCP_NODELAY) => 0,
+        (SOL_SOCKET, SO_BROADCAST) => k.broadcast as u32,
+        (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE) | (IPPROTO_TCP, TCP_NODELAY) => 0,
         _ => return fail(wsa::ENOPROTOOPT, SOCKET_ERROR),
     };
     wr32(value, 0, v);

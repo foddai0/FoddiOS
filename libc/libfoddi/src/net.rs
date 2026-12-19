@@ -118,6 +118,18 @@ pub const fn is_admin(badge: u64) -> bool {
     badge & BADGE_ADMIN != 0
 }
 
+/// netd badges from this value up belong to apps the shell starts (the
+/// badges below it are init's system services). Apps may not take ports
+/// below 1024 or ports the firewall has an allow rule for: those are the
+/// system services' (`EACCES`).
+pub const APP_BADGE_BASE: u64 = 0x1000;
+
+/// Whether `badge` is an app's (not a system service's, not an
+/// administrator's).
+pub const fn is_app(badge: u64) -> bool {
+    !is_admin(badge) && badge >= APP_BADGE_BASE
+}
+
 pub use foddi_netfilter::{Blocked, MAX_RULES, Proto, Reason, Rule, Scope};
 
 /// The firewall's counters and ping policy.

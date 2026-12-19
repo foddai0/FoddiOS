@@ -3,15 +3,16 @@
 //! arrive for it until its client reads them.
 //!
 //! A datagram is taken when it comes from an address and port the socket
-//! has sent to (an answer), or when the firewall lets it in like any other
-//! inbound packet. Socket ids follow the TCP ones (`tcp::MAX_SOCKETS` and
+//! has sent to in the last two minutes (an answer), or when the firewall
+//! lets it in like any other inbound packet. Apps may not open ports below
+//! 1024 or ports the firewall has a rule for (`Stack::port_reserved`). Socket ids follow the TCP ones (`tcp::MAX_SOCKETS` and
 //! up), so `NET_WAIT` reports both kinds in one mask. Receiving never
 //! waits: a client that wants to block calls `NET_WAIT` first.
 
 use crate::wire::*;
 use crate::{Pending, Stack, reply_err, reply_ok};
 use libfoddi::net::ENETUNREACH;
-use libfoddi::syscall::{EAGAIN, EINVAL, ENOMEM};
+use libfoddi::syscall::{EAGAIN, EINVAL, ENOMEM, uptime_ms};
 
 /// Number of UDP sockets; ids `FIRST_ID..FIRST_ID + MAX_SOCKETS`.
 pub const MAX_SOCKETS: usize = 16;
@@ -22,6 +23,9 @@ pub const MAX_DATA: usize = 1472;
 const QUEUE: usize = 8;
 /// Peers remembered per socket, whose answers pass without the firewall.
 const PEERS: usize = 4;
+/// A peer that has not been sent to for this long is forgotten: its
+/// datagrams go through the firewall again.
+const PEER_MS: u64 = 120_000;
 const PORT_BASE: u16 = 49152;
 const PORT_COUNT: u16 = 16384;
 
@@ -37,7 +41,8 @@ pub struct Socket {
     owner: u64,
     port: u16,
     in_use: bool,
-    peers: [Option<(Addr, u16)>; PEERS],
+    /// Peers sent to, with the time of the last datagram to them.
+    peers: [Option<(Addr, u16, u64)>; PEERS],
     next_peer: usize,
     queue: [Option<Datagram>; QUEUE],
     head: usize,
@@ -88,6 +93,9 @@ impl Stack {
             return reply_err(pending, ENOMEM);
         };
         let port = if port != 0 {
+            if self.port_reserved(pending.badge, foddi_netfilter::Proto::Udp, port) {
+                return reply_err(pending, libfoddi::syscall::EACCES);
+            }
             if port_taken(self, port) {
                 return reply_err(pending, libfoddi::net::EADDRINUSE);
             }
@@ -120,9 +128,12 @@ impl Stack {
             return reply_err(pending, ENETUNREACH);
         }
         let local = self.udps.list[i].port;
+        let now = uptime_ms();
         let s = &mut self.udps.list[i];
-        if !s.peers.contains(&Some((to, port))) {
-            s.peers[s.next_peer] = Some((to, port));
+        if let Some(p) = s.peers.iter_mut().flatten().find(|p| p.0 == to && p.1 == port) {
+            p.2 = now;
+        } else {
+            s.peers[s.next_peer] = Some((to, port, now));
             s.next_peer = (s.next_peer + 1) % PEERS;
         }
         // A next hop without a known hardware address loses the datagram,
@@ -166,7 +177,12 @@ impl Stack {
         dst_port: u16,
     ) -> Option<(usize, bool)> {
         let i = self.udps.list.iter().position(|s| s.in_use && s.port == dst_port)?;
-        let answer = self.udps.list[i].peers.contains(&Some((*src, src_port)));
+        let now = uptime_ms();
+        let answer = self.udps.list[i]
+            .peers
+            .iter()
+            .flatten()
+            .any(|p| p.0 == *src && p.1 == src_port && now.saturating_sub(p.2) < PEER_MS);
         Some((i, answer))
     }
 

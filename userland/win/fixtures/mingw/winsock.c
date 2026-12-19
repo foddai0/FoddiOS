@@ -177,6 +177,20 @@ static void udp(void)
     CHECK(recvfrom(s, (char *)a, sizeof a, 0, NULL, NULL) == SOCKET_ERROR
               && WSAGetLastError() == WSAETIMEDOUT,
           "a receive timeout");
+    /* Broadcasts need SO_BROADCAST; loopback has no interface yet. */
+    struct sockaddr_in all = to;
+    all.sin_addr.s_addr = INADDR_BROADCAST;
+    CHECK(sendto(s, (const char *)q, sizeof q, 0, (struct sockaddr *)&all, sizeof all) == SOCKET_ERROR
+              && WSAGetLastError() == WSAEACCES,
+          "a broadcast without SO_BROADCAST");
+    struct sockaddr_in lo;
+    memset(&lo, 0, sizeof lo);
+    lo.sin_family = AF_INET;
+    lo.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    SOCKET l = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(bind(l, (struct sockaddr *)&lo, sizeof lo) == SOCKET_ERROR && WSAGetLastError() == WSAEADDRNOTAVAIL,
+          "binding to loopback");
+    closesocket(l);
     closesocket(s);
     printf("winsock.exe: UDP time server answered (%d bytes)\n", n);
 }
