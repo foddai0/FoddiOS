@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Changed
+- A program can be started with up to 32 capabilities (was 16): the shell
+  now holds 18, with the backup, virtual machine and local model services.
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share
   notification bits and init checks which one really ended.

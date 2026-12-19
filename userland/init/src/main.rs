@@ -47,7 +47,7 @@ const STABLE_MS: u64 = 60_000;
 
 /// The most capabilities a service starts with (the kernel's limit for
 /// `PROC_SPAWN`).
-const MAX_GRANTS: usize = 16;
+const MAX_GRANTS: usize = 32;
 
 /// The badge of `updated`'s capability to init's supervisor endpoint.
 const UPDATED_BADGE: u64 = 1;
