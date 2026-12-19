@@ -1,6 +1,14 @@
-//! TCP (RFC 9293), kept small: active and passive open, in-order receive,
-//! go-back-N retransmission with an exponential timeout, orderly close,
-//! resets for segments that match no connection.
+//! TCP (RFC 9293), kept small: active and passive open, orderly close,
+//! resets for segments that match no connection. Loss handling (backlog
+//! NET2): segments that arrive early are kept in the receive ring (up to
+//! `MAX_ISLANDS` ranges past the next expected byte) and joined when the
+//! gap is filled; old bytes of a segment that overlaps what was already
+//! received are trimmed; the retransmission timeout follows the measured
+//! round-trip time (RFC 6298, timing one segment at a time and never a
+//! retransmitted one, Karn's rule); three duplicate acknowledgements resend
+//! from the oldest unacknowledged byte without waiting for the timer (the
+//! fast retransmit of RFC 5681); acknowledgements for data sent before such
+//! a resend are accepted (`snd_max`).
 //!
 //! Server side: a listening socket accepts connections on a port; each
 //! connection becomes its own socket, owned by the listener's client.
@@ -20,8 +28,26 @@ const DEFAULT_MSS: usize = 536;
 /// Default limit for an unanswered connection attempt.
 const CONNECT_MS: u64 = 30_000;
 const HEADER: usize = 20;
+/// Timeout before the first round-trip measurement (RFC 6298 says 1 s; a
+/// local network answers far sooner and the timer adapts after one sample).
 const RTO_START: u64 = 500;
+/// Smallest and largest timeout once measured.
+const RTO_MIN: u64 = 200;
 const RTO_MAX: u64 = 8000;
+/// Duplicate acknowledgements that trigger a fast retransmit.
+const DUP_ACKS: u32 = 3;
+/// Ranges of early data kept per connection.
+const MAX_ISLANDS: usize = 4;
+/// The loss test (`nettest` boots only): data segments of connections to
+/// this port of the host's bulk server are dropped, one in `LOSS_IN` that
+/// arrive and one in `LOSS_OUT` that leave. Arriving losses are rarer: in
+/// our test runs QEMU's user network usually recovered from a lost segment
+/// only after its retransmission timer (about 1 s), not by fast retransmit.
+pub const LOSS_PORT: u16 = 8098;
+const LOSS_IN: u32 = 1000;
+const LOSS_OUT: u32 = 50;
+/// Set by `main` from its start argument in the network test.
+pub static LOSS_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const MAX_RETRIES: u32 = 8;
 /// Connections waiting to be accepted, per listener.
 const MAX_BACKLOG: usize = 8;
@@ -90,6 +116,28 @@ struct Socket {
     rto: u64,
     retransmit_at: u64,
     retries: u32,
+    /// Highest sequence number sent so far (ahead of `snd_nxt` after a
+    /// resend from `snd_una`).
+    snd_max: u32,
+    /// A FIN went out at `fin_seq` at least once (a resend may clear
+    /// `fin_sent` until it goes out again).
+    fin_ever_sent: bool,
+    /// Round-trip estimate (RFC 6298), in ms; `srtt == 0` before the first
+    /// sample.
+    srtt: u64,
+    rttvar: u64,
+    /// The segment being timed: its end and when it left.
+    rtt_seq: u32,
+    rtt_start: u64,
+    rtt_timing: bool,
+    /// Acknowledgements in a row that acknowledged nothing new.
+    dup_acks: u32,
+    /// Early data in the receive ring: sequence ranges past `rcv_nxt`.
+    islands: [(u32, u32); MAX_ISLANDS],
+    island_count: usize,
+    /// Data segments seen each way, for the loss test.
+    loss_in: u32,
+    loss_out: u32,
     /// A connect call waiting for the handshake, or (listeners) an accept
     /// call waiting for a connection.
     connect: Option<Pending>,
@@ -124,6 +172,18 @@ impl Socket {
             rto: RTO_START,
             retransmit_at: 0,
             retries: 0,
+            snd_max: 0,
+            fin_ever_sent: false,
+            srtt: 0,
+            rttvar: 0,
+            rtt_seq: 0,
+            rtt_start: 0,
+            rtt_timing: false,
+            dup_acks: 0,
+            islands: [(0, 0); MAX_ISLANDS],
+            island_count: 0,
+            loss_in: 0,
+            loss_out: 0,
             connect: None,
             waiting: None,
         }
@@ -156,8 +216,108 @@ impl Socket {
         self.rto = RTO_START;
         self.retransmit_at = 0;
         self.retries = 0;
+        self.snd_max = 0;
+        self.fin_ever_sent = false;
+        self.srtt = 0;
+        self.rttvar = 0;
+        self.rtt_seq = 0;
+        self.rtt_start = 0;
+        self.rtt_timing = false;
+        self.dup_acks = 0;
+        self.island_count = 0;
+        self.loss_in = 0;
+        self.loss_out = 0;
         self.connect = None;
         self.waiting = None;
+    }
+
+    /// The retransmission timeout without backoff: from the round-trip
+    /// estimate once there is one (RFC 6298 2.3), else the start value.
+    fn base_rto(&self) -> u64 {
+        if self.srtt == 0 {
+            RTO_START
+        } else {
+            (self.srtt + (4 * self.rttvar).max(10)).clamp(RTO_MIN, RTO_MAX)
+        }
+    }
+
+    /// Takes a round-trip sample of `r` ms (RFC 6298 2.2 and 2.3).
+    fn rtt_sample(&mut self, r: u64) {
+        let r = r.max(1);
+        if self.srtt == 0 {
+            self.srtt = r;
+            self.rttvar = r / 2;
+        } else {
+            self.rttvar = (3 * self.rttvar + self.srtt.abs_diff(r)) / 4;
+            self.srtt = (7 * self.srtt + r) / 8;
+        }
+    }
+
+    /// Resend from the oldest unacknowledged byte (timeout or three
+    /// duplicate acknowledgements). Stops timing: a sample from a resent
+    /// segment would be ambiguous (Karn).
+    fn go_back(&mut self) {
+        self.snd_nxt = self.snd_una;
+        self.rtt_timing = false;
+        self.dup_acks = 0;
+        // Data still unacknowledged before the FIN is resent first, then
+        // the FIN again (output() sends nothing after a FIN went out).
+        if self.fin_sent && (self.snd_una.wrapping_sub(self.fin_seq) as i32) <= 0 {
+            self.fin_sent = false;
+            if self.state == State::FinWait1 {
+                self.state = State::Established;
+            } else if self.state == State::LastAck {
+                self.state = State::CloseWait;
+            }
+        }
+    }
+
+    /// Records the early range `a..b` (already written into the ring),
+    /// joining overlapping and touching ranges. A range that finds no slot
+    /// is forgotten; the peer sends it again.
+    fn add_island(&mut self, a: u32, b: u32) {
+        let (mut a, mut b) = (a, b);
+        let mut k = 0;
+        while k < self.island_count {
+            let (x, y) = self.islands[k];
+            if seq_le(x, b) && seq_le(a, y) {
+                if seq_lt(x, a) {
+                    a = x;
+                }
+                if seq_lt(b, y) {
+                    b = y;
+                }
+                self.island_count -= 1;
+                self.islands[k] = self.islands[self.island_count];
+            } else {
+                k += 1;
+            }
+        }
+        if self.island_count < MAX_ISLANDS {
+            self.islands[self.island_count] = (a, b);
+            self.island_count += 1;
+        }
+    }
+
+    /// After `rcv_nxt` moved: takes in the early ranges it now reaches.
+    fn join_islands(&mut self) {
+        let mut k = 0;
+        while k < self.island_count {
+            let (a, b) = self.islands[k];
+            if seq_le(a, self.rcv_nxt) {
+                if seq_lt(self.rcv_nxt, b) {
+                    let n = b.wrapping_sub(self.rcv_nxt);
+                    self.rcv_nxt = b;
+                    self.rx_len += n as usize;
+                }
+                self.island_count -= 1;
+                self.islands[k] = self.islands[self.island_count];
+                // A range skipped before may be reachable now.
+                k = 0;
+            } else {
+                k += 1;
+            }
+        }
     }
 
     /// True while the slot is taken (by a connection, a listener, or a
@@ -235,7 +395,19 @@ fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data
     p[header..header + data_len].copy_from_slice(&tx(i)[data_from..data_from + data_len]);
     let len = header + data_len;
     let dst = s.remote_ip;
+    if data_len > 0 && lossy(s.remote_port) {
+        let s = &mut st.tcp.list[i];
+        s.loss_out += 1;
+        if s.loss_out.is_multiple_of(LOSS_OUT) {
+            return;
+        }
+    }
     st.send_l4(&dst, PROTO_TCP, &mut p[..len], 16);
+}
+
+/// True when the loss test applies to a connection with `remote_port`.
+fn lossy(remote_port: u16) -> bool {
+    remote_port == LOSS_PORT && LOSS_TEST.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// The largest segment the path to `dst` carries (IPv6 headers are 20
@@ -277,7 +449,9 @@ fn output(st: &mut Stack, i: usize, now: u64) {
             if s.snd_nxt == s.iss {
                 let (iss, flags) = (s.iss, if s.state == State::SynSent { SYN } else { SYN | ACK });
                 segment(st, i, iss, flags, 0, 0);
-                st.tcp.list[i].snd_nxt = iss.wrapping_add(1);
+                let s = &mut st.tcp.list[i];
+                s.snd_nxt = iss.wrapping_add(1);
+                s.snd_max = s.snd_nxt;
             }
         }
         State::Closed | State::Listen => return,
@@ -296,7 +470,17 @@ fn output(st: &mut Stack, i: usize, now: u64) {
                 }
                 let seq = s.snd_nxt;
                 segment(st, i, seq, ACK | PSH, offset, n);
-                st.tcp.list[i].snd_nxt = seq.wrapping_add(n as u32);
+                let s = &mut st.tcp.list[i];
+                s.snd_nxt = seq.wrapping_add(n as u32);
+                // Time one segment of new data at a time.
+                if !s.rtt_timing && !seq_lt(seq, s.snd_max) {
+                    s.rtt_timing = true;
+                    s.rtt_seq = s.snd_nxt;
+                    s.rtt_start = now;
+                }
+                if seq_lt(s.snd_max, s.snd_nxt) {
+                    s.snd_max = s.snd_nxt;
+                }
             }
             let s = &st.tcp.list[i];
             let all_sent = s.snd_nxt == s.tx_seq.wrapping_add(s.tx_len as u32);
@@ -305,8 +489,12 @@ fn output(st: &mut Stack, i: usize, now: u64) {
                 segment(st, i, seq, FIN | ACK, 0, 0);
                 let s = &mut st.tcp.list[i];
                 s.fin_sent = true;
+                s.fin_ever_sent = true;
                 s.fin_seq = seq;
                 s.snd_nxt = seq.wrapping_add(1);
+                if seq_lt(s.snd_max, s.snd_nxt) {
+                    s.snd_max = s.snd_nxt;
+                }
                 s.state =
                     if s.state == State::CloseWait { State::LastAck } else { State::FinWait1 };
             }
@@ -438,6 +626,7 @@ fn passive_open(st: &mut Stack, l: usize, src: &Addr, seg: &[u8], header: usize)
     s.iss = iss;
     s.snd_una = iss;
     s.snd_nxt = iss;
+    s.snd_max = iss;
     s.rcv_nxt = be32(seg, 4).wrapping_add(1);
     s.snd_wnd = be16(seg, 14) as u32;
     output(st, i, libfoddi::syscall::uptime_ms());
@@ -497,6 +686,13 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         }
         return;
     };
+    if !data.is_empty() && lossy(sport) {
+        let s = &mut st.tcp.list[i];
+        s.loss_in += 1;
+        if s.loss_in.is_multiple_of(LOSS_IN) {
+            return;
+        }
+    }
     let now = libfoddi::syscall::uptime_ms();
     if flags & RST != 0 {
         let refused = st.tcp.list[i].state == State::SynSent;
@@ -551,17 +747,35 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         _ => {}
     }
 
-    // Acknowledgements.
+    // Acknowledgements. Up to `snd_max`: after a resend from `snd_una`
+    // the peer may acknowledge data sent before it.
     if flags & ACK != 0 {
         let s = &mut st.tcp.list[i];
-        if seq_lt(s.snd_una, ack) && seq_le(ack, s.snd_nxt) {
+        if seq_lt(s.snd_una, ack) && seq_le(ack, s.snd_max) {
             let data_acked = (ack.wrapping_sub(s.tx_seq) as usize).min(s.tx_len);
             tx(i).copy_within(data_acked..s.tx_len, 0);
             s.tx_len -= data_acked;
             s.tx_seq = s.tx_seq.wrapping_add(data_acked as u32);
             s.snd_una = ack;
+            if seq_lt(s.snd_nxt, ack) {
+                s.snd_nxt = ack;
+            }
+            if s.rtt_timing && seq_le(s.rtt_seq, ack) {
+                s.rtt_timing = false;
+                s.rtt_sample(now.saturating_sub(s.rtt_start));
+            }
+            s.dup_acks = 0;
             s.retries = 0;
-            s.rto = RTO_START;
+            s.rto = s.base_rto();
+            // The FIN may be acknowledged after a resend cleared `fin_sent`.
+            if s.fin_ever_sent && !s.fin_sent && ack == s.fin_seq.wrapping_add(1) {
+                s.fin_sent = true;
+                s.state = match s.state {
+                    State::Established => State::FinWait1,
+                    State::CloseWait => State::LastAck,
+                    other => other,
+                };
+            }
             s.retransmit_at = if s.in_flight() > 0 { now + s.rto } else { 0 };
             if s.fin_sent && ack == s.fin_seq.wrapping_add(1) {
                 match s.state {
@@ -573,26 +787,61 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
                     _ => {}
                 }
             }
+        } else if ack == s.snd_una
+            && data.is_empty()
+            && flags & (SYN | FIN) == 0
+            && window == s.snd_wnd
+            && s.in_flight() > 0
+        {
+            // A duplicate: the peer got something past a lost segment.
+            s.dup_acks += 1;
+            if s.dup_acks == DUP_ACKS {
+                s.go_back();
+                s.retransmit_at = now + s.rto;
+                st.tcp.list[i].snd_wnd = window;
+                output(st, i, now);
+                return;
+            }
         }
         st.tcp.list[i].snd_wnd = window;
     }
 
-    // Data, in order only.
+    // Data: bytes already received are trimmed; early segments are kept
+    // in the ring at their place and joined once the gap is filled.
     let mut must_ack = false;
     let s = &mut st.tcp.list[i];
     let mut accepted_all = true;
     if !data.is_empty() {
         must_ack = true;
-        if seq == s.rcv_nxt && !s.fin_received {
-            let n = data.len().min(BUF - s.rx_len);
-            for (k, &b) in data[..n].iter().enumerate() {
-                rx(i)[(s.rx_start + s.rx_len + k) % BUF] = b;
+        let (mut at, mut part) = (seq, data);
+        if seq_lt(at, s.rcv_nxt) {
+            let old = s.rcv_nxt.wrapping_sub(at) as usize;
+            part = &part[old.min(part.len())..];
+            at = s.rcv_nxt;
+        }
+        if s.fin_received {
+            accepted_all = part.is_empty();
+        } else if !part.is_empty() {
+            let offset = at.wrapping_sub(s.rcv_nxt) as usize;
+            let room = BUF - s.rx_len;
+            if offset < room {
+                let n = part.len().min(room - offset);
+                let base = s.rx_start + s.rx_len + offset;
+                for (k, &b) in part[..n].iter().enumerate() {
+                    rx(i)[(base + k) % BUF] = b;
+                }
+                if offset == 0 {
+                    s.rx_len += n;
+                    s.rcv_nxt = s.rcv_nxt.wrapping_add(n as u32);
+                    s.join_islands();
+                    accepted_all = n == part.len();
+                } else {
+                    s.add_island(at, at.wrapping_add(n as u32));
+                    accepted_all = false;
+                }
+            } else {
+                accepted_all = false;
             }
-            s.rx_len += n;
-            s.rcv_nxt = s.rcv_nxt.wrapping_add(n as u32);
-            accepted_all = n == data.len();
-        } else {
-            accepted_all = false;
         }
     }
     if flags & FIN != 0 && accepted_all && seq.wrapping_add(data.len() as u32) == s.rcv_nxt {
@@ -638,17 +887,7 @@ pub fn tick(st: &mut Stack, now: u64) {
         // Go back: resend everything from the oldest unacknowledged byte.
         s.rto = (s.rto * 2).min(RTO_MAX);
         s.retransmit_at = 0;
-        s.snd_nxt = s.snd_una;
-        // Data still unacknowledged before the FIN is resent first, then
-        // the FIN again (output() sends nothing after a FIN went out).
-        if s.fin_sent && (s.snd_una.wrapping_sub(s.fin_seq) as i32) <= 0 {
-            s.fin_sent = false;
-            if s.state == State::FinWait1 {
-                s.state = State::Established;
-            } else if s.state == State::LastAck {
-                s.state = State::CloseWait;
-            }
-        }
+        s.go_back();
         output(st, i, now);
     }
 }
@@ -684,6 +923,7 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: Addr, port: u16, timeout: u
     s.iss = iss;
     s.snd_una = iss;
     s.snd_nxt = iss;
+    s.snd_max = iss;
     s.connect = Some(pending);
     output(st, i, now);
     // The SYN may not have left if the next hop is unknown: the timer

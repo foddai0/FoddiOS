@@ -36,6 +36,7 @@ members = [
     "servers/securityd",
     "servers/timed",
     "servers/llmd",
+    "servers/backupd",
     "apps/claude",
     "../apps/models",
     "win/winrun",
@@ -45,7 +46,10 @@ members = [
     "servers/nfsd",
     "servers/storaged",
     "servers/mirror",
+    "servers/remoted",
     "../apps/browser",
+    "../apps/weather",
+    "../apps/calculator",
     "vm/vmm",
     "vm/guest",
 ]

@@ -1,0 +1,261 @@
+//! The few Win32 declarations the client needs, written from Microsoft's
+//! public documentation of the API (names, values and layouts are the
+//! interface of the operating system).
+
+#![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
+
+use core::ffi::c_void;
+
+pub type HWND = isize;
+pub type HANDLE = isize;
+pub type WPARAM = usize;
+pub type LPARAM = isize;
+pub type LRESULT = isize;
+pub type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+#[repr(C)]
+pub struct WNDCLASSEXW {
+    pub cbSize: u32,
+    pub style: u32,
+    pub lpfnWndProc: Option<WNDPROC>,
+    pub cbClsExtra: i32,
+    pub cbWndExtra: i32,
+    pub hInstance: HANDLE,
+    pub hIcon: HANDLE,
+    pub hCursor: HANDLE,
+    pub hbrBackground: HANDLE,
+    pub lpszMenuName: *const u16,
+    pub lpszClassName: *const u16,
+    pub hIconSm: HANDLE,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RECT {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MSG {
+    pub hwnd: HWND,
+    pub message: u32,
+    pub wParam: WPARAM,
+    pub lParam: LPARAM,
+    pub time: u32,
+    pub pt: POINT,
+}
+
+#[repr(C)]
+pub struct PAINTSTRUCT {
+    pub hdc: HANDLE,
+    pub fErase: i32,
+    pub rcPaint: RECT,
+    pub fRestore: i32,
+    pub fIncUpdate: i32,
+    pub rgbReserved: [u8; 32],
+}
+
+#[repr(C)]
+pub struct BITMAPINFOHEADER {
+    pub biSize: u32,
+    pub biWidth: i32,
+    pub biHeight: i32,
+    pub biPlanes: u16,
+    pub biBitCount: u16,
+    pub biCompression: u32,
+    pub biSizeImage: u32,
+    pub biXPelsPerMeter: i32,
+    pub biYPelsPerMeter: i32,
+    pub biClrUsed: u32,
+    pub biClrImportant: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MINMAXINFO {
+    pub ptReserved: POINT,
+    pub ptMaxSize: POINT,
+    pub ptMaxPosition: POINT,
+    pub ptMinTrackSize: POINT,
+    pub ptMaxTrackSize: POINT,
+}
+
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_SIZE: u32 = 0x0005;
+pub const WM_KILLFOCUS: u32 = 0x0008;
+pub const WM_PAINT: u32 = 0x000f;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_KEYUP: u32 = 0x0101;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_XBUTTONUP: u32 = 0x020c;
+pub const WM_MOUSEWHEEL: u32 = 0x020a;
+pub const WM_MOUSEHWHEEL: u32 = 0x020e;
+pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
+pub const WM_APP: u32 = 0x8000;
+
+pub const SIZE_MINIMIZED: usize = 1;
+
+pub const MK_LBUTTON: usize = 0x01;
+pub const MK_RBUTTON: usize = 0x02;
+pub const MK_MBUTTON: usize = 0x10;
+pub const MK_XBUTTON1: usize = 0x20;
+pub const MK_XBUTTON2: usize = 0x40;
+
+pub const VK_F4: usize = 0x73;
+pub const VK_CONTROL: usize = 0x11;
+pub const VK_MENU: usize = 0x12;
+pub const VK_CAPITAL: i32 = 0x14;
+pub const VK_NUMLOCK: i32 = 0x90;
+pub const VK_SCROLL: i32 = 0x91;
+
+pub const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
+pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CHILD: u32 = 0x4000_0000;
+pub const WS_TABSTOP: u32 = 0x0001_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+pub const ES_AUTOHSCROLL: u32 = 0x0080;
+pub const ES_PASSWORD: u32 = 0x0020;
+pub const BS_DEFPUSHBUTTON: u32 = 0x0001;
+pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+pub const SW_SHOW: i32 = 5;
+pub const SW_HIDE: i32 = 0;
+pub const IDC_ARROW: *const u16 = 32512 as *const u16;
+pub const COLOR_WINDOW: isize = 5;
+pub const DEFAULT_GUI_FONT: i32 = 17;
+pub const BLACK_BRUSH: i32 = 4;
+pub const MB_YESNO: u32 = 0x4;
+pub const MB_ICONWARNING: u32 = 0x30;
+pub const MB_ICONQUESTION: u32 = 0x20;
+pub const MB_DEFBUTTON2: u32 = 0x100;
+pub const IDYES: i32 = 6;
+pub const BN_CLICKED: usize = 0;
+pub const DIB_RGB_COLORS: u32 = 0;
+pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
+    pub fn GetUserDefaultUILanguage() -> u16;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    pub fn RegisterClassExW(class: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: HANDLE,
+        instance: HANDLE,
+        param: *const c_void,
+    ) -> HWND;
+    pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+    pub fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32) -> i32;
+    pub fn TranslateMessage(msg: *const MSG) -> i32;
+    pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+    pub fn IsDialogMessageW(hwnd: HWND, msg: *mut MSG) -> i32;
+    pub fn PostQuitMessage(code: i32);
+    pub fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> i32;
+    pub fn SendMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+    pub fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
+    pub fn DestroyWindow(hwnd: HWND) -> i32;
+    pub fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
+    pub fn SetFocus(hwnd: HWND) -> HWND;
+    pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> i32;
+    pub fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
+    pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    pub fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+    pub fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HANDLE;
+    pub fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> i32;
+    pub fn FillRect(hdc: HANDLE, rect: *const RECT, brush: HANDLE) -> i32;
+    pub fn LoadCursorW(instance: HANDLE, name: *const u16) -> HANDLE;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    pub fn GetKeyState(key: i32) -> i16;
+    pub fn GetMessageTime() -> i32;
+    pub fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
+    pub fn GetKeyboardLayout(thread: u32) -> HANDLE;
+    pub fn SetCapture(hwnd: HWND) -> HWND;
+    pub fn ReleaseCapture() -> i32;
+    pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
+    pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, ex_style: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    pub fn GetStockObject(object: i32) -> HANDLE;
+    pub fn SetDIBitsToDevice(
+        hdc: HANDLE,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        src_x: i32,
+        src_y: i32,
+        start_scan: u32,
+        lines: u32,
+        bits: *const c_void,
+        info: *const BITMAPINFOHEADER,
+        usage: u32,
+    ) -> i32;
+}
+
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    pub fn BCryptGenRandom(algorithm: HANDLE, buffer: *mut u8, len: u32, flags: u32) -> i32;
+}
+
+/// A set of sockets for `select` (Winsock's layout: a count and an array).
+#[repr(C)]
+pub struct FD_SET {
+    pub fd_count: u32,
+    pub fd_array: [usize; 64],
+}
+
+#[repr(C)]
+pub struct TIMEVAL {
+    pub tv_sec: i32,
+    pub tv_usec: i32,
+}
+
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    pub fn select(
+        count: i32,
+        read: *mut FD_SET,
+        write: *mut FD_SET,
+        except: *mut FD_SET,
+        timeout: *const TIMEVAL,
+    ) -> i32;
+}
+
+/// `text` as the UTF-16 string with a final zero that the API takes.
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(core::iter::once(0)).collect()
+}

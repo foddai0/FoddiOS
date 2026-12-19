@@ -1,0 +1,10 @@
+# Calculator
+calc.mode.standard = Standard
+calc.mode.scientific = Scientifica
+calc.history.empty = Ancora nessun calcolo
+calc.history.clear = Cancella cronologia
+calc.error.divide = Impossibile dividere per zero
+calc.error.undefined = Risultato non definito
+calc.error.invalid = Input non valido
+calc.error.overflow = Numero troppo grande
+

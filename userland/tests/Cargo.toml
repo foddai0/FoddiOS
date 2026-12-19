@@ -34,6 +34,10 @@ name = "fs-check"
 path = "src/fs_check.rs"
 
 [[bin]]
+name = "backup-check"
+path = "src/backup_check.rs"
+
+[[bin]]
 name = "disk-check"
 path = "src/disk_check.rs"
 
@@ -70,3 +74,7 @@ foddi-crypto = { path = "../../libc/crypto" }
 [[bin]]
 name = "leak"
 path = "src/leak.rs"
+
+[[bin]]
+name = "remote-check"
+path = "src/remote_check.rs"

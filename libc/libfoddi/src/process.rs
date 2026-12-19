@@ -50,8 +50,8 @@ pub fn spawn_image(
     if r < 0 { Err(r) } else { Ok(r as Handle) }
 }
 
-fn grant_entries(grants: &[Grant]) -> Result<[u64; 16], i64> {
-    let mut entries = [0u64; 16];
+fn grant_entries(grants: &[Grant]) -> Result<[u64; 24], i64> {
+    let mut entries = [0u64; 24];
     if grants.len() > entries.len() {
         return Err(-22);
     }
@@ -61,7 +61,7 @@ fn grant_entries(grants: &[Grant]) -> Result<[u64; 16], i64> {
     Ok(entries)
 }
 
-fn request(name: &str, entries: &[u64; 16], count: usize, args: [u64; 4]) -> [u64; 8] {
+fn request(name: &str, entries: &[u64; 24], count: usize, args: [u64; 4]) -> [u64; 8] {
     [
         name.as_ptr() as u64,
         name.len() as u64,

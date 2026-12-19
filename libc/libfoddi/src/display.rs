@@ -22,7 +22,10 @@ pub const SURFACE_CREATE: u64 = 3;
 /// UTF-8 bytes.
 pub const SURFACE_TITLE: u64 = 4;
 /// Show the rectangle `data[1..5]` (x, y, w, h, surface coordinates) of
-/// surface `data[0]`.
+/// surface `data[0]`. `data[5]`, if not 0, is `dx << 32 | dy`: the
+/// program scrolled the rectangle, whose content moved that far (only a
+/// hint, which lets a remote desktop send a copy; the surface holds the
+/// new picture as always).
 pub const SURFACE_PRESENT: u64 = 5;
 /// Show (`data[1]` = 1, also raises and focuses) or hide (0) a surface.
 pub const SURFACE_SHOW: u64 = 6;
@@ -55,8 +58,8 @@ pub const POINTER_NONE: u64 = 11;
 
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
-/// bit 1 visible), `data[2..6]` up to 32 title bytes, length in
-/// `data[1] >> 8`.
+/// bit 1 visible), `data[2..6]` up to 32 title bytes, length in bits
+/// 8..16 of `data[1]`, the owner's client id in its bits 32..64.
 pub const WINDOW_LIST: u64 = 16;
 /// Shell only: show, raise and focus window `data[0]`; if it is already
 /// focused, hide it (minimize).
@@ -84,6 +87,13 @@ pub const POINTER_EASE: u64 = 22;
 /// GPU driver: register (`cap` = the driver's endpoint, SEND). The
 /// display server then drives the outputs through the GPU protocol.
 pub const GPU_REGISTER: u64 = 24;
+
+/// Any client: composition counters (ADR-0072). Reply: `data[0]` frames
+/// composed since start, `data[1]` pixels composed, `data[2]` time spent
+/// composing in time-stamp counter ticks, `data[3]` 1 when a GPU driver
+/// (virtio-gpu) drives the screens, 0 on the firmware framebuffer,
+/// `data[4]` the number of screens.
+pub const DISPLAY_STATS: u64 = 29;
 
 /// Clients: put text on the system clipboard. `cap` = memory holding
 /// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
@@ -121,6 +131,33 @@ pub const INPUT_KEY: u64 = 32;
 /// clicks does not turn them into two single clicks.
 pub const INPUT_MOUSE: u64 = 33;
 
+/// Remote desktop server: start a list of remote screens (ADR-0063).
+/// `cap` = 4 KiB of memory holding a [`remote::Damage`] ring, in which
+/// the display server then notes every rectangle it changes on a remote
+/// screen. Any list started earlier and not committed is dropped.
+pub const REMOTE_BEGIN: u64 = 34;
+/// Remote desktop server: add a screen to the list. `cap` = memory of
+/// `w * h * 4` bytes that becomes the screen's picture (`0x00RRGGBB`,
+/// rows of `w` pixels); `data[0]` = x, y and `data[1]` = w, h (packed),
+/// `data[2]` bit 0 = primary. At most [`MAX_OUTPUTS`] screens.
+pub const REMOTE_OUTPUT: u64 = 35;
+/// Remote desktop server: the desktop moves to the listed screens. The
+/// machine's own screens keep their last picture and get the desktop
+/// back with [`REMOTE_END`]. `EINVAL` if the screens overlap or do not
+/// touch; the list is then dropped and nothing changes.
+pub const REMOTE_COMMIT: u64 = 36;
+/// Remote desktop server: the session ended; the remote screens go away.
+pub const REMOTE_END: u64 = 37;
+/// Remote desktop server: the pointer is at `data[0]` (x, y packed,
+/// desktop coordinates) with buttons `data[1]` (as [`INPUT_MOUSE`]) and
+/// `data[2]` wheel steps; `data[4]` as for [`INPUT_MOUSE`]. The remote
+/// server may also send [`INPUT_KEY`].
+pub const INPUT_POINTER: u64 = 38;
+/// Remote desktop server: a key already translated to a key code of
+/// `foddi_keymap` (`data[0]`), with the layout of the client's keyboard
+/// rather than this machine's, or a character typed without a key.
+pub const INPUT_CODE: u64 = 39;
+
 /// Badge of the input driver's capability.
 pub const BADGE_INPUT: u64 = 1;
 /// Badge of the desktop shell's capability.
@@ -129,6 +166,8 @@ pub const BADGE_SHELL: u64 = 2;
 pub const BADGE_SYSTEM: u64 = 1 << 32;
 /// Badge of the GPU driver's capability.
 pub const BADGE_GPU: u64 = 3;
+/// Badge of the remote desktop server's capability.
+pub const BADGE_REMOTE: u64 = 4;
 
 /// Surface layers, bottom to top.
 pub const LAYER_BACKGROUND: u64 = 0;
@@ -446,6 +485,19 @@ impl Display {
             .map(|_| ())
     }
 
+    /// The same, saying that the program scrolled the rectangle: what it
+    /// showed moved by (`dx`, `dy`) and the rest is new. The surface must
+    /// hold the whole new picture; the hint only helps remote screens.
+    pub fn present_scrolled(
+        &self,
+        s: &Surface,
+        (x, y, w, h): (i32, i32, i32, i32),
+        (dx, dy): (i32, i32),
+    ) -> Result<(), i64> {
+        let data = [s.id as u64, x as u64, y as u64, w as u64, h as u64, pack(dx, dy)];
+        self.call(SURFACE_PRESENT, &data).map(|_| ())
+    }
+
     pub fn present_all(&self, s: &Surface) -> Result<(), i64> {
         self.present(s, 0, 0, s.width, s.height)
     }
@@ -606,8 +658,9 @@ impl Display {
             id: msg.data[0] as u32,
             focused: msg.data[1] & 1 != 0,
             visible: msg.data[1] & 2 != 0,
+            client: msg.data[1] >> 32,
             title,
-            title_len: ((msg.data[1] >> 8) as usize).min(32),
+            title_len: ((msg.data[1] >> 8) as usize & 0xff).min(32),
         }))
     }
 
@@ -628,6 +681,26 @@ impl Display {
     /// Shell only.
     pub fn client_gone(&self, client: u64) -> Result<(), i64> {
         self.call(CLIENT_GONE, &[client]).map(|_| ())
+    }
+}
+
+/// Composition counters ([`DISPLAY_STATS`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub frames: u64,
+    pub pixels: u64,
+    pub busy_ticks: u64,
+    /// A GPU driver drives the screens (else the firmware framebuffer).
+    pub gpu: bool,
+    pub screens: u64,
+}
+
+impl Display {
+    /// The composition counters.
+    pub fn stats(&self) -> Result<Stats, i64> {
+        let m = self.call(DISPLAY_STATS, &[])?;
+        let d = m.data;
+        Ok(Stats { frames: d[0], pixels: d[1], busy_ticks: d[2], gpu: d[3] == 1, screens: d[4] })
     }
 }
 
@@ -731,11 +804,112 @@ pub mod gpu {
     pub const GPU_FLUSH: u64 = 3;
 }
 
+/// What the display server and the remote desktop server share
+/// (ADR-0063): the list of rectangles that changed on remote screens.
+pub mod remote {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// Rectangles the ring holds.
+    pub const RING_SIZE: usize = 254;
+
+    /// Set in [`Dirty::output`]: the entry is a move, not a change.
+    const MOVED: u32 = 1 << 31;
+
+    /// A changed rectangle of remote screen `output` (its number in the
+    /// committed list), in that screen's own coordinates. Or a move: the
+    /// display server is about to draw in the rectangle what the same
+    /// screen showed at `from` (a window was moved, a program scrolled).
+    /// A move is a hint: the changed rectangles that follow it cover the
+    /// same pixels, and the reader checks the pixels before relying on it.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    #[repr(C)]
+    pub struct Dirty {
+        output: u32,
+        pub x: u16,
+        pub y: u16,
+        pub w: u16,
+        pub h: u16,
+        from_x: u16,
+        from_y: u16,
+    }
+
+    impl Dirty {
+        pub const fn new(output: u32, x: u16, y: u16, w: u16, h: u16) -> Dirty {
+            Dirty { output, x, y, w, h, from_x: 0, from_y: 0 }
+        }
+
+        /// The rectangle will show what was at (`from_x`, `from_y`).
+        pub const fn moved(output: u32, rect: (u16, u16, u16, u16), from: (u16, u16)) -> Dirty {
+            let (x, y, w, h) = rect;
+            Dirty { output: output | MOVED, x, y, w, h, from_x: from.0, from_y: from.1 }
+        }
+
+        pub const fn output(&self) -> u32 {
+            self.output & !MOVED
+        }
+
+        /// For a move: where the content was.
+        pub const fn from(&self) -> Option<(u16, u16)> {
+            if self.output & MOVED != 0 { Some((self.from_x, self.from_y)) } else { None }
+        }
+    }
+
+    /// Single producer (the display server), single consumer (the remote
+    /// desktop server). When the ring is full the producer sets `lost`
+    /// instead of waiting: the consumer then sends every screen whole.
+    #[repr(C)]
+    pub struct Damage {
+        /// Next slot the display server writes.
+        pub head: AtomicU32,
+        /// Next slot the remote desktop server reads.
+        pub tail: AtomicU32,
+        /// Set when a rectangle did not fit.
+        pub lost: AtomicU32,
+        _reserved: u32,
+        pub rects: [Dirty; RING_SIZE],
+    }
+
+    const _: () = assert!(core::mem::size_of::<Damage>() <= 4096);
+
+    impl Damage {
+        /// Display server: notes a rectangle.
+        pub fn push(&mut self, d: Dirty) {
+            let head = self.head.load(Ordering::Relaxed);
+            let tail = self.tail.load(Ordering::Acquire);
+            if head.wrapping_sub(tail) as usize >= RING_SIZE {
+                self.lost.store(1, Ordering::Release);
+                return;
+            }
+            self.rects[head as usize % RING_SIZE] = d;
+            self.head.store(head.wrapping_add(1), Ordering::Release);
+        }
+
+        /// Remote desktop server: takes the oldest rectangle.
+        pub fn pop(&mut self) -> Option<Dirty> {
+            let tail = self.tail.load(Ordering::Relaxed);
+            let head = self.head.load(Ordering::Acquire);
+            if tail == head {
+                return None;
+            }
+            let d = self.rects[tail as usize % RING_SIZE];
+            self.tail.store(tail.wrapping_add(1), Ordering::Release);
+            Some(d)
+        }
+
+        /// Remote desktop server: true (once) if rectangles were lost.
+        pub fn take_lost(&mut self) -> bool {
+            self.lost.swap(0, Ordering::AcqRel) != 0
+        }
+    }
+}
+
 /// A window as the shell sees it.
 pub struct WindowInfo {
     pub id: u32,
     pub focused: bool,
     pub visible: bool,
+    /// The client id (from `CLIENT_NEW`) of the program that owns it.
+    pub client: u64,
     title: [u8; 32],
     title_len: usize,
 }

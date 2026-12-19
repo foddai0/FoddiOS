@@ -38,9 +38,14 @@ pub const HEALTH_WATCH_DIAGNOSIS: u64 = 9;
 /// goes into the attached buffer. Reply: `data[0]` its length, 0 when
 /// none waits; `data[1]` the family (index into `FAMILIES`).
 pub const HEALTH_NEXT_DIAGNOSIS: u64 = 10;
+/// The shell says whether desktop program `data[0]` (a pid) has a window
+/// on the screen: `data[1]` = 1 shown, 0 none or all minimized (Settings'
+/// badge, which the shell holds). healthd times how long each program
+/// stays out of sight for the `idle-memory` family (ADR-0061).
+pub const HEALTH_APP_WINDOW: u64 = 11;
 
 /// The word of [`HEALTH_RULES`] that holds the diagnosis switch.
-pub const DIAGNOSE: usize = 4;
+pub const DIAGNOSE: usize = 5;
 
 /// A repair that waits for the user: end process `pid` (named `name`)
 /// after an incident of family `family` (an index into
@@ -213,6 +218,15 @@ pub fn next_diagnosis(healthd: Handle) -> Result<(usize, u64), i64> {
     ipc::call(healthd, &mut msg)?;
     check(&msg)?;
     Ok(((msg.data[0] as usize).min(REPORT_SIZE), msg.data[1]))
+}
+
+/// Tells healthd whether desktop program `pid` has a window shown.
+pub fn app_window(healthd: Handle, pid: u64, shown: bool) -> Result<(), i64> {
+    let mut msg = Message::new(HEALTH_APP_WINDOW);
+    msg.data[0] = pid;
+    msg.data[1] = u64::from(shown);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
 }
 
 pub fn set_rules(healthd: Handle, modes: [u64; 6]) -> Result<(), i64> {

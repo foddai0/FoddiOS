@@ -483,6 +483,7 @@ fn main() -> i32 {
     });
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
+    let mut stats = fs::IoStats::default();
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
         let mut reply = Message::new(0);
@@ -504,6 +505,10 @@ fn main() -> i32 {
                 Ok(reply.data[0])
             }
             (Ok(n), fs::BLK_TRIM) => n.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+            (Ok(_), fs::BLK_STATS) => {
+                stats.encode(&mut reply);
+                Ok(reply.data[0])
+            }
             (Ok(_), fs::BLK_SELECT) if msg.data[0] == 0 && clients.index(badge).is_some() => Ok(0),
             (Ok(_), fs::BLK_SELECT) => Err(ENODEV),
             (Ok(n), fs::BLK_READ | fs::BLK_WRITE) => {
@@ -516,7 +521,12 @@ fn main() -> i32 {
                             && count * SECTOR <= buf.len()
                             && sector.checked_add(count as u64).is_some_and(|e| e <= total) =>
                     {
-                        n.transfer(write, sector, &mut buf[..count * SECTOR]).map(|_| count as u64)
+                        let start = fs::tsc();
+                        let r = n.transfer(write, sector, &mut buf[..count * SECTOR]);
+                        if r.is_ok() {
+                            stats.record(write, count * SECTOR, start);
+                        }
+                        r.map(|_| count as u64)
                     }
                     _ => Err(EINVAL),
                 }
