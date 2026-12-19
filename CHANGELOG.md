@@ -8,6 +8,13 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- `make lint` runs `tools/check-respect.sh` (WF2, ADR-0066): it fails when a
+  string in `locale/` reads as advertising (reviewed phrases in English and
+  Italian in `tools/respect/promo-words.txt`) or when the system's code
+  names an internet host missing from `tools/respect/outbound-hosts.txt`,
+  which says for each host which service contacts it and when.
+
 ### Changed
 - init: with more than 62 services, the end of smbd (sharing off) read as
   a power button press and shut the machine down; services now share

@@ -1,0 +1,27 @@
+# Internet hosts that FoddiOS itself may contact or show (ADR-0066, C14;
+# the list WF3's "What FoddiOS sends" page is built from).
+# tools/check-respect.sh fails when the system's code names a host that is
+# not listed here, so every new outbound host is a reviewed choice.
+# Format: <host> <service> <when>   (one host per line; the rest is free text)
+
+api.anthropic.com      claude-d   only after the user adds an API key, for each Claude request
+console.anthropic.com  claude     a link shown in the Claude app to create a key; not contacted by the system
+docker.io              vmd/oci    the default registry name in container image references; not contacted itself
+index.docker.io        vmd/oci    an alias of docker.io accepted in image references; not contacted itself
+registry-1.docker.io   vmd/oci    only when the user pulls a container image without naming a registry
+github.com             updated    update checks (UPDATE_URL), daily and from Settings > Updates; redirects to GitHub's download host
+time.cloudflare.com    timed      clock synchronisation (the default), about once an hour
+time.google.com        timed      clock synchronisation, when the default does not answer, or when picked in Settings > Date and time
+ntp1.inrim.it          timed      clock synchronisation, a choice in Settings > Date and time
+time.windows.com       timed      clock synchronisation, a choice in Settings > Date and time
+pool.ntp.org           timed      not contacted: the old default, replaced by the current default when read from a saved setting
+www.cisa.gov           securityd  the CISA KEV feed, when the Security Center refreshes vulnerability data
+services.nvd.nist.gov  securityd  the NVD feed, when the Security Center refreshes vulnerability data
+api.open-meteo.com            weather   forecasts, only while the Weather app is open
+geocoding-api.open-meteo.com  weather   place search, when the user searches a place in the Weather app
+open-meteo.com                weather   the data source named in the Weather app's log; not contacted
+lite.duckduckgo.com           browser   web search, only when the user types words (not an address) in the address field; also a link on the browser's home page
+en.wikipedia.org              browser   a link on the browser's home page, contacted only when the user opens it
+it.wikipedia.org              browser   a link on the browser's home page, contacted only when the user opens it
+huggingface.co                models    downloads a local model the user picks in the Models app
+gitlab.com                    nvgpu     downloads NVIDIA's GSP firmware for a supported card, pinned by hash

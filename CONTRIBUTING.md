@@ -23,6 +23,15 @@ Read `CLAUDE.md` (working rules), `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md
 - **English in the repository**: code, comments, commit messages, docs and PRs.
 - **Bilingual UI**: user-visible strings go through the catalogs in `locale/`
   (`en.txt` and `it.txt`), never hard-coded.
+- **No advertising, no hidden connections** (ADR-0066): no string in
+  `locale/` may advertise, upsell or press the user, and the system may not
+  contact an internet host that is not listed, with its service and when it
+  is contacted, in `tools/respect/outbound-hosts.txt`. `make lint` runs
+  `tools/check-respect.sh`, which checks the catalogs against the reviewed
+  phrases in `tools/respect/promo-words.txt` and looks for host names in the
+  string literals of the system's code. A new host gets a line in the list
+  in the same pull request; a phrase leaves the word list only when an
+  honest string needs it and the pull request says why.
 - **`unsafe` needs a reason**: every `unsafe` block has a `// SAFETY:` comment
   explaining why it is sound.
 - **Big decisions get an ADR** in `docs/decisions/ADR-xxxx-*.md`.

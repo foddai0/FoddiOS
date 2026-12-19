@@ -1531,6 +1531,10 @@ lint: $(TEST_KEYS)
 	  (cd $$c && cargo fmt --check && cargo clippy --release --all-targets --target-dir ../../build/host-target -- -D warnings) || exit 1; \
 	done
 	cd clients/windows && cargo clippy --release --target x86_64-pc-windows-gnu --target-dir ../../build/host-target -- -D warnings
+	tools/check-respect.sh
+	@mkdir -p build && printf 'respect.selftest = Try the premium plan now!\n' > build/respect-selftest.txt; \
+	  ! tools/check-respect.sh build/respect-selftest.txt 2>/dev/null \
+	  || { echo "lint: check-respect let a promotional test string through"; exit 1; }
 
 clean:
 	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done
