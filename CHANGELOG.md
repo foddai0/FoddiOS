@@ -195,6 +195,9 @@ release moves it under its version when `develop` is merged into `main`.
   `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
   `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
   and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
+- A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
+  refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
+  Security > Security log.
 
 ### Changed
 - A program can be started with up to 32 capabilities (was 16): the shell

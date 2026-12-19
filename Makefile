@@ -1131,9 +1131,15 @@ test-boot: test-deps
 	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" \
 	      "disk-check: disk 2: 'FoddiOS scratch', 256 MiB, Hdd" "disk-check: disk 3: 'FoddiOS scratch 2', 256 MiB, Ssd, TRIM" \
 	      "disk-check: mirror trimmed: " "disk-check: defragmented: " "disk-check: defragmented files intact" \
-	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" || exit 1; \
+	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" \
+	      "eventd: security event: sign-in (" "eventd: security event: denied (smbd)" || exit 1; \
 	  du -k build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/security.log > build/security-$$fw.log; \
+	  grep -q " sign-in webadmin: wrong user name or password" build/security-$$fw.log || exit 1; \
+	  grep -q " sign-in smbd: " build/security-$$fw.log || exit 1; \
+	  grep -q " refused nfsd: connection from 10.0.2.2 refused" build/security-$$fw.log || exit 1; \
+	  grep -q " denied smbd: 'anna' may not open share 'Disk'" build/security-$$fw.log || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
 	  ! sgdisk -p build/scratch-$$fw.img | grep -q "Beta" || exit 1; \
@@ -1235,6 +1241,8 @@ test-boot: test-deps
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
 	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "netd: warning: port scan from 10.0.2.2: 10 or more ports tried in" \
+	      "netd: firewall: rule change refused: no administrator capability" "eventd: security event: denied (netd)" \
+	      "eventd: security event: refused (netd)" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "netd: loss test: dropping data segments to and from port 8098" "net-check: bulk: 20000000 bytes received intact" \
 	      "net-check: bulk: upload of 4000000 bytes: server says OK 4000000" \
@@ -1270,9 +1278,14 @@ test-boot: test-deps
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=130 QEMU_KEYS_AFTER="init: all services running" \
+	  printf '%s\n' "2026-12-17 21:04:10 refused netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" \
+	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
+	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
+	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
+	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
 	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
@@ -1297,9 +1310,11 @@ test-boot: test-deps
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
 	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" \
+	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
 	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
@@ -1548,7 +1563,7 @@ test-install: $(TEST_KEYS)
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" "eventd: security event: update (updated)" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" \
 	    "updated: no restart needed: 1 app(s) and 1 service(s) changed" "updated: about updated without a restart" \
 	    "init: restarted timed from its update" "updated: timed restarted from its update" \

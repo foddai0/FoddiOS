@@ -11,6 +11,7 @@
 #![no_std]
 
 pub mod redact;
+pub mod security;
 
 use core::fmt::{self, Write};
 
