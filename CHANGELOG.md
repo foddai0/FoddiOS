@@ -426,6 +426,12 @@ Release (`docs/RELEASING.md`).
   `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
   `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
   and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
+- Windows programs, day 17: Windows Sockets, part 1 (WS2_32). TCP and UDP
+  sockets over netd with blocking and non-blocking calls and `select`,
+  `getaddrinfo`/`GetAddrInfoW`, `gethostbyname`, `getnameinfo`, the
+  address helpers. netd has UDP sockets for programs (`UDP_OPEN` to
+  `UDP_CLOSE`), and Windows programs started from the desktop or by other
+  Windows programs reach the network.
 
 ### Fixed
 - The kernel frees an ended thread's memory as soon as another thread has
