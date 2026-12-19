@@ -122,8 +122,8 @@ On a PC with a supported NVIDIA card, the driver contacts gitlab.com only
 when you ask to see NVIDIA's firmware licence, and downloads the firmware
 (up to about 64 MB, from the linux-firmware project) only after you accept
 it; gitlab.com (run by GitLab Inc., a US company, under its own privacy
-statement) sees your internet address. This is not reachable from the
-desktop yet: the Settings page comes in a later step.
+statement) sees your internet address. You start this from Settings >
+About > Graphics card.
 
 ## Security
 
@@ -149,7 +149,10 @@ FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC, Microsoft Corporation or NVIDIA Corporation.
 Claude and Anthropic are trademarks of Anthropic, PBC. Windows is a trademark
 of the Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
-NVIDIA Corporation. Other names are trademarks of their owners and are used
+NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
+trademarks of Docker, Inc. in the United States and/or other countries.
+GitHub is a trademark of GitHub, Inc. FoddiOS is not affiliated with or
+endorsed by them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 
 ## Disclaimer

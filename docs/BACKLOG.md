@@ -132,4 +132,3 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 - Open: a boot test for the Graphics card page (keys and screenshots), which needs a boot where gpu-check does not run first.
 - MEDIUM (open, only if a copy is ever kept): if a copy is kept on disk: LICENCE.nvidia next to it, a record of the accepted hash and date, never in ISO/update/mirror outputs, ask again when the pinned licence hash changes; new legal review.
 - LOW: optional line on the Accept screen about US export restrictions and California law.
-- LOW (from the merge review, 2026-12-18): add the Docker and GitHub trademark sentence to the README's trademark notes, matching docs/THIRD_PARTY.md, when the README is next changed.

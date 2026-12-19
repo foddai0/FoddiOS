@@ -23,7 +23,7 @@ FoddiOS code is written from scratch. The following third-party components are u
 | Source | Used for | Terms |
 |--------|----------|-------|
 | [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The Security Center's daily match against the home network's devices (ADR-0035) | CC0 / public domain |
-| [NVIDIA GSP firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/af1629cc577b2c04e16fffe5b930ae9a6a0b0a83/nvidia) 570.144 in linux-firmware, commit af1629cc | Downloaded by the `nvgpu` driver into memory, only after the user accepts NVIDIA's licence (the Settings page comes in G1 step 3c), and used unmodified (ADR-0049); never stored in the repository, the images or on disk | NVIDIA's `LICENCE.nvidia` (shown in full before the download, checked by SHA-256) |
+| [NVIDIA GSP firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/af1629cc577b2c04e16fffe5b930ae9a6a0b0a83/nvidia) 570.144 in linux-firmware, commit af1629cc | Downloaded by the `nvgpu` driver into memory, only after the user accepts NVIDIA's licence (in Settings > About > Graphics card), and used unmodified (ADR-0049); never stored in the repository, the images or on disk | NVIDIA's `LICENCE.nvidia` (shown in full before the download, checked by SHA-256) |
 | [NVD CVE API 2.0](https://nvd.nist.gov/developers) | Keyword searches for the devices' makers and programs (ADR-0035) | NVD terms of use: "This product uses the NVD API but is not endorsed or certified by the NVD." Shown in the security report, Settings > Devices and the README; public rate limit, no key |
 
 ## Notices in the images
