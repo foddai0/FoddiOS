@@ -17,6 +17,8 @@ release-assets.githubusercontent.com  updated  GitHub's download host that githu
 
 # Connections after a choice by the user
 api.anthropic.com      claude-d   only with a saved API key: once to check the key when it is added; for each question in the Claude app; and, when the user turned them on, incident diagnoses (health report and journal excerpts, at most 12 a day) and the optimization report
+api.openai.com         claude-d   only when the user adds an OpenAI agent by hand in FoddiOS/agents.conf with its own key and assigns it a task; then for each incident diagnosis given to that agent (health report and journal excerpts)
+api.moonshot.ai        claude-d   only when the user adds a Moonshot AI (Kimi) agent by hand in FoddiOS/agents.conf with its own key and assigns it a task; then for each incident diagnosis given to that agent (health report and journal excerpts)
 www.cisa.gov           securityd  automatically once a day (retried hourly), only when network discovery is on; downloads the KEV catalog and sends nothing but the request
 services.nvd.nist.gov  securityd  automatically once a day, only when network discovery is on; searches by the maker and product names of devices found on the home network (up to 8 a day)
 ntp1.inrim.it          timed      clock synchronisation, only when picked in Settings > Date and time
