@@ -16,13 +16,8 @@ release moves it under its version when `develop` is merged into `main`.
   wallpaper preview, the usage page and the repair history, ran out of the
   old one and was killed when it opened.
 - The README no longer shows the Settings home page, which is being redesigned.
-
-## [1.0.0] — 2026-12-18
-
-The first public release, with a ready-to-boot ISO on GitHub Releases
-(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
-machine. Installed systems update themselves from the newest GitHub
-Release (`docs/RELEASING.md`).
+- A program can be started with up to 24 capabilities (was 16): the shell
+  now gets 17.
 
 ### Added
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
@@ -32,6 +27,20 @@ Release (`docs/RELEASING.md`).
   Italian) lists the machines, creates new ones, changes their guest,
   network switch, memory and start option, starts and stops them, and
   shows a machine's screen in a window.
+
+### Fixed
+- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
+  when they are complete, so a failed initramfs build is redone by the next
+  `make` instead of leaving a guest that panics.
+
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
+### Added
 - Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
   default) and Currents are animated, Glow and Plain stand still; all take
   their colours from the theme and the mode. Settings > Appearance >
@@ -422,9 +431,6 @@ Release (`docs/RELEASING.md`).
   per window (`SURFACE_CURSOR`).
 
 ### Fixed
-- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
-  when they are complete, so a failed initramfs build is redone by the next
-  `make` instead of leaving a guest that panics.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"
