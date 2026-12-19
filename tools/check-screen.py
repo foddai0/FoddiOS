@@ -4,7 +4,10 @@
 Usage: check-screen.py <file.ppm> <check>...
 Checks:
   X,Y=RRGGBB     the pixel at (X, Y) has exactly that colour
+  X,Y!=RRGGBB    the pixel at (X, Y) has any other colour
   has=RRGGBB     at least 100 pixels have that colour
+  moved=OTHER    at least 1000 pixels differ from the screenshot OTHER
+                 (a later picture of the same screen: something moves)
 Optionally writes a PNG next to the PPM when Pillow is available.
 """
 import sys
@@ -26,8 +29,23 @@ def main():
     ok = True
     for check in checks:
         key, want = check.split("=")
+        if key == "moved":
+            w2, h2, other = load(want)
+            count = 0
+            if (w2, h2) == (w, h):
+                count = sum(1 for i in range(0, len(px), 3) if px[i:i + 3] != other[i:i + 3])
+            if count < 1000:
+                print(f"check-screen: {path}: only {count} pixels differ from {want}")
+                ok = False
+            continue
         want = want.lower()
-        if key == "has":
+        if key.endswith("!"):
+            x, y = (int(v) for v in key[:-1].split(","))
+            i = (y * w + x) * 3
+            if px[i:i + 3].hex() == want:
+                print(f"check-screen: {path}: pixel {x},{y} is #{want}, wanted anything else")
+                ok = False
+        elif key == "has":
             target = bytes.fromhex(want)
             count = sum(1 for i in range(0, len(px), 3) if px[i:i + 3] == target)
             if count < 100:

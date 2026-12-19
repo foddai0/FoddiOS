@@ -147,6 +147,7 @@ fn download(server: &Server, path: &str, mut sink: impl FnMut(&[u8])) -> Result<
         random: syscall::random,
         roots: server.roots,
         alpn: Some(b"http/1.1"),
+        pin: None,
     };
     // SAFETY: one thread and one download at a time; these statics are
     // only used here.

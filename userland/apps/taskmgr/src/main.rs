@@ -1,8 +1,14 @@
 //! Task Manager: what runs on the system and what it uses.
 //!
-//! The top of the window shows how busy the processor is and how much
-//! memory is in use; the list below has one row per process with its
-//! state, its share of the processor over the last second and its memory.
+//! Two tabs. **Processes**: the top shows how busy the processor is and
+//! how much memory is in use, with their last minute as small charts; the
+//! list below has one row per process with its state, its share of the
+//! processor over the last second and its memory. **Performance**
+//! (`perf.rs`, ADR-0072): live charts of the processor (per core),
+//! memory, each disk, the network, graphics and the sensors, with the
+//! facts of each device; the charts slide smoothly between samples. Tab
+//! (or a click on the tabs) switches between them; on Performance the
+//! arrow keys pick the device.
 //! A click on a column title sorts by that column; "End task" (or the
 //! Delete key) ends the selected process. The arrow keys, Home and End move
 //! the selection, and typing selects a process by name: a letter picks the
@@ -10,7 +16,9 @@
 //! succession pick the first one whose name starts with all of them.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge),
-//! 1 = system control (process list and ending processes).
+//! 1 = system control (process list and ending processes), then netd (a
+//! badge of its own) when bit 16 of argument 0 is set and storaged (the
+//! look-only badge) when bit 17 is set.
 //! Start arguments: as for the welcome app (language in argument 0).
 
 #![no_std]
@@ -18,6 +26,9 @@
 
 use core::fmt::Write;
 
+mod perf;
+
+use foddi_gfx::chart::{self, History, Style};
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect, icon, icons};
@@ -30,13 +41,16 @@ libfoddi::entry!(main);
 
 const CONTROL: ipc::Handle = 1;
 
-const W: i32 = 660;
-const H: i32 = 540;
+const W: i32 = 900;
+const H: i32 = 620;
 const PAD: i32 = 20;
-/// The two meters at the top.
-const METER_H: i32 = 92;
+/// The tabs at the top, and below them the page.
+const TABS: Rect = Rect::new(PAD, 14, 300, size::CONTROL_HEIGHT);
+const PAGE_Y: i32 = 14 + size::CONTROL_HEIGHT + 14;
+/// The two meters at the top of the Processes tab.
+const METER_H: i32 = 100;
 /// The list: column titles, then rows.
-const LIST_Y: i32 = PAD + METER_H + 16;
+const LIST_Y: i32 = PAGE_Y + METER_H + 14;
 const HEAD_H: i32 = 30;
 const ROW_H: i32 = 28;
 const FOOT_H: i32 = size::CONTROL_HEIGHT + 2 * 14;
@@ -44,16 +58,20 @@ const ROWS_Y: i32 = LIST_Y + HEAD_H;
 const VISIBLE: usize = ((H - FOOT_H - ROWS_Y) / ROW_H) as usize;
 const MAX_PROCESSES: usize = 128;
 const TICK: u64 = 2;
+/// The animation's frame timer (Performance tab only).
+const FRAME: u64 = 4;
 /// Time between two refreshes, in milliseconds.
 const REFRESH_MS: u64 = 1000;
+/// Time between two animation frames (15 per second).
+const FRAME_MS: u64 = 66;
 
 /// Columns: left edge and width inside the list; text is right-aligned
 /// except for the name.
-const COL_NAME: (i32, i32) = (0, 200);
-const COL_PID: (i32, i32) = (200, 56);
-const COL_STATE: (i32, i32) = (276, 124);
-const COL_CPU: (i32, i32) = (400, 76);
-const COL_MEM: (i32, i32) = (476, 108);
+const COL_NAME: (i32, i32) = (0, 330);
+const COL_PID: (i32, i32) = (330, 70);
+const COL_STATE: (i32, i32) = (430, 160);
+const COL_CPU: (i32, i32) = (590, 110);
+const COL_MEM: (i32, i32) = (700, 124);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sort {
@@ -77,15 +95,35 @@ struct Row {
     cpu: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Processes,
+    Performance,
+}
+
+/// Whether charts move between samples. The design system's
+/// `anim::enabled()` (Settings > Appearance > Animations) replaces this.
+fn animations() -> bool {
+    true
+}
+
 struct App {
     lang: Lang,
+    tab: Tab,
+    hover_tab: Option<usize>,
+    /// The Performance page shown, and the sidebar entry under the pointer.
+    page: usize,
+    hover_page: Option<usize>,
+    monitor: &'static mut perf::Monitor,
+    /// When the last sample was taken (ms since boot), for the animation.
+    sampled_at: u64,
     info: Info,
     /// Processor use over the last interval, in tenths of a percent.
     cpu: u32,
-    rows: [Row; MAX_PROCESSES],
+    rows: &'static mut [Row; MAX_PROCESSES],
     count: usize,
     /// The previous sample: (pid, CPU time), and when it was taken.
-    last: [(u64, u64); MAX_PROCESSES],
+    last: &'static mut [(u64, u64); MAX_PROCESSES],
     last_count: usize,
     last_uptime: u64,
     last_idle: u64,
@@ -114,6 +152,7 @@ impl App {
         // The first sample has nothing to compare with.
         let first = self.last_uptime == 0;
         self.cpu = if first { 0 } else { share(interval - idle) };
+
         for (row, p) in self.rows.iter_mut().zip(&list[..n]) {
             let before = self.last[..self.last_count].iter().find(|(pid, _)| *pid == p.pid);
             let cpu = match before {
@@ -287,8 +326,8 @@ fn percent_text(tenths: u32) -> Text<12> {
     t
 }
 
-/// A meter card: icon, title, big value, detail line and a bar filled to
-/// `tenths` of a percent.
+/// A meter card: icon, title, big value, detail line and the last minute
+/// as a small chart, whose top is 100 %.
 #[allow(clippy::too_many_arguments)]
 fn meter(
     c: &mut Canvas,
@@ -298,29 +337,74 @@ fn meter(
     title: &str,
     value: &str,
     detail: &str,
-    tenths: u32,
+    hist: &History<{ perf::SAMPLES }>,
+    series: usize,
+    phase: u32,
 ) {
     ui::panel(c, r);
-    icon::draw(c, glyph, r.x + 16, r.y + 15, 18, color::nav_active_text());
+    let line = chart::series(series);
+    icon::draw(c, glyph, r.x + 16, r.y + 15, 18, line);
     f.medium14.draw(c, r.x + 42, r.y + 29, title, color::muted());
     let vw = f.medium20.width(value);
     f.medium20.draw(c, r.right() - 16 - vw, r.y + 32, value, color::foreground());
     let old = c.set_clip(Rect::new(r.x + 16, r.y + 38, r.w - 32, 24).intersect(&c.clip()));
     f.regular14.draw(c, r.x + 16, r.y + 56, detail, color::muted());
     c.set_clip(old);
-    let bar = Rect::new(r.x + 16, r.bottom() - 20, r.w - 32, 6);
-    c.fill_round_rect(bar, 3, color::nav_fill());
-    let fill = (bar.w as i64 * tenths.min(1000) as i64 / 1000) as i32;
-    if fill > 0 {
-        let col = if tenths >= 900 { color::danger() } else { color::primary() };
-        c.fill_round_rect(Rect::new(bar.x, bar.y, fill.max(6), bar.h), 3, col);
+    let spark = Rect::new(r.x + 16, r.y + 64, r.w - 32, r.h - 74);
+    let mut style = Style::small(line);
+    style.grid_x = 10;
+    chart::draw(c, spark, hist, perf::SAMPLES, 1000, phase, style);
+}
+
+/// How far the charts are between the last sample and the next one.
+fn phase(app: &App) -> u32 {
+    if !animations() {
+        return chart::ONE;
+    }
+    let since = libfoddi::syscall::uptime_ms().saturating_sub(app.sampled_at);
+    (since.min(REFRESH_MS) * chart::ONE as u64 / REFRESH_MS) as u32
+}
+
+/// The page area below the tabs.
+fn page_rect() -> Rect {
+    Rect::new(PAD, PAGE_Y, W - 2 * PAD, H - PAGE_Y - PAD)
+}
+
+fn draw(c: &mut Canvas, f: &Fonts, app: &App, fr: &mut perf::Frame) {
+    let lang = app.lang;
+    let phase = phase(app);
+    if !fr.full {
+        // Between two samples only the Performance charts move.
+        let (pages, _) = app.monitor.pages();
+        let page = pages[app.page];
+        perf::draw(c, f, lang, page_rect(), app.monitor, page, app.hover_page, phase, fr);
+        return;
+    }
+    c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
+    let selected = match app.tab {
+        Tab::Processes => 0,
+        Tab::Performance => 1,
+    };
+    let labels = [tr(lang, "taskmgr.tab.processes"), tr(lang, "taskmgr.tab.performance")];
+    ui::segmented(c, &f.medium14, TABS, labels, selected, app.hover_tab);
+    // Up time at the right of the tabs.
+    let up = perf::uptime_text(app.monitor.perf.uptime_us.max(app.info.uptime_us));
+    let mut buf = [0u8; 64];
+    let up = tr_fmt(lang, "taskmgr.uptime", up.as_str(), &mut buf);
+    let uw = f.regular14.width(up);
+    f.regular14.draw_centered_v(c, W - PAD - uw, TABS.y, TABS.h, up, color::muted());
+    match app.tab {
+        Tab::Processes => draw_processes(c, f, app, phase),
+        Tab::Performance => {
+            let (pages, _) = app.monitor.pages();
+            let page = pages[app.page];
+            perf::draw(c, f, lang, page_rect(), app.monitor, page, app.hover_page, phase, fr)
+        }
     }
 }
 
-fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
+fn draw_processes(c: &mut Canvas, f: &Fonts, app: &App, phase: u32) {
     let lang = app.lang;
-    c.fill_rect(Rect::new(0, 0, W, H), color::canvas());
-
     // Meters: processor and memory.
     let mw = (W - 2 * PAD - 12) / 2;
     let cpu_name = match app.info.cpu_name() {
@@ -330,29 +414,32 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     meter(
         c,
         f,
-        Rect::new(PAD, PAD, mw, METER_H),
+        Rect::new(PAD, PAGE_Y, mw, METER_H),
         icons::CPU,
         tr(lang, "taskmgr.cpu"),
         percent_text(app.cpu).as_str(),
         cpu_name,
-        app.cpu,
+        &app.monitor.h_cpu,
+        0,
+        phase,
     );
     let used = app.info.total_ram.saturating_sub(app.info.free_ram);
     let mut of = Text::<40>::new();
     let _ =
         write!(of, "{} / {}", memory_text(used).as_str(), memory_text(app.info.total_ram).as_str());
-    let mem_tenths = (used * 1000 / app.info.total_ram.max(1)) as u32;
     let mut free = [0u8; 64];
     let free = tr_fmt(lang, "taskmgr.free", memory_text(app.info.free_ram).as_str(), &mut free);
     meter(
         c,
         f,
-        Rect::new(PAD + mw + 12, PAD, mw, METER_H),
+        Rect::new(PAD + mw + 12, PAGE_Y, mw, METER_H),
         icons::MEMORY_STICK,
         tr(lang, "taskmgr.memory"),
         of.as_str(),
         free,
-        mem_tenths,
+        &app.monitor.h_mem,
+        4,
+        phase,
     );
 
     // The list: column titles, then one row per process.
@@ -398,6 +485,11 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
             system::State::Ending => "taskmgr.state.ending",
         };
         f.regular14.draw_centered_v(c, x0 + COL_STATE.0, r.y, r.h, tr(lang, state), color::muted());
+        // A small bar behind the CPU figure shows the share at a glance.
+        if row.cpu > 0 {
+            let bar = Rect::new(x0 + COL_CPU.0 + 8, r.y + r.h / 2 - 2, 40, 4);
+            chart::bar(c, bar, row.cpu, chart::series(0));
+        }
         let busy = if row.cpu >= 500 { color::warning() } else { text };
         right(c, COL_CPU, percent_text(row.cpu).as_str(), busy);
         right(c, COL_MEM, memory_text(row.p.memory).as_str(), text);
@@ -437,8 +529,45 @@ fn draw(c: &mut Canvas, f: &Fonts, app: &App) {
     ui::button(c, &f.medium14, end_button(f, lang), label, ButtonKind::Primary, state);
 }
 
+impl App {
+    fn set_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            let name = match tab {
+                Tab::Processes => "processes",
+                Tab::Performance => "performance",
+            };
+            println!("taskmgr: showing {name}");
+        }
+    }
+
+    fn set_page(&mut self, page: usize) {
+        let (pages, n) = self.monitor.pages();
+        let page = page.min(n - 1);
+        if page != self.page {
+            self.page = page;
+            println!("taskmgr: performance page {:?}", pages[page]);
+        }
+    }
+
+    /// The Performance sidebar entry at (x, y).
+    fn page_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (_, n) = self.monitor.pages();
+        (0..n).find(|&i| perf::entry_rect(page_rect(), i).contains(x, y))
+    }
+}
+
+static mut MONITOR: Option<perf::Monitor> = None;
+static mut ROWS: [Row; MAX_PROCESSES] = [Row { p: Process::EMPTY, cpu: 0 }; MAX_PROCESSES];
+static mut LAST: [(u64, u64); MAX_PROCESSES] = [(0, 0); MAX_PROCESSES];
+
 fn main() -> i32 {
-    let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
+    let args = libfoddi::start_args();
+    let lang = Lang::from_index(args[0] & 0xff);
+    let has_net = args[0] & 1 << 16 != 0;
+    let has_storage = args[0] & 1 << 17 != 0;
+    let net = has_net.then_some(2);
+    let storage = has_storage.then_some(2 + has_net as ipc::Handle);
     let Ok(mut d) = Display::connect(0) else { return 1 };
     foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
@@ -452,13 +581,30 @@ fn main() -> i32 {
     ) else {
         return 1;
     };
+    // The big parts of the state live in statics: the user stack is 64 KiB.
+    // SAFETY: the only references to these statics, taken once here in
+    // this single-threaded program.
+    let (monitor, rows, last) = unsafe {
+        let m = &mut *core::ptr::addr_of_mut!(MONITOR);
+        (
+            m.insert(perf::Monitor::new(&d, net, storage)),
+            &mut *core::ptr::addr_of_mut!(ROWS),
+            &mut *core::ptr::addr_of_mut!(LAST),
+        )
+    };
     let mut app = App {
         lang,
+        tab: Tab::Processes,
+        hover_tab: None,
+        page: 0,
+        hover_page: None,
+        monitor,
+        sampled_at: 0,
         info: system::info(),
         cpu: 0,
-        rows: [Row { p: Process::EMPTY, cpu: 0 }; MAX_PROCESSES],
+        rows,
         count: 0,
-        last: [(0, 0); MAX_PROCESSES],
+        last,
         last_count: 0,
         last_uptime: 0,
         last_idle: 0,
@@ -473,23 +619,40 @@ fn main() -> i32 {
         pressed_end: false,
     };
     app.sample();
-    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, app: &App| {
+    app.monitor.sample(&d);
+    app.sampled_at = libfoddi::syscall::uptime_ms();
+    let redraw = |win: &mut libfoddi::display::Surface, d: &Display, app: &App, full: bool| {
+        let mut fr = perf::Frame::new(full);
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-        draw(&mut c, &f, app);
-        let _ = d.present_all(win);
+        draw(&mut c, &f, app, &mut fr);
+        if full {
+            let _ = d.present_all(win);
+        } else {
+            for r in fr.redrawn() {
+                let _ = d.present(win, r.x, r.y, r.w, r.h);
+            }
+        }
     };
-    redraw(&mut win, &d, &app);
+    redraw(&mut win, &d, &app, true);
     let _ = d.show(&win, true);
     let _ = ipc::notify_after(d.notification, TICK, REFRESH_MS);
     println!(
-        "taskmgr: ready ({} processes, {} MiB of RAM, processor '{}')",
+        "taskmgr: ready ({} processes, {} MiB of RAM, processor '{}', network {}, disks {})",
         app.count,
         app.info.total_ram >> 20,
-        app.info.cpu_name()
+        app.info.cpu_name(),
+        if has_net { "yes" } else { "no" },
+        app.monitor.pages().1 - 5,
     );
 
     let end = end_button(&f, lang);
+    let tabs = ui::segments::<2>(TABS);
+    // A frame timer is armed while the Performance tab animates.
+    let mut frame_armed = false;
     loop {
+        if app.tab == Tab::Performance && animations() && !frame_armed {
+            frame_armed = ipc::notify_after(d.notification, FRAME, FRAME_MS).is_ok();
+        }
         let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
         while let Some(e) = d.next_event() {
@@ -503,6 +666,47 @@ fn main() -> i32 {
                 continue;
             }
             let leave = e.is(EventKind::Leave);
+            let tab = (!leave).then(|| tabs.iter().position(|t| t.contains(e.x, e.y))).flatten();
+            if e.is(EventKind::MouseMove) || leave {
+                dirty |= tab != app.hover_tab;
+                app.hover_tab = tab;
+            } else if e.is(EventKind::ButtonDown) && e.code == 0 && tab.is_some() {
+                app.set_tab(if tab == Some(0) { Tab::Processes } else { Tab::Performance });
+                dirty = true;
+                continue;
+            }
+            if e.is(EventKind::Key) && e.code == key::TAB {
+                let next = match app.tab {
+                    Tab::Processes => Tab::Performance,
+                    Tab::Performance => Tab::Processes,
+                };
+                app.set_tab(next);
+                dirty = true;
+                continue;
+            }
+            if app.tab == Tab::Performance {
+                let over = (!leave).then(|| app.page_at(e.x, e.y)).flatten();
+                if e.is(EventKind::MouseMove) || leave {
+                    dirty |= over != app.hover_page;
+                    app.hover_page = over;
+                } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+                    if let Some(p) = over {
+                        app.set_page(p);
+                        dirty = true;
+                    }
+                } else if e.is(EventKind::Key) {
+                    let (_, n) = app.monitor.pages();
+                    match key::plain(e.code) {
+                        key::UP => app.set_page(app.page.saturating_sub(1)),
+                        key::DOWN => app.set_page(app.page + 1),
+                        key::HOME => app.set_page(0),
+                        key::END => app.set_page(n - 1),
+                        _ => {}
+                    }
+                    dirty = true;
+                }
+                continue;
+            }
             let over_end = !leave && end.contains(e.x, e.y);
             let row = (!leave && e.y >= ROWS_Y && list_rect().contains(e.x, e.y))
                 .then(|| ((e.y - ROWS_Y) / ROW_H) as usize)
@@ -553,10 +757,18 @@ fn main() -> i32 {
         if bits & TICK != 0 {
             let _ = ipc::notify_after(d.notification, TICK, REFRESH_MS);
             app.sample();
+            app.monitor.sample(&d);
+            app.sampled_at = libfoddi::syscall::uptime_ms();
             dirty = true;
         }
+        if bits & FRAME != 0 {
+            frame_armed = false;
+            if !dirty && app.tab == Tab::Performance {
+                redraw(&mut win, &d, &app, false);
+            }
+        }
         if dirty {
-            redraw(&mut win, &d, &app);
+            redraw(&mut win, &d, &app, true);
         }
     }
 }

@@ -2,6 +2,8 @@
 
 ![The FoddiOS desktop](docs/screenshots/desktop.png)
 
+**[Watch the 1.0.0 demo video](docs/media/foddios-1.0.0-demo.mp4)** (1 min 48 s, also attached to the [latest release](https://github.com/foddai0/foddios/releases/latest)).
+
 > I'm Valerio, a product designer with no background in writing code. FoddiOS is
 > my free-time project: an operating system built from scratch together with
 > Claude, to learn how an OS really works and what it becomes when AI is part of
@@ -16,31 +18,36 @@ The project website, with the roadmap and progress, is at
 
 FoddiOS is an operating system written from scratch in Rust: a microkernel for
 x86_64 with its own drivers, file system, network stack, TLS, desktop and apps.
-It boots from an ISO in QEMU or VirtualBox. Claude is built in: connect an
-Anthropic API key and Claude can answer, search the web and work with your files
-and apps. The interface is in English and Italian.
+It boots from an ISO in QEMU or VirtualBox. An AI assistant is part of the
+system: it answers, searches the web and works with your files and apps, and it
+can watch over the system's health and security. You choose the model behind it.
+Today it works with Anthropic's Claude models through your own API key; models
+that run locally on your own machine are in development. The interface is in
+English and Italian.
 
 The code is written by Claude through Claude Code. Every feature is asked for,
 directed and tested by me.
 
-| Lock screen | Files |
+| Files | A Windows program (Win32, built with MinGW) |
 |---|---|
-| ![Lock screen](docs/screenshots/lock-screen.png) | ![Files](docs/screenshots/files.png) |
-| **A Windows program (Win32, built with MinGW)** | **Light mode** |
-| ![A Windows program](docs/screenshots/windows-program.png) | ![Light mode](docs/screenshots/appearance-light.png) |
-| **Connect Claude with your API key** | **Web browser** |
-| ![Connect Claude](docs/screenshots/claude.png) | ![Browser](docs/screenshots/browser.png) |
+| ![Files](docs/screenshots/files.png) | ![A Windows program](docs/screenshots/windows-program.png) |
+| **Web browser** | **Task Manager** |
+| ![Browser](docs/screenshots/browser.png) | ![Task Manager](docs/screenshots/task-manager.png) |
+| **Signed automatic updates** | |
+| ![Updates](docs/screenshots/updates.png) | |
 
-The screenshots show the Orange theme, in dark mode unless noted.
+The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
+theme in dark mode.
 
 ### Themes
 
 Settings > Appearance switches between light and dark mode and three colour
-themes, built on design tokens and checked for WCAG AA contrast.
+themes (Orange, Maestrale, Violet), built on design tokens and checked for
+WCAG AA contrast.
 
-| Orange | Maestrale | Violet |
-|---|---|---|
-| ![Orange theme, dark mode](docs/screenshots/theme-orange-dark.png) | ![Maestrale theme, dark mode](docs/screenshots/theme-maestrale-dark.png) | ![Violet theme, dark mode](docs/screenshots/theme-violet-dark.png) |
+| Dark mode | Light mode |
+|---|---|
+| ![Maestrale theme, dark mode](docs/screenshots/appearance-dark.png) | ![Maestrale theme, light mode](docs/screenshots/appearance-light.png) |
 
 ## Download
 
@@ -94,6 +101,9 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+FoddiOS keeps a local record of how many tokens each AI feature used and
+their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
+and no key and is never sent anywhere.
 To look for updates, an installed FoddiOS downloads a small signed file from
 the project's GitHub Releases (github.com, which redirects to GitHub's storage
 server release-assets.githubusercontent.com) when it starts and then every six
@@ -111,11 +121,16 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+The Weather app sends Open-Meteo.com only the names you search for, the
+places you save or open, and the area of the map you are looking at (as
+coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
+policy, keeps request logs for up to 90 days.
 
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
-AES, ChaCha20, X25519, P-256, Ed25519 and others). Do not rely on them to
+AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
+its backups is experimental and unaudited too. Do not rely on them to
 protect real data. Remote administration (the web panel) and file sharing
 (SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
@@ -135,6 +150,9 @@ sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
 group of companies. Other names are trademarks of their owners and are used
 only to describe compatibility.
+Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
+Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
+endorsed by them and uses them only to name the services it can connect to.
 
 ## Disclaimer
 

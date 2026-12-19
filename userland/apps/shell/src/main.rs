@@ -73,9 +73,11 @@ pub const OPTIMIZE: ipc::Handle = 12;
 pub const TIME: ipc::Handle = 13;
 /// The Security Center (`securityd`), passed on to Settings.
 pub const SECURITY: ipc::Handle = 14;
+/// The backup service, passed on to Settings.
+pub const BACKUP: ipc::Handle = 15;
 /// The virtual machine manager (`vmmd`), passed on to the Virtual
 /// machines app.
-pub const VMS: ipc::Handle = 15;
+pub const VMS: ipc::Handle = 16;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -89,6 +91,8 @@ pub const TIMER_CLOCK: u64 = 1 << 2;
 pub const TIMER_DISKS: u64 = 1 << 3;
 /// healthd signals it when its repair proposals change.
 pub const TIMER_HEALTH: u64 = 1 << 4;
+/// The next frame of a moving wallpaper.
+pub const TIMER_WALL: u64 = 1 << 5;
 /// The kernel signals it when the power button is pressed.
 pub const POWER_BUTTON: u64 = 1 << 6;
 /// One bit per running app, from here up.

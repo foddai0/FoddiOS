@@ -8,6 +8,22 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Changed
+- init: with more than 62 services, the end of smbd (sharing off) read as
+  a power button press and shut the machine down; services now share
+  notification bits and init checks which one really ended.
+- Programs get a 128 KiB stack instead of 64 KiB: Settings, with the
+  wallpaper preview, the usage page and the repair history, ran out of the
+  old one and was killed when it opened.
+- The README no longer shows the Settings home page, which is being redesigned.
+
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
 ### Added
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
@@ -16,10 +32,88 @@ release moves it under its version when `develop` is merged into `main`.
   Italian) lists the machines, creates new ones, changes their guest,
   network switch, memory and start option, starts and stops them, and
   shows a machine's screen in a window.
+- Wallpapers that move and follow the theme (ADR-0068): Aurora (the new
+  default) and Currents are animated, Glow and Plain stand still; all take
+  their colours from the theme and the mode. Settings > Appearance >
+  Background picks one; the lock and sign-in screens show it too. A moving
+  wallpaper never uses more than about an eighth of one processor.
+- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
+  and cross-built, not yet tried on a Windows computer): `clients/windows`
+  builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
+  resizable window with a form for the computer, the user and the
+  password, a question about the server's fingerprint the first time
+  and a warning when it changes, then the FoddiOS desktop as large as
+  the window, with keyboard (key positions, AltGr), mouse and wheel;
+  English and Italian.
+- FoddiOS Remote Desktop client core (ADR-0063, day 7): `clients/core`
+  (`foddi-frd-client`: the connection with trust by fingerprint,
+  sign-in, monitors, the screens' pictures built from frames, input; no
+  window system, `no_std` with `alloc`) and `clients/headless`
+  (`frd-headless`, a client without a window that saves the screens),
+  which the server boot test runs with three monitors. The TLS client
+  can trust a server by its certificate's fingerprint (`Config::pin`).
+- FoddiOS Remote Desktop copies (ADR-0063, day 6): a window that is
+  dragged, or moved by its program, and content a program says it
+  scrolled (the browser does) reach the client as one copy instruction
+  when the display server reports the move and at least half of the
+  pixels agree; of a changed tile only the rectangle that differs
+  travels. In the boot test a dragged window's content typically costs no
+  tile bytes; its shadow over the wallpaper still does (about 24 KB a
+  frame; about 39 KB in a one-off measurement with copies turned off).
+  The plan's target of a few kilobytes per frame is not met yet.
+- FoddiOS Remote Desktop codec, first layers (ADR-0063, day 5): only
+  tiles that changed travel, as one colour, a small palette with run
+  lengths, or our own DEFLATE stream per screen; in the boot test the
+  first picture of three 800 x 600 screens (a mostly empty desktop) takes
+  about 1.5 % of its raw size; other content will differ.
+- FoddiOS Remote Desktop input (ADR-0063, day 4): keys with the layout of
+  the client's keyboard, typed text, and windows dragged between the
+  client's screens, checked at boot.
+- FoddiOS Remote Desktop sign-in (ADR-0063, day 3): the machine's
+  administrators (users marked so in `FoddiOS/accounts`, ADR-0067) sign in, wrong passwords pause sign-in, and the server
+  keeps its key and certificate so its fingerprint stays the same.
+- FoddiOS Remote Desktop, first working server (ADR-0063, day 2):
+  `remoted` shares the desktop over TLS with the protocol of
+  `docs/abi/frd.md` (crate `foddi-frd`), one screen per monitor of the
+  client, with a test account only for now; `tools/frd-check.py` is an
+  independent client for the boot tests.
+- Remote screens in the display server (ADR-0063, day 1): screens that
+  exist only in memory for a remote desktop session, a shared list of
+  changed rectangles and absolute pointer input; first draft of the
+  FoddiOS Remote Desktop protocol in `docs/abi/frd.md`.
+- TCP recovers from lost segments (ADR-0076): segments that arrive early are
+  kept and joined, three duplicate acknowledgements resend at once, and the
+  retransmission timeout follows the measured round-trip time; the network
+  test moves 24 MB through a lossy link.
+- Chat and calls between devices, step 1 (A11, ADR-0059): `libc/talk`, the
+  FoddiOS Talk protocol library with the Noise XX handshake and transport
+  (checked against the Cacophony test vector), message framing, chat
+  messages, the 20-digit safety code and the contact list format.
 - An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
   the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
   drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
-- Automatic updates from GitHub Releases (ADR-0051): every image checks
+- Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
+  `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
+  repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
+  and recovery code), backup, restore, retention and prune, checks, and
+  replication across several destinations with failover.
+- `backupd`, the backup service (S7 step 2): plans with a schedule and
+  retention, backups to folders on a USB disk or another volume with a
+  replica, restore of a snapshot, a folder or one file.
+- Settings > Backup (S7 step 2b): set up backups of the disk to a folder
+  with an optional second copy, see the recovery code, the destinations and
+  the versions, back up now and restore a version.
+- AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
+  Settings is now "AI agents", with a "Usage and budget" page: tokens and
+  estimated cost of each feature (diagnosis, storage optimization, the
+  user's chats) and provider for today and this month, and daily and
+  monthly limits ($0.25 and $3.00 by default) that stop the system's own
+  AI work when reached. Background work uses cheaper models (Claude Haiku
+  5.5 for diagnoses, Claude Sonnet 5.5 for the optimization), the prompt
+  cache where it pays, and does not ask again about an incident it
+  diagnosed in the last week. Costs are estimates from the providers'
+  public price lists.
+- Automatic updates from GitHub Releases (ADR-0077): every image checks
   `https://github.com/foddai0/foddios/releases/latest/download` by default,
   and the updater follows HTTPS redirects.
 - Bundled apps that update on their own (ADR-0052): the browser lives in
@@ -34,6 +128,10 @@ release moves it under its version when `develop` is merged into `main`.
   opens it from anywhere. Boot tests open apps with `app:<id>`.
 - Settings > Updates: "Restart by itself at night", for servers (off by
   default).
+- Calculator app (standard and scientific, memory, history, degrees, radians
+  and grads) and Weather app with Open-Meteo data (place search, saved places,
+  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  cloud and pressure layers), on a new math library (ADR-0057, M34).
 
 - The power button (ADR-0071): pressing it, or an "ACPI shutdown" from a
   hypervisor, shuts FoddiOS down like Start > Shut down; machines with
@@ -63,7 +161,21 @@ release moves it under its version when `develop` is merged into `main`.
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
   refusing paths that would leave it.
+- History of automatic repairs (ADR-0061): healthd writes each fix to
+  `FoddiOS/actions.log`; Settings > System > Health > History lists them.
+- Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
+  minutes while it holds 128 MiB or more is proposed for ending (or ended,
+  under the Automatic rule).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
+- Task Manager Performance view (ADR-0072): live animated charts of the
+  processor (per core), memory, each disk, the network, graphics and the
+  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
+  system calls, transfer rates and up time; new `sys_perf` system call and
+  I/O counters in the block drivers, netd and the display server.
+- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
+  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
+  HTTPS; checked in the network boot test against stand-in servers, not yet
+  tried against the real services.
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
@@ -352,9 +464,15 @@ release moves it under its version when `develop` is merged into `main`.
   when a program ends.
 
 ### Changed
+- The README shows FoddiOS 1.0.0 in English with its default Maestrale dark
+  look, links an English demo video (`docs/media/`), and describes the AI
+  assistant without tying it to one provider (Claude models through the
+  user's API key today, local models in development).
+- Milestone M25 aims at Chromium and open-source Electron sample apps; the
+  official Claude Desktop app is no longer the benchmark (ADR-0013 update).
 - FoddiOS no longer restarts into an update by itself at night: it waits
   for the user to restart from Settings > Updates, unless the new switch
-  is on (ADR-0051).
+  is on (ADR-0077).
 - The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
 - The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
 - The Claude app's mark uses its own indigo instead of a colour close to

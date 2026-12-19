@@ -1,0 +1,10 @@
+[package]
+name = "foddi-frd-client"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Remote Desktop client core: connection, sign-in, pictures and input, without a window system"
+publish = false
+
+[dependencies]
+foddi-frd = { path = "../../libc/frd" }
+foddi-tls = { path = "../../libc/tls" }

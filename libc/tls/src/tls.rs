@@ -101,6 +101,9 @@ impl Default for Buffers {
     }
 }
 
+/// Decides whether the certificate with this SHA-256 is the trusted one.
+pub type Pin<'a> = &'a dyn Fn(&[u8; 32]) -> bool;
+
 /// What the client needs from its environment.
 pub struct Config<'a> {
     /// Host name: sent to the server and checked against its certificate.
@@ -113,6 +116,12 @@ pub struct Config<'a> {
     pub roots: &'a [u8],
     /// Application protocol to ask for (ALPN), e.g. `b"http/1.1"`.
     pub alpn: Option<&'a [u8]>,
+    /// Trust by fingerprint instead of by chain, as SSH does: when set,
+    /// the server's certificate is not checked against `roots`, `host` or
+    /// `now`; the function gets its SHA-256 and says whether this is the
+    /// server the user trusts (or agrees to trust now). The handshake
+    /// still proves that the server holds the certificate's key.
+    pub pin: Option<Pin<'a>>,
 }
 
 /// What a cipher suite needs from the record layer and key schedule.
@@ -604,6 +613,13 @@ fn check_certificate(body: &[u8], cfg: &Config, v12: bool) -> Result<ServerKey, 
         certs[count] = cert;
         count += 1;
     }
+    if let Some(pin) = cfg.pin {
+        let leaf = certs[..count].first().ok_or(Error::BadCertificate)?;
+        if !pin(&crate::cert::fingerprint(leaf)) {
+            return Err(Error::UnknownIssuer);
+        }
+        return ServerKey::from(&x509::Certificate::parse(leaf)?.key);
+    }
     let leaf = x509::verify_chain(&certs[..count], cfg.host, cfg.now, cfg.roots)?;
     ServerKey::from(&leaf.key)
 }
@@ -643,6 +659,12 @@ impl<'b, T: Transport> Client<'b, T> {
         c.handshake(cfg)?;
         c.handshaking = false;
         Ok(c)
+    }
+
+    /// True when application data that already arrived can be read
+    /// without waiting for the transport.
+    pub fn buffered(&self) -> bool {
+        self.plain.0 < self.plain.1 || self.rx_len > self.rec_end
     }
 
     /// The protocol version in use: 0x0304 (TLS 1.3) or 0x0303 (TLS 1.2).

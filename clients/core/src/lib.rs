@@ -1,0 +1,407 @@
+//! The part of a FoddiOS Remote Desktop client that every client shares
+//! (ADR-0063, `docs/abi/frd.md`): the TLS connection with trust by
+//! fingerprint, sign-in, the monitor list, the pictures of the screens
+//! built from frames, acknowledgements, and input messages.
+//!
+//! It has no window system, files or clock of its own: a client for
+//! Windows or FoddiOS, or the headless one used by the tests, gives it a
+//! byte stream and random bytes, calls [`Client::step`] when data waits,
+//! and draws [`Client::screen`] after each [`Event::Frame`].
+
+#![no_std]
+
+extern crate alloc;
+
+mod picture;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use foddi_frd::control::{self, Control, Monitor};
+use foddi_frd::input::{self, Input};
+use foddi_frd::screen::{self, Message};
+use foddi_frd::{HEADER, Header, channel, feature};
+use foddi_tls::tls::{Buffers, Config, Pin, Transport};
+
+pub use foddi_frd::control::{Screen as Place, bye, result};
+pub use foddi_frd::input::{button, lock};
+pub use picture::{Picture, Rect};
+
+/// What this client reads: palette and compressed tiles, copies.
+pub const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED | feature::COPY;
+
+/// What went wrong; the connection is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// The TLS connection failed. `UnknownIssuer` means the server's
+    /// fingerprint was not accepted.
+    Tls(foddi_tls::Error),
+    /// The server closed the connection.
+    Closed,
+    /// The server sent something the protocol does not allow.
+    Protocol(&'static str),
+    /// The server speaks another version of the protocol.
+    Version(u16),
+    /// A message does not fit: a name or password that is too long.
+    TooLong,
+}
+
+impl From<foddi_tls::Error> for Error {
+    fn from(e: foddi_tls::Error) -> Error {
+        Error::Tls(e)
+    }
+}
+
+impl From<foddi_frd::Error> for Error {
+    fn from(_: foddi_frd::Error) -> Error {
+        Error::Protocol("malformed message")
+    }
+}
+
+/// The answer to a sign-in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SignIn {
+    /// Signed in; the server gives at most this many screens.
+    Welcome {
+        max_screens: u8,
+    },
+    Wrong,
+    /// Sign-in is paused: try again after this many seconds.
+    Wait(u16),
+    /// Someone else is connected.
+    InUse,
+    /// Nobody can sign in on this machine yet.
+    Off,
+}
+
+/// What [`Client::step`] found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    /// Nothing to show (a part of a frame, a ping).
+    None,
+    /// The server made new screens: [`Client::screens`] changed and their
+    /// pictures start empty.
+    Layout,
+    /// Screen `screen` shows a new frame; `changed` is the area to draw
+    /// again.
+    Frame { screen: usize, changed: Rect },
+    /// The server ended the session (a `bye` reason).
+    Bye(u8),
+}
+
+/// One screen of the session.
+pub struct Screen {
+    /// Which monitor of the list it is for, and where it is on the
+    /// session's desktop.
+    pub place: Place,
+    /// What it shows.
+    pub picture: Picture,
+    frame: Option<(u32, u32)>,
+    last: u32,
+}
+
+/// A connection to a FoddiOS machine.
+pub struct Client<T: Transport> {
+    tls: foddi_tls::tls::Client<'static, T>,
+    /// The server's name and what both sides can do.
+    pub server: String,
+    pub features: u32,
+    layout_id: u8,
+    screens: Vec<Screen>,
+    /// The message being received.
+    message: Vec<u8>,
+    out: Vec<u8>,
+}
+
+impl<T: Transport> Client<T> {
+    /// Connects over `t`: the TLS handshake, in which `pin` gets the
+    /// SHA-256 of the server's certificate and says whether to go on (a
+    /// client shows it to the user the first time and remembers it), then
+    /// the exchange of names. `name` is this computer's, shown on the
+    /// server.
+    pub fn connect(t: T, random: fn(&mut [u8]), pin: Pin, name: &str) -> Result<Client<T>, Error> {
+        // The buffers live as long as the connection; a client makes few
+        // connections in its life, so they are not taken back.
+        let buffers: &'static mut Buffers = Box::leak(Box::new(Buffers::new()));
+        let cfg = Config { host: "", now: 0, random, roots: &[], alpn: None, pin: Some(pin) };
+        let tls = foddi_tls::tls::Client::connect(t, buffers, &cfg)?;
+        let mut c = Client {
+            tls,
+            server: String::new(),
+            features: 0,
+            layout_id: 0,
+            screens: Vec::new(),
+            message: Vec::new(),
+            out: vec![0; 2048],
+        };
+        c.control(&Control::Hello { version: foddi_frd::VERSION, features: FEATURES, name })?;
+        loop {
+            let (ch, kind) = c.receive()?;
+            if ch != channel::CONTROL {
+                return Err(Error::Protocol("pictures before the welcome"));
+            }
+            match control::parse(kind, &c.message)? {
+                Some(Control::Welcome { version, features, name, .. }) => {
+                    if version != foddi_frd::VERSION {
+                        return Err(Error::Version(version));
+                    }
+                    c.features = features & FEATURES;
+                    c.server = String::from(name);
+                    return Ok(c);
+                }
+                Some(Control::Bye { .. }) => return Err(Error::Closed),
+                Some(_) => return Err(Error::Protocol("no welcome")),
+                None => {}
+            }
+        }
+    }
+
+    /// Signs in. After `Wrong` the same connection takes another try,
+    /// until the server closes it.
+    pub fn sign_in(&mut self, user: &str, password: &[u8]) -> Result<SignIn, Error> {
+        self.control(&Control::SignIn { user, password })?;
+        loop {
+            let (ch, kind) = self.receive()?;
+            if ch != channel::CONTROL {
+                return Err(Error::Protocol("pictures before sign-in"));
+            }
+            match control::parse(kind, &self.message)? {
+                Some(Control::SignedIn { result: r, wait_seconds, max_screens }) => {
+                    return Ok(match r {
+                        result::WELCOME => SignIn::Welcome { max_screens },
+                        result::WRONG => SignIn::Wrong,
+                        result::WAIT => SignIn::Wait(wait_seconds),
+                        result::IN_USE => SignIn::InUse,
+                        result::OFF => SignIn::Off,
+                        _ => return Err(Error::Protocol("unknown sign-in result")),
+                    });
+                }
+                Some(Control::Ping(token)) => self.control(&Control::Pong(token))?,
+                Some(Control::Bye { .. }) => return Err(Error::Closed),
+                Some(_) => return Err(Error::Protocol("no answer to sign-in")),
+                None => {}
+            }
+        }
+    }
+
+    /// Sends this computer's monitors (or the client's windows): the
+    /// server answers with screens, which arrive as [`Event::Layout`].
+    /// Also during a session, when they change.
+    pub fn monitors(&mut self, monitors: &[Monitor]) -> Result<(), Error> {
+        if monitors.is_empty() || monitors.len() > foddi_frd::MAX_MONITORS {
+            return Err(Error::TooLong);
+        }
+        let mut list = [Monitor::default(); foddi_frd::MAX_MONITORS];
+        list[..monitors.len()].copy_from_slice(monitors);
+        self.control(&Control::Monitors { list, count: monitors.len() })
+    }
+
+    /// Names the layout of this computer's keyboard (`it`, `us`, ...), so
+    /// that key positions become the characters printed on its keys.
+    pub fn keyboard(&mut self, layout: &str) -> Result<(), Error> {
+        let mut code = [0u8; 4];
+        if layout.len() > 4 {
+            return Err(Error::TooLong);
+        }
+        code[..layout.len()].copy_from_slice(layout.as_bytes());
+        self.control(&Control::Keyboard(code))
+    }
+
+    /// The screens of the current layout.
+    pub fn screens(&self) -> &[Screen] {
+        &self.screens
+    }
+
+    pub fn screen(&self, i: usize) -> Option<&Screen> {
+        self.screens.get(i)
+    }
+
+    /// True when a message, or part of one, already arrived: `step` will
+    /// not wait long. A client also calls `step` when its socket has
+    /// data.
+    pub fn waiting(&self) -> bool {
+        self.tls.buffered()
+    }
+
+    /// The transport, for a client that waits on its socket.
+    pub fn transport(&mut self) -> &mut T {
+        self.tls.transport()
+    }
+
+    /// Receives one message and acts on it. Waits for the message.
+    pub fn step(&mut self) -> Result<Event, Error> {
+        let (ch, kind) = self.receive()?;
+        if ch == channel::CONTROL {
+            return self.on_control(kind);
+        }
+        let n = ch.wrapping_sub(channel::SCREEN) as usize;
+        if ch < channel::SCREEN || n >= self.screens.len() {
+            // Channels of later versions, and frames of screens that a
+            // new layout removed.
+            return Ok(Event::None);
+        }
+        let Some(msg) = screen::parse(kind, &self.message)? else {
+            return Ok(Event::None);
+        };
+        let layout = self.layout_id;
+        let s = &mut self.screens[n];
+        match msg {
+            Message::Frame { layout_id, frame } => {
+                if layout_id != layout {
+                    // A frame of the layout before: its parts are skipped.
+                    s.frame = None;
+                    return Ok(Event::None);
+                }
+                if s.frame.is_some() {
+                    return Err(Error::Protocol("a frame inside a frame"));
+                }
+                s.frame = Some((frame, 0));
+                s.picture.begin();
+                Ok(Event::None)
+            }
+            Message::Part(part) => {
+                let Some((_, parts)) = s.frame.as_mut() else {
+                    return Ok(Event::None);
+                };
+                s.picture.part(&part).map_err(Error::Protocol)?;
+                *parts += 1;
+                Ok(Event::None)
+            }
+            Message::Done { frame, parts } => {
+                let Some((now, count)) = s.frame.take() else {
+                    return Ok(Event::None);
+                };
+                if frame != now || parts != count {
+                    return Err(Error::Protocol("the end of another frame"));
+                }
+                s.last = frame;
+                let changed = s.picture.end();
+                let size = screen::write_ack(&mut self.out, n as u8, frame, 0)?;
+                self.tls.write(&self.out[..size])?;
+                Ok(Event::Frame { screen: n, changed })
+            }
+            Message::Ack { .. } => Err(Error::Protocol("an acknowledgement from the server")),
+        }
+    }
+
+    fn on_control(&mut self, kind: u8) -> Result<Event, Error> {
+        match control::parse(kind, &self.message)? {
+            Some(Control::Ping(token)) => {
+                self.control(&Control::Pong(token))?;
+                Ok(Event::None)
+            }
+            Some(Control::Screens { layout_id, list, count }) => {
+                self.layout_id = layout_id;
+                self.screens.clear();
+                for place in &list[..count] {
+                    self.screens.push(Screen {
+                        place: *place,
+                        picture: Picture::new(place.w, place.h),
+                        frame: None,
+                        last: 0,
+                    });
+                }
+                Ok(Event::Layout)
+            }
+            Some(Control::Bye { reason, .. }) => Ok(Event::Bye(reason)),
+            Some(Control::Pong(_)) | None => Ok(Event::None),
+            Some(_) => Err(Error::Protocol("a client's message from the server")),
+        }
+    }
+
+    // ---- input ------------------------------------------------------------
+
+    /// A key went down or up: `usage` is its position (USB HID keyboard
+    /// page), `locks` the lock keys now on (`lock` bits).
+    pub fn key(&mut self, usage: u16, down: bool, locks: u8) -> Result<(), Error> {
+        self.input(&Input::Key { usage, down, locks })
+    }
+
+    /// Characters that have no key position (composed, pasted by an
+    /// input method).
+    pub fn text(&mut self, text: &str) -> Result<(), Error> {
+        self.input(&Input::Text(text))
+    }
+
+    /// The pointer is at (`x`, `y`) of screen `screen`, with these
+    /// buttons down (`button` bits).
+    pub fn pointer(&mut self, screen: u8, x: u16, y: u16, buttons: u8) -> Result<(), Error> {
+        self.input(&Input::Pointer { screen, buttons, x, y })
+    }
+
+    /// The wheel turned, in 1/120 of a notch.
+    pub fn wheel(&mut self, screen: u8, dy: i16, dx: i16) -> Result<(), Error> {
+        self.input(&Input::Wheel { screen, dy, dx })
+    }
+
+    /// Releases every key and button: when the client's window loses the
+    /// keyboard.
+    pub fn release_all(&mut self) -> Result<(), Error> {
+        self.input(&Input::ReleaseAll)
+    }
+
+    /// Ends the session.
+    pub fn leave(&mut self) {
+        let _ = self.control(&Control::Bye { reason: bye::USER, text: "" });
+        self.tls.close();
+    }
+
+    // ---- messages ----------------------------------------------------------
+
+    fn control(&mut self, msg: &Control) -> Result<(), Error> {
+        let (kind, n) = control::write(&mut self.out[HEADER..], msg).map_err(|_| Error::TooLong)?;
+        self.send(channel::CONTROL, kind, n)
+    }
+
+    fn input(&mut self, msg: &Input) -> Result<(), Error> {
+        let (kind, n) = input::write(&mut self.out[HEADER..], msg).map_err(|_| Error::TooLong)?;
+        self.send(channel::INPUT, kind, n)
+    }
+
+    /// Sends the message whose body of `n` bytes is in `out` after the
+    /// room for a header.
+    fn send(&mut self, channel: u8, kind: u8, n: usize) -> Result<(), Error> {
+        Header { kind, channel, length: n as u32 }.write(&mut self.out)?;
+        self.tls.write(&self.out[..HEADER + n])?;
+        Ok(())
+    }
+
+    /// Receives a whole message into `message`; returns its channel and
+    /// kind.
+    fn receive(&mut self) -> Result<(u8, u8), Error> {
+        let mut head = [0u8; HEADER];
+        self.fill_head(&mut head)?;
+        let h = Header::parse(&head).ok_or(Error::Protocol("malformed header"))?;
+        let cap = match h.channel {
+            channel::CONTROL => control::cap(h.kind),
+            c if c >= channel::SCREEN => screen::cap(h.kind),
+            _ => 0,
+        };
+        // Kinds this version does not know are skipped up to a limit.
+        let cap = if cap == 0 { control::SKIP_CAP } else { cap };
+        if h.length as usize > cap {
+            return Err(Error::Protocol("a message that is too long"));
+        }
+        self.message.resize(h.length as usize, 0);
+        let mut got = 0;
+        while got < self.message.len() {
+            match self.tls.read(&mut self.message[got..])? {
+                0 => return Err(Error::Closed),
+                n => got += n,
+            }
+        }
+        Ok((h.channel, h.kind))
+    }
+
+    fn fill_head(&mut self, head: &mut [u8; HEADER]) -> Result<(), Error> {
+        let mut got = 0;
+        while got < HEADER {
+            match self.tls.read(&mut head[got..])? {
+                0 => return Err(Error::Closed),
+                n => got += n,
+            }
+        }
+        Ok(())
+    }
+}

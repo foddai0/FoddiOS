@@ -106,6 +106,7 @@ impl HealthCard {
         icon::draw(&mut c, icons::CIRCLE_ALERT, card.x + 18, card.y + 18, 24, color::warning());
         let (title, text) = match p.family {
             1 => ("health.card.cpu", "health.card.cpu.text"),
+            4 => ("health.card.idle", "health.card.idle.text"),
             _ => ("health.card.memory", "health.card.memory.text"),
         };
         let x = card.x + 54;

@@ -196,7 +196,7 @@ fn read_small(boot: &mut Mount, path: &str, out: &mut [u8]) -> Result<usize, i64
 
 static mut COPY_BUF: [u8; BUF_SIZE] = [0; BUF_SIZE];
 
-/// Big working data, kept off the 64 KiB stack.
+/// Big working data, kept off the 128 KiB stack.
 struct Scratch {
     stage2: [u8; 64 * 1024],
     array: [u8; MAX_ENTRIES * ENTRY_SIZE],

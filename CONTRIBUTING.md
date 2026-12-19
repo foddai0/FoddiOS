@@ -34,7 +34,7 @@ Read `CLAUDE.md` (working rules), `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md
 
 - Open pull requests against **`develop`**. `main` only receives release merges from `develop`,
   tagged `vX.Y.Z`.
-- The version lives in `VERSION` (now `0.2.1`), mirrored in `kernel/Cargo.toml` and
+- The version lives in `VERSION` (now `1.0.0`), mirrored in `kernel/Cargo.toml` and
   `libfoddi::VERSION`; `make lint` checks they agree.
 - Add a line for your change under "Unreleased" in `CHANGELOG.md`.
 
@@ -55,7 +55,8 @@ uncommitted changes, and ends with a line naming the commit it checked. Paste th
 pull request. If the branch changes afterwards (a merge of `main`, a fix), run it again.
 
 Building needs the packages listed in `docs/BUILDING.md` (QEMU, OVMF, xorriso, mtools, clang,
-lld, nasm, the MinGW cross compilers for the Windows test programs). A full run takes about
+lld, nasm, the MinGW cross compilers for the Windows test programs, and flex, bison, bc,
+libelf-dev, libssl-dev and cpio for the Linux guest of the virtual machine test). A full run takes about
 35–45 minutes. On Windows, or anywhere with only Docker, run `tools/docker-gate.sh` instead
 (docs/LOCAL-GATE.md).
 
