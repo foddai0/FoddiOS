@@ -9,6 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Windows programs, day 24: 32-bit programs open windows, use the common controls,
   draw, use timers, dialogs, menus, resources and the colour, font and
   file dialogs; the test editor
