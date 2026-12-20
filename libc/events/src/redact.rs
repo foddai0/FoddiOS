@@ -17,10 +17,37 @@ pub const USER_REMOVED: &str = "<user>";
 pub const NAME_REMOVED: &str = "<name removed>";
 pub const ADDRESS_REMOVED: &str = "<address>";
 
-/// Whether the line so far comes from a file-sharing server, whose quoted
-/// names and client addresses may be other people's (LEG12).
+/// Servers whose lines name other people's files, shares, accounts,
+/// machines and addresses: file sharing and remote access (LEG12).
+const SHARING: [&[u8]; 4] = [b"smbd: ", b"nfsd: ", b"remoted: ", b"webadmin: "];
+
+/// Whether the line so far comes from one of the `SHARING` servers, whose
+/// quoted names and client addresses may be other people's.
 fn sharing_line(line: &[u8]) -> bool {
-    line.windows(6).any(|w| w == b"smbd: " || w == b"nfsd: ")
+    SHARING.iter().any(|s| line.windows(s.len()).any(|w| w == *s))
+}
+
+/// Length of an IPv6 address starting at `b` (0 if none): hex digits and
+/// colons with `::`, a hex letter or at least five colons (so a time such
+/// as `21:05:00` is not one), and a dotted IPv4 tail allowed.
+fn ipv6_at(b: &[u8]) -> usize {
+    let len = b.iter().take_while(|c| c.is_ascii_hexdigit() || **c == b':' || **c == b'.').count();
+    let mut s = &b[..len];
+    while s.last().is_some_and(|c| *c == b'.' || *c == b':') && !s.ends_with(b"::") {
+        s = &s[..s.len() - 1];
+    }
+    let colons = s.iter().filter(|c| **c == b':').count();
+    let letters = s.iter().any(|c| c.is_ascii_alphabetic());
+    let double = s.windows(2).any(|w| w == b"::");
+    if colons >= 2 && (double || letters || colons >= 5) { s.len() } else { 0 }
+}
+
+/// Where the quoted text opened by `q` at `b[0]` closes: the first `q`
+/// that is not followed by a letter or digit (so `'Mario's notes'` closes
+/// at the last quote), before the line ends. `None` when it does not close.
+fn closing_quote(b: &[u8], q: u8) -> Option<usize> {
+    let line = b[1..].iter().position(|&c| c == b'\n').map_or(b.len(), |p| p + 1);
+    (1..line).find(|&k| b[k] == q && !b.get(k + 1).is_some_and(|c| c.is_ascii_alphanumeric()))
 }
 
 /// Length of a dotted IPv4 address starting at `b` (0 if none), not
@@ -120,8 +147,11 @@ fn has_dotdot(path: &[u8]) -> bool {
 
 /// Writes `text` into `out` with MAC addresses masked, `user` (when two
 /// letters or longer; under four only as a whole word; any ASCII case)
-/// replaced, quoted paths outside `FoddiOS/` and unquoted paths on the
-/// user's volumes or drives removed. Returns the length written; the text is cut when `out` is
+/// replaced, quoted paths (single or double quotes) outside `FoddiOS/`,
+/// unquoted paths on the user's volumes or drives and network paths
+/// removed, and in the lines of the file-sharing and remote-access servers
+/// every quoted name, the rest of the line after an unclosed quote, and
+/// IPv4 and IPv6 addresses removed. Returns the length written; the text is cut when `out` is
 /// full, never in the middle of a character.
 pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
     let b = text.as_bytes();
@@ -163,29 +193,41 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             i += user.len();
             continue;
         }
-        if b[i] == b'\'' || b[i] == b'"' {
+        let opens = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        if (b[i] == b'\'' || b[i] == b'"') && opens {
             // A quoted path: 'Downloads/x.pdf', '/disk/x' or "C:\a b\x".
             let q = b[i];
-            if let Some(len) = b[i + 1..].iter().position(|&c| c == q || c == b'\n') {
-                let inner = &b[i + 1..i + 1 + len];
-                let closed = b.get(i + 1 + len) == Some(&q);
-                let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
-                let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
-                // In a file-sharing line every quoted text is a file, a share
-                // or an account name, which may be someone else's.
-                let sharing = closed && !system && sharing_line(&b[line_start..i]);
-                if (closed && pathlike && !system) || sharing {
-                    let quote = [q];
-                    let removed = if pathlike { PATH_REMOVED } else { NAME_REMOVED };
-                    if !put(&quote, &mut n)
-                        || !put(removed.as_bytes(), &mut n)
-                        || !put(&quote, &mut n)
-                    {
+            let sharing = sharing_line(&b[line_start..i]);
+            match closing_quote(&b[i..], q) {
+                Some(close) => {
+                    let inner = &b[i + 1..i + close];
+                    let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
+                    let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
+                    // In a file-sharing line every quoted text is a file, a
+                    // share, an account or a machine, maybe someone else's.
+                    if !system && (pathlike || sharing) {
+                        let quote = [q];
+                        let removed = if pathlike { PATH_REMOVED } else { NAME_REMOVED };
+                        if !put(&quote, &mut n)
+                            || !put(removed.as_bytes(), &mut n)
+                            || !put(&quote, &mut n)
+                        {
+                            break;
+                        }
+                        i += close + 1;
+                        continue;
+                    }
+                }
+                None if sharing => {
+                    // Unclosed: the rest of the line may be a name.
+                    let rest = b[i..].iter().position(|&c| c == b'\n').unwrap_or(b.len() - i);
+                    if !put(&[q], &mut n) || !put(NAME_REMOVED.as_bytes(), &mut n) {
                         break;
                     }
-                    i += len + 2;
+                    i += rest;
                     continue;
                 }
+                None => {}
             }
         }
         // An unquoted path, at the start of a word.
@@ -200,7 +242,10 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
                 continue;
             }
             // A client's address in a file-sharing line.
-            let len = ipv4_at(&b[i..]);
+            let len = match ipv6_at(&b[i..]) {
+                0 => ipv4_at(&b[i..]),
+                v6 => v6,
+            };
             if len > 0 && (i == 0 || b[i - 1] != b'.') && sharing_line(&b[line_start..i]) {
                 if !put(ADDRESS_REMOVED.as_bytes(), &mut n) {
                     break;
@@ -319,6 +364,21 @@ mod tests {
         // Versions and longer numbers are not addresses.
         let (o, n) = run("smbd: 1.2.3.4.5 and 1.2.3.4567 SMB 3.1.1", "");
         assert_eq!(&o[..n], b"smbd: 1.2.3.4.5 and 1.2.3.4567 SMB 3.1.1");
+    }
+
+    #[test]
+    fn names_and_addresses_of_others() {
+        let (o, n) = run(
+            "smbd: deleted 'Mario's notes.pdf'\nsecurityd: file 'Downloads/Mario's x.pdf' ok\nremoted: 'Anna-PC' connected from fe80::1234:5678:9abc:def0, 'anna' signed in\nwebadmin: user 'luca' added\nsmbd: renamed 'a\nnfsd: '/Disk/Mario' mounted\nsmbd: at 21:05:00 from ::ffff:10.0.2.2",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "smbd: deleted '<name removed>'\nsecurityd: file '<path removed>' ok\nremoted: '<name removed>' connected from <address>, '<name removed>' signed in\nwebadmin: user '<name removed>' added\nsmbd: renamed '<name removed>\nnfsd: '<path removed>' mounted\nsmbd: at 21:05:00 from <address>"
+        );
+        // Apostrophes inside words are not quotes.
+        let (o, n) = run("healthd: it's fine, l'ora 'x'", "");
+        assert_eq!(&o[..n], b"healthd: it's fine, l'ora 'x'");
     }
 
     #[test]
