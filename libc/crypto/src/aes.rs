@@ -259,7 +259,8 @@ pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 1
 /// the ciphertext, when the tag is wrong.
 pub fn open(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], expected: &[u8]) -> bool {
     let aes = Aes::new(key);
-    if !ct_eq(&tag(&aes, nonce, aad, data), expected) {
+    // A tag may be cut to 12..16 bytes (SP 800-38D section 5.2.1.2).
+    if !(12..=16).contains(&expected.len()) || !ct_eq(&tag(&aes, nonce, aad, data)[..expected.len()], expected) {
         return false;
     }
     ctr_xor(&aes, nonce, data);
