@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -210,6 +210,16 @@ build/win/menus32.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fi
 	mkdir -p build/win
 	i686-w64-mingw32-windres userland/win/fixtures/mingw/menus/menus.rc -O coff -o build/win/menus32-res.o
 	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/menus/menus.c build/win/menus32-res.o -o $@ -lgdi32 -luser32
+
+# The common control tests, built for x86.
+build/win/comctl32.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && i686-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl32-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+build/win/views32.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
 
 # The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
 build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
@@ -1160,13 +1170,31 @@ test-boot: test-deps
 	      "dialogs32.exe: All dialog checks passed" "winrun: dialogs32.exe exited with code 45" \
 	      "menus32.exe: menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus32.exe: menus.exe: menu bar height 22" \
 	      "menus32.exe: menus.exe: accelerators: 2 commands (1201, 1004)" "menus32.exe: menus.exe: All menu checks passed" \
-	      "winrun: menus32.exe exited with code 46" || exit 1; \
+	      "winrun: menus32.exe exited with code 46" \
+	      "comctl32.exe: comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl32.exe: comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl32.exe: comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl32.exe: comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl32.exe: comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl32.exe: comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl32.exe: comctl.exe: All common control checks passed" "winrun: comctl32.exe exited with code 62" \
+	      "views32.exe: views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views32.exe: views.exe: sorted by lParam and by text through the callback" \
+	      "views32.exe: views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views32.exe: views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views32.exe: views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
+	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" || exit 1; \
 	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \

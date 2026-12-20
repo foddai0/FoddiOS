@@ -567,12 +567,16 @@ fn reverse_thunk(at: u64, tag: u64) {
     write(at, &c);
 }
 
-// The common part of the reverse thunks: passes R10 as a fifth argument.
+// The common part of the reverse thunks: passes R10 as a fifth argument
+// and the address of the caller's fifth argument (for procedures with
+// more than four) as a sixth.
 core::arch::global_asm!(
     ".global winrun_proc32",
     "winrun_proc32:",
     "sub rsp, 0x38",
     "mov [rsp + 0x20], r10",
+    "lea rax, [rsp + 0x60]",
+    "mov [rsp + 0x28], rax",
     "call {entry}",
     "add rsp, 0x38",
     "ret",

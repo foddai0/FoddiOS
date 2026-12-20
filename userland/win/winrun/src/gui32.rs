@@ -23,12 +23,15 @@ use alloc::vec::Vec;
 /// converted), or a procedure whose four arguments pass as they are.
 pub const KIND_WNDPROC: u32 = 0;
 pub const KIND_PLAIN: u32 = 1;
+/// A `SUBCLASSPROC`: a window procedure with two more arguments.
+pub const KIND_SUBCLASS: u32 = 2;
 
 const WM_CREATE: u32 = 0x0001;
 const WM_WINDOWPOSCHANGING: u32 = 0x0046;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 const WM_NCCREATE: u32 = 0x0081;
 const WM_NCCALCSIZE: u32 = 0x0083;
+const WM_NOTIFY: u32 = 0x004e;
 
 const GWLP_WNDPROC: i32 = -4;
 const GWLP_HINSTANCE: i32 = -6;
@@ -56,7 +59,7 @@ fn wr64(at: u64, v: u64) {
 
 /// A 32-bit handle or signed value widened, as Windows does (so that -1
 /// stays -1).
-fn wide(v: u32) -> u64 {
+pub fn wide(v: u32) -> u64 {
     v as i32 as i64 as u64
 }
 
@@ -67,12 +70,13 @@ fn user32(name: &str, a: &[u64]) -> u64 {
 // ---- Messages to the program's window procedures ---------------------------
 
 /// A message parameter given to the program in its 32-bit form: the copy,
-/// the 64-bit original and the message.
+/// the 64-bit original, the message and the fields of the structure.
 #[derive(Clone, Copy)]
-struct Converted {
+pub struct Converted {
     copy: u32,
     original: u64,
     message: u32,
+    fields: &'static [Field],
 }
 
 /// Per thread: the converted parameters of the messages being handled.
@@ -88,103 +92,105 @@ fn converted() -> &'static mut Vec<Converted> {
     &mut threads::current().gui32.converted
 }
 
-/// `WINDOWPOS`: hwnd, insert-after, x, y, cx, cy, flags; 40 bytes for x64
-/// programs, 28 for 32-bit ones.
-fn windowpos_to32(p64: u64, p32: u64) {
-    wr(p32, rd64(p64) as u32);
-    wr(p32 + 4, rd64(p64 + 8) as u32);
-    for i in 0..5 {
-        wr(p32 + 8 + 4 * i, rd(p64 + 16 + 4 * i));
-    }
-}
-
-fn windowpos_to64(p32: u64, p64: u64) {
-    wr64(p64, wide(rd(p32)));
-    wr64(p64 + 8, wide(rd(p32 + 4)));
-    for i in 0..5 {
-        wr(p64 + 16 + 4 * i, rd(p32 + 8 + 4 * i));
-    }
-}
+/// `WINDOWPOS`: hwnd, insert-after, x, y, cx, cy, flags; 28 bytes for
+/// 32-bit programs, 40 for x64 ones.
+const WINDOWPOS: &[Field] =
+    &[P(0, 0), P(4, 8), D(8, 16), D(12, 20), D(16, 24), D(20, 28), D(24, 32)];
 
 /// `CREATESTRUCT`: create parameter, instance, menu, parent, cy, cx, y, x,
-/// style, name, class, extended style; 80 bytes for x64 programs, 48 for
-/// 32-bit ones.
-fn createstruct_to32(p64: u64, p32: u64) {
-    wr(p32, rd64(p64) as u32);
-    wr(p32 + 4, win32::module32(rd64(p64 + 8)));
-    wr(p32 + 8, rd64(p64 + 16) as u32);
-    wr(p32 + 12, rd64(p64 + 24) as u32);
-    for i in 0..5 {
-        wr(p32 + 16 + 4 * i, rd(p64 + 32 + 4 * i));
-    }
-    wr(p32 + 36, rd64(p64 + 56) as u32);
-    wr(p32 + 40, rd64(p64 + 64) as u32);
-    wr(p32 + 44, rd(p64 + 72));
-}
+/// style, name, class, extended style; 48 bytes, 80.
+const CREATESTRUCT: &[Field] = &[
+    P(0, 0),
+    M(4, 8),
+    P(8, 16),
+    P(12, 24),
+    D(16, 32),
+    D(20, 36),
+    D(24, 40),
+    D(28, 44),
+    D(32, 48),
+    P(36, 56),
+    P(40, 64),
+    D(44, 72),
+];
 
-/// Calls the program's procedure `target` with a converted parameter.
-fn call_converted(target: u32, hwnd: u64, msg: u32, wp: u64, c: Converted) -> u64 {
-    converted().push(c);
-    let r = call32(target, &[hwnd as u32, msg, wp as u32, c.copy]);
-    converted().pop();
-    r
+/// `NCCALCSIZE_PARAMS` with its `WINDOWPOS` right after it (in both
+/// forms): three rectangles and the pointer, which is set apart.
+const NCCALCSIZE: &[Field] = &[
+    D(0, 0),
+    D(4, 4),
+    D(8, 8),
+    D(12, 12),
+    D(16, 16),
+    D(20, 20),
+    D(24, 24),
+    D(28, 28),
+    D(32, 32),
+    D(36, 36),
+    D(40, 40),
+    D(44, 44),
+];
+
+/// The structure a message's parameter points to, if it differs between
+/// the two forms (window messages and the notifications of the common
+/// controls).
+fn incoming(msg: u32, wp: u64, lp: u64) -> Option<&'static [Field]> {
+    match msg {
+        WM_NCCREATE | WM_CREATE => Some(CREATESTRUCT),
+        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => Some(WINDOWPOS),
+        WM_NCCALCSIZE if wp != 0 => Some(NCCALCSIZE),
+        WM_NOTIFY => Some(crate::cc32::notification(lp)),
+        _ => None,
+    }
 }
 
 /// Called by the reverse thunk of a 32-bit procedure, with its target and
-/// kind in `tag`.
-pub extern "win64" fn proc_entry(hwnd: u64, msg: u64, wp: u64, lp: u64, tag: u64) -> i64 {
+/// kind in `tag` and the caller's further arguments at `more`.
+pub extern "win64" fn proc_entry(
+    hwnd: u64,
+    msg: u64,
+    wp: u64,
+    lp: u64,
+    tag: u64,
+    more: *const u64,
+) -> i64 {
     let target = tag as u32;
+    let kind = (tag >> 32) as u32;
     let msg = msg as u32;
-    let plain = || call32(target, &[hwnd as u32, msg, wp as u32, lp as u32]);
-    let r = if (tag >> 32) as u32 == KIND_PLAIN || lp == 0 {
-        plain()
+    let mut args = [hwnd as u32, msg, wp as u32, lp as u32, 0, 0];
+    let n = if kind == KIND_SUBCLASS {
+        // SAFETY: a SUBCLASSPROC has two more arguments, on the stack.
+        unsafe {
+            args[4] = *more as u32;
+            args[5] = *more.add(1) as u32;
+        }
+        6
     } else {
-        match msg {
-            WM_NCCREATE | WM_CREATE => {
-                let mut cs = [0u32; 12];
-                let copy = cs.as_mut_ptr() as u64;
-                createstruct_to32(lp, copy);
-                call_converted(
-                    target,
-                    hwnd,
-                    msg,
-                    wp,
-                    Converted { copy: copy as u32, original: lp, message: msg },
-                )
+        4
+    };
+    let fields = if kind == KIND_PLAIN || lp == 0 { None } else { incoming(msg, wp, lp) };
+    let r = match fields {
+        None => call32(target, &args[..n]),
+        Some(fields) => {
+            // Room for the largest structure (NMTTDISPINFO), and the
+            // WINDOWPOS of WM_NCCALCSIZE after its rectangles.
+            let mut buf = [0u32; 64];
+            let copy = buf.as_mut_ptr() as u64;
+            to32(fields, lp, copy);
+            let pos64 = if fields.as_ptr() == NCCALCSIZE.as_ptr() { rd64(lp + 48) } else { 0 };
+            if pos64 != 0 {
+                to32(WINDOWPOS, pos64, copy + 52);
+                wr(copy + 48, (copy + 52) as u32);
             }
-            WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => {
-                let mut pos = [0u32; 7];
-                let copy = pos.as_mut_ptr() as u64;
-                windowpos_to32(lp, copy);
-                let c = Converted { copy: copy as u32, original: lp, message: msg };
-                let r = call_converted(target, hwnd, msg, wp, c);
-                windowpos_to64(copy, lp);
-                r
+            converted().push(Converted { copy: copy as u32, original: lp, message: msg, fields });
+            args[3] = copy as u32;
+            let r = call32(target, &args[..n]);
+            converted().pop();
+            to64(fields, copy, lp);
+            if pos64 != 0 {
+                to64(WINDOWPOS, copy + 52, pos64);
             }
-            WM_NCCALCSIZE if wp != 0 => {
-                // NCCALCSIZE_PARAMS: three rectangles, then a WINDOWPOS
-                // pointer.
-                let mut params = [0u32; 13 + 7];
-                let copy = params.as_mut_ptr() as u64;
-                for i in 0..12 {
-                    wr(copy + 4 * i, rd(lp + 4 * i));
-                }
-                let pos64 = rd64(lp + 48);
-                if pos64 != 0 {
-                    windowpos_to32(pos64, copy + 52);
-                    wr(copy + 48, (copy + 52) as u32);
-                }
-                let c = Converted { copy: copy as u32, original: lp, message: msg };
-                let r = call_converted(target, hwnd, msg, wp, c);
-                for i in 0..12 {
-                    wr(lp + 4 * i, rd(copy + 4 * i));
-                }
-                if pos64 != 0 {
-                    windowpos_to64(copy + 52, pos64);
-                }
-                r
-            }
-            _ => plain(),
+            r
         }
     };
     // LRESULT is 32 bits wide here.
@@ -193,34 +199,19 @@ pub extern "win64" fn proc_entry(hwnd: u64, msg: u64, wp: u64, lp: u64, tag: u64
 
 /// The parameter to pass to winrun for a message the program hands on:
 /// the 64-bit original of a converted one (updated with the program's
-/// changes), else the program's value. `after` copies winrun's changes
+/// changes), else the program's value. [`after`] copies winrun's changes
 /// back once it has handled the message.
-fn lparam64(msg: u32, lp: u32) -> (u64, Option<Converted>) {
+pub fn lparam64(msg: u32, lp: u32) -> (u64, Option<Converted>) {
     let Some(&c) = converted().iter().rev().find(|c| c.copy == lp && c.message == msg) else {
         return (wide(lp), None);
     };
-    match msg {
-        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => windowpos_to64(lp as u64, c.original),
-        WM_NCCALCSIZE => {
-            for i in 0..12 {
-                wr(c.original + 4 * i, rd(lp as u64 + 4 * i));
-            }
-        }
-        _ => {}
-    }
+    to64(c.fields, lp as u64, c.original);
     (c.original, Some(c))
 }
 
-fn after(c: Option<Converted>) {
-    let Some(c) = c else { return };
-    match c.message {
-        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => windowpos_to32(c.original, c.copy as u64),
-        WM_NCCALCSIZE => {
-            for i in 0..12 {
-                wr(c.copy as u64 + 4 * i, rd(c.original + 4 * i));
-            }
-        }
-        _ => {}
+pub fn after(c: Option<Converted>) {
+    if let Some(c) = c {
+        to32(c.fields, c.original, c.copy as u64);
     }
 }
 
@@ -535,7 +526,7 @@ fn create_dib_section(a: *const u32) -> u64 {
 /// A field of a structure: its kind, its offset in the 32-bit form and in
 /// the x64 form.
 #[derive(Clone, Copy)]
-enum Field {
+pub enum Field {
     /// 32 bits in both forms.
     D(u64, u64),
     /// 16 bits.
@@ -544,9 +535,11 @@ enum Field {
     P(u64, u64),
     /// A procedure of the program (a hook).
     Proc(u64, u64),
+    /// A module handle.
+    M(u64, u64),
 }
 
-fn to64(fields: &[Field], p32: u64, p64: u64) {
+pub fn to64(fields: &[Field], p32: u64, p64: u64) {
     for &f in fields {
         match f {
             Field::D(a, b) => wr(p64 + b, rd(p32 + a)),
@@ -559,11 +552,12 @@ fn to64(fields: &[Field], p32: u64, p64: u64) {
             }
             Field::P(a, b) => wr64(p64 + b, wide(rd(p32 + a))),
             Field::Proc(a, b) => wr64(p64 + b, win32::proc64(rd(p32 + a), KIND_PLAIN)),
+            Field::M(a, b) => wr64(p64 + b, win32::module64(rd(p32 + a))),
         }
     }
 }
 
-fn to32(fields: &[Field], p64: u64, p32: u64) {
+pub fn to32(fields: &[Field], p64: u64, p32: u64) {
     for &f in fields {
         match f {
             Field::D(a, b) => wr(p32 + a, rd(p64 + b)),
@@ -575,6 +569,7 @@ fn to32(fields: &[Field], p64: u64, p32: u64) {
                 }
             }
             Field::P(a, b) => wr(p32 + a, rd64(p64 + b) as u32),
+            Field::M(a, b) => wr(p32 + a, win32::module32(rd64(p64 + b))),
             Field::Proc(..) => {}
         }
     }
@@ -597,7 +592,7 @@ fn with_struct(a: *const u32, dll: &str, name: &str, fields: &[Field], size64: u
     r
 }
 
-use Field::{D, P, Proc, W};
+pub use Field::{D, M, P, Proc, W};
 
 /// `CHOOSECOLOR`: 36 bytes for 32-bit programs, 72 for x64 ones.
 const CHOOSECOLOR: &[Field] =
@@ -883,8 +878,8 @@ pub const USER32: &[Fn32] = &[
     f("RemoveMenu", "huu", b'u'),
     f("ScreenToClient", "hp", b'u'),
     f("ClientToScreen", "hp", b'u'),
-    f("SendDlgItemMessageA", "hiuui", b'i'),
-    f("SendDlgItemMessageW", "hiuui", b'i'),
+    custom("SendDlgItemMessageA", "hiuui", crate::cc32::send_dlg_item_message_a),
+    custom("SendDlgItemMessageW", "hiuui", crate::cc32::send_dlg_item_message_w),
     f("SetClipboardData", "uh", b'h'),
     f("SetDlgItemInt", "hiuu", b'u'),
     f("SetDlgItemTextA", "hip", b'u'),
@@ -956,8 +951,11 @@ pub const USER32: &[Fn32] = &[
     custom("RegisterClassExW", "p", register_class_ex_w),
     custom("RegisterClassW", "p", register_class_w),
     f("ReleaseDC", "hh", b'i'),
-    f("SendMessageA", "huui", b'i'),
-    f("SendMessageW", "huui", b'i'),
+    custom("SendMessageA", "huui", crate::cc32::send_message_a),
+    custom("SendMessageW", "huui", crate::cc32::send_message_w),
+    f("SetWindowPos", "hhiiiiu", b'u'),
+    custom("TrackMouseEvent", "p", crate::cc32::track_mouse_event_user),
+    f("MapWindowPoints", "hhpu", b'i'),
     f("SetFocus", "h", b'h'),
     custom("SetTimer", "huup", set_timer),
     custom("SetWindowLongA", "hii", set_window_long_a),

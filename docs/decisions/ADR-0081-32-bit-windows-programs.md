@@ -121,6 +121,19 @@ system calls take 64-bit registers.
   in `gui32.rs`; structures without pointers (rectangles, `TEXTMETRIC`,
   `LOGFONT`, `BITMAPINFO`) are the same in both forms. Layouts from
   Microsoft's documentation of each structure.
+- **Common controls** (day 24). Messages a 32-bit program sends to
+  winrun's common controls with a structure holding pointers or handles
+  (`LVITEM`, `LVCOLUMN`, `TVINSERTSTRUCT`, `TVITEM`, `TCITEM`, `HDITEM`,
+  `TBBUTTON` arrays, `TBADDBITMAP`, `TTTOOLINFO`, `TVSORTCB`) are
+  converted by `SendMessage` (by the control's class and the message) and
+  copied back; comparison functions get reverse thunks. Notifications
+  (`WM_NOTIFY`) reach the program converted by their sender's class and
+  code (`NMLISTVIEW`, `NMITEMACTIVATE`, `NMLVDISPINFO`, `NMTREEVIEW`,
+  `NMTVDISPINFO`, `NMTTDISPINFOW`, `NMUPDOWN`, `NMMOUSE`, else `NMHDR`),
+  and the program's changes go back. Only the fields every version of a
+  structure has are copied, so a program's older, shorter version is
+  never written past its end. Subclass procedures take six arguments: the
+  reverse thunks pass the address of the caller's stack arguments too.
 - **Threads** (day 23). In a 32-bit program thread slots (stack and TEBs)
   live below 4 GiB, each with a 32-bit TEB after the 64-bit one; the
   64-bit TEB records it, and FS points at it. Functions that winrun runs

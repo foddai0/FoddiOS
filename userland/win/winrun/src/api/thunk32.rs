@@ -213,6 +213,8 @@ const MSVCRT: &[Fn32] = &[
     f("fopen", "pp", b'p'),
     named("fprintf", "vfprintf", "pp.", b'i'),
     f("fputc", "ip", b'i'),
+    f("fputwc", "ip", b'i'),
+    named("fwprintf", "vfwprintf", "pp.", b'i'),
     f("fputs", "pp", b'i'),
     f("fread", "puup", b'u'),
     f("free", "p", b'v'),
@@ -297,6 +299,7 @@ const DLLS: &[(&str, bool, &[Fn32])] = &[
     ("gdi32.dll", true, crate::gui32::GDI32),
     ("comdlg32.dll", true, crate::gui32::COMDLG32),
     ("shell32.dll", true, crate::gui32::SHELL32),
+    ("comctl32.dll", true, crate::cc32::COMCTL32),
 ];
 
 /// A function a 32-bit program imports: the built-in DLL's index, whether

@@ -305,7 +305,7 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs, day 23 (second part): 32-bit Visual C++ programs
   throw and catch C++ exceptions (`__CxxFrameHandler3` and
   `_CxxThrowException` for x86), with destructors run while unwinding.
-- Windows programs, day 24 (first part): 32-bit programs open windows,
+- Windows programs, day 24: 32-bit programs open windows, use the common controls,
   draw, use timers, dialogs, menus, resources and the colour, font and
   file dialogs; the test editor
   runs as a 32-bit program on the desktop.

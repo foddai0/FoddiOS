@@ -24,6 +24,7 @@
 extern crate alloc;
 
 mod api;
+mod cc32;
 mod clipboard;
 mod comctl;
 mod console;
