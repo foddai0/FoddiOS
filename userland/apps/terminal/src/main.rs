@@ -18,10 +18,11 @@
 //! words a command prints are in the user's language; command names stay
 //! English, as on other systems. Commands and what they print go to the
 //! system log too ("terminal: $ ..." and "terminal: > ..."), so the boot
-//! tests can follow them, except what may be private, which is logged only
-//! as counts: file and folder names and paths (the arguments of `cd`, `ls`
-//! and `cat`, and what `pwd`, `cd`, `ls` and `ps` print), the contents of
-//! files (`cat`), `echo`, and questions to Claude and its answers. (The log
+//! tests can follow them, except what may be private: the paths given to
+//! `cd`, `ls` and `cat` and the names of unknown commands are left out, and
+//! what `pwd`, `cd`, `ls`, `cat` and `ps` print (error messages included),
+//! `echo`, and questions to Claude and its answers are logged only as
+//! counts. (The log
 //! ends up in the journal, which Claude may read for a diagnosis.)
 
 #![no_std]
@@ -73,7 +74,7 @@ const KNOWN: [&str; 14] = [
 const PATH_ARGS: [&str; 5] = ["cd", "ls", "dir", "cat", "type"];
 /// Commands whose output may name files, folders or programs: logged as a
 /// count of lines.
-const COUNTED: [&str; 5] = ["pwd", "cd", "ls", "dir", "ps"];
+const COUNTED: [&str; 7] = ["pwd", "cd", "ls", "dir", "cat", "type", "ps"];
 /// Mounted file systems the terminal connects to, and where their buffers go.
 const MOUNTS: usize = 6;
 const MOUNT_BUF: u64 = 0x1000_0000;
@@ -331,8 +332,13 @@ impl<'a> Term<'a> {
             _ if PATH_ARGS.contains(&name) && command.split_whitespace().nth(1).is_some() => {
                 println!("terminal: $ {name} (a path)")
             }
-            _ if KNOWN.contains(&name) || command.split_whitespace().nth(1).is_none() => {
-                println!("terminal: $ {command}")
+            _ if KNOWN.contains(&name) => println!("terminal: $ {command}"),
+            "" => {}
+            _ if command.split_whitespace().nth(1).is_none() => {
+                println!(
+                    "terminal: $ (an unknown command of {} characters)",
+                    command.chars().count()
+                )
             }
             _ => println!("terminal: $ (a sentence of {} characters)", command.chars().count()),
         }
@@ -415,9 +421,13 @@ impl<'a> Term<'a> {
                 self.implicit = true;
             }
             _ => {
+                // The name may be a file or a path: shown, not logged.
                 let mut t = Text::<200>::new();
                 let _ = write!(t, "{}: {name}", tr(self.lang, "term.not_found"));
+                self.private = Some(0);
                 self.print(t.as_str());
+                self.private = None;
+                println!("terminal: command not found");
             }
         }
     }
@@ -631,12 +641,9 @@ impl<'a> Term<'a> {
             return self.print(tr(self.lang, "term.binary"));
         }
         let text = text.strip_suffix('\n').unwrap_or(text);
-        self.private = Some(0);
         for line in text.split('\n') {
             self.print(line.trim_end_matches('\r'));
         }
-        let shown = self.private.take().unwrap_or(0);
-        println!("terminal: cat showed {shown} line(s)");
         if (got as u64) < file.size {
             self.print(tr(self.lang, "term.cut"));
         }
