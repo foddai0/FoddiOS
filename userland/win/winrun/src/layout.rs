@@ -42,6 +42,8 @@ pub const LAUNCH_BUFFER: u64 = 0x7e20_0000_0000;
 pub const NAMED_BUFFER: u64 = 0x7e40_0000_0000;
 /// One page for a path sent to the shell (ShellExecute).
 pub const SHELL_BUFFER: u64 = 0x7e50_0000_0000;
+/// The buffer shared with netd (Windows Sockets), `libfoddi::net::BUF_SIZE` bytes.
+pub const NET_BUFFER: u64 = 0x7e60_0000_0000;
 /// Mappings of pipes (`pipe`), 64 KiB each.
 pub const PIPES: u64 = 0x7e30_0000_0000;
 pub const PIPE_SLOTS: u64 = 1024;

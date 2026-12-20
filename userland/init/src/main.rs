@@ -373,6 +373,15 @@ fn main() -> i32 {
     let fonts_exe = text_object(FONTS_EXE, 0x5002_0000);
     const SHELL_EXE: &[u8] = b"/boot/shell.exe";
     let shell_exe = text_object(SHELL_EXE, 0x5002_1000);
+    const WINSOCK_EXE: &[u8] = b"/boot/winsock.exe";
+    let winsock_exe = text_object(WINSOCK_EXE, 0x5002_2000);
+    // Windows Sockets reach netd with a badge of their own.
+    let winsock_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
+    // The Windows echo server of the network test (its own netd badge).
+    const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
+    let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
+    let wsserver_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 11).expect("init: mint");
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -941,6 +950,30 @@ fn main() -> i32 {
             [SHELL_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Windows Sockets: name lookups, TCP and UDP on the test network.
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winsock_exe, rights::READ),
+                Grant::only(winsock_net, rights::SEND | rights::GRANT),
+            ],
+            // Bit 62 of argument 3: capability 2 is netd.
+            [WINSOCK_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
+        // Windows Sockets 2 and iphlpapi: an echo server that the host's
+        // checker talks to (network test only, see below).
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(wsserver_exe, rights::READ),
+                Grant::only(wsserver_net, rights::SEND | rights::GRANT),
+            ],
+            [WSSERVER_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -1004,6 +1037,12 @@ fn main() -> i32 {
                     | "winrun"
                     | "net-check"
             )
+        {
+            continue;
+        }
+        // The Windows echo server waits for the host's checker, which only
+        // the network test runs.
+        if !net_test && s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == wsserver_exe)
         {
             continue;
         }

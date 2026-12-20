@@ -118,6 +118,18 @@ pub const fn is_admin(badge: u64) -> bool {
     badge & BADGE_ADMIN != 0
 }
 
+/// netd badges from this value up belong to apps the shell starts (the
+/// badges below it are init's system services). Apps may not take ports
+/// below 1024 or ports the firewall has an allow rule for: those are the
+/// system services' (`EACCES`).
+pub const APP_BADGE_BASE: u64 = 0x1000;
+
+/// Whether `badge` is an app's (not a system service's, not an
+/// administrator's).
+pub const fn is_app(badge: u64) -> bool {
+    !is_admin(badge) && badge >= APP_BADGE_BASE
+}
+
 pub use foddi_netfilter::{Blocked, MAX_RULES, Proto, Reason, Rule, Scope};
 
 /// The firewall's counters and ping policy.
@@ -168,6 +180,23 @@ pub const NET_LISTENING: u64 = 22;
 /// `data[0]` bytes received, `data[1]` bytes sent, `data[2]` frames
 /// received, `data[3]` frames sent, `data[4]` 1 when an address is set.
 pub const NET_COUNTERS: u64 = 23;
+/// netd: a UDP socket on port `data[0]` (0: a free dynamic port).
+/// Reply: `data[0]` the socket id (`NET_WAIT` bit), `data[1]` the local
+/// port (`EADDRINUSE`).
+pub const UDP_OPEN: u64 = 24;
+/// netd: sends a datagram from socket `data[0]`: the 16-byte address in the
+/// buffer, then `data[1]` bytes (at most `UDP_MAX`); `data[2]` the port.
+/// Reply: `data[0]` bytes sent.
+pub const UDP_SENDTO: u64 = 25;
+/// netd: the oldest datagram of socket `data[0]`, at most `data[1]` bytes,
+/// copied after the sender's 16-byte address at the start of the buffer.
+/// Reply: `data[0]` bytes copied, `data[1]` the sender's port, `data[2]`
+/// the datagram's full length; `EAGAIN` when none waits (never blocks).
+pub const UDP_RECVFROM: u64 = 26;
+/// netd: closes UDP socket `data[0]`.
+pub const UDP_CLOSE: u64 = 27;
+/// Largest datagram payload a UDP socket sends or keeps.
+pub const UDP_MAX: usize = 1472;
 /// Largest datagram of a `UDP_EXCHANGE`.
 pub const UDP_EXCHANGE_MAX: usize = 512;
 /// Length of the `NET_STATUS` record.
@@ -180,6 +209,8 @@ pub const ENETDOWN: i64 = -100;
 pub const EHOSTUNREACH: i64 = -113;
 /// No address or route for that family.
 pub const ENETUNREACH: i64 = -101;
+/// A UDP port already has a socket.
+pub const EADDRINUSE: i64 = -98;
 
 /// An IPv4 address in host byte order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -245,7 +276,7 @@ impl Ipv6 {
         self.0 == [0; 16]
     }
 
-    fn words(&self) -> (u64, u64) {
+    pub fn words(&self) -> (u64, u64) {
         let mut hi = [0u8; 8];
         let mut lo = [0u8; 8];
         hi.copy_from_slice(&self.0[..8]);
@@ -710,6 +741,64 @@ impl Net {
         let n = (msg.data[0] as usize).min(out.len()).min(UDP_EXCHANGE_MAX);
         out[..n].copy_from_slice(&self.buf[..n]);
         Ok(n)
+    }
+
+    /// Opens a UDP socket on `port` (0: any); returns (id, local port).
+    pub fn udp_open(&mut self, port: u16) -> Result<(u64, u16), i64> {
+        let mut msg = Message::new(UDP_OPEN);
+        msg.data[0] = port as u64;
+        call(self.server, &mut msg)?;
+        Ok((msg.data[0], msg.data[1] as u16))
+    }
+
+    /// Sends `data` from UDP socket `socket` to `to`:`port`.
+    pub fn udp_sendto(
+        &mut self,
+        socket: u64,
+        to: IpAddr,
+        port: u16,
+        data: &[u8],
+    ) -> Result<usize, i64> {
+        if data.len() > UDP_MAX {
+            return Err(EINVAL);
+        }
+        let addr = match to {
+            IpAddr::V4(v4) => Ipv6::from_v4(v4).0,
+            IpAddr::V6(v6) => v6.0,
+        };
+        self.buf[..16].copy_from_slice(&addr);
+        self.buf[16..16 + data.len()].copy_from_slice(data);
+        let mut msg = Message::new(UDP_SENDTO);
+        msg.data[0] = socket;
+        msg.data[1] = data.len() as u64;
+        msg.data[2] = port as u64;
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0] as usize)
+    }
+
+    /// The oldest datagram of UDP socket `socket`, copied into `out`:
+    /// (bytes copied, sender, sender's port, full length); `EAGAIN` when
+    /// none waits.
+    pub fn udp_recvfrom(
+        &mut self,
+        socket: u64,
+        out: &mut [u8],
+    ) -> Result<(usize, IpAddr, u16, usize), i64> {
+        let mut msg = Message::new(UDP_RECVFROM);
+        msg.data[0] = socket;
+        msg.data[1] = out.len().min(UDP_MAX) as u64;
+        call(self.server, &mut msg)?;
+        let n = (msg.data[0] as usize).min(out.len()).min(UDP_MAX);
+        out[..n].copy_from_slice(&self.buf[16..16 + n]);
+        let from = IpAddr::from_bytes(&self.buf[..16]);
+        Ok((n, from, msg.data[1] as u16, msg.data[2] as usize))
+    }
+
+    /// Closes UDP socket `socket`.
+    pub fn udp_close(&mut self, socket: u64) {
+        let mut msg = Message::new(UDP_CLOSE);
+        msg.data[0] = socket;
+        let _ = call(self.server, &mut msg);
     }
 
     /// Sends an ICMP or ICMPv6 echo; returns the round trip in ms.

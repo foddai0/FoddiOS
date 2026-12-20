@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -149,6 +149,16 @@ build/win/winpos.exe: userland/win/fixtures/mingw/winpos.c
 build/win/fonts.exe: userland/win/fixtures/mingw/fonts.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lole32 -luuid -lshell32 -lgdi32 -luser32
+
+# Windows Sockets: lookups, TCP and UDP on the test network.
+build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lws2_32
+
+# Windows Sockets 2 and iphlpapi: an echo server for the network test.
+build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -liphlpapi -lws2_32
 
 # Shell functions: file information and operations, shortcuts,
 # ShellExecute, the folder browser, dropped files.
@@ -982,8 +992,11 @@ test-boot: test-deps
 	      "shell.exe: shortcut a.lnk -> C:\\ShellTest\\src\\a.txt --view" \
 	      "winrun: shell.exe cannot open 'C:\\ShellTest\\src\\a.txt': not started from the desktop" \
 	      "shell.exe: ShellExecuteEx ran hello.exe (exit code 42)" "shell.exe: folder browser chose C:\\ShellTest\\src" \
-	      "shell.exe: dropped files read" "shell.exe: All shell checks passed" "winrun: shell.exe exited with code 67" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "shell.exe: dropped files read" "shell.exe: All shell checks passed" "winrun: shell.exe exited with code 67" \
+	      "winsock.exe: FoddiOS Sockets 2.2 over netd" "winsock.exe: foddios.test is 10.0.2.2" "winsock.exe: lookups done" \
+	      "winsock.exe: fetched " "winsock.exe: select and a non-blocking socket" "winsock.exe: address helpers and errors" \
+	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" || exit 1; \
+	  ! grep -aq "winsock.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -1236,8 +1249,8 @@ test-boot: test-deps
 	  fi; \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
-	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17017-:7007,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009 && python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "wsserver.exe: echo server listening" 17017 17009' \
 	  QEMU_DISK=build/disk-net-$$fw.img \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
@@ -1257,6 +1270,11 @@ test-boot: test-deps
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
+	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
+	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
+	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
+	      "wsserver.exe: served 3 connections, 120000 bytes echoed, 3 IPv4-mapped" "wsserver.exe: WSAPoll checks done" \
+	      "wsserver.exe: All server checks passed" "winrun: wsserver.exe exited with code 69" \
 	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
 	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
 	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" \
@@ -1486,13 +1504,13 @@ test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
 	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
-	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done; \
 	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
-	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
 	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
 	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \

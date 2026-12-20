@@ -69,6 +69,16 @@ const DISPLAY: Handle = 2;
 /// and folders through it.
 pub const SHELL: Handle = 3;
 pub const SHELL_FLAG: u64 = 1 << 63;
+/// netd (a badge of its own), right after the shell (or the display) when
+/// bit 62 of start argument 3 is set: Windows Sockets use it.
+pub const NET_FLAG: u64 = 1 << 62;
+
+/// The netd capability, when the parent gave one.
+pub fn net_cap() -> Option<Handle> {
+    let start = libfoddi::start_args();
+    (start[3] & NET_FLAG != 0)
+        .then(|| DISPLAY + (start[2] == 1) as Handle + (start[3] & SHELL_FLAG != 0) as Handle)
+}
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
 const DEFAULT_PATH: &str = "/boot/hello.exe";
@@ -192,9 +202,10 @@ fn main() -> i32 {
     // the display capability.
     let start = libfoddi::start_args();
     let shell = (start[3] & SHELL_FLAG != 0) as Handle;
+    let net = (start[3] & NET_FLAG != 0) as Handle;
     api::procapi::adopt_std_handles(
-        start[3] & !SHELL_FLAG,
-        DISPLAY + (start[2] == 1) as Handle + shell,
+        start[3] & !(SHELL_FLAG | NET_FLAG),
+        DISPLAY + (start[2] == 1) as Handle + shell + net,
     );
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");

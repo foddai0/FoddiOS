@@ -214,6 +214,18 @@ release moves it under its version when `develop` is merged into `main`.
   `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
   `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
   and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
+- Windows programs, day 17: Windows Sockets, part 1 (WS2_32). TCP and UDP
+  sockets over netd with blocking and non-blocking calls and `select`,
+  `getaddrinfo`/`GetAddrInfoW`, `gethostbyname`, `getnameinfo`, the
+  address helpers. netd has UDP sockets for programs (`UDP_OPEN` to
+  `UDP_CLOSE`), and Windows programs started from the desktop or by other
+  Windows programs reach the network.
+- Windows programs, day 18: Windows Sockets, part 2 and iphlpapi.
+  `WSAEventSelect` and `WSAWaitForMultipleEvents`, `WSAPoll`,
+  `WSASend`/`WSARecv` with buffer arrays, IPv6 listeners that take IPv4
+  peers; `GetAdaptersAddresses`, `GetAdaptersInfo`, `GetBestRoute`,
+  `GetIfTable2` and `GetNetworkParams` describe the network card. A port
+  opened in Settings > Firewall may now be used by programs.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

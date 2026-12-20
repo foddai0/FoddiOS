@@ -149,3 +149,10 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 ## S7: Settings > Backup (from the legal review of step 2)
 - Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
+
+## Windows sockets (from the legal review of day 17)
+- A per-program network switch in Settings, so the user can deny network access to one Windows program (today every program the shell starts gets a netd capability).
+- A send rate cap for UDP sockets of apps, so a program cannot flood the local network.
+- Free a crashed client's netd sockets when its process exits (today they stay until netd restarts or the 16/32 slots are reused by close).
+- Loopback in netd (127.0.0.1 and ::1), so programs can talk to themselves; bind to loopback is refused until then.
+- Report the real local port of a TCP connection in getsockname (today it is 0 after connect).
