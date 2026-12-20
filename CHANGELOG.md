@@ -299,6 +299,9 @@ release moves it under its version when `develop` is merged into `main`.
   thread-local storage. The 32-bit thunks are generated from the
   functions' signatures; the kernel gives each thread an FS base
   (`set_fs_base`) for the 32-bit TEB.
+- Windows programs, day 23 (first part): 32-bit programs handle
+  exceptions with `__try`/`__except`/`__finally` (the x86 SEH chain and
+  `_except_handler3`), including processor exceptions, and run threads.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

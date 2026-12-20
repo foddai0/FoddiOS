@@ -67,9 +67,22 @@ system calls take 64-bit registers.
   bounds, `Self`, ids, TLS array, PEB and last error, which the
   dispatcher keeps in step with the 64-bit TEB's. The image's static TLS
   and its callbacks are read from the 32-bit TLS directory.
-- **Exceptions.** Until 32-bit structured exception handling exists
-  (day 23), a CPU exception in 32-bit code ends the program with the
-  exception's code, as an unhandled exception does on Windows.
+- **Exceptions** (day 23). The x86 model: a chain of registration
+  records on the stack, its head at `FS:[0]`. `RaiseException`, CPU
+  exceptions in 32-bit code and `RtlUnwind` walk it in winrun (`seh32.rs`)
+  and call each handler through `call32`; a handler that takes the
+  exception continues the program from a context (`resume32`, an
+  interrupt return into 32-bit code). msvcrt's `_except_handler3`, the
+  language handler of `__try` blocks, is winrun's own: filters and
+  `__finally` blocks run with EBP set to their frame. The gate keeps the
+  caller's EBX, ESI, EDI and EBP so that `RaiseException` can capture and
+  continue its caller's context. An exception no handler takes ends the
+  program with its code, as an unhandled exception does on Windows.
+- **Threads** (day 23). In a 32-bit program thread slots (stack and TEBs)
+  live below 4 GiB, each with a 32-bit TEB after the 64-bit one; the
+  64-bit TEB records it, and FS points at it. Functions that winrun runs
+  without its lock for x64 programs (locks, waits) run without it for
+  32-bit ones too.
 - **Tests.** The first program is made by hand with `nasm -f bin`
   (`userland/win/fixtures/pe32/calc32.asm`): no 32-bit linker is needed.
   Its result depends on one-byte `inc`/`dec`, which are REX prefixes in
