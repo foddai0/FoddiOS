@@ -481,7 +481,7 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
 
 # Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
 # to the top, make it a floating pill (which also picks one-colour icons)
-# with round icons, then put everything back: bar, coloured rounded
+# with round icons, try the soft icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
   move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
@@ -491,6 +491,8 @@ TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_pag
   move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
   dump:build/screen-taskbar-floating-$$fw.ppm \
   move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:966,471 press release until:taskbar_top_floating,_soft_icons wait:1 \
+  dump:build/screen-taskbar-soft-$$fw.ppm \
   move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
   move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
   move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
