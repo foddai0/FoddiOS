@@ -495,7 +495,7 @@ TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_pag
   dump:build/screen-taskbar-minimal-$$fw.ppm \
   move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
   move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
-  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_bottom_docked wait:1 \
   dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
@@ -1329,7 +1329,7 @@ test-boot: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1647,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \

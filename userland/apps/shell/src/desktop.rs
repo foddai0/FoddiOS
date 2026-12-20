@@ -1283,12 +1283,8 @@ impl<'a> Desktop<'a> {
         let first = self.start_rect();
         let g = self.geom;
         let (x, y) = (self.origin.0 + g.strip.x + first.x, self.origin.1 + g.strip.y + first.y);
-        if g.cfg == Taskbar::DEFAULT {
-            println!("shell: taskbar buttons at {x},{y}, Start menu above");
-        } else {
-            let style = if g.cfg.floating { "floating" } else { "docked" };
-            println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
-        }
+        let style = if g.cfg.floating { "floating" } else { "docked" };
+        println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
