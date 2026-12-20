@@ -644,7 +644,8 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # app to the stand-in service of tools/nethelper.py. The Calculator (window
 # content at 326,80) adds 12 + 30 from the keyboard, switches to Scientific
 # and works out 2^10 - sqrt(9) (1.021 in Italian). Weather (content at
-# 72,80) looks up "cagliari", opens the first place, saves it with the
+# 72,80) looks up "cagliari", opens the first place, scrolls down to the
+# hour-by-hour list, saves it with the
 # star, opens the map, switches to the temperature layer, clicks a point
 # and asks for the forecast there; the host then checks the saved place in
 # FoddiOS/weather.conf.
@@ -656,6 +657,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   app:weather until:weather:_ready wait:1 \
   move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
   move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:500,600 wheel:8 until:weather:_page_scrolled_to wait:1 dump:build/screen-weather-hours-$$fw.ppm \
   move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
   move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
@@ -1121,10 +1123,11 @@ test-boot: test-deps
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
 	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
-	      "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
+	      "weather: page scrolled to" "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
 	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
 	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-map-$$fw.ppm has=6383c6 || exit 1; \
 	  mtype -i build/disk-apps-$$fw.img ::/FoddiOS/weather.conf | grep -q '^place=Cagliari|Sardegna, Italia|39.23|9.12' || { echo "weather.conf: no saved place"; exit 1; }; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \

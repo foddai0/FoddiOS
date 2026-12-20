@@ -195,7 +195,7 @@ release moves it under its version when `develop` is merged into `main`.
   public price lists.
 - Calculator app (standard and scientific, memory, history, degrees, radians
   and grads) and Weather app with Open-Meteo data (place search, saved places,
-  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  48-hour and 10-day forecasts, an hour-by-hour list, a world map with wind, temperature, rain,
   cloud and pressure layers), on a new math library (ADR-0057, M34).
 - History of automatic repairs (ADR-0061): healthd writes each fix to
   `FoddiOS/actions.log`; Settings > System > Health > History lists them.
