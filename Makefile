@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -220,6 +220,21 @@ build/win/comctl32.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_
 build/win/views32.exe: userland/win/fixtures/mingw/views.c
 	mkdir -p build/win
 	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# The installer test (day 25): fnotes.exe and its readme packed into a
+# cabinet, appended to the setup.c stub by our own packer (tools/winpack.py).
+INSTALLER_DIR := userland/win/fixtures/mingw/installer
+build/win/fnotes.exe: $(INSTALLER_DIR)/fnotes.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+build/win/fnsetup.exe: $(INSTALLER_DIR)/setup.c build/win/fnotes.exe $(INSTALLER_DIR)/leggimi.txt tools/winpack.py
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(INSTALLER_DIR)/setup.c -o build/win/fnsetup-stub.exe -lcabinet -ladvapi32 -lshell32 -lole32 -luuid
+	python3 tools/winpack.py cab build/win/fnotes.cab fnotes.exe=build/win/fnotes.exe 'docs\leggimi.txt=$(INSTALLER_DIR)/leggimi.txt'
+	python3 tools/winpack.py setup build/win/fnsetup-stub.exe build/win/fnotes.cab $@
+build/win/installcheck.exe: $(INSTALLER_DIR)/installcheck.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ladvapi32 -lshell32 -lole32 -luuid
 
 # The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
 build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
@@ -1194,6 +1209,13 @@ test-boot: test-deps
 	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
 	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
 	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "installcheck.exe: setup.exe: cabinet of 20272 bytes, 1 folder(s), 2 file(s)" \
+	      "installcheck.exe: setup.exe: extracted 2 file(s) to C:\\Program Files\\Foddi Notes" "installcheck.exe: setup.exe: Uninstall key written" \
+	      "installcheck.exe: installcheck.exe: installed program 'Foddi Notes' (FoddiNotes)" \
+	      "installcheck.exe: installcheck.exe: Start menu shortcut to C:\\Program Files\\Foddi Notes\\fnotes.exe" \
+	      "installcheck.exe: fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe, readme 'Foddi Notes 1.0 - file di prova'" \
+	      "installcheck.exe: uninstall.exe: removed 3 file(s) and C:\\Program Files\\Foddi Notes" \
+	      "installcheck.exe: installcheck.exe: installed, run and uninstalled cleanly" "winrun: installcheck.exe exited with code 72" \
 	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
 	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
 	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" || exit 1; \
@@ -1202,7 +1224,7 @@ test-boot: test-deps
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|installcheck.exe: FAILED\|setup.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
