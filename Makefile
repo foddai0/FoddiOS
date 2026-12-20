@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -193,6 +193,12 @@ build/win/seh32.exe: userland/win/fixtures/seh.c build/win/x86/kernel32.lib buil
 build/win/cxx32.exe: userland/win/fixtures/vcxx.cpp build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
 	clang++ --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/cxx32.obj
 	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/cxx32.obj build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
+
+# xnote.exe built for x86: the desktop test's second editing run uses it.
+build/win/xnote32.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote32-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
 
 # The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
 build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
@@ -547,8 +553,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
-# the window with a key after it ends. Then a Windows GUI program: the last
-# file of System is xnote.exe (a small editor with a menu bar), opened at
+# the window with a key after it ends. Then a Windows GUI program: the file
+# above the last one of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
 # line, save it with Ctrl+S, open the font dialog (Ctrl+T) and the
 # colour dialog (Ctrl+K) and accept both with Enter, open the file in the
@@ -556,8 +562,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
-# The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
-# process, pastes it from the system clipboard at the start of xnote.txt,
+# The line was copied (Ctrl+A, Ctrl+C) before: xnote32.exe (the same
+# editor built for x86, the last file of System; xnote.exe is the one
+# above it), a new process, pastes it from the system clipboard at the start of xnote.txt,
 # selects the second line with Shift+End and types over it, then adds "!"
 # at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
 # keyboard layout is switched to Italian on the taskbar (at 1150,776), so
@@ -565,7 +572,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # "Ciao da FoddiOS\r\nfineè@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
-# This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
+# xnote32.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
 # waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
@@ -579,7 +586,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
-  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end up ret until:xnote.exe:_ready wait:1.5 \
   move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   ctrl-t until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
@@ -1199,7 +1206,8 @@ test-boot: test-deps
 	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
-	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
+	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
+	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
 	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
 	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \

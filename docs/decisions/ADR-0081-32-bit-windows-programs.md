@@ -104,6 +104,23 @@ system calls take 64-bit registers.
   already used by `api::cxx`. `_except_handler4`, which only Visual C++
   emits, is not done yet: clang uses `_except_handler3` even with stack
   protection, so there is no program to test it with.
+- **Windows** (day 24). winrun's window manager keeps procedures as
+  64-bit addresses. A window or timer procedure of a 32-bit program gets
+  a reverse thunk in the thunk area (from `AREA + 0x8_0000`, 32 bytes
+  each): 64-bit code that loads the procedure and its kind into R10 and
+  jumps to common code, which calls `gui32::proc_entry` with them as a
+  fifth argument; it calls the procedure through `call32`. The program
+  gets its own procedure back from `GetWindowLong(GWL_WNDPROC)`, and a
+  stub for a procedure of winrun's (a built-in class). Messages whose
+  parameter points to a structure with pointers or handles
+  (`CREATESTRUCT`, `WINDOWPOS`, `NCCALCSIZE_PARAMS`) reach the program in
+  the 32-bit form; when it passes one on to `DefWindowProc` or
+  `CallWindowProc`, winrun gets the 64-bit original with the program's
+  changes. `WNDCLASS(EX)`, `MSG`, `PAINTSTRUCT`, the common dialogs'
+  structures and `BITMAP` are converted field by field by the adapters
+  in `gui32.rs`; structures without pointers (rectangles, `TEXTMETRIC`,
+  `LOGFONT`, `BITMAPINFO`) are the same in both forms. Layouts from
+  Microsoft's documentation of each structure.
 - **Threads** (day 23). In a 32-bit program thread slots (stack and TEBs)
   live below 4 GiB, each with a 32-bit TEB after the 64-bit one; the
   64-bit TEB records it, and FS points at it. Functions that winrun runs

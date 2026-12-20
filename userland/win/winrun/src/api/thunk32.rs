@@ -75,6 +75,8 @@ const KERNEL32: &[Fn32] = &[
     f("AcquireSRWLockShared", "p", b'v'),
     f("CloseHandle", "h", b'u'),
     f("CreateEventA", "puup", b'h'),
+    f("CreateFileA", "puupuuh", b'h'),
+    f("CreateFileW", "puupuuh", b'h'),
     f("CreateEventW", "puup", b'h'),
     f("CreateMutexA", "pup", b'h'),
     f("CreateMutexW", "pup", b'h'),
@@ -95,6 +97,7 @@ const KERNEL32: &[Fn32] = &[
     f("GetCurrentThreadId", "", b'u'),
     f("GetExitCodeThread", "hp", b'u'),
     f("GetThreadId", "h", b'u'),
+    f("GetFileSize", "hp", b'u'),
     f("GetLastError", "", b'u'),
     f("GetModuleHandleA", "p", b'm'),
     f("GetModuleHandleW", "p", b'm'),
@@ -122,6 +125,7 @@ const KERNEL32: &[Fn32] = &[
     f("LeaveCriticalSection", "p", b'v'),
     f("LoadLibraryA", "p", b'm'),
     f("LoadLibraryW", "p", b'm'),
+    f("ReadFile", "hpupp", b'u'),
     f("ReleaseMutex", "h", b'u'),
     f("ReleaseSRWLockExclusive", "p", b'v'),
     f("ReleaseSRWLockShared", "p", b'v'),
@@ -278,6 +282,8 @@ const DLLS: &[(&str, bool, &[Fn32])] = &[
     ("vcruntime140.dll", false, VCRUNTIME140),
     ("user32.dll", true, crate::gui32::USER32),
     ("gdi32.dll", true, crate::gui32::GDI32),
+    ("comdlg32.dll", true, crate::gui32::COMDLG32),
+    ("shell32.dll", true, crate::gui32::SHELL32),
 ];
 
 /// A function a 32-bit program imports: the built-in DLL's index, whether

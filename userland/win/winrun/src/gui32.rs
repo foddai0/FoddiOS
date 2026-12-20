@@ -514,6 +514,179 @@ fn create_dib_section(a: *const u32) -> u64 {
     r
 }
 
+// ---- Structures copied field by field ---------------------------------------
+
+/// A field of a structure: its kind, its offset in the 32-bit form and in
+/// the x64 form.
+#[derive(Clone, Copy)]
+enum Field {
+    /// 32 bits in both forms.
+    D(u64, u64),
+    /// 16 bits.
+    W(u64, u64),
+    /// A pointer or handle (widened as a signed value).
+    P(u64, u64),
+    /// A procedure of the program (a hook).
+    Proc(u64, u64),
+}
+
+fn to64(fields: &[Field], p32: u64, p64: u64) {
+    for &f in fields {
+        match f {
+            Field::D(a, b) => wr(p64 + b, rd(p32 + a)),
+            Field::W(a, b) => {
+                // SAFETY: inside both structures.
+                unsafe {
+                    ((p64 + b) as *mut u16)
+                        .write_unaligned(((p32 + a) as *const u16).read_unaligned())
+                }
+            }
+            Field::P(a, b) => wr64(p64 + b, wide(rd(p32 + a))),
+            Field::Proc(a, b) => wr64(p64 + b, win32::proc64(rd(p32 + a), KIND_PLAIN)),
+        }
+    }
+}
+
+fn to32(fields: &[Field], p64: u64, p32: u64) {
+    for &f in fields {
+        match f {
+            Field::D(a, b) => wr(p32 + a, rd(p64 + b)),
+            Field::W(a, b) => {
+                // SAFETY: inside both structures.
+                unsafe {
+                    ((p32 + a) as *mut u16)
+                        .write_unaligned(((p64 + b) as *const u16).read_unaligned())
+                }
+            }
+            Field::P(a, b) => wr(p32 + a, rd64(p64 + b) as u32),
+            Field::Proc(..) => {}
+        }
+    }
+}
+
+/// Calls `dll!name` with a structure converted from the 32-bit form at
+/// argument 0 (`size64` bytes in the x64 form, its size field first), and
+/// copies it back.
+fn with_struct(a: *const u32, dll: &str, name: &str, fields: &[Field], size64: u32) -> u64 {
+    let p32 = arg(a, 0) as u64;
+    if p32 == 0 {
+        return call_export(dll, name, &[0]);
+    }
+    let mut buf = [0u64; 24];
+    let b = buf.as_mut_ptr() as u64;
+    wr(b, size64);
+    to64(fields, p32, b);
+    let r = call_export(dll, name, &[b]);
+    to32(fields, b, p32);
+    r
+}
+
+use Field::{D, P, Proc, W};
+
+/// `CHOOSECOLOR`: 36 bytes for 32-bit programs, 72 for x64 ones.
+const CHOOSECOLOR: &[Field] =
+    &[P(4, 8), P(8, 16), D(12, 24), P(16, 32), D(20, 40), P(24, 48), Proc(28, 56), P(32, 64)];
+
+/// `CHOOSEFONT`: 60 bytes, 104.
+const CHOOSEFONT: &[Field] = &[
+    P(4, 8),
+    P(8, 16),
+    P(12, 24),
+    D(16, 32),
+    D(20, 36),
+    D(24, 40),
+    P(28, 48),
+    Proc(32, 56),
+    P(36, 64),
+    P(40, 72),
+    P(44, 80),
+    W(48, 88),
+    D(52, 92),
+    D(56, 96),
+];
+
+/// `OPENFILENAME`: 76 or 88 bytes, 136 or 152.
+const OPENFILENAME: &[Field] = &[
+    P(4, 8),
+    P(8, 16),
+    P(12, 24),
+    P(16, 32),
+    D(20, 40),
+    D(24, 44),
+    P(28, 48),
+    D(32, 56),
+    P(36, 64),
+    D(40, 72),
+    P(44, 80),
+    P(48, 88),
+    D(52, 96),
+    W(56, 100),
+    W(58, 102),
+    P(60, 104),
+    P(64, 112),
+    Proc(68, 120),
+    P(72, 128),
+];
+
+fn choose_color_w(a: *const u32) -> u64 {
+    with_struct(a, "comdlg32.dll", "ChooseColorW", CHOOSECOLOR, 72)
+}
+
+fn choose_font_w(a: *const u32) -> u64 {
+    with_struct(a, "comdlg32.dll", "ChooseFontW", CHOOSEFONT, 104)
+}
+
+fn open_file_name(a: *const u32, name: &str) -> u64 {
+    let p32 = arg(a, 0) as u64;
+    let size = if p32 != 0 && rd(p32) >= 88 { 152 } else { 136 };
+    with_struct(a, "comdlg32.dll", name, OPENFILENAME, size)
+}
+
+fn get_open_file_name_a(a: *const u32) -> u64 {
+    open_file_name(a, "GetOpenFileNameA")
+}
+
+fn get_open_file_name_w(a: *const u32) -> u64 {
+    open_file_name(a, "GetOpenFileNameW")
+}
+
+fn get_save_file_name_a(a: *const u32) -> u64 {
+    open_file_name(a, "GetSaveFileNameA")
+}
+
+fn get_save_file_name_w(a: *const u32) -> u64 {
+    open_file_name(a, "GetSaveFileNameW")
+}
+
+/// `GetObject(object, size, out)`: a `BITMAP` (24 bytes here, 32 for x64
+/// programs) holds a pointer; the other structures are the same in both.
+fn get_object(a: *const u32, name: &str) -> u64 {
+    let (h, size, out) = (wide(arg(a, 0)), arg(a, 1), arg(a, 2) as u64);
+    if size != 24 || out == 0 {
+        return call_export("gdi32.dll", name, &[h, size as u64, out]);
+    }
+    let mut bm = [0u64; 4];
+    let b = bm.as_mut_ptr() as u64;
+    let r = call_export("gdi32.dll", name, &[h, 32, b]);
+    if r == 32 {
+        for i in 0..4 {
+            wr(out + 4 * i, rd(b + 4 * i));
+        }
+        wr(out + 16, rd(b + 16));
+        wr(out + 20, rd64(b + 24) as u32);
+        return 24;
+    }
+    r
+}
+
+fn get_object_a(a: *const u32) -> u64 {
+    get_object(a, "GetObjectA")
+}
+
+fn get_object_w(a: *const u32) -> u64 {
+    get_object(a, "GetObjectW")
+}
+
 // ---- The tables -------------------------------------------------------------
 
 /// USER32.dll (`stdcall`).
@@ -616,6 +789,8 @@ pub const GDI32: &[Fn32] = &[
     f("DeleteObject", "h", b'u'),
     f("Ellipse", "hiiii", b'u'),
     f("GetDeviceCaps", "hi", b'i'),
+    custom("GetObjectA", "hip", get_object_a),
+    custom("GetObjectW", "hip", get_object_w),
     f("GetPixel", "hii", b'u'),
     f("GetStockObject", "i", b'h'),
     f("GetTextExtentPoint32A", "hpip", b'u'),
@@ -634,3 +809,18 @@ pub const GDI32: &[Fn32] = &[
     f("TextOutA", "hiipi", b'u'),
     f("TextOutW", "hiipi", b'u'),
 ];
+
+/// COMDLG32.dll (`stdcall`).
+pub const COMDLG32: &[Fn32] = &[
+    custom("ChooseColorW", "p", choose_color_w),
+    custom("ChooseFontW", "p", choose_font_w),
+    f("CommDlgExtendedError", "", b'u'),
+    custom("GetOpenFileNameA", "p", get_open_file_name_a),
+    custom("GetOpenFileNameW", "p", get_open_file_name_w),
+    custom("GetSaveFileNameA", "p", get_save_file_name_a),
+    custom("GetSaveFileNameW", "p", get_save_file_name_w),
+];
+
+/// SHELL32.dll (`stdcall`).
+pub const SHELL32: &[Fn32] =
+    &[f("ShellExecuteA", "hppppi", b'h'), f("ShellExecuteW", "hppppi", b'h')];
