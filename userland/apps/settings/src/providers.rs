@@ -24,7 +24,7 @@ const CHECKED: &str = "2026-12-19";
 
 /// The services the page can add: kind, name on the button, the name
 /// proposed for the agent, the notice shown before saving.
-const KINDS: [(Provider, &str, &str, &str); 3] = [
+const KINDS: [(Provider, &str, &str, &str); 4] = [
     (Provider::OpenAi, "settings.agents.kind.openai", "OpenAI", "settings.agents.notice.openai"),
     (
         Provider::Moonshot,
@@ -33,8 +33,11 @@ const KINDS: [(Provider, &str, &str, &str); 3] = [
         "settings.agents.notice.moonshot",
     ),
     (Provider::Custom, "settings.agents.kind.custom", "", "settings.agents.notice.custom"),
+    (Provider::Local, "settings.agents.kind.local", "", "settings.agents.notice.local"),
 ];
 const CUSTOM: usize = 2;
+/// A model on this computer (ADR-0055): no host, no key.
+const LOCAL: usize = 3;
 
 /// The tasks whose agents the system really follows today. The others
 /// still go to Claude and are not offered, so the page promises nothing
@@ -102,7 +105,11 @@ impl Form {
     /// Whether the form has this field: only a service of the user's own
     /// choice has a host and a path to enter.
     fn has(&self, field: usize) -> bool {
-        self.kind == CUSTOM || (field != F_HOST && field != F_PATH)
+        match field {
+            F_HOST | F_PATH => self.kind == CUSTOM,
+            F_KEY => self.kind != LOCAL,
+            _ => true,
+        }
     }
 
     fn rect(&self, field: usize) -> Rect {
@@ -119,7 +126,14 @@ impl Form {
     }
 
     fn complete(&self) -> bool {
-        self.key_len > 0 && (0..4).all(|i| !self.has(i) || !self.text[i].as_str().is_empty())
+        (self.key_len > 0 || !self.has(F_KEY))
+            && (0..4).all(|i| !self.has(i) || !self.text[i].as_str().is_empty())
+    }
+
+    /// Where the last field of the form ends.
+    fn fields_bottom(&self) -> i32 {
+        let last = if self.has(F_KEY) { F_KEY } else { F_MODEL };
+        self.rect(last).bottom()
     }
 
     fn wipe(&mut self) {
@@ -182,7 +196,7 @@ fn remove_rect(row: usize) -> Rect {
 }
 
 fn add_rect(kind: usize) -> Rect {
-    let (x, w) = [(120, 100), (228, 170), (406, CONTENT_W - 406)][kind];
+    let (x, w) = [(108, 76), (190, 148), (344, 132), (482, CONTENT_W - 482)][kind];
     Rect::new(CONTENT_X + x, ADD_Y, w, 34)
 }
 
@@ -354,6 +368,8 @@ impl Settings<'_> {
             return;
         }
         let saved = match (self.providers.form.as_ref(), self.claude.as_mut()) {
+            // A model on this computer has no key.
+            (Some(form), _) if !form.has(F_KEY) => Ok(true),
             (Some(form), Some(cl)) => {
                 let key = core::str::from_utf8(&form.key[..form.key_len]).unwrap_or("");
                 cl.set_agent_key(slot, key)
@@ -362,7 +378,8 @@ impl Settings<'_> {
         };
         match saved {
             Ok(_) => {
-                println!("settings: agents: agent {slot} ({}) added with its key", kind.word())
+                let with = if kind == Provider::Local { "" } else { " with its key" };
+                println!("settings: agents: agent {slot} ({}) added{with}", kind.word())
             }
             Err(e) => {
                 println!("settings: agents: the key of agent {slot} was not saved (error {e})")
@@ -512,7 +529,9 @@ impl Settings<'_> {
                 color::muted(),
             );
             let has_key = p.with_key & (1 << slot) != 0;
-            let (status, col) = if has_key {
+            let (status, col) = if a.kind == Provider::Local {
+                ("settings.agents.key.local", color::muted())
+            } else if has_key {
                 ("settings.agents.key.saved", color::muted())
             } else {
                 ("settings.agents.key.none", color::danger())
@@ -590,6 +609,12 @@ impl Settings<'_> {
                 continue;
             }
             let r = form.rect(i);
+            // A local model is named by its file, as the Models app lists it.
+            let label = if i == F_MODEL && form.kind == LOCAL {
+                "settings.agents.field.file"
+            } else {
+                label
+            };
             f.regular14.draw(c, r.x + 2, r.y - 8, tr(l, label), color::muted());
             let focused = form.focus == i;
             if i == F_KEY {
@@ -607,7 +632,7 @@ impl Settings<'_> {
             }
         }
         // Where the requests go, before anything is saved.
-        let top = form.rect(F_KEY).bottom() + 14;
+        let top = form.fields_bottom() + 14;
         let card = Rect::new(CONTENT_X, top, CONTENT_W, BUTTONS_Y - 34 - top);
         Self::card(c, card, State::Normal);
         f.medium14.draw(
@@ -618,9 +643,11 @@ impl Settings<'_> {
             color::foreground(),
         );
         let mut text = Text::<1600>::new();
-        let _ =
-            write!(text, "{} {}", tr(l, KINDS[form.kind].3), tr(l, "settings.agents.notice.sent"));
-        if form.kind != CUSTOM {
+        let _ = write!(text, "{}", tr(l, KINDS[form.kind].3));
+        if form.kind != LOCAL {
+            let _ = write!(text, " {}", tr(l, "settings.agents.notice.sent"));
+        }
+        if form.kind != CUSTOM && form.kind != LOCAL {
             // What FoddiOS says about a known service was read on a day.
             let _ = write!(
                 text,

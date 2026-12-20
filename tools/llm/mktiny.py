@@ -464,7 +464,7 @@ def bpe_vocab():
 
 # ------------------------------------------------------------- models ---
 
-def build(name, rng, arch, tok, types, dim, heads, kv_heads, ffn, layers, base, tied):
+def build(name, rng, arch, tok, types, dim, heads, kv_heads, ffn, layers, base, tied, context=128):
     hd = dim // heads
     if tok == "spm":
         vocab = spm_vocab()
@@ -473,7 +473,7 @@ def build(name, rng, arch, tok, types, dim, heads, kv_heads, ffn, layers, base, 
         vocab, merges = bpe_vocab()
     nv = len(vocab)
     meta = [("general.architecture", arch), ("general.name", name),
-            (f"{arch}.context_length", 128), (f"{arch}.embedding_length", dim),
+            (f"{arch}.context_length", context), (f"{arch}.embedding_length", dim),
             (f"{arch}.block_count", layers), (f"{arch}.feed_forward_length", ffn),
             (f"{arch}.attention.head_count", heads), (f"{arch}.attention.head_count_kv", kv_heads),
             (f"{arch}.attention.layer_norm_rms_epsilon", 1e-5), (f"{arch}.rope.freq_base", float(base)),
@@ -588,6 +588,17 @@ def main():
         with open(f"{out}/{name}.expect", "w") as f:
             f.write("\n".join(lines) + "\n")
         print(f"mktiny: {name}: {len(vocab)} tokens, {sum(len(t[3]) for t in tensors)} bytes of weights")
+
+    # A model with room for a whole incident report, for the boot test of a
+    # local model as an AI agent (ADR-0064). It has no reference answers:
+    # the engine is checked on the models above. It goes into its own
+    # folder so that the engine tests do not pick it up.
+    import os
+    os.makedirs(f"{out}-long", exist_ok=True)
+    name, seed, arch, tok, types, dim, heads, kvh, ffn, layers, base, tied = specs[0]
+    meta, tensors, _, vocab, _ = build("tiny-long", random.Random(21), arch, tok, types, dim, heads, kvh, ffn, 1, base, tied, context=4096)
+    write_gguf(f"{out}-long/tiny-long.gguf", meta, tensors)
+    print(f"mktiny: tiny-long: {len(vocab)} tokens, context 4096")
 
 
 if __name__ == "__main__":

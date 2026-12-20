@@ -250,7 +250,8 @@ fn main() -> i32 {
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
     // llmd's endpoint (local models, ADR-0055): the engine check uses
-    // badge 1, the shell passes badge 2 on to the Models app.
+    // badge 1, the shell passes badge 2 on to the Models app, claude-d
+    // asks a model that the user made an agent with badge 3 (ADR-0064).
     let llmd_ep = ipc::endpoint_create().expect("init: endpoint");
     // Model downloads (netd badge 55, after the ADR's number).
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
@@ -261,6 +262,7 @@ fn main() -> i32 {
     let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
     let containersd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
+    let llmd_claude = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
         ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
@@ -536,6 +538,7 @@ fn main() -> i32 {
                 Grant::only(health_claude, rights::SEND),
                 Grant::only(security_claude, rights::SEND),
                 Grant::only(backupd_claude, rights::SEND),
+                Grant::only(llmd_claude, rights::SEND),
             ],
             [0; 4],
             false,
