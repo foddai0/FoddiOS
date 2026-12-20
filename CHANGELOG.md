@@ -81,6 +81,12 @@ release moves it under its version when `develop` is merged into `main`.
   order. Before an agent is saved the page says where the requests go and
   under whose terms. The key goes straight into the encrypted store and is
   forgotten when the agent is removed or pointed at another service.
+- A model on this computer as an AI agent (ADR-0064, ADR-0055): Agents and
+  tasks can add a local model by its file name; an incident it is given is
+  diagnosed on the machine, with nothing sent and no charge. If the model
+  cannot answer, the incident goes to the next agent of the task, which may
+  be a service, under that agent's notice. A report too long for the model's
+  context is cut at its end.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked

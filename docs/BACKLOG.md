@@ -144,6 +144,7 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 - The optimization switch (`settings.opt.claude.desc`) names the assigned service once optimization follows the routes; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
 - Read each provider's pages again before a release and when `providers.rs` is touched (the notices carry the date they were checked, 2026-12-19); add a provider's prices only with the exact source page.
 - Agents and tasks: let the user reopen an agent's where-your-data-goes notice from its row (today it is shown only when the agent is added). The serial message "waits for Claude's diagnosis" should name the agent asked.
+- Local model as an agent: choose the model from llmd's list in Settings instead of typing its file name; do not replace a model the user is chatting with in Models (wait, or run a second one); let `claude-d` answer other requests while a local model writes. Say in the written report when the local model saw only part of the health report; check in Settings that the model file exists before saving a local agent.
 
 ## Waiting on Valerio (do not block on these)
 
