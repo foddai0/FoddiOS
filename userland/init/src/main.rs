@@ -401,6 +401,10 @@ fn main() -> i32 {
     let crypto_exe = text_object(CRYPTO_EXE, 0x5002_5000);
     const CALC32_EXE: &[u8] = b"/boot/calc32.exe";
     let calc32_exe = text_object(CALC32_EXE, 0x5002_6000);
+    const HELLO32_EXE: &[u8] = b"/boot/hello32.exe";
+    let hello32_exe = text_object(HELLO32_EXE, 0x5002_7000);
+    const CRT32_EXE: &[u8] = b"/boot/crt32.exe";
+    let crt32_exe = text_object(CRT32_EXE, 0x5002_8000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -1036,6 +1040,20 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(calc32_exe, rights::READ)],
             [CALC32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // hello.exe and crt.exe built for 32-bit x86: thunks generated from
+        // signatures, callbacks, the 32-bit TEB and TLS.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(hello32_exe, rights::READ)],
+            [HELLO32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crt32_exe, rights::READ)],
+            [CRT32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's

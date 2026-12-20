@@ -19,6 +19,7 @@ pub const TIME_ZONE_SET: u64 = 55;
 pub const PROC_SPAWN_IMAGE: u64 = 56;
 pub const RANDOM: u64 = 7;
 pub const SET_GS_BASE: u64 = 8;
+pub const SET_FS_BASE: u64 = 70;
 pub const SET_FAULT_HANDLER: u64 = 9;
 pub const THREAD_CREATE: u64 = 10;
 pub const THREAD_EXIT: u64 = 11;
@@ -139,6 +140,12 @@ pub fn random(out: &mut [u8]) {
 /// switches. Used by the Windows subsystem for the TEB.
 pub fn set_gs_base(base: u64) -> i64 {
     syscall1(SET_GS_BASE, base)
+}
+
+/// Sets the running thread's FS base (and loads the user data selector
+/// into FS), kept across thread switches.
+pub fn set_fs_base(base: u64) -> i64 {
+    syscall1(SET_FS_BASE, base)
 }
 
 /// Asks for this thread's CPU exceptions to go to `handler` instead of

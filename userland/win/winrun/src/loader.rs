@@ -222,11 +222,8 @@ pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
     let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
     if img.pe32 {
         resolve_imports32(placed.image, &img, &name)?;
-        if img.directory(pe::DIR_TLS).size != 0 {
-            println!(
-                "winrun: {name}: thread-local storage of 32-bit programs is not supported yet"
-            );
-        }
+        // Kept by `win32`, which runs the callbacks at start.
+        static_tls(placed.image, &img, placed.base, &name)?;
         return Ok(Loaded {
             entry: placed.base + img.entry_point as u64,
             pe32: true,
@@ -282,6 +279,16 @@ pub fn load_dll(file: &[u8], name: &str, path: &str) -> Result<usize, LoadError>
     Ok(index)
 }
 
+/// A pointer-sized value of the image: 4 bytes in a 32-bit one.
+fn read_ptr(image: &[u8], at: u64, pe32: bool) -> Result<u64, LoadError> {
+    if !pe32 {
+        return read_u64(image, at);
+    }
+    let at = at as usize;
+    let b = image.get(at..at + 4).ok_or(LoadError::Format(pe::Error::Truncated))?;
+    Ok(u32::from_le_bytes(b.try_into().unwrap()) as u64)
+}
+
 fn read_u64(image: &[u8], at: u64) -> Result<u64, LoadError> {
     let at = at as usize;
     let b = image.get(at..at + 8).ok_or(LoadError::Format(pe::Error::Truncated))?;
@@ -306,9 +313,11 @@ fn static_tls(
     let len = image.len() as u64;
     let rva = |va: u64| va.checked_sub(base).filter(|&r| r < len);
     let d = dir.rva as u64;
-    let (start, end) = (read_u64(image, d)?, read_u64(image, d + 8)?);
-    let (index, list) = (read_u64(image, d + 16)?, read_u64(image, d + 24)?);
-    let zero_fill = read_u64(image, d + 32)? as u32 as u64;
+    // IMAGE_TLS_DIRECTORY: four pointers, then the zero fill size.
+    let (pe32, w) = (img.pe32, if img.pe32 { 4 } else { 8 });
+    let (start, end) = (read_ptr(image, d, pe32)?, read_ptr(image, d + w, pe32)?);
+    let (index, list) = (read_ptr(image, d + 2 * w, pe32)?, read_ptr(image, d + 3 * w, pe32)?);
+    let zero_fill = read_ptr(image, d + 4 * w, pe32)? as u32 as u64;
     let template = match (rva(start), end.checked_sub(start)) {
         (Some(r), Some(n)) if start != 0 && r + n <= image.len() as u64 => {
             &image[r as usize..(r + n) as usize]
@@ -319,24 +328,30 @@ fn static_tls(
     let size = template.len() + zero_fill as usize;
     let mut initial = alloc::vec![0u8; size.max(16)];
     initial[..template.len()].copy_from_slice(template);
-    let slot = crate::threads::add_tls_module(initial).ok_or(LoadError::TooBig)?;
+    let mut found = alloc::vec::Vec::new();
+    if list != 0 {
+        let mut at = rva(list).ok_or(LoadError::Format(pe::Error::Malformed))?;
+        loop {
+            let f = read_ptr(image, at, pe32)?;
+            if f == 0 || found.len() >= 64 {
+                break;
+            }
+            found.push(f);
+            at += w;
+        }
+    }
+    let slot = if pe32 {
+        crate::win32::set_tls(initial, found.iter().map(|&f| f as u32).collect())
+    } else {
+        crate::threads::add_tls_module(initial).ok_or(LoadError::TooBig)?
+    };
+    callbacks = found;
     if index != 0 {
         let r = rva(index).ok_or(LoadError::Format(pe::Error::Malformed))? as usize;
         image
             .get_mut(r..r + 4)
             .ok_or(LoadError::Format(pe::Error::Truncated))?
             .copy_from_slice(&slot.to_le_bytes());
-    }
-    if list != 0 {
-        let mut at = rva(list).ok_or(LoadError::Format(pe::Error::Malformed))?;
-        loop {
-            let f = read_u64(image, at)?;
-            if f == 0 || callbacks.len() >= 64 {
-                break;
-            }
-            callbacks.push(f);
-            at += 8;
-        }
     }
     println!("winrun: {name}: {size} bytes of thread-local storage, {} callbacks", callbacks.len());
     Ok(callbacks)
