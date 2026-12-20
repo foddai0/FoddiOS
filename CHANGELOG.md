@@ -296,6 +296,10 @@ release moves it under its version when `develop` is merged into `main`.
   chain checks, Base64), and DPAPI (experimental and unaudited; its key is
   kept unencrypted in the user's registry hive, so it is only as safe as
   the disk's access rules).
+- Windows programs, day 21: the first 32-bit (x86) programs run. The
+  kernel offers 32-bit code a segment of its own, and winrun loads PE32
+  images below 4 GiB and calls the system for them through thunks
+  (ADR-0081).
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

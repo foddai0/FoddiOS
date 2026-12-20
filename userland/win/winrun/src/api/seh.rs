@@ -871,6 +871,19 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
         }
         _ => STATUS_ILLEGAL_INSTRUCTION,
     };
+    // 32-bit code (the kernel's record ends with the code segment): its
+    // exception handling is not written yet, so the exception ends the
+    // program with its code, as an unhandled one does on Windows.
+    if f[21] == crate::win32::CODE32 {
+        let p = process::get();
+        p.console.finish();
+        libfoddi::println!(
+            "winrun: {}: exception {:#x} in 32-bit code at {rip:#x}, not handled",
+            p.name,
+            record.code
+        );
+        process::exit(record.code)
+    }
     // Code the program wrote and now runs, or runs and now rewrites: the
     // page changes side and the instruction runs again (`memory::fault`).
     if vector == 14 && error & 0x12 != 0 && crate::memory::fault(address, error & 0x10 != 0) {

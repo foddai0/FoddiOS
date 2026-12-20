@@ -205,11 +205,25 @@ Windows calling conventions. TF, DF and AC are cleared; every other
 register, including the x87/SSE state, keeps the value it had at the
 fault. The record holds, in order: the vector, the error code, CR2 for a
 page fault (0 otherwise), RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
-RDI, RBP, R8–R15 and a zero word. The handler never returns; to resume it
+RDI, RBP, R8–R15 and the code segment selector of the faulting code
+(`0x23` for 64-bit code, `0x3b` for 32-bit code). The handler always runs
+as 64-bit code, also after a fault in 32-bit code. The handler never returns; to resume it
 loads the registers itself. A fault while the handler cannot be entered
 (the stack is not writable) ends the process as before. The Windows
 subsystem uses this to deliver access violations, divisions by zero and
 breakpoints to structured exception handlers.
+
+## 32-bit code
+
+The GDT has a ring-3 32-bit code segment, selector `0x3b`, next to the
+64-bit one (`0x23`); both use the data selector `0x1b`. A user thread
+enters 32-bit (compatibility) mode with a far jump, call or return to
+`0x3b` and comes back with one to `0x23`; the kernel needs no call for
+it, and interrupts, faults and thread switches keep the mode. 32-bit code
+has no system calls: `syscall` from it ends the process (on Intel
+processors it is an invalid-opcode fault instead), and `int` and
+`sysenter` raise a general-protection fault. The Windows subsystem runs
+32-bit programs this way (ADR-0081).
 
 ## Virtual machines
 

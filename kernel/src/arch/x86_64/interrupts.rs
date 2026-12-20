@@ -200,7 +200,8 @@ fn handle(frame: &mut InterruptFrame) {
 
 /// Size of the fault record written on the user stack: vector, error
 /// code, fault address, RIP, RFLAGS, RSP, then RAX, RBX, RCX, RDX, RSI,
-/// RDI, RBP, R8..R15 (22 words, documented in `docs/abi/syscalls.md`).
+/// RDI, RBP, R8..R15, and the code segment (22 words, documented in
+/// `docs/abi/syscalls.md`).
 const FAULT_RECORD: u64 = 22 * 8;
 /// Bytes below the interrupted RSP left alone (the System V red zone).
 const RED_ZONE: u64 = 128;
@@ -243,7 +244,7 @@ fn deliver_user_fault(frame: &mut InterruptFrame) -> bool {
         frame.r13,
         frame.r14,
         frame.r15,
-        0,
+        frame.cs,
     ];
     let mut bytes = [0u8; FAULT_RECORD as usize + 8];
     for (i, w) in words.iter().enumerate() {
@@ -260,6 +261,9 @@ fn deliver_user_fault(frame: &mut InterruptFrame) -> bool {
     }
     frame.rip = handler;
     frame.rsp = start;
+    // The handler is 64-bit code, also for a fault in 32-bit code.
+    frame.cs = super::gdt::USER_CODE as u64;
+    frame.ss = super::gdt::USER_DATA as u64;
     frame.rcx = record;
     frame.rdi = record;
     // Clear the trap, direction and alignment-check flags.

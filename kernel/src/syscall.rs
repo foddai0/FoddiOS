@@ -268,6 +268,21 @@ fn unmap(process: &crate::proc::Process, virt: u64) -> Result<(), i64> {
     Ok(())
 }
 
+/// Entry point from `syscall32_entry`: a `syscall` instruction in 32-bit
+/// code, which FoddiOS does not serve. Ends the process (interrupts are
+/// disabled on entry, as for `dispatch`).
+pub extern "C" fn compat_syscall() -> ! {
+    {
+        // In a block: `sched::exit` never returns.
+        let pid = crate::sched::current_pid().unwrap_or(0);
+        let name = crate::sched::current_name();
+        crate::kprintln!("[kernel] process {pid} ({name}) killed: system call from 32-bit code");
+    }
+    crate::proc::record_exit(crate::proc::KILLED);
+    crate::sched::kill_process_threads();
+    crate::sched::exit();
+}
+
 /// Entry point from `syscall_entry` (interrupts disabled on entry).
 pub extern "C" fn dispatch(frame: &mut SyscallFrame) {
     crate::stats::bump(&crate::stats::SYSCALLS);

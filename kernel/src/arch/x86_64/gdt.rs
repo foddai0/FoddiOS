@@ -14,6 +14,13 @@ pub const KERNEL_DATA: u16 = 0x10;
 pub const USER_DATA: u16 = 0x18 | 3;
 pub const USER_CODE: u16 = 0x20 | 3;
 const TSS_SELECTOR: u16 = 0x28;
+/// Ring-3 32-bit code (compatibility mode), for 32-bit Windows programs:
+/// user code enters it with a far jump or return and leaves it the same
+/// way back to [`USER_CODE`] (ADR-0081). Its data and stack use
+/// [`USER_DATA`], whose flat 4 GiB descriptor also serves 32-bit code.
+pub const USER_CODE32: u16 = 0x38 | 3;
+// The descriptor is the GDT's eighth entry (`GDT[7]`).
+const _: () = assert!(USER_CODE32 as usize >> 3 == 7);
 
 /// IST slot (1-based, as used in IDT entries) for the double-fault handler.
 pub const DOUBLE_FAULT_IST: u8 = 1;
@@ -53,8 +60,9 @@ static mut TSS: Tss = Tss {
     iomap_base: size_of::<Tss>() as u16,
 };
 
-/// Null, kernel code, kernel data, user data, user code, TSS (two slots).
-static mut GDT: [u64; 7] = [
+/// Null, kernel code, kernel data, user data, user code, TSS (two slots),
+/// 32-bit user code.
+static mut GDT: [u64; 8] = [
     0,
     0x00af_9a00_0000_ffff, // Kernel code: present, ring 0, executable, long mode.
     0x00cf_9200_0000_ffff, // Kernel data: present, ring 0, writable.
@@ -62,6 +70,7 @@ static mut GDT: [u64; 7] = [
     0x00af_fa00_0000_ffff, // User code: present, ring 3, executable, long mode.
     0,                     // TSS low (filled in at runtime).
     0,                     // TSS high.
+    0x00cf_fa00_0000_ffff, // User code, 32-bit: present, ring 3, executable, D=1, 4 GiB.
 ];
 
 #[repr(C, packed)]
@@ -95,7 +104,7 @@ pub fn init() {
         (*gdt)[5] = low;
         (*gdt)[6] = high;
 
-        let ptr = DescriptorPointer { limit: (size_of::<[u64; 7]>() - 1) as u16, base: gdt as u64 };
+        let ptr = DescriptorPointer { limit: (size_of::<[u64; 8]>() - 1) as u16, base: gdt as u64 };
         asm!(
             "lgdt [{ptr}]",
             // Reload CS with a far return.

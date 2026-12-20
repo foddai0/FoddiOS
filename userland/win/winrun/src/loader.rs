@@ -26,7 +26,7 @@ impl fmt::Display for LoadError {
         match self {
             LoadError::Format(pe::Error::NotPe) => write!(f, "not a Windows program"),
             LoadError::Format(pe::Error::NotX64) => {
-                write!(f, "not a 64-bit x86 program (32-bit and ARM programs are not supported)")
+                write!(f, "not an x86 program (ARM programs are not supported)")
             }
             LoadError::Format(e) => write!(f, "damaged file ({e:?})"),
             LoadError::Dll => write!(f, "a DLL, not a program"),
@@ -51,6 +51,8 @@ impl From<pe::Error> for LoadError {
 
 pub struct Loaded {
     pub entry: u64,
+    /// A 32-bit program (see `win32`).
+    pub pe32: bool,
     pub stack_size: u64,
     pub gui: bool,
     /// TLS callbacks to call before the entry point.
@@ -199,22 +201,45 @@ fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
 
 /// Loads the program.
 pub fn load(file: &[u8]) -> Result<Loaded, LoadError> {
-    let img = Image::parse(file)?;
+    let img = Image::parse_any(file)?;
     if img.is_dll() {
         return Err(LoadError::Dll);
     }
     let name = process::get().name.clone();
+    if img.pe32 {
+        println!("winrun: {name}: a 32-bit x86 program");
+        crate::win32::init().map_err(LoadError::Memory)?;
+    }
     let placed = place(&img, IMAGE_WRITABLE, &name)?;
+    if img.pe32 && placed.base + placed.end > 1 << 32 {
+        return Err(LoadError::AddressInUse(placed.base));
+    }
     let p = process::get();
     p.image_base = placed.base;
     p.image_size = placed.end;
     p.image_pages = placed.pages;
     p.exception_table = placed.exceptions;
+    let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
+    if img.pe32 {
+        resolve_imports32(placed.image, &img, &name)?;
+        if img.directory(pe::DIR_TLS).size != 0 {
+            println!(
+                "winrun: {name}: thread-local storage of 32-bit programs is not supported yet"
+            );
+        }
+        return Ok(Loaded {
+            entry: placed.base + img.entry_point as u64,
+            pe32: true,
+            stack_size,
+            gui: img.subsystem == pe::SUBSYSTEM_WINDOWS_GUI,
+            tls_callbacks: alloc::vec::Vec::new(),
+        });
+    }
     resolve_imports(placed.image, &img, &name)?;
     let tls_callbacks = static_tls(placed.image, &img, placed.base, &name)?;
-    let stack_size = page_up(img.stack_reserve.clamp(256 << 10, 8 << 20));
     Ok(Loaded {
         entry: placed.base + img.entry_point as u64,
+        pe32: false,
         stack_size,
         gui: img.subsystem == pe::SUBSYSTEM_WINDOWS_GUI,
         tls_callbacks,
@@ -365,6 +390,42 @@ fn resolve_imports(image: &mut [u8], img: &Image, name: &str) -> Result<(), Load
     println!("winrun: {name}: {provided} imported functions provided, {} missing", missing.len());
     for (dll, function) in missing {
         println!("winrun: {name}: missing {dll}!{function}");
+    }
+    Ok(())
+}
+
+/// Fills the import address table of a 32-bit program with 32-bit thunks
+/// and stubs (`win32`).
+fn resolve_imports32(image: &mut [u8], img: &Image, name: &str) -> Result<(), LoadError> {
+    let dir = img.directory(pe::DIR_IMPORT);
+    let mut slots: alloc::vec::Vec<(u32, u32)> = alloc::vec::Vec::new();
+    let mut missing = alloc::vec::Vec::new();
+    for dll in pe::imports_of(image, dir, true) {
+        let dll = dll?;
+        let dll_name = String::from_utf8_lossy(dll.dll).into_owned();
+        for f in dll.functions() {
+            let f = f?;
+            let function = match f.name {
+                ImportName::Name { name, .. } => String::from_utf8_lossy(name).into_owned(),
+                ImportName::Ordinal(n) => alloc::format!("#{n}"),
+            };
+            let (addr, provided) =
+                crate::win32::import(&dll_name, &function).ok_or(LoadError::TooBig)?;
+            if !provided {
+                missing.push(alloc::format!("{dll_name}!{function}"));
+            }
+            slots.push((f.iat_rva, addr));
+        }
+    }
+    for &(rva, addr) in &slots {
+        let at = rva as usize;
+        let slot = image.get_mut(at..at + 4).ok_or(LoadError::Format(pe::Error::Truncated))?;
+        slot.copy_from_slice(&addr.to_le_bytes());
+    }
+    let provided = slots.len() - missing.len();
+    println!("winrun: {name}: {provided} imported functions provided, {} missing", missing.len());
+    for m in missing {
+        println!("winrun: {name}: missing {m}");
     }
     Ok(())
 }
