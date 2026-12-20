@@ -1714,7 +1714,7 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
   move:-2000,-2000 move:706,764 press release until:shell:_notification_list_open wait:1 \
-  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,565 press release until:shell:_notifications_cleared wait:1 \
+  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,598 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
@@ -1777,8 +1777,8 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,616=f0a030 713,756=6383c6 || exit 1; \
-	python3 tools/check-screen.py build/screen-notices.ppm 1000,646!=000000 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 713,756=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,679!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
