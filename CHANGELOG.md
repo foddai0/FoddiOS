@@ -8,6 +8,18 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-20
+
+Everything merged into `develop` since 1.0.0. Highlights: local language
+models and more AI agents with usage budgets, backups (folders, WebDAV,
+S3-compatible storage, SMB), remote desktop (FoddiOS Remote, our own
+protocol; a Windows client is in progress and not published yet), TCP with
+loss recovery and congestion control, first steps in running some Windows
+programs (sockets, WinHTTP, bcrypt, the first 32-bit programs; see
+`docs/WINDOWS_COMPAT_PLAN.md`), Games,
+Calculator, Terminal, notifications, a security log and a redesigned
+Settings. Experimental: try it in a virtual machine.
+
 ### Added
 - Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
   Taskbar > Icons has a third choice, "Soft", a light tint of each app's
