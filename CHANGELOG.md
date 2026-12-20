@@ -315,9 +315,10 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Changed
 - The taskbar floats by default, at the bottom, with soft icons
-  (ADR-0069): the look chosen for FoddiOS. A saved appearance keeps the
-  bar it asks for; Settings > Appearance > Taskbar brings back the bar
-  from corner to corner and the coloured tiles.
+  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
+  a taskbar style keeps it; one saved before the taskbar settings
+  existed gets the new default. Settings > Appearance > Taskbar brings
+  back the bar from corner to corner and the coloured tiles.
 - The floating taskbar has round corners instead of round ends, and no
   light rim (ADR-0069).
 - Buttons and segmented controls drawn by the shared toolkit
