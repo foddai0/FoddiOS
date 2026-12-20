@@ -538,9 +538,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
-  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  l s ret until:terminal:_ls_showed wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_pwd_showed \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  c a t spc n o t a dot t x t ret wait:0.5 c a t spc m a n c a ret until:terminal:_cat_showed wait:0.5 p s ret until:terminal:_ps_showed wait:1 \
   q u a n t i spc f i l e spc h o ret until:terminal:_>_Questo_non wait:0.5 s until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm \
   $(TIME_SCRIPT)
 
@@ -1067,7 +1067,7 @@ test-boot: test-deps
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=260 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
@@ -1077,15 +1077,16 @@ test-boot: test-deps
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
-	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
+	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
 	      "terminal: $$ (a sentence of 14 characters)" "terminal: sentences go to Claude in this session" "terminal: asking Claude" "terminal: answer done (" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
