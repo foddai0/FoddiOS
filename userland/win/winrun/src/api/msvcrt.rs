@@ -614,6 +614,16 @@ pub fn init() {
     }
 }
 
+/// `__p__acmdln` for 32-bit programs: the address of `_acmdln`, which
+/// then points at the command line below 4 GiB (whose low half they read).
+pub(crate) fn acmdln32() -> u32 {
+    // SAFETY: winrun's own static, under the winrun lock.
+    unsafe {
+        *_acmdln.ptr() = crate::process::get().command_line.as_ptr() as u64;
+        _acmdln.ptr() as u32
+    }
+}
+
 /// `_ismbblead`: the multibyte code page is UTF-8, which has no lead bytes
 /// in the DBCS sense.
 extern "win64" fn _ismbblead(_c: u32) -> i32 {

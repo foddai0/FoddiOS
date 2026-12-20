@@ -1,0 +1,636 @@
+//! Windows and drawing for 32-bit programs (ADR-0081): the 32-bit forms
+//! of user32 and gdi32 structures, and the calls from winrun into the
+//! program's window procedures.
+//!
+//! winrun's window manager is written for x64 programs: it keeps
+//! procedures as 64-bit addresses and passes 64-bit structures. For a
+//! 32-bit program, procedures get reverse thunks (`win32::proc64`), whose
+//! calls arrive in [`proc_entry`]; there the parameters of the messages
+//! that point to structures with pointers or handles in them
+//! (`CREATESTRUCT`, `WINDOWPOS`, `NCCALCSIZE_PARAMS`) are given to the
+//! program in their 32-bit form. When the program hands such a message on
+//! to `DefWindowProc` or `CallWindowProc`, the 64-bit original goes to
+//! winrun, with the program's changes. Functions whose own arguments are
+//! such structures (`WNDCLASS`, `MSG`, `PAINTSTRUCT`) have adapters here
+//! that convert them.
+
+use crate::api::thunk32::{Fn32, arg, call_export, custom, f, named};
+use crate::threads;
+use crate::win32::{self, call32};
+use alloc::vec::Vec;
+
+/// Kinds of reverse thunks: a window procedure (message parameters
+/// converted), or a procedure whose four arguments pass as they are.
+pub const KIND_WNDPROC: u32 = 0;
+pub const KIND_PLAIN: u32 = 1;
+
+const WM_CREATE: u32 = 0x0001;
+const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+const WM_NCCREATE: u32 = 0x0081;
+const WM_NCCALCSIZE: u32 = 0x0083;
+
+const GWLP_WNDPROC: i32 = -4;
+const GWLP_HINSTANCE: i32 = -6;
+
+fn rd(at: u64) -> u32 {
+    // SAFETY: callers pass addresses of structures the program or winrun
+    // passed, sized for the fields read.
+    unsafe { (at as usize as *const u32).read_unaligned() }
+}
+
+fn wr(at: u64, v: u32) {
+    // SAFETY: as for `rd`, for the fields written.
+    unsafe { (at as usize as *mut u32).write_unaligned(v) }
+}
+
+fn rd64(at: u64) -> u64 {
+    // SAFETY: as for `rd`.
+    unsafe { (at as usize as *const u64).read_unaligned() }
+}
+
+fn wr64(at: u64, v: u64) {
+    // SAFETY: as for `wr`.
+    unsafe { (at as usize as *mut u64).write_unaligned(v) }
+}
+
+/// A 32-bit handle or signed value widened, as Windows does (so that -1
+/// stays -1).
+fn wide(v: u32) -> u64 {
+    v as i32 as i64 as u64
+}
+
+fn user32(name: &str, a: &[u64]) -> u64 {
+    call_export("user32.dll", name, a)
+}
+
+// ---- Messages to the program's window procedures ---------------------------
+
+/// A message parameter given to the program in its 32-bit form: the copy,
+/// the 64-bit original and the message.
+#[derive(Clone, Copy)]
+struct Converted {
+    copy: u32,
+    original: u64,
+    message: u32,
+}
+
+/// Per thread: the converted parameters of the messages being handled.
+pub struct State32 {
+    converted: Vec<Converted>,
+}
+
+impl State32 {
+    pub const NEW: State32 = State32 { converted: Vec::new() };
+}
+
+fn converted() -> &'static mut Vec<Converted> {
+    &mut threads::current().gui32.converted
+}
+
+/// `WINDOWPOS`: hwnd, insert-after, x, y, cx, cy, flags; 40 bytes for x64
+/// programs, 28 for 32-bit ones.
+fn windowpos_to32(p64: u64, p32: u64) {
+    wr(p32, rd64(p64) as u32);
+    wr(p32 + 4, rd64(p64 + 8) as u32);
+    for i in 0..5 {
+        wr(p32 + 8 + 4 * i, rd(p64 + 16 + 4 * i));
+    }
+}
+
+fn windowpos_to64(p32: u64, p64: u64) {
+    wr64(p64, wide(rd(p32)));
+    wr64(p64 + 8, wide(rd(p32 + 4)));
+    for i in 0..5 {
+        wr(p64 + 16 + 4 * i, rd(p32 + 8 + 4 * i));
+    }
+}
+
+/// `CREATESTRUCT`: create parameter, instance, menu, parent, cy, cx, y, x,
+/// style, name, class, extended style; 80 bytes for x64 programs, 48 for
+/// 32-bit ones.
+fn createstruct_to32(p64: u64, p32: u64) {
+    wr(p32, rd64(p64) as u32);
+    wr(p32 + 4, win32::module32(rd64(p64 + 8)));
+    wr(p32 + 8, rd64(p64 + 16) as u32);
+    wr(p32 + 12, rd64(p64 + 24) as u32);
+    for i in 0..5 {
+        wr(p32 + 16 + 4 * i, rd(p64 + 32 + 4 * i));
+    }
+    wr(p32 + 36, rd64(p64 + 56) as u32);
+    wr(p32 + 40, rd64(p64 + 64) as u32);
+    wr(p32 + 44, rd(p64 + 72));
+}
+
+/// Calls the program's procedure `target` with a converted parameter.
+fn call_converted(target: u32, hwnd: u64, msg: u32, wp: u64, c: Converted) -> u64 {
+    converted().push(c);
+    let r = call32(target, &[hwnd as u32, msg, wp as u32, c.copy]);
+    converted().pop();
+    r
+}
+
+/// Called by the reverse thunk of a 32-bit procedure, with its target and
+/// kind in `tag`.
+pub extern "win64" fn proc_entry(hwnd: u64, msg: u64, wp: u64, lp: u64, tag: u64) -> i64 {
+    let target = tag as u32;
+    let msg = msg as u32;
+    let plain = || call32(target, &[hwnd as u32, msg, wp as u32, lp as u32]);
+    let r = if (tag >> 32) as u32 == KIND_PLAIN || lp == 0 {
+        plain()
+    } else {
+        match msg {
+            WM_NCCREATE | WM_CREATE => {
+                let mut cs = [0u32; 12];
+                let copy = cs.as_mut_ptr() as u64;
+                createstruct_to32(lp, copy);
+                call_converted(
+                    target,
+                    hwnd,
+                    msg,
+                    wp,
+                    Converted { copy: copy as u32, original: lp, message: msg },
+                )
+            }
+            WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => {
+                let mut pos = [0u32; 7];
+                let copy = pos.as_mut_ptr() as u64;
+                windowpos_to32(lp, copy);
+                let c = Converted { copy: copy as u32, original: lp, message: msg };
+                let r = call_converted(target, hwnd, msg, wp, c);
+                windowpos_to64(copy, lp);
+                r
+            }
+            WM_NCCALCSIZE if wp != 0 => {
+                // NCCALCSIZE_PARAMS: three rectangles, then a WINDOWPOS
+                // pointer.
+                let mut params = [0u32; 13 + 7];
+                let copy = params.as_mut_ptr() as u64;
+                for i in 0..12 {
+                    wr(copy + 4 * i, rd(lp + 4 * i));
+                }
+                let pos64 = rd64(lp + 48);
+                if pos64 != 0 {
+                    windowpos_to32(pos64, copy + 52);
+                    wr(copy + 48, (copy + 52) as u32);
+                }
+                let c = Converted { copy: copy as u32, original: lp, message: msg };
+                let r = call_converted(target, hwnd, msg, wp, c);
+                for i in 0..12 {
+                    wr(lp + 4 * i, rd(copy + 4 * i));
+                }
+                if pos64 != 0 {
+                    windowpos_to64(copy + 52, pos64);
+                }
+                r
+            }
+            _ => plain(),
+        }
+    };
+    // LRESULT is 32 bits wide here.
+    r as u32 as i32 as i64
+}
+
+/// The parameter to pass to winrun for a message the program hands on:
+/// the 64-bit original of a converted one (updated with the program's
+/// changes), else the program's value. `after` copies winrun's changes
+/// back once it has handled the message.
+fn lparam64(msg: u32, lp: u32) -> (u64, Option<Converted>) {
+    let Some(&c) = converted().iter().rev().find(|c| c.copy == lp && c.message == msg) else {
+        return (wide(lp), None);
+    };
+    match msg {
+        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => windowpos_to64(lp as u64, c.original),
+        WM_NCCALCSIZE => {
+            for i in 0..12 {
+                wr(c.original + 4 * i, rd(lp as u64 + 4 * i));
+            }
+        }
+        _ => {}
+    }
+    (c.original, Some(c))
+}
+
+fn after(c: Option<Converted>) {
+    let Some(c) = c else { return };
+    match c.message {
+        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => windowpos_to32(c.original, c.copy as u64),
+        WM_NCCALCSIZE => {
+            for i in 0..12 {
+                wr(c.copy as u64 + 4 * i, rd(c.original + 4 * i));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn def_window_proc(a: *const u32, unicode: bool) -> u64 {
+    let (h, msg, wp, lp) = (wide(arg(a, 0)), arg(a, 1), arg(a, 2) as u64, arg(a, 3));
+    let (lp64, c) = lparam64(msg, lp);
+    let r = crate::api::user32::def_window_proc(h, msg, wp, lp64, unicode);
+    after(c);
+    r as u64
+}
+
+fn def_window_proc_a(a: *const u32) -> u64 {
+    def_window_proc(a, false)
+}
+
+fn def_window_proc_w(a: *const u32) -> u64 {
+    def_window_proc(a, true)
+}
+
+/// `CallWindowProc(procedure, hwnd, message, wparam, lparam)`.
+fn call_window_proc(a: *const u32) -> u64 {
+    let p = win32::proc64(arg(a, 0), KIND_WNDPROC);
+    let (h, msg, wp, lp) = (wide(arg(a, 1)), arg(a, 2), arg(a, 3) as u64, arg(a, 4));
+    let own = win32::proc32(p);
+    if own == arg(a, 0) && own as u64 != p {
+        // One of the program's procedures: called as it is.
+        return call32(own, &[h as u32, msg, wp as u32, lp]);
+    }
+    let (lp64, c) = lparam64(msg, lp);
+    let r = crate::user::call_proc(p, h, msg, wp, lp64);
+    after(c);
+    r as u64
+}
+
+// ---- Window classes ---------------------------------------------------------
+
+/// `WNDCLASS` (`ex` false) or `WNDCLASSEX` of a 32-bit program, in the x64
+/// layout.
+fn class64(p: u64, ex: bool) -> [u64; 10] {
+    let mut c = [0u64; 10];
+    let b = c.as_mut_ptr() as u64;
+    let (src, dst) = if ex {
+        wr(b, 80);
+        wr(b + 4, rd(p + 4));
+        (p + 8, b + 8)
+    } else {
+        wr(b, rd(p));
+        (p + 4, b + 8)
+    };
+    wr64(dst, win32::proc64(rd(src), KIND_WNDPROC));
+    wr(dst + 8, rd(src + 4));
+    wr(dst + 12, rd(src + 8));
+    wr64(dst + 16, win32::module64(rd(src + 12)));
+    for i in 0..5 {
+        // Icon, cursor, brush, menu name, class name.
+        wr64(dst + 24 + 8 * i, wide(rd(src + 16 + 4 * i)));
+    }
+    if ex {
+        wr64(dst + 64, wide(rd(src + 36)));
+    }
+    c
+}
+
+fn register(a: *const u32, name: &str, ex: bool) -> u64 {
+    let c = class64(arg(a, 0) as u64, ex);
+    user32(name, &[c.as_ptr() as u64])
+}
+
+fn register_class_a(a: *const u32) -> u64 {
+    register(a, "RegisterClassA", false)
+}
+
+fn register_class_w(a: *const u32) -> u64 {
+    register(a, "RegisterClassW", false)
+}
+
+fn register_class_ex_a(a: *const u32) -> u64 {
+    register(a, "RegisterClassExA", true)
+}
+
+fn register_class_ex_w(a: *const u32) -> u64 {
+    register(a, "RegisterClassExW", true)
+}
+
+// ---- Window data ------------------------------------------------------------
+
+fn window_long(a: *const u32, name: &str, set: bool) -> u64 {
+    let (h, i) = (wide(arg(a, 0)), arg(a, 1) as i32);
+    let mut v = if set { wide(arg(a, 2)) } else { 0 };
+    let pointer = i == GWLP_WNDPROC || i == GWLP_HINSTANCE;
+    if set && i == GWLP_WNDPROC {
+        v = win32::proc64(arg(a, 2), KIND_WNDPROC);
+    } else if set && i == GWLP_HINSTANCE {
+        v = win32::module64(arg(a, 2));
+    }
+    // The pointer-sized forms keep all 64 bits of a procedure.
+    let name = if pointer { &name.replace("Long", "LongPtr") } else { name };
+    let r = user32(name, &[h, i as i64 as u64, v]);
+    match i {
+        GWLP_WNDPROC => win32::proc32(r) as u64,
+        GWLP_HINSTANCE => win32::module32(r) as u64,
+        _ => r as u32 as u64,
+    }
+}
+
+fn get_window_long_a(a: *const u32) -> u64 {
+    window_long(a, "GetWindowLongA", false)
+}
+
+fn get_window_long_w(a: *const u32) -> u64 {
+    window_long(a, "GetWindowLongW", false)
+}
+
+fn set_window_long_a(a: *const u32) -> u64 {
+    window_long(a, "SetWindowLongA", true)
+}
+
+fn set_window_long_w(a: *const u32) -> u64 {
+    window_long(a, "SetWindowLongW", true)
+}
+
+// ---- Messages ---------------------------------------------------------------
+
+/// `MSG`: hwnd, message, wparam, lparam, time, pt (and a private word);
+/// 48 bytes for x64 programs, 28 (32) for 32-bit ones.
+fn msg64(p: u64) -> [u64; 6] {
+    let mut m = [0u64; 6];
+    let b = m.as_mut_ptr() as u64;
+    wr64(b, wide(rd(p)));
+    wr(b + 8, rd(p + 4));
+    wr64(b + 16, rd(p + 8) as u64);
+    wr64(b + 24, wide(rd(p + 12)));
+    wr(b + 32, rd(p + 16));
+    wr(b + 36, rd(p + 20));
+    wr(b + 40, rd(p + 24));
+    m
+}
+
+fn msg32(m: &[u64; 6], p: u64) {
+    let b = m.as_ptr() as u64;
+    wr(p, rd64(b) as u32);
+    wr(p + 4, rd(b + 8));
+    wr(p + 8, rd64(b + 16) as u32);
+    wr(p + 12, rd64(b + 24) as u32);
+    wr(p + 16, rd(b + 32));
+    wr(p + 20, rd(b + 36));
+    wr(p + 24, rd(b + 40));
+}
+
+fn get_message(a: *const u32, name: &str) -> u64 {
+    let mut m = [0u64; 6];
+    let r =
+        user32(name, &[m.as_mut_ptr() as u64, wide(arg(a, 1)), arg(a, 2) as u64, arg(a, 3) as u64]);
+    msg32(&m, arg(a, 0) as u64);
+    r
+}
+
+fn get_message_a(a: *const u32) -> u64 {
+    get_message(a, "GetMessageA")
+}
+
+fn get_message_w(a: *const u32) -> u64 {
+    get_message(a, "GetMessageW")
+}
+
+fn peek_message(a: *const u32, name: &str) -> u64 {
+    let mut m = [0u64; 6];
+    let r = user32(
+        name,
+        &[
+            m.as_mut_ptr() as u64,
+            wide(arg(a, 1)),
+            arg(a, 2) as u64,
+            arg(a, 3) as u64,
+            arg(a, 4) as u64,
+        ],
+    );
+    if r as u32 != 0 {
+        msg32(&m, arg(a, 0) as u64);
+    }
+    r
+}
+
+fn peek_message_a(a: *const u32) -> u64 {
+    peek_message(a, "PeekMessageA")
+}
+
+fn peek_message_w(a: *const u32) -> u64 {
+    peek_message(a, "PeekMessageW")
+}
+
+/// Functions taking a `MSG` pointer as argument `at` (the others as they
+/// are).
+fn with_msg(a: *const u32, name: &str, at: usize, n: usize) -> u64 {
+    let m = msg64(arg(a, at) as u64);
+    let mut v = [0u64; 3];
+    for (i, slot) in v.iter_mut().enumerate().take(n) {
+        *slot = if i == at { m.as_ptr() as u64 } else { wide(arg(a, i)) };
+    }
+    user32(name, &v[..n])
+}
+
+fn translate_message(a: *const u32) -> u64 {
+    with_msg(a, "TranslateMessage", 0, 1)
+}
+
+fn dispatch_message_a(a: *const u32) -> u64 {
+    with_msg(a, "DispatchMessageA", 0, 1) as u32 as u64
+}
+
+fn dispatch_message_w(a: *const u32) -> u64 {
+    with_msg(a, "DispatchMessageW", 0, 1) as u32 as u64
+}
+
+fn is_dialog_message_a(a: *const u32) -> u64 {
+    with_msg(a, "IsDialogMessageA", 1, 2)
+}
+
+fn is_dialog_message_w(a: *const u32) -> u64 {
+    with_msg(a, "IsDialogMessageW", 1, 2)
+}
+
+fn translate_accelerator_a(a: *const u32) -> u64 {
+    with_msg(a, "TranslateAcceleratorA", 2, 3)
+}
+
+fn translate_accelerator_w(a: *const u32) -> u64 {
+    with_msg(a, "TranslateAcceleratorW", 2, 3)
+}
+
+/// `SetTimer(hwnd, id, ms, procedure)`.
+fn set_timer(a: *const u32) -> u64 {
+    let p = win32::proc64(arg(a, 3), KIND_PLAIN);
+    user32("SetTimer", &[wide(arg(a, 0)), arg(a, 1) as u64, arg(a, 2) as u64, p])
+}
+
+// ---- Painting ---------------------------------------------------------------
+
+/// `PAINTSTRUCT`: hdc, erase, the rectangle, two flags, 32 reserved bytes;
+/// 72 bytes for x64 programs, 64 for 32-bit ones.
+fn begin_paint(a: *const u32) -> u64 {
+    let mut ps = [0u64; 9];
+    let b = ps.as_mut_ptr() as u64;
+    let dc = user32("BeginPaint", &[wide(arg(a, 0)), b]);
+    let p = arg(a, 1) as u64;
+    if p != 0 {
+        wr(p, rd64(b) as u32);
+        for i in 0..7 {
+            wr(p + 4 + 4 * i, rd(b + 8 + 4 * i));
+        }
+    }
+    dc
+}
+
+fn end_paint(a: *const u32) -> u64 {
+    let mut ps = [0u64; 9];
+    let b = ps.as_mut_ptr() as u64;
+    let p = arg(a, 1) as u64;
+    if p != 0 {
+        wr64(b, wide(rd(p)));
+        for i in 0..7 {
+            wr(b + 8 + 4 * i, rd(p + 4 + 4 * i));
+        }
+    }
+    user32("EndPaint", &[wide(arg(a, 0)), b])
+}
+
+/// `CreateDIBSection(dc, info, usage, bits, section, offset)`: the bits
+/// pointer comes back in a 4-byte slot.
+fn create_dib_section(a: *const u32) -> u64 {
+    let mut bits = 0u64;
+    let out = if arg(a, 3) != 0 { &mut bits as *mut u64 as u64 } else { 0 };
+    let r = call_export(
+        "gdi32.dll",
+        "CreateDIBSection",
+        &[
+            wide(arg(a, 0)),
+            arg(a, 1) as u64,
+            arg(a, 2) as u64,
+            out,
+            wide(arg(a, 4)),
+            arg(a, 5) as u64,
+        ],
+    );
+    if arg(a, 3) != 0 {
+        if bits >> 32 != 0 {
+            return 0;
+        }
+        wr(arg(a, 3) as u64, bits as u32);
+    }
+    r
+}
+
+// ---- The tables -------------------------------------------------------------
+
+/// USER32.dll (`stdcall`).
+pub const USER32: &[Fn32] = &[
+    f("AdjustWindowRect", "puu", b'u'),
+    f("AdjustWindowRectEx", "puuu", b'u'),
+    custom("BeginPaint", "hp", begin_paint),
+    custom("CallWindowProcA", "phuui", call_window_proc),
+    custom("CallWindowProcW", "phuui", call_window_proc),
+    f("CreateWindowExA", "uppuiiiihhmp", b'h'),
+    f("CreateWindowExW", "uppuiiiihhmp", b'h'),
+    custom("DefWindowProcA", "huui", def_window_proc_a),
+    custom("DefWindowProcW", "huui", def_window_proc_w),
+    f("DestroyWindow", "h", b'u'),
+    custom("DispatchMessageA", "p", dispatch_message_a),
+    custom("DispatchMessageW", "p", dispatch_message_w),
+    f("DrawTextA", "hpipu", b'i'),
+    f("DrawTextW", "hpipu", b'i'),
+    f("EnableMenuItem", "huu", b'u'),
+    f("EnableWindow", "hu", b'u'),
+    custom("EndPaint", "hp", end_paint),
+    f("FillRect", "hph", b'i'),
+    f("GetClientRect", "hp", b'u'),
+    f("GetDC", "h", b'h'),
+    f("GetDlgItem", "hi", b'h'),
+    f("GetFocus", "", b'h'),
+    custom("GetMessageA", "phuu", get_message_a),
+    custom("GetMessageW", "phuu", get_message_w),
+    f("GetParent", "h", b'h'),
+    f("GetSysColor", "i", b'u'),
+    f("GetSysColorBrush", "i", b'h'),
+    f("GetSystemMetrics", "i", b'i'),
+    custom("GetWindowLongA", "hi", get_window_long_a),
+    custom("GetWindowLongW", "hi", get_window_long_w),
+    f("GetWindowRect", "hp", b'u'),
+    f("GetWindowTextA", "hpi", b'i'),
+    f("GetWindowTextLengthA", "h", b'i'),
+    f("GetWindowTextLengthW", "h", b'i'),
+    f("GetWindowTextW", "hpi", b'i'),
+    f("GetWindowThreadProcessId", "hp", b'u'),
+    f("InvalidateRect", "hpu", b'u'),
+    custom("IsDialogMessageA", "hp", is_dialog_message_a),
+    custom("IsDialogMessageW", "hp", is_dialog_message_w),
+    f("IsWindow", "h", b'u'),
+    f("IsWindowVisible", "h", b'u'),
+    f("KillTimer", "hu", b'u'),
+    f("LoadAcceleratorsA", "mp", b'h'),
+    f("LoadAcceleratorsW", "mp", b'h'),
+    f("LoadCursorA", "mp", b'h'),
+    f("LoadCursorW", "mp", b'h'),
+    f("LoadIconA", "mp", b'h'),
+    f("LoadIconW", "mp", b'h'),
+    f("MessageBoxA", "hppu", b'i'),
+    f("MessageBoxW", "hppu", b'i'),
+    f("MoveWindow", "hiiiiu", b'u'),
+    custom("PeekMessageA", "phuuu", peek_message_a),
+    custom("PeekMessageW", "phuuu", peek_message_w),
+    f("PostMessageA", "huui", b'u'),
+    f("PostMessageW", "huui", b'u'),
+    f("PostQuitMessage", "i", b'v'),
+    f("PostThreadMessageA", "uuui", b'u'),
+    f("PostThreadMessageW", "uuui", b'u'),
+    custom("RegisterClassA", "p", register_class_a),
+    custom("RegisterClassExA", "p", register_class_ex_a),
+    custom("RegisterClassExW", "p", register_class_ex_w),
+    custom("RegisterClassW", "p", register_class_w),
+    f("ReleaseDC", "hh", b'i'),
+    f("SendMessageA", "huui", b'i'),
+    f("SendMessageW", "huui", b'i'),
+    f("SetFocus", "h", b'h'),
+    custom("SetTimer", "huup", set_timer),
+    custom("SetWindowLongA", "hii", set_window_long_a),
+    custom("SetWindowLongW", "hii", set_window_long_w),
+    f("SetWindowTextA", "hp", b'u'),
+    f("SetWindowTextW", "hp", b'u'),
+    f("ShowWindow", "hi", b'u'),
+    f("SystemParametersInfoA", "uupu", b'u'),
+    f("SystemParametersInfoW", "uupu", b'u'),
+    custom("TranslateAcceleratorA", "hhp", translate_accelerator_a),
+    custom("TranslateAcceleratorW", "hhp", translate_accelerator_w),
+    custom("TranslateMessage", "p", translate_message),
+    f("UpdateWindow", "h", b'u'),
+    named("wsprintfA", "wvsprintfA", "pp.", b'i'),
+    named("wsprintfW", "wvsprintfW", "pp.", b'i'),
+    f("wvsprintfA", "ppp", b'i'),
+    f("wvsprintfW", "ppp", b'i'),
+];
+
+/// GDI32.dll (`stdcall`).
+pub const GDI32: &[Fn32] = &[
+    f("BitBlt", "hiiiihiiu", b'u'),
+    f("CreateCompatibleBitmap", "hii", b'h'),
+    f("CreateCompatibleDC", "h", b'h'),
+    custom("CreateDIBSection", "hpupuu", create_dib_section),
+    f("CreateFontIndirectA", "p", b'h'),
+    f("CreateFontIndirectW", "p", b'h'),
+    f("CreatePen", "iiu", b'h'),
+    f("CreateSolidBrush", "u", b'h'),
+    f("DeleteDC", "h", b'u'),
+    f("DeleteObject", "h", b'u'),
+    f("Ellipse", "hiiii", b'u'),
+    f("GetDeviceCaps", "hi", b'i'),
+    f("GetPixel", "hii", b'u'),
+    f("GetStockObject", "i", b'h'),
+    f("GetTextExtentPoint32A", "hpip", b'u'),
+    f("GetTextExtentPoint32W", "hpip", b'u'),
+    f("GetTextMetricsA", "hp", b'u'),
+    f("GetTextMetricsW", "hp", b'u'),
+    f("LineTo", "hii", b'u'),
+    f("MoveToEx", "hiip", b'u'),
+    f("Rectangle", "hiiii", b'u'),
+    f("SelectObject", "hh", b'h'),
+    f("SetBkColor", "hu", b'u'),
+    f("SetBkMode", "hi", b'i'),
+    f("SetPixel", "hiiu", b'u'),
+    f("SetTextColor", "hu", b'u'),
+    f("StretchDIBits", "hiiiiiiiippuu", b'i'),
+    f("TextOutA", "hiipi", b'u'),
+    f("TextOutW", "hiipi", b'u'),
+];
