@@ -328,8 +328,9 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Fixed
 - The virtual machine network test no longer fails now and then on a busy
-  build machine: each test guest keeps answering pings for 20 s after its
-  own, so a guest that started late still reaches it.
+  build machine, when one test machine starts late: the two NAT machines
+  try each other longer, and each keeps answering pings until the other
+  has pinged it (at most a minute), instead of for a fixed time.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.
