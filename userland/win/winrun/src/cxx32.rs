@@ -1,7 +1,8 @@
 //! C++ exceptions of 32-bit Visual C++ programs (ADR-0081): x86
 //! `_CxxThrowException` and `__CxxFrameHandler3`, written from the
 //! documented x86 exception model (the `FS:[0]` chain, see [`crate::seh32`])
-//! and the published descriptions of the Visual C++ exception data. The
+//! and the published descriptions of the Visual C++ exception data, with
+//! the layouts checked against clang's own i686 output (ADR-0081). The
 //! data is that of x64 programs (`api::cxx`) with absolute 32-bit
 //! pointers instead of image offsets, and without an IP-to-state map:
 //!
