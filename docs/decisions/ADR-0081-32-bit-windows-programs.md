@@ -45,6 +45,14 @@ system calls take 64-bit registers.
   64-bit mode, and it spins long enough for timer interrupts to land in
   32-bit code. Later fixtures use MinGW-w64's i686 compiler.
 
+## Sources
+The Intel 64 and IA-32 Architectures Software Developer's Manual (volume 3:
+IA-32e and compatibility mode, segment descriptors, far CALL, JMP and RET,
+SYSCALL and `IA32_CSTAR`), the AMD64 Architecture Programmer's Manual
+(volumes 2 and 3), and Microsoft's public "PE Format" specification. WOW64
+is referred to only as a publicly documented concept; no Microsoft, Wine or
+ReactOS code or binaries were studied or used.
+
 ## Alternatives
 - **A separate 32-bit winrun.** It would need a 32-bit build of all of
   winrun and 32-bit system calls in the kernel. Rejected: two subsystems
