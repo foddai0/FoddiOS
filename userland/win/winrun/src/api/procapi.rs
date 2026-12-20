@@ -332,7 +332,9 @@ fn pumps() -> &'static mut alloc::vec::Vec<(u32, u64)> {
 /// Starts the thread that copies a child's output from the pipe `read`
 /// to this process's console, until every writer has closed it.
 fn share_console(read: u64, pid: u32) {
-    if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false).is_none() {
+    if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false, false)
+        .is_none()
+    {
         files::close(read);
     } else {
         pumps().push((pid, read));

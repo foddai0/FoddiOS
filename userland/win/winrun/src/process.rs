@@ -26,6 +26,9 @@ pub mod teb {
     /// Not part of the Windows layout: the address of winrun's record for
     /// the thread (`threads::Thread`), in the unused end of the TEB pages.
     pub const WINRUN: u64 = 0x1f00;
+    /// Not part of the Windows layout either: the thread's 32-bit TEB, in
+    /// a 32-bit program (`win32`).
+    pub const WINRUN32: u64 = 0x1f08;
 }
 
 /// Offsets in the process environment block.

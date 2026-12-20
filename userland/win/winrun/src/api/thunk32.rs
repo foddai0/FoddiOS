@@ -63,17 +63,30 @@ const fn data(name: &'static str) -> Fn32 {
 
 /// KERNEL32.dll (`stdcall`).
 const KERNEL32: &[Fn32] = &[
+    f("AcquireSRWLockExclusive", "p", b'v'),
+    f("AcquireSRWLockShared", "p", b'v'),
     f("CloseHandle", "h", b'u'),
+    f("CreateEventA", "puup", b'h'),
+    f("CreateEventW", "puup", b'h'),
+    f("CreateMutexA", "pup", b'h'),
+    f("CreateMutexW", "pup", b'h'),
+    f("CreateSemaphoreA", "piip", b'h'),
+    f("CreateSemaphoreW", "piip", b'h'),
+    f("CreateThread", "pupuup", b'h'),
     custom("DeleteCriticalSection", "p", delete_critical_section),
     f("EnterCriticalSection", "p", b'v'),
     f("ExitProcess", "u", b'v'),
+    f("ExitThread", "u", b'v'),
     custom("RaiseException", "uuup", crate::seh32::raise_exception),
     custom("RtlUnwind", "pppu", crate::seh32::rtl_unwind),
     f("FreeLibrary", "m", b'u'),
     f("GetCommandLineA", "", b'p'),
     f("GetCommandLineW", "", b'p'),
     f("GetCurrentProcessId", "", b'u'),
+    f("GetCurrentThread", "", b'h'),
     f("GetCurrentThreadId", "", b'u'),
+    f("GetExitCodeThread", "hp", b'u'),
+    f("GetThreadId", "h", b'u'),
     f("GetLastError", "", b'u'),
     f("GetModuleHandleA", "p", b'm'),
     f("GetModuleHandleW", "p", b'm'),
@@ -87,14 +100,32 @@ const KERNEL32: &[Fn32] = &[
     f("HeapSize", "hup", b'u'),
     custom("InitializeCriticalSection", "p", initialize_critical_section),
     custom("InitializeCriticalSectionAndSpinCount", "pu", initialize_critical_section),
+    custom("InitializeConditionVariable", "p", initialize_word),
+    custom("InitializeSRWLock", "p", initialize_word),
+    custom("InitOnceExecuteOnce", "pppp", init_once_execute_once),
+    custom("InitOnceInitialize", "p", initialize_word),
+    custom("InterlockedCompareExchange", "pii", interlocked_compare_exchange),
+    custom("InterlockedDecrement", "p", interlocked_decrement),
+    custom("InterlockedExchange", "pi", interlocked_exchange),
+    custom("InterlockedExchangeAdd", "pi", interlocked_exchange_add),
+    custom("InterlockedIncrement", "p", interlocked_increment),
     f("IsDBCSLeadByteEx", "uu", b'u'),
     f("LeaveCriticalSection", "p", b'v'),
     f("LoadLibraryA", "p", b'm'),
     f("LoadLibraryW", "p", b'm'),
+    f("ReleaseMutex", "h", b'u'),
+    f("ReleaseSRWLockExclusive", "p", b'v'),
+    f("ReleaseSRWLockShared", "p", b'v'),
+    f("ReleaseSemaphore", "hip", b'u'),
+    f("ResetEvent", "h", b'u'),
+    f("ResumeThread", "h", b'u'),
+    f("SetEvent", "h", b'u'),
     f("MultiByteToWideChar", "uupipi", b'i'),
     f("SetLastError", "u", b'v'),
     f("SetUnhandledExceptionFilter", "p", b'u'),
     f("Sleep", "u", b'v'),
+    f("SleepConditionVariableCS", "ppu", b'u'),
+    f("SleepConditionVariableSRW", "ppuu", b'u'),
     f("TlsAlloc", "", b'u'),
     f("TlsFree", "u", b'u'),
     f("TlsGetValue", "u", b'u'),
@@ -102,7 +133,14 @@ const KERNEL32: &[Fn32] = &[
     f("VirtualAlloc", "puuu", b'p'),
     f("VirtualFree", "puu", b'u'),
     f("VirtualProtect", "puup", b'u'),
+    custom("WaitForMultipleObjects", "upuu", wait_for_multiple_objects),
+    f("WaitForSingleObject", "hu", b'u'),
     custom("VirtualQuery", "ppu", virtual_query),
+    f("WaitOnAddress", "ppuu", b'u'),
+    f("WakeAllConditionVariable", "p", b'v'),
+    f("WakeByAddressAll", "p", b'v'),
+    f("WakeByAddressSingle", "p", b'v'),
+    f("WakeConditionVariable", "p", b'v'),
     f("WideCharToMultiByte", "uupipipp", b'i'),
     f("WriteConsoleA", "hpupp", b'u'),
     f("WriteConsoleW", "hpupp", b'u'),
@@ -123,6 +161,8 @@ const MSVCRT: &[Fn32] = &[
     data("_commode"),
     data("_fmode"),
     f("_amsg_exit", "i", b'v'),
+    f("_beginthreadex", "puppup", b'h'),
+    f("_endthreadex", "u", b'v'),
     f("_cexit", "", b'v'),
     f("_errno", "", b'p'),
     f("_exit", "i", b'v'),
@@ -301,6 +341,99 @@ fn virtual_query(a: *const u32) -> u64 {
         unsafe { out.add(i).write_unaligned(*v) };
     }
     28
+}
+
+/// `SRWLOCK`, `CONDITION_VARIABLE` and `INIT_ONCE` are one pointer, 4
+/// bytes here; winrun's lock functions use only the low 32 bits.
+fn initialize_word(a: *const u32) -> u64 {
+    // SAFETY: the program passed room for a pointer-sized word.
+    unsafe { (arg(a, 0) as usize as *mut u32).write_unaligned(0) };
+    0
+}
+
+/// `InitOnceExecuteOnce(once, callback, parameter, context)`, with the
+/// 4-byte `INIT_ONCE`: the low two bits are the state (0 not run, 1
+/// running, 2 done), the rest the context the callback gave.
+fn init_once_execute_once(a: *const u32) -> u64 {
+    use core::sync::atomic::AtomicU32;
+    let (once, callback, param, context) = (arg(a, 0), arg(a, 1), arg(a, 2), arg(a, 3));
+    // SAFETY: the program passes a 4-byte aligned INIT_ONCE.
+    let w = unsafe { &*(once as usize as *const AtomicU32) };
+    loop {
+        match w.load(SeqCst) & 3 {
+            2 => {
+                put32(context, w.load(SeqCst) & !3);
+                return 1;
+            }
+            0 if w.compare_exchange(0, 1, SeqCst, SeqCst).is_ok() => {
+                // Written by the callback, through the pointer.
+                let mut value = [0u32];
+                let ok = call32(callback, &[once, param, value.as_mut_ptr() as u32]) as u32 != 0;
+                let value = core::hint::black_box(value);
+                w.store(if ok { (value[0] & !3) | 2 } else { 0 }, SeqCst);
+                libfoddi::syscall::futex_wake(w.as_ptr(), u64::MAX);
+                if ok {
+                    put32(context, value[0] & !3);
+                }
+                return ok as u64;
+            }
+            0 => {}
+            _ => {
+                // Another thread runs the callback: wait without the lock.
+                crate::threads::call_out(|| {
+                    libfoddi::syscall::futex_wait(w.as_ptr(), 1, libfoddi::syscall::FOREVER)
+                });
+            }
+        }
+    }
+}
+
+/// The 32-bit word a 32-bit program passes for an interlocked operation.
+fn atomic(a: *const u32) -> &'static core::sync::atomic::AtomicI32 {
+    // SAFETY: the program passes the address of a 4-byte aligned LONG it
+    // shares between its threads, as Windows requires.
+    unsafe { &*(arg(a, 0) as usize as *const core::sync::atomic::AtomicI32) }
+}
+
+use core::sync::atomic::Ordering::SeqCst;
+
+fn interlocked_increment(a: *const u32) -> u64 {
+    (atomic(a).fetch_add(1, SeqCst).wrapping_add(1)) as u32 as u64
+}
+
+fn interlocked_decrement(a: *const u32) -> u64 {
+    (atomic(a).fetch_sub(1, SeqCst).wrapping_sub(1)) as u32 as u64
+}
+
+fn interlocked_exchange(a: *const u32) -> u64 {
+    atomic(a).swap(arg(a, 1) as i32, SeqCst) as u32 as u64
+}
+
+fn interlocked_exchange_add(a: *const u32) -> u64 {
+    atomic(a).fetch_add(arg(a, 1) as i32, SeqCst) as u32 as u64
+}
+
+/// `InterlockedCompareExchange(destination, exchange, comparand)`.
+fn interlocked_compare_exchange(a: *const u32) -> u64 {
+    let (new, old) = (arg(a, 1) as i32, arg(a, 2) as i32);
+    match atomic(a).compare_exchange(old, new, SeqCst, SeqCst) {
+        Ok(v) | Err(v) => v as u32 as u64,
+    }
+}
+
+/// The handle array holds 4-byte handles.
+fn wait_for_multiple_objects(a: *const u32) -> u64 {
+    let (n, list) = (arg(a, 0), arg(a, 1));
+    let handles: Vec<u64> = (0..n.min(64))
+        // SAFETY: the program passes `n` handles.
+        .map(|i| unsafe { (list as usize as *const u32).add(i as usize).read_unaligned() } as i32
+            as i64 as u64)
+        .collect();
+    call_export(
+        "kernel32.dll",
+        "WaitForMultipleObjects",
+        &[n as u64, handles.as_ptr() as u64, arg(a, 2) as u64, arg(a, 3) as u64],
+    )
 }
 
 // ---- msvcrt -----------------------------------------------------------------
