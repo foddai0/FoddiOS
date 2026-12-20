@@ -613,8 +613,8 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release wait:1 \
-  wait:1 move:-2000,-2000 move:713,724 press release
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release until:shell:_start_menu_open wait:1 \
+  move:-2000,-2000 move:713,724 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
 # app to the stand-in service of tools/nethelper.py. The Calculator (window

@@ -1567,6 +1567,9 @@ impl<'a> Desktop<'a> {
             self.draw_menu(d);
         }
         let _ = d.show(&self.menu, open);
+        if open {
+            println!("shell: start menu open");
+        }
         self.draw_bar(d);
     }
 
