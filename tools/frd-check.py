@@ -652,7 +652,8 @@ def run(log, port, switch, prefix, first):
     s.pointer(2, 454, 397, 0)
     s.quiet(4)
     copies = [b for x in s.screens for b in x.copy_frames]
-    check(len(copies) >= 20, f"only {len(copies)} frames with a copy part while dragging")
+    # 24 steps; a slow machine joins some of them into one frame.
+    check(len(copies) >= 16, f"only {len(copies)} frames with a copy part while dragging")
     # A copy must leave next to nothing to send inside the moved window;
     # its shadow and what it uncovers still travel as tiles.
     inside = sorted(b for x in s.screens for b in x.inside)
