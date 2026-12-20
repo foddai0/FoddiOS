@@ -81,5 +81,9 @@ name = "leak"
 path = "src/leak.rs"
 
 [[bin]]
+name = "gpu-check"
+path = "src/gpu_check.rs"
+
+[[bin]]
 name = "remote-check"
 path = "src/remote_check.rs"

@@ -46,8 +46,8 @@ The feature is called **Containers** ("Container" in Italian) everywhere in Fodd
 
 ## Steps
 V7 (Linux containers):
-1. `foddi-oci`: references, digests, manifests, configurations, platforms, token challenges, layer application. Host tests on images made by the test tools.
-2. Registry pulls: `containersd` with the store, pulling from a stand-in registry in `tools/nethelper.py` (token flow, index → manifest → config → layers) in the boot test.
+1. `foddi-oci`: references, digests, manifests, configurations, platforms, token challenges, layer application. Host tests on images made by the test tools. Done 2026-12-18 (PR #33).
+2. Registry pulls: `containersd` with the store, pulling from a stand-in registry in `tools/nethelper.py` (token flow, index → manifest → config → layers) in the boot test. Done 2026-12-20; the endpoint's protocol comes with step 4.
 3. The container host: `ct-agent`, the console protocol, the kernel build; a container prints its output in the boot test.
 4. Ports, volumes, logs, `stop`/`rm`; the Terminal command.
 5. The Containers app and Claude tools.

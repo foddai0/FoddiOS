@@ -53,6 +53,21 @@ pub const CLAUDE_USAGE: u64 = 11;
 /// Sets the caps: `data[0]` daily, `data[1]` monthly, in nano-dollars.
 /// Only for Settings (`EPERM` for others).
 pub const CLAUDE_SET_BUDGET: u64 = 12;
+/// The providers and the task routes as text in the buffer (`data[0]`
+/// bytes, the form of `FoddiOS/agents.conf`); bit `n` of `data[1]` is set
+/// when the agent in slot `n` has a key saved.
+pub const CLAUDE_AGENTS: u64 = 13;
+/// Replaces the providers and the routes with the text in the buffer
+/// (`data[0]` bytes); the caps stay. Slot 0 must stay the Anthropic one
+/// and no other slot may be of that kind (`EINVAL`). The key of a slot
+/// that is removed or now names another service is forgotten. Only for
+/// Settings (`EPERM` for others).
+pub const CLAUDE_SET_AGENTS: u64 = 14;
+/// Saves the key in the buffer (`data[1]` bytes) for the agent in slot
+/// `data[0]` (1 or more), or removes it when `data[1]` is 0. The reply's
+/// `data[0]` is 1 when it could not be saved (no disk) and lasts until
+/// the next start. Only for Settings (`EPERM` for others).
+pub const CLAUDE_SET_AGENT_KEY: u64 = 15;
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;
 pub const PIECE_DONE: u64 = 3;
@@ -189,6 +204,38 @@ impl Claude {
         msg.data[0] = daily;
         msg.data[1] = monthly;
         call(self.server, &mut msg)
+    }
+
+    /// The providers and the routes as text, and the slots with a key
+    /// (bit `n` for slot `n`).
+    pub fn agents(&mut self) -> Result<(&str, u64), i64> {
+        let mut msg = Message::new(CLAUDE_AGENTS);
+        call(self.server, &mut msg)?;
+        let len = (msg.data[0] as usize).min(self.buf.len());
+        Ok((core::str::from_utf8(&self.buf[..len]).unwrap_or(""), msg.data[1]))
+    }
+
+    /// Replaces the providers and the routes (the form of
+    /// `FoddiOS/agents.conf`).
+    pub fn set_agents(&mut self, text: &str) -> Result<(), i64> {
+        let t = text.as_bytes();
+        self.buf.get_mut(..t.len()).ok_or(EINVAL)?.copy_from_slice(t);
+        let mut msg = Message::new(CLAUDE_SET_AGENTS);
+        msg.data[0] = t.len() as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Saves the key of the agent in `slot` (empty: removes it). Returns
+    /// false when it could not be saved (no disk) and lasts until the
+    /// next start.
+    pub fn set_agent_key(&mut self, slot: usize, key: &str) -> Result<bool, i64> {
+        let k = key.trim().as_bytes();
+        self.buf.get_mut(..k.len()).ok_or(EINVAL)?.copy_from_slice(k);
+        let mut msg = Message::new(CLAUDE_SET_AGENT_KEY);
+        msg.data[0] = slot as u64;
+        msg.data[1] = k.len() as u64;
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0] == 0)
     }
 
     /// Answers the pending confirmation.

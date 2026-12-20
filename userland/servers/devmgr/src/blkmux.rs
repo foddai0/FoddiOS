@@ -6,14 +6,18 @@
 //! every driver, and each request goes to the driver of the client's
 //! selected disk, under a badge that stands for that client.
 //!
+//! In the hardware test session (`readonlydisks`, ADR-0049) it also stands
+//! in front of a single driver and refuses every write and TRIM with
+//! `EROFS`, so nothing on the computer's disks can change.
+//!
 //! Capabilities: 0 = the block endpoint (RECV), 1.. = the drivers'
 //! endpoints (SEND and GRANT, without badge). Start argument 1 = the
-//! number of drivers.
+//! number of drivers, 2 = read only when not zero.
 
 use libfoddi::fs::{self, BUF_SIZE, DiskInfo, MAX_CLIENTS};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, rights};
 use libfoddi::println;
-use libfoddi::syscall::{EINVAL, ENODEV};
+use libfoddi::syscall::{EINVAL, ENODEV, EROFS};
 
 const ENDPOINT: Handle = 0;
 const MAX_DRIVERS: usize = 4;
@@ -33,7 +37,7 @@ struct Client {
     driver_disk: [usize; MAX_DRIVERS],
 }
 
-pub fn serve(drivers: usize) -> i32 {
+pub fn serve(drivers: usize, readonly: bool) -> i32 {
     let drivers = drivers.min(MAX_DRIVERS);
     // The disks: (driver, its index there) and each driver's own cap.
     let mut disks = [(0usize, 0usize); MAX_DISKS];
@@ -59,7 +63,10 @@ pub fn serve(drivers: usize) -> i32 {
             }
         }
     }
-    println!("devmgr: {count} disk(s) on {drivers} disk controllers");
+    println!(
+        "devmgr: {count} disk(s) on {drivers} disk controllers{}",
+        if readonly { ", read only" } else { "" }
+    );
     let mut clients: [Option<Client>; MAX_CLIENTS] = [const { None }; MAX_CLIENTS];
 
     let mut msg = Message::new(0);
@@ -72,6 +79,7 @@ pub fn serve(drivers: usize) -> i32 {
             }
             let slot = clients.iter().position(|c| c.as_ref().is_some_and(|c| c.badge == badge));
             match msg.label {
+                fs::BLK_WRITE | fs::BLK_TRIM if readonly => Err(EROFS),
                 fs::BLK_ATTACH if msg.cap != NO_CAP => {
                     if slot.is_some() {
                         return Err(EINVAL);

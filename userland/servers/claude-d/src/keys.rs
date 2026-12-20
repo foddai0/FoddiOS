@@ -146,6 +146,11 @@ pub fn remove(disk: &mut Mount, slot: u8) -> Result<(), i64> {
     }
 }
 
+/// Whether an agent has a key in the store.
+pub fn has(slot: u8) -> bool {
+    store().has(slot)
+}
+
 /// Opens the key of an agent into `out`; its length, 0 when there is
 /// none. The caller wipes `out` after use.
 pub fn get(disk: &mut Mount, slot: u8, out: &mut [u8]) -> usize {
