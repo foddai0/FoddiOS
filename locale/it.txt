@@ -1266,3 +1266,6 @@ settings.winapps.none = Non è installato nessun programma Windows. Avvia l'inst
 settings.winapps.version = Versione {}
 settings.winapps.open = Apri
 settings.winapps.uninstall = Disinstalla
+settings.winapps.confirm = Disinstallare {}?
+settings.winapps.confirm_note = I suoi file e le impostazioni verranno rimossi.
+settings.winapps.cancel = Annulla

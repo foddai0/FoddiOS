@@ -770,6 +770,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   seen:installed_again_for_the_desktop_test app:notes until:fnotes.exe:_running_from until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,360 press release until:settings:_page_apps wait:1 dump:build/screen-winapps-$$fw.ppm \
+  move:-2000,-2000 move:914,242 press release until:asking_before_uninstalling wait:1 dump:build/screen-winapps-confirm-$$fw.ppm \
   move:-2000,-2000 move:914,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
@@ -1340,7 +1341,7 @@ test-boot: test-deps
 	      "weather: layer Temperature" "weather: point at" "weather: place 38." \
 	      "installcheck.exe: installcheck.exe: installed again for the desktop test (0)" "shell: start menu has 1 Windows program(s)" \
 	      "shell: start menu search 'notes' opens Foddi Notes" "shell: opening the Windows program 'Foddi Notes' (/disk/Program Files/Foddi Notes/fnotes.exe)" \
-	      "fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe" "settings: page apps" "settings: Windows programs: 1 installed 'Foddi Notes'" \
+	      "fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe" "settings: page apps" "settings: Windows programs: 1 installed 'Foddi Notes'" "settings: asking before uninstalling 'Foddi Notes'" \
 	      "settings: uninstalling 'Foddi Notes' with \"C:\\Program Files\\Foddi Notes\\uninstall.exe\" /uninstall" \
 	      "uninstall.exe: Foddi Notes removed" "settings: Windows programs: 0 installed" || exit 1; \
 	  ! mdir -i build/disk-apps-$$fw.img "::/Program Files/Foddi Notes" >/dev/null 2>&1 || { echo "FAIL: Foddi Notes still installed"; exit 1; }; \

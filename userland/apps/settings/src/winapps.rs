@@ -1,8 +1,10 @@
 //! The Apps page: the Windows programs installed on this computer
 //! (ADR-0082), as the registry's Uninstall keys list them
 //! (`foddi_winapps`). Each can be opened or uninstalled; both run in
-//! winrun through the shell. The list is read again when the page opens
-//! and, after an uninstall, on the next events until it changes.
+//! winrun through the shell. Uninstall asks first: the row shows the
+//! question with Cancel and a second Uninstall button. The list is read
+//! again when the page opens and, after an uninstall, on the next events
+//! until it changes.
 
 use crate::{CONTENT_W, CONTENT_X, Settings, Target};
 use core::fmt::Write;
@@ -29,11 +31,13 @@ pub struct Page {
     pub total: usize,
     /// An uninstaller was started: read the list again on events.
     pub pending: bool,
+    /// The row whose Uninstall was clicked once: it asks for confirmation.
+    pub confirm: Option<usize>,
 }
 
 impl Page {
     pub const fn new() -> Page {
-        Page { list: [None; SHOWN], total: 0, pending: false }
+        Page { list: [None; SHOWN], total: 0, pending: false, confirm: None }
     }
 }
 
@@ -119,6 +123,20 @@ impl Settings<'_> {
             if i > 0 {
                 c.fill_rect(Rect::new(r.x + 20, y, r.w - 40, 1), color::separator());
             }
+            if self.winapps.confirm == Some(i) {
+                let mut q = [0u8; 160];
+                let ask = tr_fmt(l, "settings.winapps.confirm", p.name.as_str(), &mut q);
+                f.medium14.draw(c, r.x + 20, y + 28, ask, color::foreground());
+                let note = tr(l, "settings.winapps.confirm_note");
+                f.regular14.draw(c, r.x + 20, y + 48, note, color::warning());
+                let cancel = tr(l, "settings.winapps.cancel");
+                let state = self.state(Target::WinAppOpen(i));
+                ui::button(c, &f.medium14, button_rect(i, 0), cancel, ButtonKind::Secondary, state);
+                let yes = tr(l, "settings.winapps.uninstall");
+                let state = self.state(Target::WinAppRemove(i));
+                ui::button(c, &f.medium14, button_rect(i, 1), yes, ButtonKind::Primary, state);
+                continue;
+            }
             f.medium14.draw(c, r.x + 20, y + 28, p.name.as_str(), color::foreground());
             let mut detail = Text::<128>::new();
             let version = p.version.as_str();
@@ -151,7 +169,8 @@ impl Settings<'_> {
     pub fn winapps_target(&self, x: i32, y: i32) -> Option<Target> {
         for (i, p) in self.winapps.list.iter().enumerate() {
             let Some(p) = p else { continue };
-            if !p.icon.as_str().is_empty() && button_rect(i, 0).contains(x, y) {
+            let asking = self.winapps.confirm == Some(i);
+            if (asking || !p.icon.as_str().is_empty()) && button_rect(i, 0).contains(x, y) {
                 return Some(Target::WinAppOpen(i));
             }
             if !p.uninstall.as_str().is_empty() && button_rect(i, 1).contains(x, y) {
@@ -165,6 +184,16 @@ impl Settings<'_> {
     /// runs its uninstaller.
     pub fn winapp_click(&mut self, i: usize, uninstall: bool) {
         let Some(p) = self.winapps.list.get(i).copied().flatten() else { return };
+        let asked = self.winapps.confirm.take() == Some(i);
+        if asked && !uninstall {
+            println!("settings: uninstall of '{}' cancelled", p.name.as_str());
+            return;
+        }
+        if uninstall && !asked {
+            println!("settings: asking before uninstalling '{}'", p.name.as_str());
+            self.winapps.confirm = Some(i);
+            return;
+        }
         let mut cmd = Text::<200>::new();
         if uninstall {
             let _ = cmd.write_str(p.uninstall.as_str());

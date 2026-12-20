@@ -31,7 +31,7 @@ programs on the FoddiOS desktop.
   (`.lnk`, [MS-SHLLINK]) are saved in
   `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`.
 - **On the FoddiOS desktop.** `libc/winapps` reads shell links
-  ([MS-SHLLINK]: the header, the item ID list skipped, LinkInfo's local base
+  ([MS-SHLLINK], Microsoft Open Specifications, https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/: the header, the item ID list skipped, LinkInfo's local base
   path, else the relative path) and walks the Uninstall key in winrun's
   hive file, without winrun and without an allocator. The shell lists the
   shortcuts of the common Start menu folder under its own apps (up to
@@ -39,7 +39,8 @@ programs on the FoddiOS desktop.
   changes, so nothing moves while none is installed) and opens them in
   winrun with their folder as the current directory. Settings > Apps lists
   the Uninstall entries with their version and publisher, and runs a
-  program (its `DisplayIcon`) or its `UninstallString` through the shell;
+  program (its `DisplayIcon`) or, after asking for confirmation, its
+  `UninstallString` through the shell;
   after an uninstall it reads the list again until it changes. Labels in
   English and Italian.
 - **Test.** `installcheck.exe` runs at every boot: it runs the installer,
