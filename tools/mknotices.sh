@@ -31,4 +31,5 @@ section() {
     section "DejaVu Sans Mono, source of the console font" "$ROOT/assets/fonts/DejaVu-LICENSE.txt"
     section "Lucide icons (ISC, parts MIT)" "$ROOT/assets/icons/LICENSE"
     section "MinGW-w64 runtime, linked into the Windows test programs" "$ROOT/assets/licenses/mingw-w64-runtime.txt"
+    section "NVIDIA register definitions in the nvgpu driver (MIT)" "$ROOT/assets/licenses/nvidia-open-gpu-kernel-modules.txt"
 } > "$OUT"

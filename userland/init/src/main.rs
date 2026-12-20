@@ -7,7 +7,8 @@
 //! Start argument 3 carries flags in its top bits (63 crash test, 62
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
 //! the update test; 58 text mode; 54 the server console instead of the
-//! desktop). Init creates the IPC endpoints that connect the
+//! desktop; 53 the Linux VM test; 52 read-only disks, the hardware test
+//! session). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes. `updated` may ask it to
 //! restart a restartable service from a new image, so that an update needs
@@ -146,7 +147,11 @@ fn main() -> i32 {
     let server_mode = shifts >> 54 & 1 != 0;
     let vm_linux_test = shifts >> 53 & 1 != 0;
     let vmmd_test = shifts >> 52 & 1 != 0;
-    let shifts = shifts & !(0xfff << 52);
+    // `readonlydisks`: the hardware test session (ADR-0049). devmgr refuses
+    // every write and TRIM to the internal disks, whoever asks (files, the
+    // installer, disk optimization).
+    let readonly_disks = shifts >> 51 & 1 != 0;
+    let shifts = shifts & !(0x1fff << 51);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -226,6 +231,13 @@ fn main() -> i32 {
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
             .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
+    // The NVIDIA driver downloads its firmware licence and, once the user
+    // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to
+    // the driver; init keeps only a capability to call it, so that without
+    // a driver the calls fail at once. netd badge 49, after the ADR's number.
+    let nvgpu_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 49).expect("init: mint");
+    let nvgpu_ep = ipc::endpoint_create().expect("init: endpoint");
+    let nvgpu_client = ipc::cap_dup(nvgpu_ep, rights::SEND | rights::GRANT).expect("init: dup");
     // Backups to WebDAV and S3 destinations (ADR-0058).
     let backupd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
     // timed's endpoint: Settings (through the shell) reads and changes the
@@ -244,6 +256,11 @@ fn main() -> i32 {
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // containersd's endpoint (containers, ADR-0056) and its network
+    // badge (56, after the ADR's number) for image pulls.
+    let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let containersd_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
         ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
@@ -434,8 +451,11 @@ fn main() -> i32 {
                 // For USB keyboards and mice, and the USB disk.
                 Grant::only(display_input, rights::SEND | rights::GRANT),
                 Grant::all(usb_block_ep),
+                // For the NVIDIA driver.
+                Grant::all(nvgpu_net),
+                Grant::all(nvgpu_ep),
             ],
-            [0, u64::from(text_mode), 0, 0],
+            [0, u64::from(text_mode), u64::from(readonly_disks), u64::from(net_test)],
             false,
         ),
         Service::new(
@@ -626,6 +646,17 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Containers (ADR-0056): the image store and image pulls.
+        Service::new(
+            "containersd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(containersd_ep, rights::RECV),
+                Grant::all(containersd_net),
+            ],
+            [0; 4],
+            true,
+        ),
         Service::new(
             "shell",
             &[
@@ -667,6 +698,9 @@ fn main() -> i32 {
                 Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
                 // Local models, passed on to the Models app.
                 Grant::all(llmd_apps),
+                // The NVIDIA driver, passed on to Settings only: only the
+                // user accepts NVIDIA's licence there (ADR-0049).
+                Grant::only(nvgpu_client, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -941,6 +975,15 @@ fn main() -> i32 {
             [ICONS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Checks the NVIDIA driver's licence and firmware download against
+        // the test server (network boot test only; devmgr starts the driver
+        // without a card then).
+        Service::new(
+            "gpu-check",
+            &[Grant::only(nvgpu_client, rights::SEND | rights::GRANT)],
+            [0; 4],
+            false,
+        ),
         // Fonts and the colour, font and print dialogs.
         Service::new(
             "winrun",
@@ -1064,6 +1107,9 @@ fn main() -> i32 {
         {
             continue;
         }
+        if s.name == "gpu-check" && (!net_test || RELEASE) {
+            continue;
+        }
         // The Windows echo server waits for the host's checker, which only
         // the network test runs.
         if !net_test && s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == wsserver_exe)
@@ -1101,6 +1147,8 @@ fn main() -> i32 {
             println!("init: started {} (pid {})", s.name, process::pid(s.process.unwrap()));
         }
     }
+    // devmgr has the NVIDIA driver's endpoint now (and is not restarted).
+    let _ = ipc::cap_close(nvgpu_ep);
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");

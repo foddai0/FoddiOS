@@ -61,6 +61,9 @@
 | V2 | VM | **Intel VT-x** | VMX with EPT behind the same interface | `vm-check` passes on an Intel machine | To do | 5–7 days |
 | V6 | VM | **Bigger guests** | Multiprocessor guests (needs SMP), per-VM ASIDs/VPIDs, snapshots | A 2-vCPU guest runs | To do | 7–10 days |
 | V8 | VM | **Native FoddiOS containers** | FoddiOS programs packaged as OCI images for the `foddios` platform, run without a VM: a vfs rooted at the container's own tree, a network badge with its own firewall rules, memory and CPU quotas per process group in the kernel (ADR-0056) | A native image runs isolated: it cannot see the user's files and only reaches the ports it was given | To do | 8–12 days |
+| G1 | Core | **NVIDIA GPU: detection and GSP boot** | `nvgpu` driver for NVIDIA cards of the Turing generation and later (ADR-0049): BARs and chip id, VRAM size, the GSP firmware fetched unmodified from linux-firmware, only after the user has read and accepted NVIDIA's licence, and checked by hash, the GSP booted and its RPC channel opened, the card's name and memory shown in Settings > About; a live-session mode with internal disks read only for hardware tests; harmless when no NVIDIA card is present | On an RTX 3060 Ti booted from a USB stick, Settings > About shows the card and its 8 GB read from the GSP; in QEMU `make test` passes, and the driver runs only in the network boot test, without a card | In progress | 25–35 days |
+| G2 | Core | **NVIDIA GPU: modesetting** | Display engine through GSP-RM: monitors and modes from EDID, native resolution and refresh rate, several monitors, hot-plug, outputs of the display server (ADR-0009) | On the RTX 3060 Ti the desktop runs at 3440x1440 at the monitor's native rate and a second monitor is arranged in Settings > Displays | To do | 15–25 days |
+| G3 | Core | **NVIDIA GPU: acceleration** | VRAM memory manager, GPU channels, copy engine; the display server composes with GPU copies; groundwork for 3D (shaders and Vulkan stay in Later) | On the RTX 3060 Ti dragging a window over a 3440x1440 desktop uses the copy engine and the measured frame time is lower than with CPU composition | To do | 30–45 days |
 
 ## Done
 
@@ -98,6 +101,7 @@
 ## Later (ideas)
 
 - SMP (multiple cores), our own filesystem, audio, real hardware support (USB is done early, ADR-0019).
+- 3D on NVIDIA GPUs (shaders, Vulkan) after G3; Intel and AMD GPU drivers reusing G1–G3's display-server side and firmware fetch (ADR-0049).
 - App SDK for third parties, package manager.
 - More UI languages.
 - Claude: code execution with Agent Skills, memory, MCP connectors, computer use on the FoddiOS screen.

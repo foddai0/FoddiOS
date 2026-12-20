@@ -18,6 +18,12 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again; the sixth (the second check asked by hand in the
   last boot) gets HTTP 503.
+- HTTPS on TCP 127.0.0.1:8450: a stand-in for the firmware server of
+  the NVIDIA driver (ADR-0049): the files of build/nvgpu-test/files
+  (random bytes made by tools/nvgen/mktestfw.py, never NVIDIA's) under
+  the linux-firmware raw path. Every other download of the GSP image
+  (the first, third...) has one byte changed, which FoddiOS must refuse
+  before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -860,6 +866,36 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+NVGPU_FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "nvgpu-test", "files")
+NVGPU_RAW = re.compile(r"^/kernel-firmware/linux-firmware/-/raw/[0-9a-f]{40}/((?:LICENSES|nvidia)/[A-Za-z0-9_./-]+)$")
+nvgpu_requests = {"gsp": 0}
+
+
+class FirmwareHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        m = NVGPU_RAW.match(self.path)
+        path = m and os.path.join(NVGPU_FILES, m.group(1))
+        if not m or ".." in m.group(1) or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = bytearray(open(path, "rb").read())
+        if "/gsp-" in m.group(1):
+            nvgpu_requests["gsp"] += 1
+            if nvgpu_requests["gsp"] % 2 == 1:
+                data[len(data) // 2] ^= 0xff
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(bytes(data))
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -1216,6 +1252,7 @@ threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8450, "ec", FirmwareHandler), daemon=True).start()
 BULK_PATTERN = bytes((k * 7 + (k >> 8)) & 0xFF for k in range(1 << 20))
 
 
@@ -1264,6 +1301,170 @@ def bulk_server():
 
 
 threading.Thread(target=bulk_server, daemon=True).start()
+
+
+# A stand-in container registry on 8456 (ADR-0056), speaking the OCI
+# Distribution API for three names on one TLS port, told apart by the Host
+# header: registry.foddios.test (the API, which wants a bearer token),
+# auth.foddios.test (the token service) and storage.foddios.test (where
+# blob requests are redirected; it must never see the token). The images
+# are built here, deterministically, from small tar layers:
+# - test/hello:1, an index for linux/amd64 and arm64 whose amd64 image has
+#   two layers (the second removes a file with a whiteout);
+# - test/bad:1, whose layer is served with other bytes than its digest;
+# - test/escape:1, whose layer has a "../evil" path.
+# The digests of test/hello's blobs go to build/registry-expected.txt and
+# those of the refused layers to build/registry-refused.txt, for the host
+# check of the store (tools/check-container-store.sh).
+import io
+import secrets
+import tarfile
+
+REGISTRY_TOKENS = {}
+
+
+def registry_layer(members):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
+        for name, kind, data in members:
+            info = tarfile.TarInfo(name)
+            info.mtime = 0
+            if kind == "dir":
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+            elif kind == "link":
+                info.type, info.linkname = tarfile.SYMTYPE, data
+            else:
+                info.size, info.mode = len(data), 0o755 if name.startswith("bin/") else 0o644
+            t.addfile(info, io.BytesIO(data) if kind == "file" else None)
+    raw = buf.getvalue()
+    return raw, gzip.compress(raw, mtime=0)
+
+
+def sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def registry_image(layers, cmd):
+    """Blobs and the manifest of an image made of `layers` (lists of tar
+    members). Returns (blobs by digest, manifest bytes)."""
+    blobs = {}
+    descs, diff_ids = [], []
+    for members in layers:
+        raw, gz = registry_layer(members)
+        blobs[sha(gz)] = gz
+        diff_ids.append(sha(raw))
+        descs.append({"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": sha(gz), "size": len(gz)})
+    config = json.dumps({
+        "architecture": "amd64", "os": "linux",
+        "config": {"Env": ["PATH=/bin"], "Entrypoint": ["/app/hello"], "Cmd": cmd, "WorkingDir": "/app"},
+        "rootfs": {"type": "layers", "diff_ids": diff_ids},
+    }, sort_keys=True).encode()
+    blobs[sha(config)] = config
+    manifest = json.dumps({
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": sha(config), "size": len(config)},
+        "layers": descs,
+    }, sort_keys=True).encode()
+    return blobs, manifest
+
+
+def registry_content():
+    base = [("bin", "dir", b""), ("bin/sh", "file", b"#!test\n"), ("bin/ash", "link", "sh"),
+            ("etc", "dir", b""), ("etc/hostname", "file", b"container\n"), ("etc/os-release", "file", b"NAME=test\n"),
+            ("app", "dir", b""), ("app/hello.txt", "file", b"Hello from a container\n")]
+    upper = [("etc/.wh.os-release", "file", b""), ("app/greeting", "file", b"ciao\n")]
+    repos = {}
+    blobs, manifest = registry_image([base, upper], ["--ciao"])
+    index = json.dumps({
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + "a" * 64, "size": 500,
+             "platform": {"architecture": "arm64", "os": "linux", "variant": "v8"}},
+            {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": sha(manifest), "size": len(manifest),
+             "platform": {"architecture": "amd64", "os": "linux"}},
+        ],
+    }, sort_keys=True).encode()
+    manifests = {"1": index, sha(index): index, sha(manifest): manifest}
+    repos["test/hello"] = (blobs, manifests)
+    expected = [sha(index), sha(manifest)] + sorted(blobs)
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "registry-expected.txt")
+    with open(out, "w") as f:
+        f.write("\n".join(expected) + "\n")
+
+    refused = []
+    blobs, manifest = registry_image([[("app", "dir", b""), ("app/x", "file", b"real")]], [])
+    layer = next(d for d, b in blobs.items() if b[:2] == b"\x1f\x8b")
+    blobs[layer] = gzip.compress(b"tampered", mtime=0)
+    refused.append(layer)
+    repos["test/bad"] = (blobs, {"1": manifest})
+    blobs, manifest = registry_image([[("app", "dir", b""), ("../evil", "file", b"out")]], [])
+    refused += [d for d, b in blobs.items() if b[:2] == b"\x1f\x8b"]
+    repos["test/escape"] = (blobs, {"1": manifest})
+    with open(out.replace("expected", "refused"), "w") as f:
+        f.write("\n".join(refused) + "\n")
+    return repos
+
+
+REGISTRY = registry_content()
+
+
+class RegistryHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, body=b"", headers=()):
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        url = urllib.parse.urlsplit(self.path)
+        if host == "auth.foddios.test" and url.path == "/token":
+            q = urllib.parse.parse_qs(url.query)
+            scope = q.get("scope", [""])[0]
+            if q.get("service") != ["registry.foddios.test"] or not scope.endswith(":pull"):
+                return self.send(400)
+            token = secrets.token_hex(16)
+            REGISTRY_TOKENS[token] = scope
+            return self.send(200, json.dumps({"token": token, "expires_in": 300}).encode(),
+                             [("Content-Type", "application/json")])
+        if host == "storage.foddios.test" and url.path.startswith("/blob/"):
+            if self.headers.get("Authorization"):
+                print("nethelper: registry token sent to the storage host")
+                return self.send(400)
+            name, digest = url.path[len("/blob/"):].rsplit("/", 1)
+            blob = REGISTRY.get(name, ({}, {}))[0].get(digest)
+            return self.send(200, blob) if blob is not None else self.send(404)
+        if host != "registry.foddios.test":
+            return self.send(404)
+        m = re.fullmatch(r"/v2/(.+)/(manifests|blobs)/([^/]+)", url.path)
+        if not m:
+            return self.send(404)
+        name, kind, ref = m.groups()
+        auth = self.headers.get("Authorization", "")
+        if REGISTRY_TOKENS.get(auth.removeprefix("Bearer ")) != f"repository:{name}:pull":
+            challenge = ('Bearer realm="https://auth.foddios.test:8456/token",'
+                         f'service="registry.foddios.test",scope="repository:{name}:pull"')
+            return self.send(401, b'{"errors":[{"code":"UNAUTHORIZED"}]}', [("WWW-Authenticate", challenge)])
+        if name not in REGISTRY:
+            return self.send(404)
+        blobs, manifests = REGISTRY[name]
+        if kind == "manifests":
+            doc = manifests.get(ref)
+            if doc is None:
+                return self.send(404)
+            return self.send(200, doc, [("Content-Type", json.loads(doc)["mediaType"]),
+                                        ("Docker-Content-Digest", sha(doc))])
+        if ref not in blobs:
+            return self.send(404)
+        return self.send(307, b"", [("Location", f"https://storage.foddios.test:8456/blob/{name}/{ref}")])
+
+
+threading.Thread(target=https_server, args=(8456, "ec", RegistryHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

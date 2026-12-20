@@ -179,6 +179,8 @@ fn bulk_byte(k: u64) -> u8 {
 
 /// Bytes downloaded from and uploaded to the bulk server.
 const BULK_DOWN: u64 = 20_000_000;
+/// The Makefile expects netd to report BULK_UP plus the 12-byte request
+/// line ("PUT 4000000\n") as acknowledged; change both together.
 const BULK_UP: u64 = 4_000_000;
 
 /// Downloads `BULK_DOWN` bytes and uploads `BULK_UP` bytes through the loss

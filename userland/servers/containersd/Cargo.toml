@@ -1,0 +1,11 @@
+[package]
+name = "containersd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS container service: pulls OCI images over HTTPS into a content-addressed store on the disk (ADR-0056)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-oci = { path = "../../../libc/oci" }
+foddi-tls = { path = "../../../libc/tls" }

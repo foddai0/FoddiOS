@@ -8,7 +8,9 @@
 //! (SEND), 4 = `storaged` (SEND), 5 = the health monitor (SEND),
 //! 6 = netd endpoint (SEND, administrator badge, so it may change the
 //! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
-//! time service `timed` (SEND).
+//! time service `timed` (SEND), 9 = the Security Center, 10 = the backup
+//! service `backupd`, 11 = the NVIDIA driver (SEND and GRANT; see
+//! `graphics`).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
@@ -27,7 +29,9 @@ mod appearance;
 mod backup;
 mod datetime;
 mod devices;
+mod graphics;
 mod health;
+mod providers;
 mod security;
 mod storage;
 
@@ -62,7 +66,11 @@ const CONTENT_X: i32 = SIDEBAR_W + 24;
 const CONTENT_W: i32 = W - CONTENT_X - 28;
 const NAV_Y: i32 = 108;
 const NAV_H: i32 = 36;
-const CARD_RADIUS: i32 = 8;
+const CARD_RADIUS: i32 = 12;
+/// The page panel: one rounded sheet inside the window's frame, which the
+/// menu shares (ADR-0080).
+const PANEL: Rect = Rect::new(SIDEBAR_W, 8, W - SIDEBAR_W - 8, H - 16);
+const PANEL_RADIUS: i32 = 16;
 /// Arrangement area of the Displays page.
 const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 /// Screens dropped this close (desktop pixels) to lining up are aligned.
@@ -84,6 +92,22 @@ const NAV: [(&str, Icon); 13] = [
     ("settings.nav.security", icons::LOCK),
     ("settings.nav.backup", icons::FILE_ARCHIVE),
 ];
+/// One line under each section's title saying what the page is for.
+const NAV_DESC: [&str; 13] = [
+    "settings.desc.home",
+    "settings.desc.system",
+    "settings.desc.appearance",
+    "settings.desc.network",
+    "settings.desc.apps",
+    "settings.desc.accounts",
+    "settings.desc.time",
+    "settings.desc.agents",
+    "settings.desc.optimization",
+    "settings.desc.updates",
+    "settings.desc.about",
+    "settings.desc.security",
+    "settings.desc.backup",
+];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
@@ -97,6 +121,9 @@ const NAV_ABOUT: usize = 10;
 const OPTIMIZE: libfoddi::ipc::Handle = 7;
 /// The display notification's bit for the timer that follows a run.
 const OPT_TICK: u64 = 1 << 5;
+/// The display notification's bit for the timer that follows an NVIDIA
+/// driver download.
+const GPU_TICK: u64 = 1 << 6;
 /// The Optimization page: status card and its button, the switches, the
 /// schedule card and its two choices.
 const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
@@ -290,6 +317,8 @@ enum Page {
     History,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
+    /// About > Graphics card: an NVIDIA card's firmware (ADR-0049).
+    Graphics,
     /// Appearance > Background: the wallpapers (ADR-0068).
     Background,
     /// AI agents > Usage: tokens, estimated cost and the budget.
@@ -298,6 +327,8 @@ enum Page {
     SecurityLog,
     /// Appearance > Taskbar: its place, style and icons (ADR-0069).
     Taskbar,
+    /// AI agents > Agents and tasks: other AI services and who does what.
+    Providers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -356,6 +387,12 @@ enum Target {
     HealthRule(usize, usize),
     /// The Health page's switch for Claude's diagnosis of incidents.
     HealthDiagnose,
+    /// The graphics card's button on About, and the Graphics page's
+    /// buttons.
+    AboutGpu,
+    GpuShow,
+    GpuAccept,
+    GpuDecline,
     /// The Health page's History button.
     HealthHistory,
     /// The Undo button of the `n`-th history row shown.
@@ -391,6 +428,10 @@ enum Target {
     Backup(backup::Action),
     /// The row of the AI agents page that opens the Usage page.
     UsageLink,
+    /// The row of the AI agents page that opens Agents and tasks, and
+    /// what that page offers.
+    ProvidersLink,
+    Agent(providers::Action),
     /// The Usage page: daily cap down (0) and up (1), monthly cap down
     /// (2) and up (3).
     BudgetStep(usize),
@@ -516,7 +557,9 @@ struct Settings<'a> {
     /// newer run has finished.
     opt_waiting: Option<u64>,
     health: health::Page,
+    gpu: graphics::Page,
     usage: agents::Page,
+    providers: providers::Page,
     devices: devices::Page,
     security: security::Page,
     backup: backup::Page,
@@ -598,8 +641,9 @@ impl Settings<'_> {
         match self.page {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
+            Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage => NAV_CLAUDE,
+            Page::Usage | Page::Providers => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
@@ -612,13 +656,15 @@ impl Settings<'_> {
         let system = tr(self.lang, NAV[self.parent()].0);
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
-        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::muted());
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
+        f.medium20.draw(c, crumb.x, 42, system, crumb_color);
+        let x = crumb.x + f.medium20.width(system);
+        ui::chevron(c, x + 10, 28, color::muted());
+        f.medium20.draw(c, x + 28, 42, page, color::foreground());
     }
 
     fn crumb_rect(&self) -> Rect {
-        let w = self.f.medium28.width(tr(self.lang, NAV[self.parent()].0));
+        // A little wider than the word, so it is easy to hit.
+        let w = self.f.medium20.width(tr(self.lang, NAV[self.parent()].0)) + 24;
         Rect::new(CONTENT_X, 20, w, 40)
     }
 
@@ -730,10 +776,16 @@ impl Settings<'_> {
                 if self.usage_link().contains(x, y) {
                     return Some(Target::UsageLink);
                 }
+                if self.providers_link().contains(x, y) {
+                    return Some(Target::ProvidersLink);
+                }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Usage => self
                 .usage_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Providers => self
+                .providers_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Storage => self.storage_target(x, y),
             Page::Section(NAV_OPTIMIZE) => {
@@ -764,6 +816,12 @@ impl Settings<'_> {
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Graphics => self
+                .graphics_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_ABOUT) => (self.gpu.card().is_some()
+                && graphics::about_button(&self.f.medium14, self.lang).contains(x, y))
+            .then_some(Target::AboutGpu),
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::Section(NAV_BACKUP) => self.backup_target(x, y),
@@ -813,9 +871,17 @@ impl Settings<'_> {
         Rect::new(CONTENT_X, y, CONTENT_W, 92)
     }
 
-    /// The row of the AI agents page that opens the Usage page.
+    /// The right half of the last row of the AI agents page: opens the
+    /// Usage page.
     fn usage_link(&self) -> Rect {
-        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, CONTENT_W, ROW_H)
+        let half = (CONTENT_W - 12) / 2;
+        Rect::new(CONTENT_X + half + 12, self.full_control_row().bottom() + 76, half, ROW_H)
+    }
+
+    /// The left half of that row: opens Agents and tasks.
+    fn providers_link(&self) -> Rect {
+        let half = (CONTENT_W - 12) / 2;
+        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, half, ROW_H)
     }
 
     fn state(&self, t: Target) -> State {
@@ -829,7 +895,11 @@ impl Settings<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(c.bounds(), color::canvas());
+        // The frame and the menu share one colour; the page is a rounded
+        // sheet set into it.
+        c.fill_rect(c.bounds(), color::surface());
+        c.fill_round_rect(PANEL, PANEL_RADIUS, color::separator());
+        c.fill_round_rect(PANEL.inset(1), PANEL_RADIUS - 1, color::canvas());
         self.draw_sidebar(c);
         match self.page {
             Page::Section(NAV_HOME) => self.draw_home(c),
@@ -853,7 +923,9 @@ impl Settings<'_> {
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
+            Page::Graphics => self.draw_graphics(c),
             Page::Usage => self.draw_usage(c),
+            Page::Providers => self.draw_providers(c),
             Page::History => self.draw_history(c),
             Page::SecurityLog => self.draw_security_log(c),
         }
@@ -894,8 +966,9 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
+            Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage => NAV_CLAUDE,
+            Page::Usage | Page::Providers => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
@@ -914,8 +987,13 @@ impl Settings<'_> {
         }
     }
 
+    /// A section's header: a quiet title and one muted line under it.
     fn title(&self, c: &mut Canvas, text: &str) {
-        self.f.medium28.draw(c, CONTENT_X, 52, text, color::foreground());
+        self.f.medium20.draw(c, CONTENT_X, 42, text, color::foreground());
+        if let Page::Section(i) = self.page {
+            let desc = tr(self.lang, NAV_DESC[i]);
+            self.f.regular14.draw(c, CONTENT_X, 64, desc, color::muted());
+        }
     }
 
     fn card(c: &mut Canvas, r: Rect, state: State) {
@@ -2102,25 +2180,23 @@ impl Settings<'_> {
             note,
             color::muted(),
         );
-        // Usage and budget.
-        let r = self.usage_link();
-        Self::card(c, r, self.state(Target::UsageLink));
-        self.icon(c, r.x + 18, r.y + 16, icons::SLIDERS_HORIZONTAL, true);
-        f.medium14.draw(
-            c,
-            r.x + 66,
-            r.y + 28,
-            tr(self.lang, "settings.usage"),
-            color::foreground(),
-        );
-        f.regular14.draw(
-            c,
-            r.x + 66,
-            r.y + 48,
-            tr(self.lang, "settings.usage.desc"),
-            color::muted(),
-        );
-        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        // Agents and tasks, usage and budget.
+        for (r, target, glyph, title) in [
+            (self.providers_link(), Target::ProvidersLink, icons::SPARKLES, "settings.agents"),
+            (self.usage_link(), Target::UsageLink, icons::SLIDERS_HORIZONTAL, "settings.usage"),
+        ] {
+            Self::card(c, r, self.state(target));
+            self.icon(c, r.x + 18, r.y + 16, glyph, true);
+            f.medium14.draw_centered_v(
+                c,
+                r.x + 66,
+                r.y,
+                r.h,
+                tr(self.lang, title),
+                color::foreground(),
+            );
+            ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        }
     }
 
     fn draw_about(&self, c: &mut Canvas) {
@@ -2144,6 +2220,7 @@ impl Settings<'_> {
             (tr(self.lang, "settings.displays.count"), screens.as_str()),
             (tr(self.lang, "about.language"), self.lang.native_name()),
         ];
+        self.draw_about_gpu(c);
         let card = Rect::new(CONTENT_X, 184, CONTENT_W, rows.len() as i32 * 44 + 8);
         Self::card(c, card, State::Normal);
         for (i, (label, value)) in rows.iter().enumerate() {
@@ -2330,6 +2407,10 @@ impl Settings<'_> {
                 self.load_usage();
                 "usage"
             }
+            Page::Providers => {
+                self.load_providers();
+                "providers"
+            }
             Page::History => {
                 self.load_history();
                 println!("settings: history: {} action(s)", self.health.history_count());
@@ -2348,7 +2429,14 @@ impl Settings<'_> {
                 self.show_zone();
                 "time zones"
             }
-            Page::Section(NAV_ABOUT) => "about",
+            Page::Section(NAV_ABOUT) => {
+                self.gpu.reload();
+                "about"
+            }
+            Page::Graphics => {
+                self.graphics_refresh();
+                "graphics"
+            }
             Page::Section(NAV_UPDATES) => {
                 self.refresh_updates(false);
                 "updates"
@@ -2559,6 +2647,8 @@ impl Settings<'_> {
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
+            Target::AboutGpu => self.open(Page::Graphics),
+            Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
             Target::HealthHistory => self.open(Page::History),
             Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
@@ -2568,6 +2658,8 @@ impl Settings<'_> {
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::UsageLink => self.open(Page::Usage),
+            Target::ProvidersLink => self.open(Page::Providers),
+            Target::Agent(a) => self.providers_click(a),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::SecurityLog => self.open(Page::SecurityLog),
@@ -2727,12 +2819,17 @@ impl Settings<'_> {
         }
         if e.is(EventKind::Key) {
             return self.key_event(e.code)
+                || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
                 || self.backup_key(e.code);
         }
         if e.is(EventKind::Scroll) {
-            return self.page == Page::TimeZones && self.scroll_zones(e.code as i32);
+            return match self.page {
+                Page::TimeZones => self.scroll_zones(e.code as i32),
+                Page::Graphics => self.gpu.scroll_by(e.code as i32),
+                _ => false,
+            };
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -2853,7 +2950,9 @@ fn main() -> i32 {
         opt_status: None,
         opt_waiting: None,
         health: health::Page::new(),
+        gpu: graphics::Page::new(),
         usage: agents::Page::new(),
+        providers: providers::Page::new(),
         devices: devices::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),
@@ -2904,6 +3003,10 @@ fn main() -> i32 {
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
             dirty = true;
         }
+        if bits & GPU_TICK != 0 && s.page == Page::Graphics {
+            s.graphics_refresh();
+            dirty = true;
+        }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
             dirty = true;
@@ -2930,6 +3033,10 @@ fn main() -> i32 {
                 continue;
             }
             dirty |= s.event(&mut d, e);
+        }
+        // While the NVIDIA driver downloads, look again twice a second.
+        if s.page == Page::Graphics && s.gpu.busy() && (dirty || bits & GPU_TICK != 0) {
+            let _ = libfoddi::ipc::notify_after(d.notification, GPU_TICK, 500);
         }
         if dirty {
             redraw(&s, &mut win, &d);
