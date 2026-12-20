@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
+  congestion window with slow start and congestion avoidance limits the
+  data in flight, and is cut after a loss, so a lossy link is not flooded
+  again right after a drop.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
   the right; "Floating" turns it into a pill with round ends; icons can be
