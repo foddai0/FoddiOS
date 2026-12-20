@@ -17,9 +17,9 @@ and the cards with coordinates that assumed the bottom edge.
 ## Decision
 - **The taskbar is part of the appearance.** `foddi_gfx::theme::Taskbar`
   holds the edge (`BarEdge`), the style (docked or floating), the icon
-  style (coloured tiles or one-colour line icons), the icon shape (rounded
+  style (coloured tiles, soft tiles or one-colour line icons), the icon shape (rounded
   square or circle) and whether the shape applies outside the bar. It
-  travels in bits 24–29 of the appearance code, so the display server and
+  travels in bits 24–30 of the appearance code, so the display server and
   every program learn of a change at once, and it is saved in
   `FoddiOS/appearance` as `taskbar=`, `taskbar_style=`, `icons=` and
   `icon_style=` lines. Old files without these lines give the bar FoddiOS
@@ -51,7 +51,14 @@ and the cards with coordinates that assumed the bottom edge.
 ## Consequences
 - The default (bottom, docked, coloured rounded squares) puts every
   button where it was: existing test coordinates still hold.
-- Six more bits of the appearance code are in use (24–29); 30–31 are free.
+- Seven more bits of the appearance code are in use (24–30); 31 is free.
+- **Soft icons (added 2026-12-20).** A third icon style between the
+  coloured tiles and the one-colour icons: the tile is a light tint of the
+  app's colour with a hairline of that colour (`ui::soft_tile`), and the
+  glyph is drawn in the colour, a little larger and with a thinner stroke
+  (`ui::soft_ink`). It was tried on a sheet of four styles first; which
+  style is the default is Valerio's choice, and until he makes it the
+  coloured tiles stay.
 - Programs that draw their own icon tiles keep rounded squares until they
   call `ui::icon_radius`.
 - The design is FoddiOS's own: no artwork, icon or measurement is taken

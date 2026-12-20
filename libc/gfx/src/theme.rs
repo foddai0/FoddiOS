@@ -222,6 +222,9 @@ pub struct Taskbar {
     pub floating: bool,
     /// App icons are plain one-colour glyphs instead of coloured tiles.
     pub minimal_icons: bool,
+    /// App icons are soft tiles: a tint of the app's colour with the
+    /// glyph in that colour (ADR-0069). Never set with `minimal_icons`.
+    pub soft_icons: bool,
     /// App icons are circles instead of rounded squares.
     pub round_icons: bool,
     /// The icon shape applies to every app icon in the system, not only
@@ -234,6 +237,7 @@ impl Taskbar {
         edge: BarEdge::Bottom,
         floating: false,
         minimal_icons: false,
+        soft_icons: false,
         round_icons: false,
         shape_everywhere: false,
     };
@@ -283,6 +287,7 @@ impl Taskbar {
             | (self.round_icons as u32) << 3
             | (self.shape_everywhere as u32) << 4
             | (self.minimal_icons as u32) << 5
+            | (self.soft_icons as u32) << 6
     }
 
     const fn from_bits(b: u32) -> Taskbar {
@@ -292,6 +297,7 @@ impl Taskbar {
             round_icons: b & 8 != 0,
             shape_everywhere: b & 16 != 0,
             minimal_icons: b & 32 != 0,
+            soft_icons: b & 64 != 0,
         }
     }
 }
@@ -323,8 +329,9 @@ impl Appearance {
 
     /// The form the display protocol carries: theme in bits 0-7, mode in
     /// bits 8-15, bit 16 set when animations are off, wallpaper in bits
-    /// 20-23, taskbar in bits 24-29 (edge in 24-25, floating 26, round
-    /// icons 27, round icons everywhere 28, one-colour icons 29).
+    /// 20-23, taskbar in bits 24-30 (edge in 24-25, floating 26, round
+    /// icons 27, round icons everywhere 28, one-colour icons 29, soft
+    /// icons 30).
     pub const fn code(self) -> u32 {
         self.theme as u32
             | (self.mode as u32) << 8
@@ -339,7 +346,7 @@ impl Appearance {
             mode: Mode::from_index(code >> 8 & 0xff),
             wallpaper: Wallpaper::from_index(code >> 20 & 0xf),
             motion: code >> 16 & 1 == 0,
-            taskbar: Taskbar::from_bits(code >> 24 & 0x3f),
+            taskbar: Taskbar::from_bits(code >> 24 & 0x7f),
         }
     }
 
@@ -368,7 +375,13 @@ impl Appearance {
             "\nicons=",
             icons,
             "\nicon_style=",
-            if t.minimal_icons { "minimal" } else { "colour" },
+            if t.minimal_icons {
+                "minimal"
+            } else if t.soft_icons {
+                "soft"
+            } else {
+                "colour"
+            },
             "\n",
         ] {
             let n = part.len().min(out.len() - len);
@@ -381,7 +394,7 @@ impl Appearance {
     /// Parses the saved setting: `theme=<id>`, `mode=<id>`,
     /// `wallpaper=<id>`, `animations=on|off`, `taskbar=<edge>`,
     /// `taskbar_style=docked|floating`,
-    /// `icons=square|round|round-everywhere` and `icon_style=colour|minimal`
+    /// `icons=square|round|round-everywhere` and `icon_style=colour|soft|minimal`
     /// lines; missing or unknown values keep the default.
     pub fn parse(text: &str) -> Appearance {
         let mut a = Appearance::DEFAULT;
@@ -398,7 +411,10 @@ impl Appearance {
                     a.taskbar.edge = BarEdge::from_id(v.trim()).unwrap_or(a.taskbar.edge);
                 }
                 "taskbar_style" => a.taskbar.floating = v.trim() == "floating",
-                "icon_style" => a.taskbar.minimal_icons = v.trim() == "minimal",
+                "icon_style" => {
+                    a.taskbar.minimal_icons = v.trim() == "minimal";
+                    a.taskbar.soft_icons = v.trim() == "soft";
+                }
                 "icons" => {
                     a.taskbar.round_icons = v.trim().starts_with("round");
                     a.taskbar.shape_everywhere = v.trim() == "round-everywhere";
@@ -941,10 +957,13 @@ mod tests {
             }
         }
         // Every taskbar arrangement survives the code and the saved text.
-        for bits in 0..64 {
+        for bits in 0..128 {
             let a = Appearance { taskbar: Taskbar::from_bits(bits), ..Appearance::DEFAULT };
             if bits & 16 != 0 && bits & 8 == 0 {
                 continue; // not a setting: "everywhere" only means something for round icons
+            }
+            if bits & 32 != 0 && bits & 64 != 0 {
+                continue; // not a setting: one icon style at a time
             }
             assert_eq!(Appearance::from_code(a.code()), a);
             let mut buf = [0u8; 192];

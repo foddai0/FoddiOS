@@ -54,7 +54,7 @@ type BarOption = (
     foddi_gfx::icon::Icon,
     &'static str,
     &'static str,
-    [&'static str; 2],
+    &'static [&'static str],
     usize,
     fn(usize) -> Target,
 );
@@ -182,7 +182,12 @@ impl Settings<'_> {
         let makers: [fn(usize) -> Target; 3] =
             [Target::BarStyle, Target::IconStyle, Target::IconShape];
         for (i, make) in makers.into_iter().enumerate() {
-            let hit = ui::segments::<2>(option_seg(i)).iter().position(|s| s.contains(x, y));
+            // The icon style has three choices, the others two.
+            let hit = if i == 1 {
+                ui::segments::<3>(option_seg(i)).iter().position(|s| s.contains(x, y))
+            } else {
+                ui::segments::<2>(option_seg(i)).iter().position(|s| s.contains(x, y))
+            };
             if let Some(k) = hit {
                 return Some(make(k));
             }
@@ -315,13 +320,13 @@ impl Settings<'_> {
                 bar_preview(c, pic, Taskbar { edge, ..bar });
             });
         }
-        // Style, icon style and icon shape: two choices each.
+        // Style and icon shape: two choices each; icon style: three.
         let options: [BarOption; 3] = [
             (
                 icons::MONITOR,
                 "taskbar.style",
                 "taskbar.style.desc",
-                ["taskbar.style.docked", "taskbar.style.floating"],
+                &["taskbar.style.docked", "taskbar.style.floating"],
                 usize::from(bar.floating),
                 Target::BarStyle,
             ),
@@ -329,24 +334,29 @@ impl Settings<'_> {
                 icons::PALETTE,
                 "taskbar.icons",
                 "taskbar.icons.desc",
-                ["taskbar.icons.colour", "taskbar.icons.minimal"],
-                usize::from(bar.minimal_icons),
+                &["taskbar.icons.colour", "taskbar.icons.soft", "taskbar.icons.minimal"],
+                if bar.minimal_icons { 2 } else { usize::from(bar.soft_icons) },
                 Target::IconStyle,
             ),
             (
                 icons::SQUARE,
                 "taskbar.shape",
                 "taskbar.shape.desc",
-                ["taskbar.shape.square", "taskbar.shape.round"],
+                &["taskbar.shape.square", "taskbar.shape.round"],
                 usize::from(bar.round_icons),
                 Target::IconShape,
             ),
         ];
         for (i, (glyph, title, desc, labels, chosen, make)) in options.into_iter().enumerate() {
             self.head(c, option_card(i), glyph, tr(lang, title), tr(lang, desc));
-            let hover = (0..2).find(|&k| self.hover == Some(make(k)));
-            let labels = labels.map(|k| tr(lang, k));
-            ui::segmented(c, &self.f.medium14, option_seg(i), labels, chosen, hover);
+            let hover = (0..labels.len()).find(|&k| self.hover == Some(make(k)));
+            let name = |k: usize| tr(lang, labels[k]);
+            let (font, seg) = (&self.f.medium14, option_seg(i));
+            if labels.len() == 3 {
+                ui::segmented(c, font, seg, [name(0), name(1), name(2)], chosen, hover);
+            } else {
+                ui::segmented(c, font, seg, [name(0), name(1)], chosen, hover);
+            }
         }
         // Round icons in the whole system: only with round icons.
         let r = option_card(3);
@@ -408,7 +418,13 @@ impl Settings<'_> {
                     a.wallpaper.id(),
                     t.edge.id(),
                     if t.floating { "floating" } else { "docked" },
-                    if t.minimal_icons { ", one-colour icons" } else { "" },
+                    if t.minimal_icons {
+                        ", one-colour icons"
+                    } else if t.soft_icons {
+                        ", soft icons"
+                    } else {
+                        ""
+                    },
                     match (t.round_icons, t.shape_everywhere) {
                         (false, _) => "",
                         (true, false) => ", round icons",
@@ -433,9 +449,12 @@ pub fn chosen(t: Target) -> Option<Appearance> {
         Target::BarStyle(i) => Some(with_bar(Taskbar {
             floating: i == 1,
             minimal_icons: look.taskbar.minimal_icons || (i == 1 && !look.taskbar.floating),
+            soft_icons: look.taskbar.soft_icons && !(i == 1 && !look.taskbar.floating),
             ..look.taskbar
         })),
-        Target::IconStyle(i) => Some(with_bar(Taskbar { minimal_icons: i == 1, ..look.taskbar })),
+        Target::IconStyle(i) => {
+            Some(with_bar(Taskbar { soft_icons: i == 1, minimal_icons: i == 2, ..look.taskbar }))
+        }
         Target::IconShape(i) => Some(with_bar(Taskbar {
             round_icons: i == 1,
             shape_everywhere: i == 1 && look.taskbar.shape_everywhere,

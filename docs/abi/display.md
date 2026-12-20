@@ -169,9 +169,9 @@ The server keeps the appearance every program draws with (ADR-0031): a
 code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
 mode in bits 8–15 (0 dark, 1 light), bit 16 set when animations are off
 (ADR-0062), the wallpaper in bits 20–23
-(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068) and the taskbar in bits 24–29
+(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068) and the taskbar in bits 24–30
 (edge in 24–25: 0 bottom, 1 top, 2 left, 3 right; 26 floating; 27 round icons;
-28 round icons everywhere; 29 one-colour icons; ADR-0069), as `foddi_gfx::theme::Appearance`
+28 round icons everywhere; 29 one-colour icons; 30 soft icons; ADR-0069), as `foddi_gfx::theme::Appearance`
 encodes it. Programs read it from `DISPLAY_HELLO` and apply it with
 `foddi_gfx::theme::apply` before drawing; the server draws window frames
 with the same tokens. The shell sets the saved appearance at boot and
