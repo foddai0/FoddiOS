@@ -1,13 +1,76 @@
 //! What is removed from system text before it goes to Claude (ADR-0042):
 //! the last three bytes of MAC addresses (the maker's OUI stays), the
-//! user's name, and paths outside the `FoddiOS` folder quoted in log
-//! lines. Diagnoses and the system tools' results (`system_events`,
+//! user's name, paths outside the `FoddiOS` folder quoted in log lines
+//! (`'Downloads/x.pdf'`, `'C:\x.txt'`), and unquoted paths on the user's
+//! volumes (`/disk/...`, `/usb/...`, `/vol2/...`) or Windows drives
+//! (`C:\...`), network paths (`\\host\share`), and in the lines of the
+//! file-sharing servers (smbd, nfsd) every quoted name and client address,
+//! which may be other people's. Diagnoses and the system tools' results (`system_events`,
 //! `system_health`, `security_status`, `backup_status`, `network_devices`) pass through
 //! [`redact`] in claude-d.
 
 /// What a removed path or name becomes.
 pub const PATH_REMOVED: &str = "<path removed>";
 pub const USER_REMOVED: &str = "<user>";
+/// What a quoted name in a file-sharing line (a file, a share, an account)
+/// and a client's address there become.
+pub const NAME_REMOVED: &str = "<name removed>";
+pub const ADDRESS_REMOVED: &str = "<address>";
+
+/// Servers whose lines name other people's files, shares, accounts,
+/// machines and addresses: file sharing and remote access (LEG12).
+const SHARING: [&[u8]; 4] = [b"smbd: ", b"nfsd: ", b"remoted: ", b"webadmin: "];
+
+/// Whether the line so far comes from one of the `SHARING` servers, whose
+/// quoted names and client addresses may be other people's.
+fn sharing_line(line: &[u8]) -> bool {
+    SHARING.iter().any(|s| line.windows(s.len()).any(|w| w == *s))
+}
+
+/// Length of an IPv6 address starting at `b` (0 if none): hex digits and
+/// colons with `::`, a hex letter or at least five colons (so a time such
+/// as `21:05:00` is not one), and a dotted IPv4 tail allowed.
+fn ipv6_at(b: &[u8]) -> usize {
+    let len = b.iter().take_while(|c| c.is_ascii_hexdigit() || **c == b':' || **c == b'.').count();
+    let mut s = &b[..len];
+    while s.last().is_some_and(|c| *c == b'.' || *c == b':') && !s.ends_with(b"::") {
+        s = &s[..s.len() - 1];
+    }
+    let colons = s.iter().filter(|c| **c == b':').count();
+    let letters = s.iter().any(|c| c.is_ascii_alphabetic());
+    let double = s.windows(2).any(|w| w == b"::");
+    if colons >= 2 && (double || letters || colons >= 5) { s.len() } else { 0 }
+}
+
+/// Where the quoted text opened by `q` at `b[0]` closes: the first `q`
+/// that is not followed by a letter or digit (so `'Mario's notes'` closes
+/// at the last quote), before the line ends. `None` when it does not close.
+fn closing_quote(b: &[u8], q: u8) -> Option<usize> {
+    let line = b[1..].iter().position(|&c| c == b'\n').map_or(b.len(), |p| p + 1);
+    (1..line).find(|&k| b[k] == q && !b.get(k + 1).is_some_and(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Length of a dotted IPv4 address starting at `b` (0 if none), not
+/// followed by another digit or a dot and a digit.
+fn ipv4_at(b: &[u8]) -> usize {
+    let mut k = 0;
+    for part in 0..4 {
+        let digits = b[k..].iter().take(3).take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return 0;
+        }
+        k += digits;
+        if part < 3 {
+            if b.get(k) != Some(&b'.') {
+                return 0;
+            }
+            k += 1;
+        }
+    }
+    let more = b.get(k).is_some_and(|c| c.is_ascii_digit())
+        || (b.get(k) == Some(&b'.') && b.get(k + 1).is_some_and(|c| c.is_ascii_digit()));
+    if more { 0 } else { k }
+}
 
 fn is_hex(c: u8) -> bool {
     c.is_ascii_hexdigit()
@@ -27,10 +90,68 @@ fn mac_at(b: &[u8]) -> bool {
         && b.get(17).is_none_or(|c| !is_hex(*c) && *c != sep)
 }
 
+/// Roots of the user's volumes: an unquoted path under one is removed.
+const ROOTS: [&[u8]; 2] = [b"/disk/", b"/usb/"];
+
+/// Length of an unquoted path of the user's starting at `b` (0 if none):
+/// a volume path (`/disk/x`, `/usb/x`, `/vol2/x`; not the bare root and not
+/// `FoddiOS/` under it) or a Windows drive path (`C:\x`, `C:/x`). A path
+/// may hold spaces, so it ends only at a line end, a quote, a closing
+/// bracket, `,` `;` `|` `>`, or ` (` or `: `; a final `.`, `:` or space
+/// stays.
+fn path_at(b: &[u8]) -> usize {
+    let root = if let Some(r) = ROOTS.iter().find(|r| b.starts_with(r)) {
+        r.len()
+    } else if b.len() > 2 && b[0] == b'\\' && b[1] == b'\\' && b[2].is_ascii_alphanumeric() {
+        // A network path: \\host\share\x.
+        2
+    } else if b.starts_with(b"/vol") {
+        let digits = b[4..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || b.get(4 + digits) != Some(&b'/') {
+            return 0;
+        }
+        5 + digits
+    } else if b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+    {
+        3
+    } else {
+        return 0;
+    };
+    let rest = &b[root..];
+    let mut len = (0..rest.len())
+        .find(|&k| {
+            let c = rest[k];
+            matches!(c, b'\n' | b'\r' | b'\'' | b'"' | b')' | b']' | b',' | b';' | b'|' | b'>')
+                || (c == b' ' && rest.get(k + 1) == Some(&b'('))
+                || (c == b':' && rest.get(k + 1) == Some(&b' '))
+        })
+        .unwrap_or(rest.len());
+    while len > 0 && matches!(rest[len - 1], b'.' | b':' | b' ' | b'\t') {
+        len -= 1;
+    }
+    let path = &rest[..len];
+    if (path.starts_with(b"FoddiOS/") || path.starts_with(b"FoddiOS\\")) && !has_dotdot(path) {
+        return 0;
+    }
+    if len == 0 { 0 } else { root + len }
+}
+
+/// Whether a path climbs out of its folder (`..`), which would defeat the
+/// exception for FoddiOS's own files.
+fn has_dotdot(path: &[u8]) -> bool {
+    path.windows(2).any(|w| w == b"..")
+}
+
 /// Writes `text` into `out` with MAC addresses masked, `user` (when two
 /// letters or longer; under four only as a whole word; any ASCII case)
-/// replaced and quoted paths outside `FoddiOS/`
-/// removed. Returns the length written; the text is cut when `out` is
+/// replaced, quoted paths (single or double quotes) outside `FoddiOS/`,
+/// unquoted paths on the user's volumes or drives and network paths
+/// removed, and in the lines of the file-sharing and remote-access servers
+/// every quoted name, the rest of the line after an unclosed quote, and
+/// IPv4 and IPv6 addresses removed. Returns the length written; the text is cut when `out` is
 /// full, never in the middle of a character.
 pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
     let b = text.as_bytes();
@@ -45,6 +166,7 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
         true
     };
     let mut i = 0;
+    let mut line_start = 0;
     while i < b.len() {
         let prev_hex = i > 0 && (is_hex(b[i - 1]) || b[i - 1] == b':');
         if !prev_hex && mac_at(&b[i..]) {
@@ -71,21 +193,65 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             i += user.len();
             continue;
         }
-        if b[i] == b'\'' {
-            // A quoted path: 'Downloads/x.pdf' or '/Disk/x'.
-            if let Some(len) = b[i + 1..].iter().position(|&c| c == b'\'' || c == b'\n') {
-                let inner = &b[i + 1..i + 1 + len];
-                let closed = b.get(i + 1 + len) == Some(&b'\'');
-                if closed && inner.contains(&b'/') && !inner.starts_with(b"FoddiOS/") {
-                    if !put(b"'", &mut n)
-                        || !put(PATH_REMOVED.as_bytes(), &mut n)
-                        || !put(b"'", &mut n)
-                    {
+        let opens = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        if (b[i] == b'\'' || b[i] == b'"') && opens {
+            // A quoted path: 'Downloads/x.pdf', '/disk/x' or "C:\a b\x".
+            let q = b[i];
+            let sharing = sharing_line(&b[line_start..i]);
+            match closing_quote(&b[i..], q) {
+                Some(close) => {
+                    let inner = &b[i + 1..i + close];
+                    let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
+                    let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
+                    // In a file-sharing line every quoted text is a file, a
+                    // share, an account or a machine, maybe someone else's.
+                    if !system && (pathlike || sharing) {
+                        let quote = [q];
+                        let removed = if pathlike { PATH_REMOVED } else { NAME_REMOVED };
+                        if !put(&quote, &mut n)
+                            || !put(removed.as_bytes(), &mut n)
+                            || !put(&quote, &mut n)
+                        {
+                            break;
+                        }
+                        i += close + 1;
+                        continue;
+                    }
+                }
+                None if sharing => {
+                    // Unclosed: the rest of the line may be a name.
+                    let rest = b[i..].iter().position(|&c| c == b'\n').unwrap_or(b.len() - i);
+                    if !put(&[q], &mut n) || !put(NAME_REMOVED.as_bytes(), &mut n) {
                         break;
                     }
-                    i += len + 2;
+                    i += rest;
                     continue;
                 }
+                None => {}
+            }
+        }
+        // An unquoted path, at the start of a word.
+        let starts_word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'/');
+        if starts_word {
+            let len = path_at(&b[i..]);
+            if len > 0 {
+                if !put(PATH_REMOVED.as_bytes(), &mut n) {
+                    break;
+                }
+                i += len;
+                continue;
+            }
+            // A client's address in a file-sharing line.
+            let len = match ipv6_at(&b[i..]) {
+                0 => ipv4_at(&b[i..]),
+                v6 => v6,
+            };
+            if len > 0 && (i == 0 || b[i - 1] != b'.') && sharing_line(&b[line_start..i]) {
+                if !put(ADDRESS_REMOVED.as_bytes(), &mut n) {
+                    break;
+                }
+                i += len;
+                continue;
             }
         }
         // One whole character.
@@ -95,6 +261,9 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
         }
         if !put(&b[i..end], &mut n) {
             break;
+        }
+        if b[i] == b'\n' {
+            line_start = end;
         }
         i = end;
     }
@@ -146,6 +315,70 @@ mod tests {
         let (o, n) = run("a b", "a");
         assert_eq!(&o[..n], b"a b");
         assert_eq!(profile_name("lang=it\nname=Valerio\n"), "Valerio");
+    }
+
+    #[test]
+    fn unquoted_paths() {
+        let (o, n) = run(
+            "xnote.exe: saved 27 bytes to C:\\xnote.txt\nfs-check: /disk/Progetti (dir), /usb/a b. /vol2/x: ok",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "xnote.exe: saved 27 bytes to <path removed>\nfs-check: <path removed> (dir), <path removed>: ok"
+        );
+        // Spaces inside paths, double quotes, paths after punctuation, and
+        // a way out of the FoddiOS folder.
+        let (o, n) = run(
+            "a C:\\Users\\Mario Rossi\\cartella clinica.pdf\nb \"C:\\Program Files\\x.pdf\" ok\nfs-check:/disk/P\n<C:\\x.txt>\n/disk/FoddiOS/../Privato/x\n'FoddiOS/../y/z'\n/disk/FoddiOS/log then /disk/Privato",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "a <path removed>\nb \"<path removed>\" ok\nfs-check:<path removed>\n<<path removed>>\n<path removed>\n'<path removed>'\n/disk/FoddiOS/log then <path removed>"
+        );
+        // Roots, system files and other text are left alone.
+        let (o, n) = run(
+            "terminal: ready in /disk; /disk/FoddiOS/journal x:y /volume/a http://h/disk/a",
+            "",
+        );
+        assert_eq!(
+            &o[..n],
+            b"terminal: ready in /disk; /disk/FoddiOS/journal x:y /volume/a http://h/disk/a"
+        );
+        // Quoted Windows paths too.
+        let (o, n) = run("winrun: opened 'C:\\xnote.txt' with Files", "");
+        assert_eq!(&o[..n], b"winrun: opened '<path removed>' with Files");
+    }
+
+    #[test]
+    fn file_sharing_lines() {
+        let (o, n) = run(
+            "smbd: ready, share \\\\192.168.1.20\\Disk\nsmbd: connection from 192.168.1.7\nsmbd: wrong password for 'anna'\nsmbd: deleted 'tax.pdf'\nnfsd: connection from 10.0.2.2 refused (NFS not allowed for it)\nnetd: lan: found 10.0.2.2 'cam'\nopen \\\\nas\\Mario\\x.txt",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "smbd: ready, share <path removed>\nsmbd: connection from <address>\nsmbd: wrong password for '<name removed>'\nsmbd: deleted '<name removed>'\nnfsd: connection from <address> refused (NFS not allowed for it)\nnetd: lan: found 10.0.2.2 'cam'\nopen <path removed>"
+        );
+        // Versions and longer numbers are not addresses.
+        let (o, n) = run("smbd: 1.2.3.4.5 and 1.2.3.4567 SMB 3.1.1", "");
+        assert_eq!(&o[..n], b"smbd: 1.2.3.4.5 and 1.2.3.4567 SMB 3.1.1");
+    }
+
+    #[test]
+    fn names_and_addresses_of_others() {
+        let (o, n) = run(
+            "smbd: deleted 'Mario's notes.pdf'\nsecurityd: file 'Downloads/Mario's x.pdf' ok\nremoted: 'Anna-PC' connected from fe80::1234:5678:9abc:def0, 'anna' signed in\nwebadmin: user 'luca' added\nsmbd: renamed 'a\nnfsd: '/Disk/Mario' mounted\nsmbd: at 21:05:00 from ::ffff:10.0.2.2",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "smbd: deleted '<name removed>'\nsecurityd: file '<path removed>' ok\nremoted: '<name removed>' connected from <address>, '<name removed>' signed in\nwebadmin: user '<name removed>' added\nsmbd: renamed '<name removed>\nnfsd: '<path removed>' mounted\nsmbd: at 21:05:00 from <address>"
+        );
+        // Apostrophes inside words are not quotes.
+        let (o, n) = run("healthd: it's fine, l'ora 'x'", "");
+        assert_eq!(&o[..n], b"healthd: it's fine, l'ora 'x'");
     }
 
     #[test]

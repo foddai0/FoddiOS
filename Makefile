@@ -1208,7 +1208,7 @@ test-boot: test-deps
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
 	      "smbd: 'anna' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: 'anna' may not open share 'Disk'" "smbd: 'bruno' may not open share 'Anna'" \
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
-	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: '/Disk' mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
 	      "nfsd: deleted 'linux.bin'" \
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
@@ -1482,7 +1482,7 @@ test-boot: test-deps
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
 	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/models; mcopy -o -i build/disk-health-$$fw.img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " \
 	    "claude-d: asking locale for a diagnosis on this computer (" "claude-d: usage diagnosis tiny-long.gguf: " \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \

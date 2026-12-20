@@ -316,6 +316,18 @@ release moves it under its version when `develop` is merged into `main`.
   unknown commands are left out of the log, and what `pwd`, `cd`, `ls`,
   `cat` and `ps` print, error messages included, is logged only as counts,
   so none of it can reach a Claude diagnosis of the journal.
+- What goes to Claude for a diagnosis or a system tool also loses unquoted
+  paths on the user's volumes (`/disk/...`, `/usb/...`, `/vol2/...`) and on
+  Windows drives (`C:\...`), spaces included, and paths in double quotes
+  (LEG11, ADR-0042), network paths (`\\host\share`), and in the lines of
+  the file-sharing and remote-access servers (smbd, nfsd, remoted, webadmin)
+  every quoted file, share, account or machine name and the clients'
+  addresses, which may be other people's (LEG12). nfsd now quotes the
+  folder a client mounts.
+- Settings has a layout of its own (ADR-0080): the menu and the window
+  share one frame, the page is a rounded sheet set into it, each section
+  has a quieter title with one line that says what the page is for, and
+  cards are rounder.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".

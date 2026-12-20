@@ -18,6 +18,23 @@ data be reduced before it leaves the computer, and that the consent texts say wh
   - the user's name, read from the shell's profile (`FoddiOS/profile`, `name=`), becomes `<user>`;
   - quoted paths outside the `FoddiOS` folder (`'Downloads/fattura.pdf.exe'`) become
     `'<path removed>'`; FoddiOS's own files (quarantine, reports) stay, so Claude can point to them.
+  - (2026-12-20, backlog LEG11) paths in double quotes and quoted Windows paths
+    (`"C:\a b\x.pdf"`, `'C:\xnote.txt'`) the same way, and unquoted paths on the user's volumes
+    (`/disk/...`, `/usb/...`, `/vol2/...`) or Windows drives (`C:\...`, `C:/...`) that do not
+    follow a letter, digit or `/`, become `<path removed>`. Since names hold spaces, an unquoted
+    path ends only at a line end, a quote, a closing bracket, `,` `;` `|` `>`, or ` (` or `: `
+    (so some text after it may go too). The bare roots and `FoddiOS/` under them stay, unless the
+    path holds `..`.
+  - (2026-12-20, backlog LEG12) network paths (`\\host\share\x`) like drive paths; and in a
+    line from the file-sharing and remote-access servers (smbd, nfsd, remoted, webadmin), every
+    quoted text becomes `'<name removed>'` (or `'<path removed>'`), an unclosed quote takes the
+    rest of the line with it, and every IPv4 or IPv6 address becomes `<address>`, since file,
+    share, account and machine names and client addresses there may belong to other people in
+    the household. Addresses in other lines (the Security Center's network map) stay, because
+    the analysis needs them. A quote closes only where no letter or digit follows it, so a name
+    with an apostrophe (`'Mario's notes.pdf'`) goes whole, and a quote right after a letter
+    (`it's`) opens nothing. Not covered, since nothing logs them today: `//host/share`, `smb://`
+    and `file://` addresses, and volume roots in capitals (`/DISK/`).
 - claude-d applies it to the results of the system tools above and to the whole diagnosis
   question. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the
   user chose to show them.
