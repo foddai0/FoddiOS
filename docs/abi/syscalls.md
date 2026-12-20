@@ -120,7 +120,8 @@ A caller without system control gets the coarse record (SEC7): APERF and MPERF a
 bit 2 is clear, temperatures are rounded down to whole degrees, and the time since boot and the
 per-processor times are rounded down to whole milliseconds. Fine-grained frequency counters,
 temperatures and times are a known class of side channels; the Task Manager, which holds
-system control, still gets the exact values.
+system control, still gets the exact values. The event counters (thread switches, interrupts,
+system calls) stay exact: this reduces, but does not remove, what the record can leak.
 
 Temperatures come from the Intel digital thermal sensors (`IA32_THERM_STATUS`,
 `IA32_PACKAGE_THERM_STATUS`, `MSR_TEMPERATURE_TARGET`) or from AMD's `Tctl` (SMN 0x59800 on

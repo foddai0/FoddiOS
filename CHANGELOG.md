@@ -293,7 +293,8 @@ release moves it under its version when `develop` is merged into `main`.
 - Programs without system control get a coarse performance record (SEC7,
   ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
   whole milliseconds, since fine-grained values can be used as side
-  channels. The Task Manager still gets the exact values.
+  channels. The event counters stay exact, so this narrows the leak but
+  does not close it. The Task Manager still gets the exact values.
 - Settings has a layout of its own (ADR-0080): the menu and the window
   share one frame, the page is a rounded sheet set into it, each section
   has a quieter title with one line that says what the page is for, and
