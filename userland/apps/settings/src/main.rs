@@ -62,7 +62,11 @@ const CONTENT_X: i32 = SIDEBAR_W + 24;
 const CONTENT_W: i32 = W - CONTENT_X - 28;
 const NAV_Y: i32 = 108;
 const NAV_H: i32 = 36;
-const CARD_RADIUS: i32 = 8;
+const CARD_RADIUS: i32 = 12;
+/// The page panel: one rounded sheet inside the window's frame, which the
+/// menu shares (ADR-0080).
+const PANEL: Rect = Rect::new(SIDEBAR_W, 8, W - SIDEBAR_W - 8, H - 16);
+const PANEL_RADIUS: i32 = 16;
 /// Arrangement area of the Displays page.
 const ARRANGE: Rect = Rect::new(CONTENT_X, 76, CONTENT_W, 220);
 /// Screens dropped this close (desktop pixels) to lining up are aligned.
@@ -83,6 +87,22 @@ const NAV: [(&str, Icon); 13] = [
     ("settings.nav.about", icons::INFO),
     ("settings.nav.security", icons::LOCK),
     ("settings.nav.backup", icons::FILE_ARCHIVE),
+];
+/// One line under each section's title saying what the page is for.
+const NAV_DESC: [&str; 13] = [
+    "settings.desc.home",
+    "settings.desc.system",
+    "settings.desc.appearance",
+    "settings.desc.network",
+    "settings.desc.apps",
+    "settings.desc.accounts",
+    "settings.desc.time",
+    "settings.desc.agents",
+    "settings.desc.optimization",
+    "settings.desc.updates",
+    "settings.desc.about",
+    "settings.desc.security",
+    "settings.desc.backup",
 ];
 const NAV_HOME: usize = 0;
 const NAV_SYSTEM: usize = 1;
@@ -612,13 +632,15 @@ impl Settings<'_> {
         let system = tr(self.lang, NAV[self.parent()].0);
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
-        f.medium28.draw(c, crumb.x, 52, system, crumb_color);
-        ui::chevron(c, crumb.right() + 12, 36, color::muted());
-        f.medium28.draw(c, crumb.right() + 32, 52, page, color::foreground());
+        f.medium20.draw(c, crumb.x, 42, system, crumb_color);
+        let x = crumb.x + f.medium20.width(system);
+        ui::chevron(c, x + 10, 28, color::muted());
+        f.medium20.draw(c, x + 28, 42, page, color::foreground());
     }
 
     fn crumb_rect(&self) -> Rect {
-        let w = self.f.medium28.width(tr(self.lang, NAV[self.parent()].0));
+        // A little wider than the word, so it is easy to hit.
+        let w = self.f.medium20.width(tr(self.lang, NAV[self.parent()].0)) + 24;
         Rect::new(CONTENT_X, 20, w, 40)
     }
 
@@ -829,7 +851,11 @@ impl Settings<'_> {
     // ---- drawing --------------------------------------------------------
 
     fn draw(&self, c: &mut Canvas) {
-        c.fill_rect(c.bounds(), color::canvas());
+        // The frame and the menu share one colour; the page is a rounded
+        // sheet set into it.
+        c.fill_rect(c.bounds(), color::surface());
+        c.fill_round_rect(PANEL, PANEL_RADIUS, color::separator());
+        c.fill_round_rect(PANEL.inset(1), PANEL_RADIUS - 1, color::canvas());
         self.draw_sidebar(c);
         match self.page {
             Page::Section(NAV_HOME) => self.draw_home(c),
@@ -914,8 +940,13 @@ impl Settings<'_> {
         }
     }
 
+    /// A section's header: a quiet title and one muted line under it.
     fn title(&self, c: &mut Canvas, text: &str) {
-        self.f.medium28.draw(c, CONTENT_X, 52, text, color::foreground());
+        self.f.medium20.draw(c, CONTENT_X, 42, text, color::foreground());
+        if let Page::Section(i) = self.page {
+            let desc = tr(self.lang, NAV_DESC[i]);
+            self.f.regular14.draw(c, CONTENT_X, 64, desc, color::muted());
+        }
     }
 
     fn card(c: &mut Canvas, r: Rect, state: State) {
