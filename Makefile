@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
 all: iso
 
@@ -60,6 +60,13 @@ $(TEST_KEYS): tools/mktestkeys.sh
 	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
 test-keys: $(TEST_KEYS)
 
+# Stand-in GSP firmware files and licence for the NVIDIA driver's
+# download test (ADR-0049): random bytes, never NVIDIA's files.
+NVGPU_TEST := build/nvgpu-test/manifest
+$(NVGPU_TEST): tools/nvgen/mktestfw.py
+	rm -rf build/nvgpu-test
+	python3 tools/nvgen/mktestfw.py build/nvgpu-test
+
 $(LLM_FIXTURES): tools/llm/mktiny.py
 	mkdir -p build/llm
 	python3 tools/llm/mktiny.py build/llm
@@ -70,7 +77,7 @@ llm-fixtures: $(LLM_FIXTURES)
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
 
-userland: $(TEST_KEYS)
+userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
 
 # What the installer and the updater copy to a disk, besides the initrd
@@ -261,6 +268,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -748,6 +756,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
+	@$(MAKE) --no-print-directory test-readonly
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1294,6 +1303,9 @@ test-boot: test-deps
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
+	      "gpu-check: the driver waits for the licence, nothing downloaded" "gpu-check: licence declined, nothing downloaded" \
+	      "gpu-check: acceptance of a different text refused" "nvgpu: nvidia/ga102/gsp/gsp-570.144.bin refused: 300000 bytes, checksum wrong" \
+	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" \
 	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
 	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
@@ -1531,6 +1543,30 @@ test-boot: test-deps
 	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
+	done
+
+# The hardware test session (`readonlydisks`, ADR-0049): a live boot with a
+# SATA disk kept writable at the QEMU level; FoddiOS reads it, refuses the
+# file checks' writes, and the image must come out byte for byte unchanged.
+# Under UEFI, OVMF (with no variable store of its own in these tests) saves
+# its variables as NvVars on the FAT volume before FoddiOS starts, so there
+# the files are compared instead, without NvVars.
+test-readonly: $(DISK)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ro-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-ro-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/readonlytest.iso $$fw timeout \
+	    "devmgr: hardware test session: the disks are read only" "devmgr: 1 disk(s) on 1 disk controllers, read only" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write check '" "fs-check: done" || exit 1; \
+	  if [ $$fw = bios ]; then \
+	    cmp -s $(DISK) build/disk-ro-$$fw.img || { echo "FAIL: the read-only session changed the disk"; exit 1; }; \
+	    echo "    $$fw: the disk is byte for byte unchanged"; \
+	  else \
+	    rm -rf build/ro-before build/ro-after; mkdir -p build/ro-before build/ro-after; \
+	    mcopy -s -i $(DISK) ::/ build/ro-before/ && mcopy -s -i build/disk-ro-$$fw.img ::/ build/ro-after/ && rm -f build/ro-after/NvVars; \
+	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
+	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
+	  fi; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
@@ -1784,7 +1820,7 @@ test-release: release-iso $(DISK)
 	  echo "release image ($$fw): ok"; \
 	done
 
-lint: $(TEST_KEYS)
+lint: $(TEST_KEYS) $(NVGPU_TEST)
 	@v=$$(cat VERSION); \
 	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
 	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }

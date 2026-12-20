@@ -13,6 +13,36 @@ release moves it under its version when `develop` is merged into `main`.
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
   again right after a drop.
+- Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
+  NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
+  G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
+- Hardware test session (ADR-0049): a boot menu entry, "FoddiOS:
+  hardware test (internal disks are read only)", where every write and TRIM
+  to the internal disks (SATA, NVMe, RAID, virtio) is refused; USB disks
+  stay writable; `make test-readonly` checks that a SATA disk image comes
+  out unchanged.
+- `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
+  chip needs (version 570.144, pinned linux-firmware commit, sizes and
+  SHA-256) and an ELF section reader for the GSP image.
+- The health monitor no longer counts one jump in a program's memory as a
+  leak (memory growth needs at least two rises in the window), so a
+  driver taking its firmware buffers is not offered for ending; `nvgpu`
+  is also protected from automatic ending.
+- Settings > About > Graphics card, G1 step 3c (ADR-0049): with an NVIDIA
+  card, the page explains that the firmware is NVIDIA's, shows NVIDIA's
+  licence whole (in English, as published) when asked, and downloads the
+  firmware only after Accept, which works once the text has been read to
+  its end. Only Settings can accept; the download shows its progress.
+- `nvgpu` firmware download, G1 step 3b (ADR-0049): on request the driver
+  downloads NVIDIA's firmware licence from linux-firmware and checks it by
+  SHA-256; only after the licence is accepted does it download the GSP
+  firmware files into memory, refusing any file whose size or hash differs.
+  The network boot test checks the order against a stand-in server
+  (`gpu-check`).
+- `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
+  controllers; it reads the boot registers and logs the chip (for example
+  GA104, Ampere) without touching the screen. Register definitions are
+  generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
   the right; "Floating" turns it into a pill with round ends; icons can be
@@ -266,7 +296,8 @@ release moves it under its version when `develop` is merged into `main`.
   old one and was killed when it opened.
 - The README no longer shows the Settings home page, which is being redesigned.
 - A program can be started with up to 32 capabilities (was 16): the shell
-  now holds 18, with the backup, virtual machine and local model services.
+  now holds 19, with the backup, virtual machine and local model services
+  and the NVIDIA driver (`libfoddi::process::MAX_GRANTS`).
 
 ### Fixed
 - The kernel frees an ended thread's memory as soon as another thread has

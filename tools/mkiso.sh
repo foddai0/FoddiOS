@@ -25,7 +25,8 @@ else
     # an entry with no desktop where the log stays on screen as a
     # hardware report (for machines where the desktop cannot be used yet),
     # and goes to COM2 too (a server's remote serial console, such as the
-    # iDRAC's serial over LAN).
+    # iDRAC's serial over LAN). Last, the hardware test session, where
+    # devmgr refuses every write to the disks (ADR-0049).
     cat >> "$STAGE/boot/limine/limine.conf" <<'EOF2'
 
 /FoddiOS Server (no desktop: the screen shows how to reach the web panel)
@@ -39,6 +40,12 @@ else
     path: boot():/boot/kernel
     module_path: boot():/boot/initrd.tar
     cmdline: textmode com2
+
+/FoddiOS: hardware test (internal disks are read only)
+    protocol: limine
+    path: boot():/boot/kernel
+    module_path: boot():/boot/initrd.tar
+    cmdline: readonlydisks
 EOF2
 fi
 cp "$LIMINE/share/limine/limine-bios.sys" \

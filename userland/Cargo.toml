@@ -30,6 +30,7 @@ members = [
     "drivers/virtio-net",
     "drivers/e1000",
     "drivers/virtio-gpu",
+    "drivers/nvgpu",
     "servers/netd",
     "servers/claude-d",
     "servers/updated",

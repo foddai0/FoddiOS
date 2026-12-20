@@ -50,8 +50,12 @@ pub fn spawn_image(
     if r < 0 { Err(r) } else { Ok(r as Handle) }
 }
 
-fn grant_entries(grants: &[Grant]) -> Result<[u64; 32], i64> {
-    let mut entries = [0u64; 32];
+/// The most capabilities a new process can start with (the kernel's limit
+/// for `PROC_SPAWN` and `PROC_SPAWN_IMAGE`).
+pub const MAX_GRANTS: usize = 32;
+
+fn grant_entries(grants: &[Grant]) -> Result<[u64; MAX_GRANTS], i64> {
+    let mut entries = [0u64; MAX_GRANTS];
     if grants.len() > entries.len() {
         return Err(-22);
     }
@@ -61,7 +65,7 @@ fn grant_entries(grants: &[Grant]) -> Result<[u64; 32], i64> {
     Ok(entries)
 }
 
-fn request(name: &str, entries: &[u64; 32], count: usize, args: [u64; 4]) -> [u64; 8] {
+fn request(name: &str, entries: &[u64; MAX_GRANTS], count: usize, args: [u64; 4]) -> [u64; 8] {
     [
         name.as_ptr() as u64,
         name.len() as u64,

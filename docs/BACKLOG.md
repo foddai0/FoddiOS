@@ -148,6 +148,15 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 
+## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18; done in step 3c except where noted)
+
+- HIGH: the Settings page shows the whole licence text unchanged in English (a localized line may name it), with Accept and Decline, neither preselected; Accept only after the text is fully shown, from a direct click, with the hash of the bytes shown.
+- HIGH: only Settings gets the `nvgpu` capability (not claude-d, agent tools, webadmin or scripting); ADR-0049 states that acceptance needs a local user action and that the AI may not accept.
+- MEDIUM: "Show licence" says it connects to gitlab.com; the Accept screen gives the size per chip (about 64 MB Ampere, about 29 MB Turing) and says the download repeats at every boot while no copy is kept.
+- Open: a boot test for the Graphics card page (keys and screenshots), which needs a boot where gpu-check does not run first.
+- MEDIUM (open, only if a copy is ever kept): if a copy is kept on disk: LICENCE.nvidia next to it, a record of the accepted hash and date, never in ISO/update/mirror outputs, ask again when the pinned licence hash changes; new legal review.
+- LOW: optional line on the Accept screen about US export restrictions and California law.
+
 ## S7: Settings > Backup (from the legal review of step 2)
 - Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).

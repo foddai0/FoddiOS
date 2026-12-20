@@ -18,6 +18,12 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   for the manifest gets a copy with one changed byte, which FoddiOS must
   refuse before it tries again; the sixth (the second check asked by hand in the
   last boot) gets HTTP 503.
+- HTTPS on TCP 127.0.0.1:8450: a stand-in for the firmware server of
+  the NVIDIA driver (ADR-0049): the files of build/nvgpu-test/files
+  (random bytes made by tools/nvgen/mktestfw.py, never NVIDIA's) under
+  the linux-firmware raw path. Every other download of the GSP image
+  (the first, third...) has one byte changed, which FoddiOS must refuse
+  before it tries again.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -860,6 +866,36 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+NVGPU_FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "nvgpu-test", "files")
+NVGPU_RAW = re.compile(r"^/kernel-firmware/linux-firmware/-/raw/[0-9a-f]{40}/((?:LICENSES|nvidia)/[A-Za-z0-9_./-]+)$")
+nvgpu_requests = {"gsp": 0}
+
+
+class FirmwareHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        m = NVGPU_RAW.match(self.path)
+        path = m and os.path.join(NVGPU_FILES, m.group(1))
+        if not m or ".." in m.group(1) or not os.path.isfile(path):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        data = bytearray(open(path, "rb").read())
+        if "/gsp-" in m.group(1):
+            nvgpu_requests["gsp"] += 1
+            if nvgpu_requests["gsp"] % 2 == 1:
+                data[len(data) // 2] ^= 0xff
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(bytes(data))
+
+
 def https_server(port, kind, handler=Handler):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -1216,6 +1252,7 @@ threading.Thread(target=https_server, args=(8443, "ec"), daemon=True).start()
 threading.Thread(target=https_server, args=(8444, "rsa"), daemon=True).start()
 threading.Thread(target=https_server, args=(8445, "ec", ClaudeHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8449, "ec", UpdateHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8450, "ec", FirmwareHandler), daemon=True).start()
 BULK_PATTERN = bytes((k * 7 + (k >> 8)) & 0xFF for k in range(1 << 20))
 
 
