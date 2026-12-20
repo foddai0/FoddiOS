@@ -140,14 +140,24 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 
 ## Legal review follow-ups for A14 step 2 (ADR-0064)
 
-- When another provider becomes usable: name OpenAI and Moonshot AI in About (`about.trademarks`, with "Other names are trademarks of their owners"), in the README Trademarks section and in the website footer, and extend "not affiliated with" to them.
-- Gate for the Settings page that adds a provider: a destination-and-terms screen per provider (legal entity, country or "location not stated by the provider", links to its terms and privacy policy, what is sent, the date checked), shown before the key is saved; the diagnosis and optimization switches (`settings.health.diagnose_desc`, `settings.opt.claude.desc`) name the assigned service; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
-- Before the first send to a new provider, show its company, country and terms (Moonshot AI is a Chinese company; a custom host can be anyone). Read each provider's API terms and brand guidelines then, and add its prices only with the exact source page.
+- Website footer: name NVIDIA, OpenAI and Moonshot AI in the non-affiliation sentence, as About and the README Trademarks section do since the Agents and tasks page.
+- The optimization switch (`settings.opt.claude.desc`) names the assigned service once optimization follows the routes; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
+- Read each provider's pages again before a release and when `providers.rs` is touched (the notices carry the date they were checked, 2026-12-19); add a provider's prices only with the exact source page.
+- Agents and tasks: let the user reopen an agent's where-your-data-goes notice from its row (today it is shown only when the agent is added). The serial message "waits for Claude's diagnosis" should name the agent asked.
 
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
+
+## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18; done in step 3c except where noted)
+
+- HIGH: the Settings page shows the whole licence text unchanged in English (a localized line may name it), with Accept and Decline, neither preselected; Accept only after the text is fully shown, from a direct click, with the hash of the bytes shown.
+- HIGH: only Settings gets the `nvgpu` capability (not claude-d, agent tools, webadmin or scripting); ADR-0049 states that acceptance needs a local user action and that the AI may not accept.
+- MEDIUM: "Show licence" says it connects to gitlab.com; the Accept screen gives the size per chip (about 64 MB Ampere, about 29 MB Turing) and says the download repeats at every boot while no copy is kept.
+- Open: a boot test for the Graphics card page (keys and screenshots), which needs a boot where gpu-check does not run first.
+- MEDIUM (open, only if a copy is ever kept): if a copy is kept on disk: LICENCE.nvidia next to it, a record of the accepted hash and date, never in ISO/update/mirror outputs, ask again when the pinned licence hash changes; new legal review.
+- LOW: optional line on the Accept screen about US export restrictions and California law.
 
 ## S7: Settings > Backup (from the legal review of step 2)
 - Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).

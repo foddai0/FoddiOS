@@ -335,6 +335,13 @@ impl Streaming {
         Ok(())
     }
 
+    /// The response head (status line and header fields, without the
+    /// blank line). Only available before the body is read past what came
+    /// with the head.
+    pub fn head(&self) -> &[u8] {
+        &self.buf[..self.head_len]
+    }
+
     /// The value of the response header `name` (case-insensitive). Only
     /// available before the body is read past what came with the head.
     pub fn header(&self, name: &str) -> Option<&str> {

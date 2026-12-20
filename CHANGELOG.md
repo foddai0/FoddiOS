@@ -9,6 +9,46 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
+  congestion window with slow start and congestion avoidance limits the
+  data in flight, and is cut after a loss, so a lossy link is not flooded
+  again right after a drop.
+- Plan for an NVIDIA GPU driver, `nvgpu` (ADR-0049): legal review of
+  NVIDIA's MIT-licensed open kernel modules and GSP firmware, and milestones
+  G1–G3 (GSP boot, modesetting, acceleration) in the roadmap.
+- Hardware test session (ADR-0049): a boot menu entry, "FoddiOS:
+  hardware test (internal disks are read only)", where every write and TRIM
+  to the internal disks (SATA, NVMe, RAID, virtio) is refused; USB disks
+  stay writable; `make test-readonly` checks that a SATA disk image comes
+  out unchanged.
+- `foddi-nvgpu::firmware` (ADR-0049): the GSP firmware files each supported
+  chip needs (version 570.144, pinned linux-firmware commit, sizes and
+  SHA-256) and an ELF section reader for the GSP image.
+- The health monitor no longer counts one jump in a program's memory as a
+  leak (memory growth needs at least two rises in the window), so a
+  driver taking its firmware buffers is not offered for ending; `nvgpu`
+  is also protected from automatic ending.
+- Settings > About > Graphics card, G1 step 3c (ADR-0049): with an NVIDIA
+  card, the page explains that the firmware is NVIDIA's, shows NVIDIA's
+  licence whole (in English, as published) when asked, and downloads the
+  firmware only after Accept, which works once the text has been read to
+  its end. Only Settings can accept; the download shows its progress.
+- `nvgpu` firmware download, G1 step 3b (ADR-0049): on request the driver
+  downloads NVIDIA's firmware licence from linux-firmware and checks it by
+  SHA-256; only after the licence is accepted does it download the GSP
+  firmware files into memory, refusing any file whose size or hash differs.
+  The network boot test checks the order against a stand-in server
+  (`gpu-check`).
+- `nvgpu` driver, G1 step 1 (ADR-0049): `devmgr` starts it for NVIDIA display
+  controllers; it reads the boot registers and logs the chip (for example
+  GA104, Ampere) without touching the screen. Register definitions are
+  generated from NVIDIA's MIT headers by `tools/nvgen/gen_regs.py`.
+- Containers, step 2 (ADR-0056, milestone V7): `containersd` pulls OCI
+  images over HTTPS (bearer tokens, image indexes, linux/amd64 manifests,
+  configurations and layers) into a content-addressed store in
+  `FoddiOS/containers`, checking every blob against its digest; the boot
+  test pulls from a stand-in registry and refuses a damaged image and one
+  whose layer would leave its tree.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
   the right; "Floating" turns it into a pill with round ends; icons can be
@@ -34,7 +74,13 @@ release moves it under its version when `develop` is merged into `main`.
 - AI agents (ADR-0064, step 2, first part): a client for services with an
   OpenAI-compatible API (`foddi-chatapi`), and the diagnosis of an incident
   goes to the agents the user assigned to the analysis task, in order,
-  with Claude as one of them. No page to add such an agent yet.
+  with Claude as one of them.
+- Settings > AI agents > Agents and tasks (ADR-0064, step 2): add OpenAI,
+  Kimi (Moonshot AI) or any service with a compatible API as an agent,
+  with its key, and choose which agents diagnose incidents and in which
+  order. Before an agent is saved the page says where the requests go and
+  under whose terms. The key goes straight into the encrypted store and is
+  forgotten when the agent is removed or pointed at another service.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
@@ -185,7 +231,7 @@ release moves it under its version when `develop` is merged into `main`.
   public price lists.
 - Calculator app (standard and scientific, memory, history, degrees, radians
   and grads) and Weather app with Open-Meteo data (place search, saved places,
-  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  48-hour and 10-day forecasts, an hour-by-hour list, a world map with wind, temperature, rain,
   cloud and pressure layers), on a new math library (ADR-0057, M34).
 - History of automatic repairs (ADR-0061): healthd writes each fix to
   `FoddiOS/actions.log`; Settings > System > Health > History lists them.
@@ -236,6 +282,9 @@ release moves it under its version when `develop` is merged into `main`.
   peers; `GetAdaptersAddresses`, `GetAdaptersInfo`, `GetBestRoute`,
   `GetIfTable2` and `GetNetworkParams` describe the network card. A port
   opened in Settings > Firewall may now be used by programs.
+- Windows programs, day 19: HTTP and HTTPS for programs through WinHTTP,
+  WinINet and `URLDownloadToFile`, with certificates checked against the
+  bundled roots.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
@@ -254,6 +303,10 @@ release moves it under its version when `develop` is merged into `main`.
   every quoted file, share, account or machine name and the clients'
   addresses, which may be other people's (LEG12). nfsd now quotes the
   folder a client mounts.
+- Settings has a layout of its own (ADR-0080): the menu and the window
+  share one frame, the page is a rounded sheet set into it, each section
+  has a quieter title with one line that says what the page is for, and
+  cards are rounder.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
@@ -265,9 +318,13 @@ release moves it under its version when `develop` is merged into `main`.
   old one and was killed when it opened.
 - The README no longer shows the Settings home page, which is being redesigned.
 - A program can be started with up to 32 capabilities (was 16): the shell
-  now holds 18, with the backup, virtual machine and local model services.
+  now holds 19, with the backup, virtual machine and local model services
+  and the NVIDIA driver (`libfoddi::process::MAX_GRANTS`).
 
 ### Fixed
+- The virtual machine network test no longer fails now and then on a busy
+  build machine: each test guest keeps answering pings for 20 s after its
+  own, so a guest that started late still reaches it.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.

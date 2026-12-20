@@ -101,11 +101,14 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
-If you assign a task to another AI service in `FoddiOS/agents.conf` (there is
-no Settings page for this yet), what that task sends, such as an incident with
-the health report and recent warnings, goes to the host you entered, with your
-own key for it and under that service's terms and privacy policy, not
-Anthropic's. FoddiOS shows no notice for such a service yet.
+If you add another AI service in Settings > AI agents > Agents and tasks and
+give it a task (today: the diagnosis of incidents), what that task sends, such
+as an incident with the health report and recent warnings, goes to that
+service, with your own key for it and under its terms and privacy policy, not
+Anthropic's. Before the agent is saved, Settings says where the requests go:
+for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
+on the date shown; for any other host, that FoddiOS does not know who runs it.
+An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
@@ -126,6 +129,12 @@ and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
+On a PC with a supported NVIDIA card, the driver contacts gitlab.com only
+when you ask to see NVIDIA's firmware licence, and downloads the firmware
+(up to about 64 MB, from the linux-firmware project) only after you accept
+it; gitlab.com (run by GitLab Inc., a US company, under its own privacy
+statement) sees your internet address. You start this from Settings >
+About > Graphics card.
 The Weather app sends Open-Meteo.com only the names you search for, the
 places you save or open, and the area of the map you are looking at (as
 coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
@@ -153,17 +162,24 @@ dual-use export controls (Regulation (EU) 2021/821) and is not subject to the
 US Export Administration Regulations (15 CFR 742.15(b); FoddiOS uses only
 standard, published algorithms, so no notification under 742.15(b)(2) is
 needed). Check your own
-country's rules before redistributing it.
+country's rules before redistributing it. NVIDIA's firmware, which the
+NVIDIA driver downloads with your agreement, is not part of FoddiOS and
+comes under NVIDIA's own licence and export terms.
 
 ## Trademarks
 
 FoddiOS is an independent project. It is not affiliated with, endorsed or
-sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
-are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
-group of companies. Qwen is a trademark of Alibaba Cloud; Hugging Face and
-SmolLM are trademarks of Hugging Face, Inc. OpenAI is a trademark of OpenAI;
-Kimi and Moonshot AI are trademarks of their owners. FoddiOS is not
-affiliated with or endorsed by them. Other names are trademarks of their owners and are used
+sponsored by Anthropic, PBC, Microsoft Corporation, NVIDIA Corporation,
+OpenAI or Moonshot AI (the AI services Settings can add as agents). Claude
+and Anthropic are trademarks of Anthropic, PBC. Windows is a trademark of the
+Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
+NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
+trademarks of Docker, Inc. in the United States and/or other countries.
+GitHub is a trademark of GitHub, Inc. GitLab is a trademark of GitLab Inc.
+Qwen is a trademark of Alibaba Cloud; Hugging Face and SmolLM are trademarks
+of Hugging Face, Inc. OpenAI is a trademark of OpenAI; Kimi and Moonshot AI
+are trademarks of their owners. FoddiOS is not affiliated with or endorsed by
+them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
