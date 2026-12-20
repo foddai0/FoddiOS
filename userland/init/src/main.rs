@@ -234,8 +234,8 @@ fn main() -> i32 {
     // The NVIDIA driver downloads its firmware licence and, once the user
     // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to
     // the driver; init keeps only a capability to call it, so that without
-    // a driver the calls fail at once.
-    let nvgpu_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
+    // a driver the calls fail at once. netd badge 49, after the ADR's number.
+    let nvgpu_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 49).expect("init: mint");
     let nvgpu_ep = ipc::endpoint_create().expect("init: endpoint");
     let nvgpu_client = ipc::cap_dup(nvgpu_ep, rights::SEND | rights::GRANT).expect("init: dup");
     // Backups to WebDAV and S3 destinations (ADR-0058).
