@@ -10,9 +10,9 @@
 //! sum to 16 bits. A stream that runs dry adds silence until it is written
 //! again, so one slow program does not stall the others.
 //!
-//! Capabilities: 0 = the sound card driver's endpoint (send right; devmgr
-//! answers "no device" there when there is no card), 1 = audiod's own
-//! endpoint (receive right).
+//! Capabilities: 0 = the sound card driver's endpoint (send right; calls
+//! to it fail when there is no card), 1 = audiod's own endpoint (receive
+//! right).
 
 #![no_std]
 #![no_main]
@@ -56,6 +56,8 @@ struct Stream {
     head: usize,
     len: usize,
     frames: u64,
+    /// The memory object of the queue.
+    mem: Handle,
 }
 
 impl Stream {
@@ -67,16 +69,23 @@ impl Stream {
         head: 0,
         len: 0,
         frames: 0,
+        mem: 0,
     };
 }
 
-/// The streams' queues (rings of `STREAM_QUEUE` bytes).
-static mut QUEUES: [[u8; STREAM_QUEUE]; MAX_STREAMS] = [[0; STREAM_QUEUE]; MAX_STREAMS];
+/// Where stream `i`'s queue (a ring of `STREAM_QUEUE` bytes) is mapped
+/// while the stream is open: memory is taken only for open streams.
+const QUEUE_BASE: u64 = 0x4000_0000;
 
-fn queue(i: usize) -> &'static mut [u8; STREAM_QUEUE] {
-    // SAFETY: audiod is single-threaded and uses one queue at a time; `i`
-    // is below MAX_STREAMS.
-    unsafe { &mut (*core::ptr::addr_of_mut!(QUEUES))[i] }
+fn queue_addr(i: usize) -> u64 {
+    QUEUE_BASE + (i * STREAM_QUEUE) as u64
+}
+
+fn queue(i: usize) -> &'static mut [u8] {
+    // SAFETY: stream i is open, so its queue is mapped there, writable,
+    // STREAM_QUEUE bytes (`Mixer::open`); audiod is single-threaded and
+    // uses one queue at a time.
+    unsafe { core::slice::from_raw_parts_mut(queue_addr(i) as *mut u8, STREAM_QUEUE) }
 }
 
 struct Mixer {
@@ -88,6 +97,25 @@ struct Mixer {
 }
 
 impl Mixer {
+    /// Opens a stream of `kind` for `badge` in slot `i`, with its queue.
+    fn open(&mut self, i: usize, kind: Kind, badge: u64) -> Result<(), i64> {
+        let mem = ipc::mem_create(STREAM_QUEUE as u64)?;
+        if let Err(e) = ipc::mem_map(mem, queue_addr(i)) {
+            let _ = ipc::cap_close(mem);
+            return Err(e);
+        }
+        self.streams[i] = Stream { kind, owner: badge, mem, ..Stream::FREE };
+        Ok(())
+    }
+
+    /// Frees stream `i` and its queue.
+    fn release(&mut self, i: usize) {
+        let mem = self.streams[i].mem;
+        self.streams[i] = Stream::FREE;
+        let _ = ipc::mem_unmap(queue_addr(i));
+        let _ = ipc::cap_close(mem);
+    }
+
     fn push(&mut self, i: usize, data: &[u8], overwrite: bool) -> usize {
         let s = &mut self.streams[i];
         let q = queue(i);
@@ -195,10 +223,11 @@ impl Mixer {
         if self.streams.iter().all(|s| s.kind != Kind::Playback) {
             self.mixing = 0;
         }
-        for (i, s) in self.streams.iter_mut().enumerate() {
+        for i in 0..MAX_STREAMS {
+            let s = self.streams[i];
             if s.kind == Kind::Playback && s.closing && s.len == 0 {
                 println!("audiod: stream {i} finished, {} frames played", s.frames);
-                *s = Stream::FREE;
+                self.release(i);
             }
         }
         let capturing = self.streams.iter().any(|s| s.kind == Kind::Capture);
@@ -316,7 +345,7 @@ fn main() -> i32 {
                     if mixer.streams.iter().all(|s| s.kind != Kind::Playback) {
                         mixer.mixing = 0;
                     }
-                    mixer.streams[i] = Stream { kind, owner: badge, ..Stream::FREE };
+                    mixer.open(i, kind, badge)?;
                     if kind == Kind::Capture {
                         mixer.set_capture();
                     }
@@ -356,15 +385,14 @@ fn main() -> i32 {
                 mixer.streams[i].gain = msg.data[1].min(MAX_GAIN) as u32;
             }),
             audio::AUDIO_CLOSE => mixer.stream(badge, msg.data[0]).map(|i| {
-                let s = &mut mixer.streams[i];
+                let s = mixer.streams[i];
                 if s.kind == Kind::Capture || msg.data[1] != 0 || s.len == 0 {
-                    let capture = s.kind == Kind::Capture;
-                    *s = Stream::FREE;
-                    if capture {
+                    mixer.release(i);
+                    if s.kind == Kind::Capture {
                         mixer.set_capture();
                     }
                 } else {
-                    s.closing = true;
+                    mixer.streams[i].closing = true;
                 }
             }),
             _ => Err(EINVAL),

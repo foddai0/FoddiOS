@@ -17,8 +17,10 @@ but a card's analog output path is one stream.
 - **Driver: `userland/drivers/hda`**, written from Intel's public High
   Definition Audio Specification (revision 1.0a). devmgr starts it for the
   first PCI device of class 04h, subclass 03h, with its BAR0 and the sound
-  card endpoint; without one, devmgr's "no device" responder answers that
-  endpoint. The driver:
+  card endpoint. Neither init nor devmgr keeps a receive right on that
+  endpoint, so without a card (or after the driver ends) calls to it fail
+  at once and audiod answers "no device" itself; no extra process runs.
+  The driver:
   - resets the controller (`GCTL.CRST`), finds the codecs in `STATESTS`
     and talks to them through the command ring (CORB, 256 entries) and the
     response ring (RIRB), polled;
@@ -50,7 +52,9 @@ but a card's analog output path is one stream.
   the queued samples of every stream and clamping the sum to 16 bits. A
   stream that runs dry adds silence, so one slow program never stalls
   the others. Captured sound is copied to every open capture stream
-  (the oldest is dropped when a program does not read). Up to 8 streams.
+  (the oldest is dropped when a program does not read). Up to 8 streams;
+  a queue's memory is taken when its stream opens and given back when it
+  closes, so an idle audiod costs almost nothing.
 - **One format for now.** Streams are in the device format; converting
   rates, sample sizes and channel counts is the job of the Windows layer
   on day 27 (`WAVEFORMATEX`), where the formats come from.

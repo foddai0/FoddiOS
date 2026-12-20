@@ -206,7 +206,11 @@ fn main() -> i32 {
     let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
 
     // Sound (ADR-0083): devmgr -> HD Audio driver <- audiod <- programs.
+    // init keeps no receive right on the card's endpoint (closed once
+    // devmgr has it), so that without a card audiod's calls fail at once.
     let audio_dev_ep = ipc::endpoint_create().expect("init: endpoint");
+    let audio_dev_client =
+        ipc::cap_dup(audio_dev_ep, rights::SEND | rights::GRANT).expect("init: dup");
     let audiod_ep = ipc::endpoint_create().expect("init: endpoint");
     let audio_check =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
@@ -777,7 +781,7 @@ fn main() -> i32 {
         // device".
         Service::new(
             "audiod",
-            &[Grant::only(audio_dev_ep, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
+            &[Grant::only(audio_dev_client, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
             [0; 4],
             true,
         ),
@@ -1286,6 +1290,7 @@ fn main() -> i32 {
     }
     // devmgr has the NVIDIA driver's endpoint now (and is not restarted).
     let _ = ipc::cap_close(nvgpu_ep);
+    let _ = ipc::cap_close(audio_dev_ep);
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");

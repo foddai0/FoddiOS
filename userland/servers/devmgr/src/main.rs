@@ -945,10 +945,14 @@ fn main() -> i32 {
     {
         start_r8169(bus, dev, func, device);
     }
-    // The first HD Audio controller serves the sound card endpoint.
+    // The first HD Audio controller serves the sound card endpoint. devmgr
+    // keeps no receive right on it: without a driver (or once the driver
+    // has ended) calls to it fail at once, and audiod answers "no device"
+    // itself, without a responder process.
     if !hda.is_some_and(|(bus, dev, func, id)| start_hda(bus, dev, func, id)) {
-        answer_no_device(AUDIO_ENDPOINT, "sound card");
+        println!("devmgr: no sound card found");
     }
+    let _ = ipc::cap_close(AUDIO_ENDPOINT);
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");
     }
