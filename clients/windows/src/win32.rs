@@ -91,6 +91,28 @@ pub struct MINMAXINFO {
     pub ptMaxTrackSize: POINT,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MONITORINFO {
+    pub cbSize: u32,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: u32,
+}
+
+/// What a low-level keyboard hook is told about a key.
+#[repr(C)]
+pub struct KBDLLHOOKSTRUCT {
+    pub vkCode: u32,
+    pub scanCode: u32,
+    pub flags: u32,
+    pub time: u32,
+    pub dwExtraInfo: usize,
+}
+
+pub type MONITORENUMPROC = unsafe extern "system" fn(HANDLE, HANDLE, *mut RECT, LPARAM) -> i32;
+pub type HOOKPROC = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_KILLFOCUS: u32 = 0x0008;
@@ -111,6 +133,11 @@ pub const WM_MOUSEHWHEEL: u32 = 0x020e;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_APP: u32 = 0x8000;
+pub const WM_DISPLAYCHANGE: u32 = 0x007e;
+pub const WM_SYSCOMMAND: u32 = 0x0112;
+pub const WM_TIMER: u32 = 0x0113;
+pub const WM_DPICHANGED: u32 = 0x02e0;
+pub const BM_SETCHECK: u32 = 0x00f1;
 
 pub const SIZE_MINIMIZED: usize = 1;
 
@@ -121,6 +148,15 @@ pub const MK_XBUTTON1: usize = 0x20;
 pub const MK_XBUTTON2: usize = 0x40;
 
 pub const VK_F4: usize = 0x73;
+pub const VK_RETURN: usize = 0x0d;
+pub const VK_LMENU: i32 = 0xa4;
+pub const VK_RMENU: i32 = 0xa5;
+pub const VK_TAB: u32 = 0x09;
+pub const VK_ESCAPE: u32 = 0x1b;
+pub const VK_LWIN: u32 = 0x5b;
+pub const VK_RWIN: u32 = 0x5c;
+pub const LLKHF_EXTENDED: u32 = 0x01;
+pub const WH_KEYBOARD_LL: i32 = 13;
 pub const VK_CONTROL: usize = 0x11;
 pub const VK_MENU: usize = 0x12;
 pub const VK_CAPITAL: i32 = 0x14;
@@ -129,6 +165,23 @@ pub const VK_SCROLL: i32 = 0x91;
 
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+pub const BS_AUTOCHECKBOX: u32 = 0x0003;
+pub const BS_PUSHLIKE: u32 = 0x1000;
+pub const GWL_STYLE: i32 = -16;
+pub const SWP_NOZORDER: u32 = 0x0004;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const SWP_FRAMECHANGED: u32 = 0x0020;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
+pub const SW_MINIMIZE: i32 = 6;
+pub const MF_STRING: u32 = 0x0000;
+pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MONITORINFOF_PRIMARY: u32 = 1;
+pub const MDT_EFFECTIVE_DPI: u32 = 0;
+pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_TABSTOP: u32 = 0x0001_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
@@ -141,7 +194,6 @@ pub const SW_SHOW: i32 = 5;
 pub const SW_HIDE: i32 = 0;
 pub const IDC_ARROW: *const u16 = 32512 as *const u16;
 pub const COLOR_WINDOW: isize = 5;
-pub const DEFAULT_GUI_FONT: i32 = 17;
 pub const BLACK_BRUSH: i32 = 4;
 pub const MB_YESNO: u32 = 0x4;
 pub const MB_ICONWARNING: u32 = 0x30;
@@ -203,13 +255,66 @@ unsafe extern "system" {
     pub fn GetKeyboardLayout(thread: u32) -> HANDLE;
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> i32;
+    pub fn GetCapture() -> HWND;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, ex_style: u32) -> i32;
+    pub fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn EnumDisplayMonitors(
+        hdc: HANDLE,
+        clip: *const RECT,
+        callback: Option<MONITORENUMPROC>,
+        data: LPARAM,
+    ) -> i32;
+    pub fn GetMonitorInfoW(monitor: HANDLE, info: *mut MONITORINFO) -> i32;
+    pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, w: i32, h: i32, flags: u32)
+    -> i32;
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> i32;
+    pub fn GetCursorPos(point: *mut POINT) -> i32;
+    pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, callback: isize) -> usize;
+    pub fn KillTimer(hwnd: HWND, id: usize) -> i32;
+    pub fn SetWindowsHookExW(
+        kind: i32,
+        callback: Option<HOOKPROC>,
+        module: HANDLE,
+        thread: u32,
+    ) -> HANDLE;
+    pub fn UnhookWindowsHookEx(hook: HANDLE) -> i32;
+    pub fn CallNextHookEx(hook: HANDLE, code: i32, w: WPARAM, l: LPARAM) -> LRESULT;
+    pub fn GetForegroundWindow() -> HWND;
+    pub fn GetAsyncKeyState(key: i32) -> i16;
+    pub fn GetSystemMenu(hwnd: HWND, revert: i32) -> HANDLE;
+    pub fn AppendMenuW(menu: HANDLE, flags: u32, id: usize, text: *const u16) -> i32;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    pub fn GetDpiForMonitor(monitor: HANDLE, kind: u32, x: *mut u32, y: *mut u32) -> i32;
 }
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
     pub fn GetStockObject(object: i32) -> HANDLE;
+    pub fn DeleteObject(object: HANDLE) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    pub fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strike_out: u32,
+        char_set: u32,
+        out_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> HANDLE;
     pub fn SetDIBitsToDevice(
         hdc: HANDLE,
         x: i32,

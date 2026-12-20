@@ -10,6 +10,7 @@ libfoddi = { path = "../../../libc/libfoddi" }
 foddi-tls = { path = "../../../libc/tls" }
 foddi-claude = { path = "../../../libc/claude" }
 foddi-agents = { path = "../../../libc/agents" }
+foddi-chatapi = { path = "../../../libc/chatapi" }
 foddi-json = { path = "../../../libc/json" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-events = { path = "../../../libc/events" }

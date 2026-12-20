@@ -1626,6 +1626,11 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
+                if let Some(n) = &mut self.notices
+                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
+                {
+                    self.draw_bar(d);
+                }
             }
             if bits & TIMER_WALL != 0 {
                 self.wall_frame(d);

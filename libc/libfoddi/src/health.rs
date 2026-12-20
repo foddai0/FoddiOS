@@ -7,6 +7,8 @@ use crate::ipc::{self, Handle, Message};
 
 pub const BADGE_CLAUDE: u64 = 1;
 pub const BADGE_SETTINGS: u64 = 2;
+/// securityd, which logs its fixes in the history (ADR-0061).
+pub const BADGE_SECURITY: u64 = 3;
 
 /// Gives healthd a memory object (`cap`, at least [`REPORT_SIZE`] bytes)
 /// to write reports into, one per badge.
@@ -25,9 +27,10 @@ pub const HEALTH_WATCH: u64 = 4;
 pub const HEALTH_PROPOSAL: u64 = 5;
 /// Answers proposal `data[0]`: `data[1]` = 1 to repair, 0 to leave it.
 pub const HEALTH_DECIDE: u64 = 6;
-/// The repair rules, `data[i]` = 0 off, 1 ask, 2 auto for the families of
-/// `foddi_health::FAMILIES`, and `data[DIAGNOSE]` = 1 when Claude explains
-/// incidents.
+/// The repair rules: `data[0]` holds 2 bits per family of
+/// `foddi_health::FAMILIES` (family `i` in bits `2i..2i+2`: 0 off, 1 ask,
+/// 2 auto), `data[1]` = 1 when Claude explains incidents. [`rules`] and
+/// [`set_rules`] unpack and pack them.
 pub const HEALTH_RULES: u64 = 7;
 /// Sets the rules (same layout) and saves them (Settings' badge only).
 pub const HEALTH_SET_RULES: u64 = 8;
@@ -43,9 +46,15 @@ pub const HEALTH_NEXT_DIAGNOSIS: u64 = 10;
 /// badge, which the shell holds). healthd times how long each program
 /// stays out of sight for the `idle-memory` family (ADR-0061).
 pub const HEALTH_APP_WINDOW: u64 = 11;
+/// Adds a line to the history of what FoddiOS did (securityd's badge
+/// only): one whole line in the `foddi_health::history` format, with its
+/// line break, is in the attached buffer, `data[0]` its length.
+pub const HEALTH_LOG: u64 = 12;
 
-/// The word of [`HEALTH_RULES`] that holds the diagnosis switch.
-pub const DIAGNOSE: usize = 5;
+/// How many families [`rules`] has room for, and the index of its
+/// diagnosis switch.
+pub const RULE_WORDS: usize = 8;
+pub const DIAGNOSE: usize = RULE_WORDS - 1;
 
 /// A repair that waits for the user: end process `pid` (named `name`)
 /// after an incident of family `family` (an index into
@@ -192,12 +201,34 @@ pub fn decide(healthd: Handle, id: u64, repair: bool) -> Result<(), i64> {
     check(&msg)
 }
 
-/// The repair rules: 0 off, 1 ask, 2 auto, per family.
-pub fn rules(healthd: Handle) -> Result<[u64; 6], i64> {
+/// The repair rules: 0 off, 1 ask, 2 auto, per family, and the diagnosis
+/// switch at [`DIAGNOSE`].
+pub fn rules(healthd: Handle) -> Result<[u64; RULE_WORDS], i64> {
     let mut msg = Message::new(HEALTH_RULES);
     ipc::call(healthd, &mut msg)?;
     check(&msg)?;
-    Ok(msg.data)
+    let mut out = [0u64; RULE_WORDS];
+    for (i, w) in out[..DIAGNOSE].iter_mut().enumerate() {
+        *w = msg.data[0] >> (2 * i) & 3;
+    }
+    out[DIAGNOSE] = msg.data[1] & 1;
+    Ok(out)
+}
+
+/// Packs rules as [`rules`] returns them into the message words.
+pub fn pack_rules(modes: &[u64; RULE_WORDS], data: &mut [u64; 6]) {
+    data[0] = modes[..DIAGNOSE].iter().enumerate().fold(0, |w, (i, m)| w | (m & 3) << (2 * i));
+    data[1] = modes[DIAGNOSE] & 1;
+}
+
+/// Logs `line` (see [`HEALTH_LOG`]) through the attached buffer `buf`.
+pub fn log(healthd: Handle, buf: &mut [u8], line: &[u8]) -> Result<(), i64> {
+    let n = line.len().min(buf.len());
+    buf[..n].copy_from_slice(&line[..n]);
+    let mut msg = Message::new(HEALTH_LOG);
+    msg.data[0] = n as u64;
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
 }
 
 /// Signals `bits` on `notification` when an incident waits for a diagnosis.
@@ -229,9 +260,9 @@ pub fn app_window(healthd: Handle, pid: u64, shown: bool) -> Result<(), i64> {
     check(&msg)
 }
 
-pub fn set_rules(healthd: Handle, modes: [u64; 6]) -> Result<(), i64> {
+pub fn set_rules(healthd: Handle, modes: [u64; RULE_WORDS]) -> Result<(), i64> {
     let mut msg = Message::new(HEALTH_SET_RULES);
-    msg.data = modes;
+    pack_rules(&modes, &mut msg.data);
     ipc::call(healthd, &mut msg)?;
     check(&msg)
 }

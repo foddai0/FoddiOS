@@ -19,7 +19,17 @@
 //! Vulnerabilities catalog daily and matches it to the devices (`feeds`,
 //! A4 step 4).
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd.
+//! Background care (ADR-0061): under the user's `suspicious-file=auto`
+//! rule a disguised program in a downloads folder is moved to the
+//! quarantine too, and Settings can put it back (`SECURITY_UNDO`). Under
+//! `exposed-service=auto` the firewall's NFS ports are closed while NFS
+//! allows no network (`FoddiOS/nfs`), and can be opened again the same way.
+//! Every move and every restore is a line in the history, which healthd
+//! writes (`HEALTH_LOG`).
+//!
+//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (with
+//! the administrator bit, to close and open firewall rules),
+//! 3 = healthd (SEND, badge `BADGE_SECURITY`).
 
 #![no_std]
 #![no_main]
@@ -30,6 +40,8 @@ mod lan;
 use core::fmt::{self, Write};
 
 use foddi_crypto::hash::{Hash, Sha256};
+use foddi_health::history::{self, How};
+use foddi_health::{Mode, Rules};
 use foddi_locale::time;
 use foddi_netfilter::{Proto, Scope};
 use foddi_scan::exposure::{self, Reach};
@@ -39,7 +51,7 @@ use libfoddi::fs::{BUF_SIZE, FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::security::*;
-use libfoddi::syscall::{self, EEXIST, EINVAL, ENOENT};
+use libfoddi::syscall::{self, EEXIST, EINVAL, ENOENT, EPERM};
 
 libfoddi::entry!(main);
 
@@ -69,6 +81,17 @@ const SEEN: usize = 2048;
 
 const QUARANTINE: &str = "FoddiOS/quarantine";
 const INDEX: &str = "FoddiOS/quarantine/index";
+/// Files the user put back from the quarantine: `hash\toriginal path`
+/// lines. They are not moved again.
+const ALLOWED: &str = "FoddiOS/quarantine/allowed";
+const RULES_PATH: &str = "FoddiOS/repair-rules";
+/// NFS's settings: it serves nobody without an `allow=` line.
+const NFS_CONF: &str = "FoddiOS/nfs";
+/// The firewall ports NFS needs (TCP).
+const NFS_PORTS: [u16; 2] = [111, 2049];
+const HEALTH: Handle = 3;
+const HEALTH_BUF: u64 = 0x3800_0000;
+static mut HEALTH_LOG_BUF: Option<&'static mut [u8]> = None;
 /// Folders not scanned: the quarantine itself, the journal and Claude's
 /// reports (written by the system), Windows' own bookkeeping.
 const SKIP: [&str; 4] =
@@ -152,6 +175,8 @@ struct Scanner {
     /// Local time and length of the last full scan.
     last_full: Option<((u32, u32), u64)>,
     clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
+    /// The unused NFS ports were reported (under the Ask rule).
+    nfs_reported: bool,
 }
 
 /// FNV-1a of a file's path, size and change time: a new value means a new
@@ -229,10 +254,22 @@ impl Scanner {
         {
             self.found += 1;
             self.levels[0] = self.levels[0].saturating_add(1);
-            return self.quarantine(path, &h, what);
+            return self.quarantine(path, &h, what, None);
         }
         let in_downloads = foddi_scan::is_downloads(path.parent());
         if let Some(finding) = foddi_scan::judge(path.name(), &head[..n], in_downloads) {
+            // The user's rule may have it moved too (ADR-0061), unless the
+            // user already put it back once.
+            if finding.level == Level::Disguised
+                && in_downloads
+                && let Some(h) = hash
+                && self.rules().mode("suspicious-file") == Mode::Auto
+                && !self.allowed(&h)
+            {
+                self.found += 1;
+                self.levels[1] = self.levels[1].saturating_add(1);
+                return self.quarantine(path, &h, finding.what, Some(How::Auto));
+            }
             self.found += 1;
             let i = match finding.level {
                 Level::Known => 0,
@@ -285,8 +322,10 @@ impl Scanner {
         }
     }
 
-    /// Moves a known malicious file into the quarantine and lists it.
-    fn quarantine(&mut self, path: &Path, hash: &[u8; 32], what: &str) -> bool {
+    /// Moves a file into the quarantine and lists it: a known malicious
+    /// one (`rule` `None`, always, and it cannot be put back) or one the
+    /// user's rule has moved (it can be put back).
+    fn quarantine(&mut self, path: &Path, hash: &[u8; 32], what: &str, rule: Option<How>) -> bool {
         let t = time::local(syscall::time_zone(), syscall::time_now_ms());
         let mut stored = [0u8; 200];
         let mut o = Out { buf: &mut stored, len: 0 };
@@ -342,15 +381,270 @@ impl Scanner {
         if let Err(e) = self.append(INDEX, &line[..llen]) {
             println!("securityd: error: cannot write the quarantine index: error {e}");
         }
+        let kind = if rule.is_some() { "suspicious" } else { "malicious" };
         println!(
-            "securityd: warning: malicious file '{}' ({what}) moved to the quarantine as '{stored}'",
+            "securityd: warning: {kind} file '{}' ({what}) moved to the quarantine as '{stored}'",
             path.as_str()
         );
         self.remember(format_args!(
-            "malicious file {} ({what}) moved to the quarantine",
+            "{kind} file {} ({what}) moved to the quarantine",
             path.as_str()
         ));
+        let mut undo = [0u8; 220];
+        let mut u = Out { buf: &mut undo, len: 0 };
+        let _ = write!(u, "restore:{stored}");
+        let ulen = u.len;
+        match rule {
+            Some(how) => self.log(
+                "suspicious-file",
+                how,
+                core::str::from_utf8(&undo[..ulen]).ok(),
+                ("quarantine", path.as_str()),
+                format_args!("{what}; stored as {stored}"),
+            ),
+            None => self.log(
+                "malicious-file",
+                How::Auto,
+                None,
+                ("quarantine", path.as_str()),
+                format_args!("{what}; stored as {stored}"),
+            ),
+        }
         true
+    }
+
+    /// The user's repair rules (the defaults when there are none).
+    fn rules(&mut self) -> Rules {
+        let mut buf = [0u8; 512];
+        let n = self.read_small(RULES_PATH, &mut buf, false);
+        Rules::parse(core::str::from_utf8(&buf[..n]).unwrap_or(""))
+    }
+
+    /// Whether the user put a file with this hash back from the quarantine.
+    fn allowed(&mut self, hash: &[u8; 32]) -> bool {
+        let mut hex = [0u8; 64];
+        let mut x = Out { buf: &mut hex, len: 0 };
+        let _ = write!(x, "{}", Hex(hash));
+        self.allowed_hex(core::str::from_utf8(&hex).unwrap_or(""))
+    }
+
+    fn allowed_hex(&mut self, hex: &str) -> bool {
+        let mut buf = [0u8; 4096];
+        let n = self.read_small(ALLOWED, &mut buf, true);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        !hex.is_empty() && text.lines().any(|l| l.split('\t').next() == Some(hex))
+    }
+
+    /// Writes a line into the history through healthd (ADR-0061).
+    fn log(
+        &mut self,
+        family: &str,
+        how: How,
+        undo: Option<&str>,
+        action: (&str, &str),
+        detail: fmt::Arguments,
+    ) {
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let mut line = [0u8; 512];
+        let mut o = Out { buf: &mut line, len: 0 };
+        let when = (t.year as u32, t.month, t.day, t.hour, t.minute);
+        let _ = history::write_line(&mut o, when, family, how, undo, action, detail);
+        let n = o.len;
+        // SAFETY: one thread; HEALTH_LOG_BUF is only touched here.
+        let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH_LOG_BUF) };
+        if slot.is_none() {
+            *slot = libfoddi::health::attach(HEALTH, HEALTH_BUF).ok();
+        }
+        let r = match slot.as_mut() {
+            Some(buf) => libfoddi::health::log(HEALTH, buf, &line[..n]),
+            None => Err(ENOENT),
+        };
+        match r {
+            Ok(()) => println!("securityd: history: {family} action logged"),
+            Err(e) => println!("securityd: history: cannot log: error {e}"),
+        }
+    }
+
+    /// Puts a file the user's rule moved back where it was, at the user's
+    /// request (Undo in Settings' History). Known malicious files stay.
+    fn restore(&mut self, stored: &str) -> Result<(), i64> {
+        let mut buf = [0u8; 2048];
+        let n = self.read_small(INDEX, &mut buf, true);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let e = text.lines().filter_map(Entry::parse).find(|e| e.stored == stored).ok_or(ENOENT)?;
+        if foddi_scan::KNOWN.iter().any(|k| {
+            let mut hex = [0u8; 64];
+            let mut x = Out { buf: &mut hex, len: 0 };
+            let _ = write!(x, "{}", Hex(&k.0));
+            core::str::from_utf8(&hex) == Ok(e.hash)
+        }) {
+            println!("securityd: refused to restore '{stored}': a known malicious file");
+            return Err(EPERM);
+        }
+        let original = e.original;
+        let mut line = [0u8; 600];
+        let mut o = Out { buf: &mut line, len: 0 };
+        let _ = writeln!(o, "{}\t{original}", e.hash);
+        let line_len = o.len;
+        let Some(from) = Path::ROOT.join(QUARANTINE).and_then(|q| q.join(stored)) else {
+            return Err(EINVAL);
+        };
+        if let Ok(f) = self.d().open(original) {
+            self.d().close(f);
+            println!("securityd: cannot restore '{stored}': '{original}' exists");
+            return Err(EEXIST);
+        }
+        self.d().rename(from.as_str(), original)?;
+        if let Err(e) = self.append(ALLOWED, &line[..line_len]) {
+            println!("securityd: error: cannot write the allowed list: error {e}");
+        }
+        println!("securityd: restored '{original}' from the quarantine at the user's request");
+        self.log(
+            "suspicious-file",
+            How::Asked,
+            None,
+            ("restore", original),
+            format_args!("restore:{stored}"),
+        );
+        Ok(())
+    }
+
+    /// Closes the firewall's NFS ports while NFS allows no network, under
+    /// the user's `exposed-service` rule (ADR-0061). Ask only reports it.
+    fn care_for_exposed(&mut self) {
+        let mode = self.rules().mode("exposed-service");
+        let mut buf = [0u8; 512];
+        let n = self.read_small(NFS_CONF, &mut buf, false);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        if text.lines().any(|l| l.trim().starts_with("allow=")) {
+            // NFS is in use now: ports this care closed are opened again.
+            self.nfs_reported = false;
+            self.reopen_for_nfs();
+            return;
+        }
+        if mode == Mode::Off {
+            return;
+        }
+        let Ok(n) = net() else { return };
+        let mut rules = [None; foddi_netfilter::MAX_RULES];
+        let Ok(count) = n.firewall_rules(&mut rules) else { return };
+        let mut open = [None; NFS_PORTS.len()];
+        for r in rules[..count].iter().flatten() {
+            if r.proto == Proto::Tcp
+                && r.scope != Scope::Nobody
+                && let Some(i) = NFS_PORTS.iter().position(|&p| p == r.port)
+                && !r.name().contains([',', '/', '\t', '\n'])
+            {
+                open[i] = Some(*r);
+            }
+        }
+        if open.iter().all(Option::is_none) {
+            return;
+        }
+        if mode == Mode::Ask {
+            if !self.nfs_reported {
+                self.nfs_reported = true;
+                println!(
+                    "securityd: notice: the firewall opens the NFS ports, but NFS allows no network"
+                );
+                self.remember(format_args!(
+                    "the firewall opens the NFS ports, but NFS allows no network (left open)"
+                ));
+            }
+            return;
+        }
+        // The undo puts back exactly the rules that were removed.
+        let mut undo = [0u8; 160];
+        let mut u = Out { buf: &mut undo, len: 0 };
+        let _ = write!(u, "allow:");
+        let mut ports = [0u8; 32];
+        let mut p = Out { buf: &mut ports, len: 0 };
+        let mut closed = 0;
+        for r in open.iter().flatten() {
+            if n.firewall_remove(r.proto, r.port).is_ok() {
+                let sep = if closed > 0 { "," } else { "" };
+                let _ =
+                    write!(u, "{sep}{}/{}/{}/{}", r.proto as u8, r.port, r.scope as u8, r.name());
+                let _ = write!(p, "{}{}", if closed > 0 { " and " } else { "" }, r.port);
+                closed += 1;
+            }
+        }
+        let plen = p.len;
+        if closed == 0 {
+            println!("securityd: error: cannot close the NFS ports");
+            return;
+        }
+        let ulen = u.len;
+        println!("securityd: warning: NFS allows no network: closed its {closed} firewall port(s)");
+        self.remember(format_args!("NFS allows no network: its firewall ports were closed"));
+        self.log(
+            "exposed-service",
+            How::Auto,
+            core::str::from_utf8(&undo[..ulen]).ok(),
+            ("close", "NFS"),
+            format_args!(
+                "port(s) {}; NFS allows no network in {NFS_CONF}",
+                core::str::from_utf8(&ports[..plen]).unwrap_or("")
+            ),
+        );
+    }
+
+    /// Once NFS allows a network, opens again the ports the newest
+    /// `exposed-service` fix closed, unless that was undone already.
+    fn reopen_for_nfs(&mut self) {
+        let mut buf = [0u8; 4096];
+        let n = self.read_small(history::PATH, &mut buf, true);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let Some(token) = history::newest_first(text)
+            .find(|e| e.family == "exposed-service" && e.action == "close")
+            .and_then(|e| e.undo)
+        else {
+            return;
+        };
+        if history::newest_first(text).any(|e| e.undo.is_none() && e.detail == token) {
+            return;
+        }
+        let mut copy = [0u8; 220];
+        let len = token.len().min(copy.len());
+        copy[..len].copy_from_slice(&token.as_bytes()[..len]);
+        let token = core::str::from_utf8(&copy[..len]).unwrap_or("");
+        match self.reopen(token, How::Auto) {
+            Ok(()) => {
+                println!("securityd: NFS allows a network now: its firewall ports are open again")
+            }
+            Err(e) => println!("securityd: error: cannot open the NFS ports again: error {e}"),
+        }
+    }
+
+    /// Opens again the firewall rules a fix removed (`allow:` undo).
+    fn reopen(&mut self, token: &str, how: How) -> Result<(), i64> {
+        let list = token.strip_prefix("allow:").ok_or(EINVAL)?;
+        let n = net()?;
+        for item in list.split(',') {
+            let mut f = item.splitn(4, '/');
+            let (Some(proto), Some(port), Some(scope), Some(name)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err(EINVAL);
+            };
+            let proto = match proto {
+                "6" => Proto::Tcp,
+                "17" => Proto::Udp,
+                _ => return Err(EINVAL),
+            };
+            let scope = match scope {
+                "1" => Scope::Local,
+                "2" => Scope::Anyone,
+                _ => return Err(EINVAL),
+            };
+            let port: u16 = port.parse().map_err(|_| EINVAL)?;
+            n.firewall_allow(&foddi_netfilter::Rule::new(proto, port, scope, name))?;
+        }
+        if how == How::Asked {
+            println!("securityd: opened the NFS ports again at the user's request");
+        }
+        self.log("exposed-service", how, None, ("allow", "NFS"), format_args!("{token}"));
+        Ok(())
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
@@ -539,6 +833,9 @@ impl Scanner {
         let entries = text.lines().filter_map(Entry::parse).count();
         let _ = writeln!(out, "quarantine ({QUARANTINE}): {entries} recent file(s)");
         for e in text.lines().filter_map(Entry::parse) {
+            if self.allowed_hex(e.hash) {
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "quarantined: {} from {} at {} ({})",
@@ -654,6 +951,27 @@ impl Scanner {
                 let words = self.summary().pack();
                 reply.data[..3].copy_from_slice(&words);
             }
+            SECURITY_UNDO if badge == BADGE_SETTINGS => {
+                let buf = self
+                    .clients
+                    .iter()
+                    .flatten()
+                    .find(|c| c.0 == badge)
+                    .map(|c| &c.1[..])
+                    .ok_or(ENOENT)?;
+                let mut token = [0u8; 220];
+                let n = (msg.data[0] as usize).min(token.len()).min(buf.len());
+                token[..n].copy_from_slice(&buf[..n]);
+                let token = core::str::from_utf8(&token[..n]).map_err(|_| EINVAL)?;
+                if let Some(name) = token.strip_prefix("restore:") {
+                    if name.is_empty() || name.contains('/') {
+                        return Err(EINVAL);
+                    }
+                    self.restore(name)?;
+                } else {
+                    self.reopen(token, How::Asked)?;
+                }
+            }
             _ => return Err(EINVAL),
         }
         Ok(reply)
@@ -698,6 +1016,7 @@ static mut SCANNER: Scanner = Scanner {
     next_finding: 0,
     last_full: None,
     clients: [const { None }; MAX_CLIENTS],
+    nfs_reported: false,
 };
 
 fn main() -> i32 {
@@ -729,6 +1048,7 @@ fn main() -> i32 {
             if s.disk.is_some() {
                 if now >= next_full {
                     s.full_scan();
+                    s.care_for_exposed();
                     next_full = syscall::uptime_ms() + FULL_MS;
                     next_quick = syscall::uptime_ms() + QUICK_MS;
                 } else if now >= next_quick {

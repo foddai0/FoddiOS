@@ -463,7 +463,9 @@ def check_headless(log, port, program, password, fingerprint, prefix):
     """Runs the headless client (another implementation of the client side,
     built on the shared client core) with three monitors and compares its
     pictures with the server's record of what it sent."""
-    for attempt in range(3):
+    # The moving wallpaper keeps frames coming, so the client often
+    # leaves while one is on its way: try a few times.
+    for attempt in range(8):
         with open(log, "rb") as f:
             start = len(f.read())
         r = subprocess.run(
@@ -489,6 +491,19 @@ def check_headless(log, port, program, password, fingerprint, prefix):
         if len(theirs) == 3:
             check(mine == theirs, f"the headless client's screens are not the server's: {mine} {theirs}")
             print("frd-check: the headless client's three screens equal the server's, pixel for pixel")
+            # The server logs the end of the connection a little after
+            # the screens: only then is it free for the next client, and
+            # only then can the next closed connection be told from
+            # this one.
+            end = time.time() + 30
+            while True:
+                with open(log, "rb") as f:
+                    tail = f.read()[start:]
+                last = tail.rfind(b"remoted: test: screen 2 ended as")
+                if tail.find(b"remoted: 10.0.2.2: disconnected (", last) >= 0:
+                    break
+                check(time.time() < end, "the server did not close the headless client's connection")
+                time.sleep(0.3)
             # A wrong fingerprint must stop it before sign-in.
             closed = disconnections(log)
             r = subprocess.run(
@@ -637,7 +652,8 @@ def run(log, port, switch, prefix, first):
     s.pointer(2, 454, 397, 0)
     s.quiet(4)
     copies = [b for x in s.screens for b in x.copy_frames]
-    check(len(copies) >= 20, f"only {len(copies)} frames with a copy part while dragging")
+    # 24 steps; a slow machine joins some of them into one frame.
+    check(len(copies) >= 16, f"only {len(copies)} frames with a copy part while dragging")
     # A copy must leave next to nothing to send inside the moved window;
     # its shadow and what it uncovers still travel as tiles.
     inside = sorted(b for x in s.screens for b in x.inside)

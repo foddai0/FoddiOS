@@ -14,6 +14,10 @@ Actions:
   dump@N:PATH     screenshot of screen N of the virtio GPU (id gpu0)
   until:TEXT      wait until TEXT appears in the serial log (after the
                   point where the previous until matched; _ is a space)
+  seen:TEXT       wait until TEXT appears anywhere in the serial log, before
+                  or after the previous match (_ is a space); later untils
+                  still look after the previous until's match. For lines whose
+                  order against the others depends on timing.
   wait:SECONDS    pause
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
@@ -96,6 +100,20 @@ for _ in range(50):
         time.sleep(0.1)
 
 
+def seen_anywhere(text, seconds):
+    """Waits for `text` anywhere in the log; leaves the match point alone."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with open(log_path, "rb") as f:
+                if text.encode() in f.read():
+                    return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
 def monitor(cmd, pause=0.15):
     s.sendall(f"{cmd}\n".encode())
     time.sleep(pause)
@@ -165,6 +183,11 @@ def repeatable(action):
 # something that must not be repeated came after it.
 replay_from = None
 for i, action in enumerate(actions):
+    if action.startswith("seen:"):
+        text = action[5:].replace("_", " ")
+        if not seen_anywhere(text, UNTIL_SECONDS):
+            sys.exit(f"qemu-keys: {text!r} never appeared")
+        continue
     if action.startswith("until:"):
         text = action[6:].replace("_", " ")
         mouse = replay_from is not None and any(
