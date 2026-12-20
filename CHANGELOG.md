@@ -8,10 +8,34 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Changed
+- The taskbar floats by default, at the bottom, with soft icons
+  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
+  a taskbar style keeps it; one saved before the taskbar settings
+  existed gets the new default. Settings > Appearance > Taskbar brings
+  back the bar from corner to corner and the coloured tiles.
+- The floating taskbar has round corners instead of round ends, and no
+  light rim (ADR-0069).
+- Soft app icons are a faint neutral tile with the glyph in a shade of
+  the app's colour; they were a tint of that colour (ADR-0069).
+
+## [1.1.0] — 2026-12-20
+
+Everything merged into `develop` since 1.0.0. Highlights: local language
+models and more AI agents with usage budgets, backups (folders, WebDAV,
+S3-compatible storage, SMB), remote desktop (FoddiOS Remote, our own
+protocol; a Windows client is in progress and not published yet), TCP with
+loss recovery and congestion control, first steps in running some Windows
+programs (sockets, WinHTTP, bcrypt, the first 32-bit programs; see
+`docs/WINDOWS_COMPAT_PLAN.md`), Games,
+Calculator, Terminal, notifications, a security log and a redesigned
+Settings. Experimental: try it in a virtual machine.
+
 ### Added
 - Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
-  Taskbar > Icons has a third choice, "Soft", a faint neutral tile with
-  the glyph in a shade of the app's colour.
+  Taskbar > Icons has a third choice, "Soft", a light tint of each app's
+  colour with the glyph in a shade of that colour. Coloured tiles stay the
+  default.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
@@ -54,8 +78,7 @@ release moves it under its version when `develop` is merged into `main`.
   whose layer would leave its tree.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
-  the right; "Floating" turns it into a bar with round corners that floats off the
-  edge; icons can be
+  the right; "Floating" turns it into a pill with round ends; icons can be
   coloured tiles or minimal one-colour icons, rounded squares or circles,
   on the bar only or in the whole system. Maximized windows, the Start
   menu, the calendar and the cards follow the bar.
@@ -309,18 +332,17 @@ release moves it under its version when `develop` is merged into `main`.
   thread-local storage. The 32-bit thunks are generated from the
   functions' signatures; the kernel gives each thread an FS base
   (`set_fs_base`) for the 32-bit TEB.
+- Windows programs, day 23 (first part): 32-bit programs handle
+  exceptions with `__try`/`__except`/`__finally` (the x86 SEH chain and
+  `_except_handler3`), including processor exceptions, and run threads.
+- Windows programs, day 23 (second part): 32-bit Visual C++ programs
+  throw and catch C++ exceptions (`__CxxFrameHandler3` and
+  `_CxxThrowException` for x86), with destructors run while unwinding.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
 
 ### Changed
-- The taskbar floats by default, at the bottom, with soft icons
-  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
-  a taskbar style keeps it; one saved before the taskbar settings
-  existed gets the new default. Settings > Appearance > Taskbar brings
-  back the bar from corner to corner and the coloured tiles.
-- The floating taskbar has round corners instead of round ends, and no
-  light rim (ADR-0069).
 - Buttons and segmented controls drawn by the shared toolkit
   (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window

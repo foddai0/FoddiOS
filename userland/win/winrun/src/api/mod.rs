@@ -289,6 +289,12 @@ const RAW: &[&str] = &[
     "toupper",
 ];
 
+/// Whether winrun's export `name` runs without the winrun lock (it only
+/// touches the caller's memory, or waits).
+pub fn is_raw(name: &str) -> bool {
+    RAW.contains(&name)
+}
+
 /// What a program gets for the export at `address`: the address itself
 /// for variables and raw functions, else a thunk.
 fn exported(name: &[u8], address: usize) -> Option<u64> {
