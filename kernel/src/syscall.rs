@@ -328,9 +328,16 @@ fn sys_info() -> [u8; SYS_INFO_SIZE] {
     out
 }
 
+/// Flag of a `sys_perf` record given without system control: APERF and
+/// MPERF are left out, temperatures are whole degrees and times whole
+/// milliseconds (SEC7).
+const PERF_COARSE: u64 = 1 << 5;
+
 /// The `sys_perf` record (see `docs/abi/syscalls.md`): event counters,
-/// processor sensors and per-processor times.
-fn sys_perf() -> [u8; SYS_PERF_SIZE] {
+/// processor sensors and per-processor times. `full` is false for a caller
+/// without system control: fine-grained frequency counters, temperatures
+/// and times are known side channels, so it gets coarse values (SEC7).
+fn sys_perf(full: bool) -> [u8; SYS_PERF_SIZE] {
     use crate::arch::{cpu, sensors};
     let s = crate::arch::context::without_interrupts(sensors::read);
     let (idle, kernel, _) = sched::cpu_times();
@@ -359,6 +366,20 @@ fn sys_perf() -> [u8; SYS_PERF_SIZE] {
     ]);
     words[14] = cpu::tsc_to_us(idle);
     words[15] = cpu::tsc_to_us(kernel);
+    if !full {
+        words[1] = (flags & !(1 << 2)) | PERF_COARSE;
+        // APERF and MPERF: nothing; temperatures: whole degrees.
+        words[8] = 0;
+        words[9] = 0;
+        for w in &mut words[5..8] {
+            *w -= *w % 1000;
+        }
+        // Time since boot and per-processor times: whole milliseconds.
+        words[12] -= words[12] % 1000;
+        for w in &mut words[14..] {
+            *w -= *w % 1000;
+        }
+    }
     let mut out = [0u8; SYS_PERF_SIZE];
     for (i, w) in words.iter().enumerate() {
         out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
@@ -677,7 +698,10 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             Ok(info.len() as i64)
         }
         SYS_PERF => {
-            let perf = sys_perf();
+            // A system control capability in `a2` gives the full record;
+            // anything else (no handle, another object) the coarse one.
+            let full = root_cap(a2, |o| matches!(o, Object::System)).is_ok();
+            let perf = sys_perf(full);
             let n = (a1 as usize).min(perf.len());
             copy_to_user(a0, &perf[..n])?;
             Ok(perf.len() as i64)

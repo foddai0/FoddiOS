@@ -97,9 +97,9 @@ fn main() -> i32 {
 
     // The performance record (ADR-0072): counters only grow, one
     // processor's times fit in the time since boot.
-    let p1 = system::perf();
+    let p1 = system::perf_full(CONTROL);
     syscall::sleep_ms(20);
-    let p2 = system::perf();
+    let p2 = system::perf_full(CONTROL);
     if p1.cpus != 1
         || p2.uptime_us <= p1.uptime_us
         || p2.syscalls <= p1.syscalls
@@ -116,6 +116,32 @@ fn main() -> i32 {
         p2.syscalls,
         p2.core_mc.max(p2.package_mc)
     );
+
+    // Without system control the record is coarse (SEC7): no APERF/MPERF,
+    // whole degrees, whole milliseconds. A handle that is not system
+    // control counts as none.
+    for (record, how) in
+        [(system::perf(), "without a handle"), (system::perf_full(1 << 20), "with a wrong handle")]
+    {
+        let whole = |v: u64, unit: u64| v.is_multiple_of(unit);
+        if !record.coarse()
+            || record.has_frequency()
+            || record.aperf != 0
+            || record.mperf != 0
+            || !whole(record.core_mc, 1000)
+            || !whole(record.package_mc, 1000)
+            || !whole(record.uptime_us, 1000)
+            || !whole(record.idle_us[0], 1000)
+            || !whole(record.kernel_us[0], 1000)
+        {
+            println!("sys-check: performance record {how} is exact");
+            return fail("fine-grained counters without system control");
+        }
+    }
+    if p2.coarse() {
+        return fail("coarse performance record with system control");
+    }
+    println!("sys-check: performance record coarse without system control");
 
     // Memory comes back after mem_unmap: 200 rounds of 1 MiB would use
     // 200 MiB if it did not.

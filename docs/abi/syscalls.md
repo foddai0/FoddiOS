@@ -69,7 +69,7 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 | 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
 | 57 | `power_button` | `system`, notification, bits | 1 if the machine has a power button the kernel armed (ACPI fixed power button), 0 if not; from then on each press sets `bits` on the notification (needs `SEND` on it and the system control capability). Only the last binding is kept (ADR-0071) |
-| 60 | `sys_perf` | buffer, length | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Needs no capability (ADR-0072) |
+| 60 | `sys_perf` | buffer, length, system control handle | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Every program may call it; without a system control capability (any other handle, or `u64::MAX`) the record is coarse (ADR-0072, SEC7) |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -109,12 +109,18 @@ mode.
 `sys_perf` (ADR-0072) feeds the Task Manager's Performance view. Its record is little-endian
 64-bit words: the record's length in words (46); flags (bit 0 core temperature present, bit 1
 package temperature present, bit 2 APERF/MPERF present, bit 3 the processor throttles because
-of heat, bit 4 running under a hypervisor); thread switches, hardware interrupts and system
+of heat, bit 4 running under a hypervisor, bit 5 the record is coarse); thread switches, hardware interrupts and system
 calls since boot; core temperature, package temperature and throttling point in thousandths of
 a degree Celsius (0 when not reported); APERF and MPERF of the processor that answered; base and
 highest frequency from CPUID leaf 16H in MHz (0 when not given); time since boot in
 microseconds; the number of processors that follow (1 until SMP); then two words per processor,
 16 at most: idle time and time in kernel threads, in microseconds.
+
+A caller without system control gets the coarse record (SEC7): APERF and MPERF are 0 and flag
+bit 2 is clear, temperatures are rounded down to whole degrees, and the time since boot and the
+per-processor times are rounded down to whole milliseconds. Fine-grained frequency counters,
+temperatures and times are a known class of side channels; the Task Manager, which holds
+system control, still gets the exact values.
 
 Temperatures come from the Intel digital thermal sensors (`IA32_THERM_STATUS`,
 `IA32_PACKAGE_THERM_STATUS`, `MSR_TEMPERATURE_TARGET`) or from AMD's `Tctl` (SMN 0x59800 on

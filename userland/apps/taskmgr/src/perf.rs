@@ -204,7 +204,7 @@ impl Monitor {
     /// Reads every counter and records the rates since the last call.
     pub fn sample(&mut self, d: &Display) {
         let info = system::info();
-        let perf = system::perf();
+        let perf = system::perf_full(crate::CONTROL);
         let first = self.first;
         let us = perf.uptime_us.saturating_sub(self.perf.uptime_us).max(1);
         let tsc_us = |ticks: u64| ticks * 1_000_000 / info.tsc_hz.max(1);

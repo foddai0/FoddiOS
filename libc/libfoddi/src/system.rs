@@ -224,12 +224,30 @@ impl Perf {
     pub fn virtual_machine(&self) -> bool {
         self.flags & 16 != 0
     }
+
+    /// The kernel gave the coarse record (no system control, SEC7): no
+    /// APERF/MPERF, whole degrees, whole milliseconds.
+    pub fn coarse(&self) -> bool {
+        self.flags & 32 != 0
+    }
 }
 
-/// Reads the performance counters and sensors (open to every program).
+/// Reads the performance counters and sensors. Every program gets them,
+/// coarse (SEC7): no APERF/MPERF, temperatures in whole degrees and times
+/// in whole milliseconds. [`perf_full`] gives the exact record.
 pub fn perf() -> Perf {
+    read_perf(crate::ipc::NO_CAP)
+}
+
+/// The exact performance record, for a program holding system control
+/// (the Task Manager).
+pub fn perf_full(control: Handle) -> Perf {
+    read_perf(control as u64)
+}
+
+fn read_perf(control: u64) -> Perf {
     let mut raw = [0u8; (14 + 2 * PERF_CPUS) * 8];
-    let r = syscall2(SYS_PERF, raw.as_mut_ptr() as u64, raw.len() as u64);
+    let r = syscall3(SYS_PERF, raw.as_mut_ptr() as u64, raw.len() as u64, control);
     if r < 0 {
         return Perf::default();
     }
