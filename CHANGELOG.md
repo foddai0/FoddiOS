@@ -300,6 +300,11 @@ release moves it under its version when `develop` is merged into `main`.
   kernel offers 32-bit code a segment of its own, and winrun loads PE32
   images below 4 GiB and calls the system for them through thunks
   (ADR-0081).
+- Windows programs, day 22: ordinary 32-bit C programs built with
+  MinGW-w64 run, with the C runtime, `printf`, `qsort`, `setjmp` and
+  thread-local storage. The 32-bit thunks are generated from the
+  functions' signatures; the kernel gives each thread an FS base
+  (`set_fs_base`) for the 32-bit TEB.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

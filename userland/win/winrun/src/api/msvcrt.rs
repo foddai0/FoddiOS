@@ -70,9 +70,16 @@ pub struct IoBuf([u64; 6]);
 pub(super) static _iob: Global<[IoBuf; 3]> =
     Global::new([IoBuf([0; 6]), IoBuf([0; 6]), IoBuf([0; 6])]);
 
+/// `_iob` of 32-bit programs: three 32-byte `FILE`s.
+pub(super) static _iob32: Global<[u32; 24]> = Global::new([0; 24]);
+
 pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
-    let base = _iob.ptr() as u64;
     let f = file as u64;
+    let base32 = _iob32.ptr() as u64;
+    if f >= base32 && f < base32 + 3 * 32 && (f - base32).is_multiple_of(32) {
+        return Some(((f - base32) / 32) as usize);
+    }
+    let base = _iob.ptr() as u64;
     (f >= base && f < base + 3 * 48 && (f - base).is_multiple_of(48))
         .then(|| ((f - base) / 48) as usize)
 }
@@ -283,10 +290,17 @@ pub(super) extern "win64" fn atexit(f: u64) -> i32 {
     0
 }
 
+/// Marks an `atexit` function of a 32-bit program in `EXIT_FUNCTIONS`.
+pub(super) const EXIT32: u64 = 1 << 63;
+
 /// Runs the functions registered with `atexit`, newest first.
 pub(super) fn run_exit_functions() {
     // SAFETY: single-threaded; the borrow ends before the call.
     while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
+        if f & EXIT32 != 0 {
+            crate::win32::call32(f as u32, &[]);
+            continue;
+        }
         // SAFETY: registered by the program.
         let f: Callback = unsafe { core::mem::transmute(f) };
         call_out(|| f());
@@ -459,10 +473,10 @@ extern "win64" fn _wsetlocale(cat: i32, locale: *const u16) -> *const u16 {
 /// wide-character copies of the first, second, fourth to seventh, ninth and
 /// tenth strings.
 #[repr(C)]
-struct Lconv {
-    strings: [*const u8; 10],
-    chars: [u8; 8],
-    wide: [*const u16; 8],
+pub(super) struct Lconv {
+    pub(super) strings: [*const u8; 10],
+    pub(super) chars: [u8; 8],
+    pub(super) wide: [*const u16; 8],
 }
 
 /// Strings of one locale, NUL-terminated: decimal point, thousands
@@ -510,7 +524,7 @@ static LCONV: Global<Option<Lconv>> = Global::new(None);
 /// Wide copies of the lconv strings, rebuilt by each `localeconv`.
 static LCONV_WIDE: Global<[[u16; 8]; 8]> = Global::new([[0; 8]; 8]);
 
-extern "win64" fn localeconv() -> *const u8 {
+pub(super) extern "win64" fn localeconv() -> *const u8 {
     let numeric = lconv_strings(category_locale(LC_NUMERIC as usize));
     let monetary_locale = category_locale(3);
     let monetary = lconv_strings(monetary_locale);
@@ -1072,6 +1086,18 @@ extern "win64" fn qsort(
     size: usize,
     cmp: extern "win64" fn(*const u8, *const u8) -> i32,
 ) {
+    // The program's comparison, called without the winrun lock.
+    sort(base, n, size, &mut |a, b| call_out(|| cmp(a, b)));
+}
+
+/// Sorts `n` elements of `size` bytes at `base` (insertion sort: stable,
+/// and the arrays programs sort this way are small).
+pub(super) fn sort(
+    base: *mut u8,
+    n: usize,
+    size: usize,
+    cmp: &mut dyn FnMut(*const u8, *const u8) -> i32,
+) {
     if n < 2 || size == 0 {
         return;
     }
@@ -1081,7 +1107,7 @@ extern "win64" fn qsort(
         unsafe {
             core::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size);
             let mut j = i;
-            while j > 0 && call_out(|| cmp(base.add((j - 1) * size), tmp.as_ptr())) > 0 {
+            while j > 0 && cmp(base.add((j - 1) * size), tmp.as_ptr()) > 0 {
                 core::ptr::copy_nonoverlapping(base.add((j - 1) * size), base.add(j * size), size);
                 j -= 1;
             }

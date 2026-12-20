@@ -42,6 +42,7 @@ pub mod shellapi;
 pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
+pub mod thunk32;
 pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
@@ -302,6 +303,17 @@ fn exported(name: &[u8], address: usize) -> Option<u64> {
 pub fn export(index: usize, name: &[u8]) -> Option<u64> {
     let address = (DLLS[index].lookup)(name)?;
     exported(name, address)
+}
+
+/// The address of export `name` of built-in DLL number `index` as winrun
+/// implements it: no thunk (32-bit programs reach it through their own).
+pub fn raw_export(index: usize, name: &[u8]) -> Option<u64> {
+    (DLLS[index].lookup)(name).map(|a| a as u64)
+}
+
+/// The name of built-in DLL number `index` ("kernel32.dll").
+pub fn dll_name(index: usize) -> &'static str {
+    DLLS[index].name
 }
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.

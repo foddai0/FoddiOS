@@ -32,10 +32,41 @@ system calls take 64-bit registers.
   32-bit arguments, on the program's own stack, then pops the arguments
   (`stdcall`) and far-returns to the caller with the result in EAX and
   EDX. The 32-bit callee-saved registers are callee-saved in the x64
-  convention too. Each provided function has a small conversion from its
-  32-bit arguments; day 22 generates them from the function signatures.
-  An import FoddiOS does not provide gets a stub that reports the call
-  and ends the program, as for 64-bit programs.
+  convention too. An import FoddiOS does not provide gets a stub that
+  reports the call and ends the program, as for 64-bit programs.
+- **Signatures, not hand-written thunks** (day 22). Most 32-bit functions
+  take the same arguments as their 64-bit versions, only narrower. A table
+  (`api/thunk32.rs`) gives each function's signature in letters (signed
+  or unsigned integer, pointer, handle, module handle, 64-bit integer,
+  double, variadic rest) and the dispatcher widens each argument and calls
+  winrun's own 64-bit function, with the first four arguments in both the
+  integer and the XMM registers so that doubles arrive too. A variadic
+  function such as `printf` is called as its `v` version with a pointer to
+  the 32-bit arguments: in a 32-bit process every `va_list` has 4-byte
+  slots. Functions whose structures differ (`CRITICAL_SECTION`,
+  `MEMORY_BASIC_INFORMATION`, `lconv`, `argv`), that hand out thunks
+  (`GetProcAddress`) or that call back into the program (`_initterm`,
+  `atexit`, `qsort`) have 32-bit adapters. `_setjmp3` and `longjmp` are
+  32-bit machine code, because they must see the caller's registers.
+  Module handles of built-in DLLs get 32-bit stand-ins; a pointer result
+  above 4 GiB ends the program with a message, never silently truncated.
+- **Calling 32-bit code from winrun** goes through a 64-bit helper below
+  4 GiB that saves the registers the x64 convention preserves (including
+  XMM6-XMM15), copies the arguments, far-returns into a 32-bit trampoline
+  and comes back with a far jump. It runs on the program's stack: the
+  callbacks before the entry point run after winrun has moved to it.
+- **Memory below 4 GiB.** When a 32-bit program is loaded, winrun's heap
+  (which also serves `malloc` and `HeapAlloc`) and `VirtualAlloc` move to
+  ranges below 4 GiB (`0x2400_0000` and `0x6000_0000`); blocks allocated
+  before stay valid, and the command line is copied down. winrun's own
+  image is at `0x40_0000`, so its static data is reachable as it is.
+- **FS and the TEB.** A new system call, `set_fs_base` (70), loads the
+  user data selector into FS and sets the thread's FS base; the kernel
+  restores both at every thread switch (32-bit code cannot use a null
+  FS). The 32-bit TEB (`0x0e80_0000`) has its exception list, stack
+  bounds, `Self`, ids, TLS array, PEB and last error, which the
+  dispatcher keeps in step with the 64-bit TEB's. The image's static TLS
+  and its callbacks are read from the 32-bit TLS directory.
 - **Exceptions.** Until 32-bit structured exception handling exists
   (day 23), a CPU exception in 32-bit code ends the program with the
   exception's code, as an unhandled exception does on Windows.

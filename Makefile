@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -171,6 +171,16 @@ build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtur
 build/win/calc32.exe: userland/win/fixtures/pe32/calc32.asm
 	mkdir -p build/win
 	nasm -f bin -o $@ $<
+
+# The 32-bit versions of hello.exe and crt.exe, from the same sources,
+# built with MinGW-w64 for i686 (ADR-0081).
+build/win/hello32.exe: userland/win/fixtures/hello.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -nostdlib -ffreestanding -fno-stack-protector -e _start $< -o $@ -lkernel32 -lgcc
+
+build/win/crt32.exe: userland/win/fixtures/mingw/crt.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
 # bcrypt, the CryptoAPI and crypt32: known answers, chains, DPAPI.
 build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
@@ -1069,13 +1079,25 @@ test-boot: test-deps
 	      "crypto.exe: DPAPI protects and unprotects, bound to its entropy" "crypto.exe: All cryptography checks passed" \
 	      "winrun: crypto.exe exited with code 71" \
 	      "winrun: calc32.exe: a 32-bit x86 program" "winrun: calc32.exe: 1 imported functions provided, 0 missing" \
-	      "winrun: calc32.exe: starting 32-bit code" "winrun: calc32.exe exited with code 32" || exit 1; \
+	      "winrun: calc32.exe: starting 32-bit code" "winrun: calc32.exe exited with code 32" \
+	      "winrun: hello32.exe: a 32-bit x86 program" "hello32.exe: Hello from a Windows program!" \
+	      "hello32.exe: Unicode text: perché così, città" "hello32.exe: Command line: hello32.exe" \
+	      "hello32.exe: Relocated table: red, green, blue" "hello32.exe: Heap sum: 500500" "hello32.exe: VirtualAlloc: 1 MiB ok" \
+	      "hello32.exe: GetProcAddress: ok" "hello32.exe: Missing DLL reported: error 126" "hello32.exe: All checks passed" \
+	      "winrun: hello32.exe exited with code 42" \
+	      "winrun: crt32.exe: a 32-bit x86 program" "winrun: crt32.exe: 4 bytes of thread-local storage, 2 callbacks" \
+	      "crt32.exe: Hello from MinGW: 1 argument(s), argv[0] = crt32.exe" \
+	      "crt32.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
+	      "crt32.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt32.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
+	      "crt32.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt32.exe: Sorted: 1 3 5 7 9" "crt32.exe: snprintf: build-0018 (10)" \
+	      "crt32.exe: strtol: 127, atoi: -15" "crt32.exe: Thread-local counter: 42" "crt32.exe: longjmp: back with 5 from depth 0" \
+	      "crt32.exe: This line goes to stderr" "crt32.exe: atexit handler ran" "winrun: crt32.exe exited with code 7" || exit 1; \
 	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \

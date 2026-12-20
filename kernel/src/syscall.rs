@@ -94,6 +94,7 @@ pub const VM_MAP: u64 = 66;
 pub const VCPU_CREATE: u64 = 67;
 pub const VCPU_RUN: u64 = 68;
 pub const VCPU_STATE: u64 = 69;
+pub const SET_FS_BASE: u64 = 70;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
@@ -1147,6 +1148,14 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             sched::set_current_gs_base(a0);
+            Ok(0)
+        }
+        SET_FS_BASE => {
+            // As for GS: only user addresses, so `wrmsr` cannot fault.
+            if a0 >= USER_END {
+                return Err(EINVAL);
+            }
+            sched::set_current_fs_base(a0);
             Ok(0)
         }
         SET_FAULT_HANDLER => {

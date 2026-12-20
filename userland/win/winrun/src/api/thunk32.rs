@@ -1,0 +1,404 @@
+//! The functions 32-bit programs can import, with their signatures
+//! (ADR-0081, `crate::win32`).
+//!
+//! Most 32-bit functions take the same arguments as their 64-bit versions,
+//! only narrower: integers, flags, handles and pointers. For those the
+//! signature says how to widen each 4-byte argument, and the thunk calls
+//! winrun's 64-bit function. Functions whose structures hold pointers or
+//! sizes, or that call back into the program, have a 32-bit adapter here.
+//!
+//! Argument letters: `i` a signed integer (sign-extended), `u` an unsigned
+//! integer, `BOOL` or flags, `p` a pointer, `h` a handle (sign-extended,
+//! so that `INVALID_HANDLE_VALUE` stays -1), `m` a module handle, `q` a
+//! 64-bit integer and `d` a `double` (two slots each), `.` the variadic
+//! rest (passed as a pointer to it, a `va_list`). Result letters: `v`
+//! none, `i`/`u` 32 bits in EAX, `q` 64 bits in EDX:EAX, `p` a pointer
+//! (which must be below 4 GiB), `h` a handle, `m` a module handle.
+
+use super::msvcrt::{self, _iob32, EXIT_FUNCTIONS, EXIT32, Lconv};
+use super::{cstr, error};
+use crate::win32::{self, NATIVE_LONGJMP, NATIVE_SETJMP, call32};
+use alloc::vec::Vec;
+
+/// How a 32-bit import is implemented.
+#[derive(Clone, Copy)]
+pub enum Imp {
+    /// winrun's 64-bit function of the same name.
+    Same,
+    /// winrun's 64-bit function of another name (`printf` is `vprintf`
+    /// with a pointer to the variadic arguments).
+    Named(&'static str),
+    /// A 32-bit adapter.
+    Custom(win32::Custom),
+    /// A variable: the address of winrun's own.
+    Data,
+    /// A variable with a 32-bit layout of its own, at the address given.
+    DataAt(fn() -> u32),
+    /// 32-bit machine code at an offset of the native code area.
+    Native(u32),
+}
+
+pub struct Fn32 {
+    pub name: &'static str,
+    pub args: &'static str,
+    pub ret: u8,
+    pub imp: Imp,
+}
+
+const fn f(name: &'static str, args: &'static str, ret: u8) -> Fn32 {
+    Fn32 { name, args, ret, imp: Imp::Same }
+}
+
+const fn named(name: &'static str, target: &'static str, args: &'static str, ret: u8) -> Fn32 {
+    Fn32 { name, args, ret, imp: Imp::Named(target) }
+}
+
+const fn custom(name: &'static str, args: &'static str, c: win32::Custom) -> Fn32 {
+    Fn32 { name, args, ret: b'u', imp: Imp::Custom(c) }
+}
+
+const fn data(name: &'static str) -> Fn32 {
+    Fn32 { name, args: "", ret: b'v', imp: Imp::Data }
+}
+
+/// KERNEL32.dll (`stdcall`).
+const KERNEL32: &[Fn32] = &[
+    f("CloseHandle", "h", b'u'),
+    custom("DeleteCriticalSection", "p", delete_critical_section),
+    f("EnterCriticalSection", "p", b'v'),
+    f("ExitProcess", "u", b'v'),
+    f("FreeLibrary", "m", b'u'),
+    f("GetCommandLineA", "", b'p'),
+    f("GetCommandLineW", "", b'p'),
+    f("GetCurrentProcessId", "", b'u'),
+    f("GetCurrentThreadId", "", b'u'),
+    f("GetLastError", "", b'u'),
+    f("GetModuleHandleA", "p", b'm'),
+    f("GetModuleHandleW", "p", b'm'),
+    custom("GetProcAddress", "mp", get_proc_address),
+    f("GetProcessHeap", "", b'h'),
+    f("GetStdHandle", "u", b'h'),
+    f("GetTickCount", "", b'u'),
+    f("HeapAlloc", "huu", b'p'),
+    f("HeapFree", "hup", b'u'),
+    f("HeapReAlloc", "hupu", b'p'),
+    f("HeapSize", "hup", b'u'),
+    custom("InitializeCriticalSection", "p", initialize_critical_section),
+    custom("InitializeCriticalSectionAndSpinCount", "pu", initialize_critical_section),
+    f("IsDBCSLeadByteEx", "uu", b'u'),
+    f("LeaveCriticalSection", "p", b'v'),
+    f("LoadLibraryA", "p", b'm'),
+    f("LoadLibraryW", "p", b'm'),
+    f("MultiByteToWideChar", "uupipi", b'i'),
+    f("SetLastError", "u", b'v'),
+    f("SetUnhandledExceptionFilter", "p", b'u'),
+    f("Sleep", "u", b'v'),
+    f("TlsAlloc", "", b'u'),
+    f("TlsFree", "u", b'u'),
+    f("TlsGetValue", "u", b'u'),
+    f("TlsSetValue", "uu", b'u'),
+    f("VirtualAlloc", "puuu", b'p'),
+    f("VirtualFree", "puu", b'u'),
+    f("VirtualProtect", "puup", b'u'),
+    custom("VirtualQuery", "ppu", virtual_query),
+    f("WideCharToMultiByte", "uupipipp", b'i'),
+    f("WriteConsoleA", "hpupp", b'u'),
+    f("WriteConsoleW", "hpupp", b'u'),
+    f("WriteFile", "hpupp", b'u'),
+    f("lstrlenA", "p", b'i'),
+    f("lstrlenW", "p", b'i'),
+];
+
+/// msvcrt.dll (`cdecl`).
+const MSVCRT: &[Fn32] = &[
+    custom("__getmainargs", "ppp", getmainargs),
+    data("__initenv"),
+    data("__mb_cur_max"),
+    f("__p__commode", "", b'p'),
+    f("__p__fmode", "", b'p'),
+    f("__set_app_type", "i", b'v'),
+    f("__setusermatherr", "p", b'v'),
+    data("_commode"),
+    data("_fmode"),
+    f("_amsg_exit", "i", b'v'),
+    f("_cexit", "", b'v'),
+    f("_errno", "", b'p'),
+    f("_exit", "i", b'v'),
+    custom("_initterm", "pp", initterm),
+    Fn32 { name: "_iob", args: "", ret: b'v', imp: Imp::DataAt(iob) },
+    f("_lock", "i", b'v'),
+    custom("_onexit", "p", onexit),
+    Fn32 { name: "_setjmp3", args: "", ret: b'v', imp: Imp::Native(NATIVE_SETJMP) },
+    named("_snprintf", "_vsnprintf", "pup.", b'i'),
+    f("_strdup", "p", b'p'),
+    f("_stricmp", "pp", b'i'),
+    f("_unlock", "i", b'v'),
+    named("_vsnprintf", "_vsnprintf", "pupp", b'i'),
+    f("abort", "", b'v'),
+    custom("atexit", "p", atexit),
+    f("atoi", "p", b'i'),
+    f("atol", "p", b'i'),
+    f("calloc", "uu", b'p'),
+    f("exit", "i", b'v'),
+    f("fclose", "p", b'i'),
+    f("fflush", "p", b'i'),
+    f("fopen", "pp", b'p'),
+    named("fprintf", "vfprintf", "pp.", b'i'),
+    f("fputc", "ip", b'i'),
+    f("fputs", "pp", b'i'),
+    f("fread", "puup", b'u'),
+    f("free", "p", b'v'),
+    f("fwrite", "puup", b'u'),
+    f("getenv", "p", b'p'),
+    f("isalnum", "i", b'i'),
+    f("isalpha", "i", b'i'),
+    f("isdigit", "i", b'i'),
+    f("islower", "i", b'i'),
+    f("isspace", "i", b'i'),
+    f("isupper", "i", b'i'),
+    f("isxdigit", "i", b'i'),
+    custom("localeconv", "", localeconv),
+    Fn32 { name: "longjmp", args: "", ret: b'v', imp: Imp::Native(NATIVE_LONGJMP) },
+    f("malloc", "u", b'p'),
+    f("memchr", "piu", b'p'),
+    f("memcmp", "ppu", b'i'),
+    f("memcpy", "ppu", b'p'),
+    f("memmove", "ppu", b'p'),
+    f("memset", "piu", b'p'),
+    named("printf", "vprintf", "p.", b'i'),
+    f("putchar", "i", b'i'),
+    f("puts", "p", b'i'),
+    custom("qsort", "puup", qsort),
+    f("rand", "", b'i'),
+    f("realloc", "pu", b'p'),
+    f("setlocale", "ip", b'p'),
+    f("signal", "ip", b'u'),
+    named("snprintf", "vsnprintf", "pup.", b'i'),
+    named("sprintf", "vsprintf", "pp.", b'i'),
+    f("srand", "u", b'v'),
+    f("strcat", "pp", b'p'),
+    f("strchr", "pi", b'p'),
+    f("strcmp", "pp", b'i'),
+    f("strcpy", "pp", b'p'),
+    f("strerror", "i", b'p'),
+    f("strlen", "p", b'u'),
+    f("strncmp", "ppu", b'i'),
+    f("strncpy", "ppu", b'p'),
+    f("strrchr", "pi", b'p'),
+    f("strstr", "pp", b'p'),
+    f("strtol", "ppi", b'i'),
+    f("strtoul", "ppi", b'u'),
+    f("tolower", "i", b'i'),
+    f("toupper", "i", b'i'),
+    f("vfprintf", "ppp", b'i'),
+    f("vprintf", "pp", b'i'),
+    f("vsnprintf", "pupp", b'i'),
+    f("vsprintf", "ppp", b'i'),
+    f("wcscmp", "pp", b'i'),
+    f("wcscpy", "pp", b'p'),
+    f("wcslen", "p", b'u'),
+];
+
+/// The 32-bit DLLs: name, `stdcall` (the callee pops the arguments), and
+/// the functions.
+const DLLS: &[(&str, bool, &[Fn32])] =
+    &[("kernel32.dll", true, KERNEL32), ("msvcrt.dll", false, MSVCRT)];
+
+/// A function a 32-bit program imports: the built-in DLL's index, whether
+/// it is `stdcall`, and the function.
+pub fn find(dll: &str, function: &str) -> Option<(usize, bool, &'static Fn32)> {
+    let index = super::find(dll.as_bytes())?;
+    let canonical = super::dll_name(index);
+    let &(_, stdcall, list) = DLLS.iter().find(|(n, ..)| *n == canonical)?;
+    let f = list.iter().find(|f| f.name == function)?;
+    Some((index, stdcall, f))
+}
+
+/// Reads argument `i` of a 32-bit call.
+fn arg(args: *const u32, i: usize) -> u32 {
+    // SAFETY: adapters read only the arguments their signature lists,
+    // which the 32-bit caller pushed.
+    unsafe { args.add(i).read_unaligned() }
+}
+
+/// Calls winrun's 64-bit export `name` of `dll` with 64-bit arguments
+/// (pointers to memory below 4 GiB).
+fn call_export(dll: &str, name: &str, a: &[u64]) -> u64 {
+    let Some(address) =
+        super::find(dll.as_bytes()).and_then(|i| super::raw_export(i, name.as_bytes()))
+    else {
+        return 0;
+    };
+    let mut v = [0u64; 16];
+    v[..a.len()].copy_from_slice(a);
+    // SAFETY: winrun's own function, with the arguments its callers pass.
+    unsafe { crate::win32::call64(address, &v) }
+}
+
+// ---- KERNEL32 ---------------------------------------------------------------
+
+/// A 32-bit `CRITICAL_SECTION` is 24 bytes; winrun's lock words sit at
+/// offsets 8, 12 and 16, inside it (`synch`).
+fn initialize_critical_section(a: *const u32) -> u64 {
+    // SAFETY: the program passed room for a critical section.
+    unsafe { core::ptr::write_bytes(arg(a, 0) as usize as *mut u8, 0, 24) };
+    1
+}
+
+fn delete_critical_section(_a: *const u32) -> u64 {
+    0
+}
+
+/// Functions of the built-in DLLs come back as 32-bit thunks; the
+/// program's own exports as their addresses.
+fn get_proc_address(a: *const u32) -> u64 {
+    let module = win32::module64(arg(a, 0));
+    let name = arg(a, 1);
+    if name < 0x1_0000 {
+        // Built-in DLLs export by name only.
+        return super::kernel32::fail(error::PROC_NOT_FOUND, 0);
+    }
+    // SAFETY: a NUL-terminated string.
+    let name = unsafe { cstr(name as usize as *const u8) };
+    let text = core::str::from_utf8(name).unwrap_or("");
+    if let Some(i) = super::module_index(module) {
+        if let Some((address, true)) = win32::import(super::dll_name(i), text) {
+            return address as u64;
+        }
+        return super::kernel32::fail(error::PROC_NOT_FOUND, 0);
+    }
+    let p = crate::process::get();
+    if module == 0 || module == p.image_base {
+        let wanted = foddi_pe::ImportName::Name { hint: 0, name };
+        return crate::loader::own_export(wanted)
+            .unwrap_or_else(|| super::kernel32::fail(error::PROC_NOT_FOUND, 0));
+    }
+    super::kernel32::fail(error::MOD_NOT_FOUND, 0)
+}
+
+/// `MEMORY_BASIC_INFORMATION` is 28 bytes for 32-bit programs, 48 for
+/// x64 ones.
+fn virtual_query(a: *const u32) -> u64 {
+    let (addr, out, len) = (arg(a, 0), arg(a, 1), arg(a, 2));
+    if out == 0 || len < 28 {
+        return super::kernel32::fail(error::INSUFFICIENT_BUFFER, 0);
+    }
+    let mut info = [0u8; 48];
+    let n =
+        call_export("kernel32.dll", "VirtualQuery", &[addr as u64, info.as_mut_ptr() as u64, 48]);
+    if n == 0 {
+        return 0;
+    }
+    let q = |at: usize| u64::from_le_bytes(info[at..at + 8].try_into().unwrap()) as u32;
+    let d = |at: usize| u32::from_le_bytes(info[at..at + 4].try_into().unwrap());
+    let fields = [q(0), q(8), d(16), q(24), d(32), d(36), d(40)];
+    let out = out as usize as *mut u32;
+    for (i, v) in fields.iter().enumerate() {
+        // SAFETY: the program passed 28 writable bytes.
+        unsafe { out.add(i).write_unaligned(*v) };
+    }
+    28
+}
+
+// ---- msvcrt -----------------------------------------------------------------
+
+/// Leaks NUL-terminated copies of `items` and an array of 32-bit pointers
+/// to them; returns the count and the array.
+fn leak_array32(items: Vec<Vec<u8>>) -> (usize, u32) {
+    let n = items.len();
+    let mut ptrs: Vec<u32> = items
+        .into_iter()
+        .map(|mut s| {
+            s.push(0);
+            s.leak().as_ptr() as u32
+        })
+        .collect();
+    ptrs.push(0);
+    (n, ptrs.leak().as_ptr() as u32)
+}
+
+fn put32(p: u32, v: u32) {
+    if p != 0 {
+        // SAFETY: the start-up code passes pointers to its variables.
+        unsafe { (p as usize as *mut u32).write_unaligned(v) };
+    }
+}
+
+fn getmainargs(a: *const u32) -> u64 {
+    let (n, list) = leak_array32(msvcrt::arguments());
+    let env = crate::env::strings().into_iter().map(|s| s.into_bytes()).collect();
+    let (_, envp) = leak_array32(env);
+    put32(arg(a, 0), n as u32);
+    put32(arg(a, 1), list);
+    put32(arg(a, 2), envp);
+    // SAFETY: under the winrun lock; 32-bit programs read the low half.
+    unsafe { *msvcrt::__initenv.ptr() = envp as u64 };
+    0
+}
+
+/// Calls each non-null function of the table `[start, end)`.
+fn initterm(a: *const u32) -> u64 {
+    let (mut p, end) = (arg(a, 0), arg(a, 1));
+    while p < end {
+        // SAFETY: a table of function pointers (or zeros) in the image.
+        let f = unsafe { (p as usize as *const u32).read() };
+        if f != 0 {
+            call32(f, &[]);
+        }
+        p += 4;
+    }
+    0
+}
+
+fn onexit(a: *const u32) -> u64 {
+    let f = arg(a, 0);
+    // SAFETY: under the winrun lock.
+    unsafe { (*EXIT_FUNCTIONS.ptr()).push(f as u64 | EXIT32) };
+    f as u64
+}
+
+fn atexit(a: *const u32) -> u64 {
+    onexit(a);
+    0
+}
+
+fn iob() -> u32 {
+    _iob32.ptr() as u32
+}
+
+fn qsort(a: *const u32) -> u64 {
+    let (base, n, size, cmp) = (arg(a, 0), arg(a, 1), arg(a, 2), arg(a, 3));
+    msvcrt::sort(base as usize as *mut u8, n as usize, size as usize, &mut |x, y| {
+        call32(cmp, &[x as u32, y as u32]) as i32
+    });
+    0
+}
+
+/// `struct lconv` with 32-bit pointers: ten strings, eight characters,
+/// then eight wide strings.
+#[repr(C)]
+struct Lconv32 {
+    strings: [u32; 10],
+    chars: [u8; 8],
+    wide: [u32; 8],
+}
+
+static LCONV32: msvcrt::Global<Lconv32> =
+    msvcrt::Global::new(Lconv32 { strings: [0; 10], chars: [0; 8], wide: [0; 8] });
+
+fn localeconv(_a: *const u32) -> u64 {
+    let l = msvcrt::localeconv() as *const Lconv;
+    // SAFETY: `localeconv` returns its static `Lconv`, whose strings are
+    // static too (below 4 GiB, in winrun's image); under the winrun lock.
+    unsafe {
+        let out = &mut *LCONV32.ptr();
+        for i in 0..10 {
+            out.strings[i] = (*l).strings[i] as u32;
+        }
+        out.chars = (*l).chars;
+        for i in 0..8 {
+            out.wide[i] = (*l).wide[i] as u32;
+        }
+    }
+    LCONV32.ptr() as u64
+}

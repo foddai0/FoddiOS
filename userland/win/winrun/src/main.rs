@@ -264,7 +264,7 @@ fn main() -> i32 {
     p.tls_callbacks = loaded.tls_callbacks;
     println!("winrun: running {name}");
     if loaded.pe32 {
-        win32::run(p.entry)
+        win32::run(p.entry, loaded.stack_size)
     }
     run()
 }

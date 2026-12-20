@@ -49,14 +49,30 @@ pub struct Heap {
 
 struct HeapState {
     free: u64,
+    /// The region allocations come from: `[base, end)` mapped, growing up
+    /// to `limit`.
+    base: u64,
     end: u64,
+    limit: u64,
+    /// The end of the first region, once the heap moved below 4 GiB for a
+    /// 32-bit program ([`Heap::move_low`]); its blocks stay valid but are
+    /// not reused when freed.
+    old_end: u64,
 }
 
 // SAFETY: winrun has a single thread; nothing runs concurrently.
 unsafe impl Sync for Heap {}
 
 #[global_allocator]
-pub static HEAP: Heap = Heap { state: UnsafeCell::new(HeapState { free: 0, end: HEAP_BASE }) };
+pub static HEAP: Heap = Heap {
+    state: UnsafeCell::new(HeapState {
+        free: 0,
+        base: HEAP_BASE,
+        end: HEAP_BASE,
+        limit: HEAP_LIMIT,
+        old_end: HEAP_BASE,
+    }),
+};
 
 fn header(at: u64) -> *mut Header {
     at as *mut Header
@@ -68,6 +84,10 @@ impl HeapState {
     /// # Safety
     /// `at` is a block of the heap, `size` bytes, not on the free list.
     unsafe fn insert(&mut self, at: u64, size: u64) {
+        if at < self.base {
+            // A block of the first region after the move: left unused.
+            return;
+        }
         // SAFETY: every address on the list is a mapped header of this heap.
         unsafe {
             let mut prev = 0u64;
@@ -95,7 +115,7 @@ impl HeapState {
 
     fn grow(&mut self, need: u64) -> bool {
         let size = (need + GROW - 1) & !(GROW - 1);
-        if self.end + size > HEAP_LIMIT || map_fresh(self.end, size, 0, None).is_err() {
+        if self.end + size > self.limit || map_fresh(self.end, size, 0, None).is_err() {
             return false;
         }
         let at = self.end;
@@ -150,7 +170,10 @@ impl HeapState {
     /// The block of an allocation, if `ptr` is one.
     fn block(&self, ptr: *mut u8) -> Option<u64> {
         let p = ptr as u64;
-        if p < HEAP_BASE + HEADER || p >= self.end || !p.is_multiple_of(16) {
+        let inside = |base: u64, end: u64| p >= base + HEADER && p < end;
+        if !(inside(self.base, self.end) || inside(HEAP_BASE, self.old_end))
+            || !p.is_multiple_of(16)
+        {
             return None;
         }
         let at = p - HEADER;
@@ -175,6 +198,20 @@ impl Heap {
     fn state(&self) -> &mut HeapState {
         // SAFETY: single-threaded, and no caller keeps the reference.
         unsafe { &mut *self.state.get() }
+    }
+
+    /// Makes every later allocation come from `[base, limit)`, below 4 GiB
+    /// for a 32-bit program, which can only reach memory there. Blocks
+    /// allocated before stay valid; freed, their memory is not reused.
+    pub fn move_low(&self, base: u64, limit: u64) {
+        let s = self.state();
+        if s.base == HEAP_BASE {
+            s.old_end = s.end;
+            s.free = 0;
+            s.base = base;
+            s.end = base;
+            s.limit = limit;
+        }
     }
 
     /// Allocates `size` bytes aligned to 16, or null.
@@ -292,6 +329,8 @@ const UNCOMMITTED: PageState = PageState { committed: false, protect: 0, executi
 /// a mapped granule are inaccessible.
 pub struct Virtual {
     next: u64,
+    /// Where address space for new regions ends.
+    limit: u64,
     regions: alloc::vec::Vec<Region>,
     /// Released ranges (base, size), for reuse.
     free: alloc::vec::Vec<(u64, u64)>,
@@ -362,8 +401,18 @@ impl Virtual {
     pub const fn new() -> Virtual {
         Virtual {
             next: VIRTUAL_BASE,
+            limit: VIRTUAL_LIMIT,
             regions: alloc::vec::Vec::new(),
             free: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// Makes later regions come from `[base, limit)` (below 4 GiB for a
+    /// 32-bit program). Called before any region exists.
+    pub fn move_low(&mut self, base: u64, limit: u64) {
+        if self.regions.is_empty() && self.free.is_empty() {
+            self.next = base;
+            self.limit = limit;
         }
     }
 
@@ -389,7 +438,7 @@ impl Virtual {
                 base
             }
             None => {
-                if self.next.checked_add(size)? > VIRTUAL_LIMIT {
+                if self.next.checked_add(size)? > self.limit {
                     return None;
                 }
                 let base = self.next;
