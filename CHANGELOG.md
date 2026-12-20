@@ -299,6 +299,11 @@ release moves it under its version when `develop` is merged into `main`.
   share one frame, the page is a rounded sheet set into it, each section
   has a quieter title with one line that says what the page is for, and
   cards are rounder.
+- The terminal no longer copies file and folder names to the system log
+  (LEG10): the paths given to `cd`, `ls` and `cat` and the names of
+  unknown commands are left out of the log, and what `pwd`, `cd`, `ls`,
+  `cat` and `ps` print, error messages included, is logged only as counts,
+  so none of it can reach a Claude diagnosis of the journal.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
