@@ -47,7 +47,7 @@ const AREA_WRITABLE: u64 = 0x7b40_0000_0000;
 const CALL32: u64 = AREA + 0x100;
 /// Where the code that ends the program after its entry point returns
 /// goes.
-const RETURN_STUB: u64 = AREA + 0x200;
+const RETURN_STUB: u64 = AREA + 0x280;
 /// 32-bit functions written in machine code (`setjmp`, `longjmp`).
 const NATIVE: u64 = AREA + 0x300;
 /// The first stub, and the size of each.
@@ -78,6 +78,9 @@ mod teb {
     pub const TLS_POINTER: u64 = 0x2c;
     pub const PEB: u64 = 0x30;
     pub const LAST_ERROR: u64 = 0x34;
+    /// winrun's own: the `Caller` record of the thread's latest call
+    /// through the gate (in a part of the TEB Windows leaves unused).
+    pub const CALLER: u64 = 0xff8;
 }
 
 /// PEB fields (32-bit layout).
@@ -154,7 +157,12 @@ pub fn init() -> Result<(), i64> {
     p.command_line_w = p.command_line_w.clone();
     map_fresh(AREA, AREA_SIZE, MAP_EXECUTE, Some(AREA_WRITABLE))?;
     write(AREA, &gate_code());
-    write(CALL32, &call32_code());
+    let call32 = call32_code();
+    // It must end before the return stub.
+    if CALL32 + call32.len() as u64 > RETURN_STUB {
+        return Err(-12);
+    }
+    write(CALL32, &call32);
     write(NATIVE, NATIVE_CODE);
     map_fresh(TEB32, 0x2000, 0, None)?;
     write32(TEB32 + teb::EXCEPTION_LIST, u32::MAX);
@@ -198,8 +206,12 @@ fn gate_code() -> Vec<u8> {
     c.push(0x55); // push rbp
     c.extend_from_slice(&[0x48, 0x89, 0xe5]); // mov rbp, rsp
     c.push(0x50); // push rax: the number, at [rbp - 8]
+    // The caller's EBX, ESI and EDI, for functions that capture its
+    // registers (`RaiseException`): with EBP, a `Caller` record.
+    c.extend_from_slice(&[0x53, 0x56, 0x57]); // push rbx, rsi, rdi
     c.extend_from_slice(&[0x89, 0xc1]); // mov ecx, eax
     c.extend_from_slice(&[0x48, 0x8d, 0x55, 0x0c]); // lea rdx, [rbp + 12]: the arguments
+    c.extend_from_slice(&[0x49, 0x89, 0xe0]); // mov r8, rsp: the Caller record
     c.extend_from_slice(&[0x48, 0x83, 0xe4, 0xf0]); // and rsp, -16
     c.extend_from_slice(&[0x48, 0x83, 0xec, 0x20]); // sub rsp, 32 (shadow space)
     c.extend_from_slice(&[0x48, 0xb8]); // mov rax, dispatch
@@ -219,9 +231,22 @@ fn gate_code() -> Vec<u8> {
     c
 }
 
-/// `call32_code` as a Windows x64 function: `(function, arguments, count)
-/// -> EDX:EAX`. It must run on a stack below 4 GiB: EBP keeps the stack
-/// pointer while the 32-bit function runs, which preserves it.
+/// What the gate saved of the 32-bit caller (in 64-bit slots, low halves
+/// meaningful), and where its arguments are.
+#[repr(C)]
+pub struct Caller {
+    pub edi: u64,
+    pub esi: u64,
+    pub ebx: u64,
+    number: u64,
+    pub ebp: u64,
+}
+
+/// `call32_code` as a Windows x64 function: `(function, arguments, count,
+/// ebp) -> EDX:EAX`; a non-zero `ebp` is loaded into EBP for the call
+/// (exception filters and handlers find their frame through it). It must
+/// run on a stack below 4 GiB: EBX keeps the stack pointer while the
+/// 32-bit function runs, which preserves it.
 fn call32_code() -> Vec<u8> {
     let mut c = Vec::new();
     // Save the registers the Windows x64 convention preserves and the
@@ -233,32 +258,38 @@ fn call32_code() -> Vec<u8> {
         // movdqu [rsp + 16 * (x - 6)], xmmx
         c.extend_from_slice(&movdqu(0x7f, x));
     }
-    c.extend_from_slice(&[0x48, 0x89, 0xe5]); // mov rbp, rsp
+    c.extend_from_slice(&[0x48, 0x89, 0xe3]); // mov rbx, rsp
     c.extend_from_slice(&[0x4c, 0x89, 0xc0]); // mov rax, r8
     c.extend_from_slice(&[0x48, 0xc1, 0xe0, 0x02]); // shl rax, 2
     c.extend_from_slice(&[0x48, 0x29, 0xc4]); // sub rsp, rax
     c.extend_from_slice(&[0x48, 0x83, 0xe4, 0xf0]); // and rsp, -16
-    c.extend_from_slice(&[0x49, 0x89, 0xc9]); // mov r9, rcx
+    c.extend_from_slice(&[0x49, 0x89, 0xca]); // mov r10, rcx
+    c.extend_from_slice(&[0x44, 0x89, 0xc9]); // mov ecx, r9d: the EBP to load
     c.extend_from_slice(&[0x48, 0x89, 0xd6]); // mov rsi, rdx
     c.extend_from_slice(&[0x48, 0x89, 0xe7]); // mov rdi, rsp
-    c.extend_from_slice(&[0x4c, 0x89, 0xc1]); // mov rcx, r8
+    c.extend_from_slice(&[0x4d, 0x89, 0xc3]); // mov r11, r8
+    c.extend_from_slice(&[0x87, 0xca]); // xchg edx, ecx: EBP to EDX
+    c.extend_from_slice(&[0x4c, 0x89, 0xd9]); // mov rcx, r11
     c.push(0xfc); // cld
     c.extend_from_slice(&[0xf3, 0xa5]); // rep movsd: the arguments
-    c.extend_from_slice(&[0x44, 0x89, 0xc8]); // mov eax, r9d
+    c.extend_from_slice(&[0x44, 0x89, 0xd0]); // mov eax, r10d
     let tramp = CALL32 + c.len() as u64 + 2 + 5 + 2;
     c.extend_from_slice(&[0x6a, CODE32 as u8]); // push CODE32
     c.push(0x68); // push tramp
     c.extend_from_slice(&(tramp as u32).to_le_bytes());
     c.extend_from_slice(&[0x48, 0xcb]); // retfq
     // tramp, 32-bit code:
+    c.extend_from_slice(&[0x85, 0xd2]); // test edx, edx
+    c.extend_from_slice(&[0x74, 0x02]); // jz +2
+    c.extend_from_slice(&[0x89, 0xd5]); // mov ebp, edx
     c.extend_from_slice(&[0xff, 0xd0]); // call eax
     let back = CALL32 + c.len() as u64 + 7;
     c.push(0xea); // jmp far CODE64:back
     c.extend_from_slice(&(back as u32).to_le_bytes());
     c.extend_from_slice(&(CODE64 as u16).to_le_bytes());
     // back, 64-bit code:
-    c.extend_from_slice(&[0x89, 0xed]); // mov ebp, ebp
-    c.extend_from_slice(&[0x48, 0x89, 0xec]); // mov rsp, rbp
+    c.extend_from_slice(&[0x89, 0xdb]); // mov ebx, ebx
+    c.extend_from_slice(&[0x48, 0x89, 0xdc]); // mov rsp, rbx
     c.extend_from_slice(&[0x48, 0xc1, 0xe2, 0x20]); // shl rdx, 32
     c.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
     c.extend_from_slice(&[0x48, 0x09, 0xd0]); // or rax, rdx
@@ -411,8 +442,9 @@ pub fn module32(h: u64) -> u32 {
 
 /// Called by the gate (64-bit, on the program's 32-bit stack) for the
 /// function `number`, with its arguments at `args`.
-extern "win64" fn dispatch(number: u32, args: *const u32) -> u64 {
+extern "win64" fn dispatch(number: u32, args: *const u32, caller: *const Caller) -> u64 {
     crate::threads::ensure_locked();
+    write32(TEB32 + teb::CALLER, caller as u32);
     let Some(e) = state().entries.get((number & 0xffff) as usize) else {
         process::exit(0xc000_0139)
     };
@@ -513,6 +545,11 @@ pub unsafe fn call64(f: u64, a: &[u64; 16]) -> u64 {
 /// both `cdecl` and `stdcall` want) and returns EDX:EAX. Runs without the
 /// winrun lock, as all calls into the program do.
 pub fn call32(f: u32, args: &[u32]) -> u64 {
+    call32_frame(f, 0, args)
+}
+
+/// [`call32`] with EBP set to `ebp` (if not 0) during the call.
+pub fn call32_frame(f: u32, ebp: u32, args: &[u32]) -> u64 {
     let rsp: u64;
     // SAFETY: reads the stack pointer.
     unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack)) };
@@ -524,11 +561,110 @@ pub fn call32(f: u32, args: &[u32]) -> u64 {
     let call = || {
         // SAFETY: CALL32 holds `call32_code`, a Windows x64 function; the
         // stack is below 4 GiB (checked above).
-        let entry: extern "win64" fn(u64, *const u32, u64) -> u64 =
+        let entry: extern "win64" fn(u64, *const u32, u64, u64) -> u64 =
             unsafe { core::mem::transmute(CALL32 as usize) };
-        entry(f as u64, args.as_ptr(), args.len() as u64)
+        entry(f as u64, args.as_ptr(), args.len() as u64, ebp as u64)
     };
     if crate::threads::locked_by_me() { crate::threads::call_out(call) } else { call() }
+}
+
+/// The head of the thread's SEH chain (`FS:[0]`), and setting it.
+pub fn exception_list() -> u32 {
+    read32(TEB32 + teb::EXCEPTION_LIST)
+}
+
+pub fn set_exception_list(v: u32) {
+    write32(TEB32 + teb::EXCEPTION_LIST, v)
+}
+
+/// The thread's stack bounds (base, limit).
+pub fn stack_bounds() -> (u32, u32) {
+    (read32(TEB32 + teb::STACK_BASE), read32(TEB32 + teb::STACK_LIMIT))
+}
+
+/// The registers the gate saved for the thread's latest 32-bit call, and
+/// the address of that call's arguments (`args`, from the adapter).
+pub fn caller() -> &'static Caller {
+    // SAFETY: `dispatch` stored the gate's record, on the 32-bit stack,
+    // before calling the adapter that asks.
+    unsafe { &*(read32(TEB32 + teb::CALLER) as usize as *const Caller) }
+}
+
+/// `CONTEXT` for x86: 0x2cc bytes. Only the integer and control registers
+/// are used.
+#[repr(C)]
+#[derive(Clone)]
+pub struct Context32(pub [u32; 0x2cc / 4]);
+
+impl Context32 {
+    pub const FLAGS: usize = 0;
+    pub const FS: usize = 0x90 / 4;
+    pub const ES: usize = 0x94 / 4;
+    pub const DS: usize = 0x98 / 4;
+    pub const EDI: usize = 0x9c / 4;
+    pub const ESI: usize = 0xa0 / 4;
+    pub const EBX: usize = 0xa4 / 4;
+    pub const EDX: usize = 0xa8 / 4;
+    pub const ECX: usize = 0xac / 4;
+    pub const EAX: usize = 0xb0 / 4;
+    pub const EBP: usize = 0xb4 / 4;
+    pub const EIP: usize = 0xb8 / 4;
+    pub const CS: usize = 0xbc / 4;
+    pub const EFLAGS: usize = 0xc0 / 4;
+    pub const ESP: usize = 0xc4 / 4;
+    pub const SS: usize = 0xc8 / 4;
+
+    /// A context with the segment registers of 32-bit code and
+    /// CONTEXT_i386 | CONTROL | INTEGER | SEGMENTS.
+    pub fn new() -> Context32 {
+        let mut c = Context32([0; 0x2cc / 4]);
+        c.0[Self::FLAGS] = 0x1_0007;
+        c.0[Self::CS] = CODE32 as u32;
+        for r in [Self::DS, Self::ES, Self::FS, Self::SS] {
+            c.0[r] = DATA as u32;
+        }
+        c.0[Self::EFLAGS] = 0x202;
+        c
+    }
+}
+
+/// Continues 32-bit code with the registers of `c` (the integer and
+/// control ones). Releases the winrun lock: the frames of winrun below
+/// are abandoned.
+pub fn resume32(c: &Context32) -> ! {
+    if crate::threads::locked_by_me() {
+        crate::threads::unlock();
+    }
+    let r = &c.0;
+    // Only the arithmetic flags and DF come from the context; IF stays set.
+    let flags = (r[Context32::EFLAGS] & 0xcd5) as u64 | 0x202;
+    // SAFETY: builds an interrupt return frame for 32-bit code at the
+    // context's EIP and ESP (below 4 GiB, the program's), loads its
+    // registers and returns to it; nothing of winrun's runs after.
+    unsafe {
+        core::arch::asm!(
+            "push {ss}",
+            "push {esp}",
+            "push {flags}",
+            "push {cs}",
+            "push {eip}",
+            "mov eax, [r15 + 0xb0]",
+            "mov ecx, [r15 + 0xac]",
+            "mov edx, [r15 + 0xa8]",
+            "mov ebx, [r15 + 0xa4]",
+            "mov esi, [r15 + 0xa0]",
+            "mov edi, [r15 + 0x9c]",
+            "mov ebp, [r15 + 0xb4]",
+            "iretq",
+            ss = in(reg) DATA,
+            esp = in(reg) r[Context32::ESP] as u64,
+            flags = in(reg) flags,
+            cs = in(reg) CODE32,
+            eip = in(reg) r[Context32::EIP] as u64,
+            in("r15") r.as_ptr(),
+            options(noreturn),
+        )
+    }
 }
 
 /// Registers the program's static TLS (the template already holds the

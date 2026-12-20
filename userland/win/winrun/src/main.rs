@@ -47,6 +47,7 @@ mod registry;
 mod resources;
 mod screen;
 mod scroll;
+mod seh32;
 mod sync;
 mod threads;
 mod user;

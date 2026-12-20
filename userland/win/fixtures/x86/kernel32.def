@@ -1,0 +1,9 @@
+; KERNEL32.dll functions the 32-bit clang test programs import, with their
+; stdcall decorations (bytes of arguments); llvm-dlltool -k drops them from
+; the imported names. See ../kernel32.def.
+LIBRARY KERNEL32.dll
+EXPORTS
+  ExitProcess@4
+  GetStdHandle@4
+  RaiseException@16
+  WriteConsoleA@20

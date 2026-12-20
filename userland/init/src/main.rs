@@ -405,6 +405,8 @@ fn main() -> i32 {
     let hello32_exe = text_object(HELLO32_EXE, 0x5002_7000);
     const CRT32_EXE: &[u8] = b"/boot/crt32.exe";
     let crt32_exe = text_object(CRT32_EXE, 0x5002_8000);
+    const SEH32_EXE: &[u8] = b"/boot/seh32.exe";
+    let seh32_exe = text_object(SEH32_EXE, 0x5002_9000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -1054,6 +1056,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crt32_exe, rights::READ)],
             [CRT32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Structured exception handling in 32-bit code: the x86 SEH chain.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(seh32_exe, rights::READ)],
+            [SEH32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's
