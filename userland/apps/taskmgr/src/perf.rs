@@ -116,7 +116,17 @@ fn clamp32(v: u64) -> u32 {
 impl Monitor {
     /// `net` and `storage` are the capabilities the shell gave, if any.
     pub fn new(d: &Display, net: Option<Handle>, storage: Option<Handle>) -> Monitor {
-        let net = net.and_then(|h| Net::connect(h, NET_BUF).ok());
+        let mut net = net.and_then(|h| Net::connect(h, NET_BUF).ok());
+        // The shell's capability is look-only (SEC8): say once whether netd
+        // refuses what the Task Manager never needs (the configuration).
+        if let Some(n) = net.as_mut() {
+            match n.config() {
+                Err(libfoddi::syscall::EPERM) => {
+                    libfoddi::println!("taskmgr: network access is look-only")
+                }
+                _ => libfoddi::println!("taskmgr: warning: network access is not look-only"),
+            }
+        }
         let storage = storage.map(Storage);
         let mut disks = [DiskInfo::default(); MAX_DISKS];
         let mut disk_count = 0;

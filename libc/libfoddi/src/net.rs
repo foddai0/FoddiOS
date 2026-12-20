@@ -110,6 +110,16 @@ pub const NET_IPV4_SET: u64 = 38;
 /// Settings; the badges it gives other programs never have it.
 pub const BADGE_ADMIN: u64 = 1 << 63;
 
+/// Badge bit of a look-only netd capability (SEC8): its holder may attach
+/// its buffer and read the counters and the status, nothing else. The
+/// shell gives one to the Task Manager.
+pub const BADGE_LOOK: u64 = 1 << 62;
+
+/// Whether a look-only client may send a request with `label`.
+pub const fn look_allows(label: u64) -> bool {
+    matches!(label, NET_ATTACH | NET_COUNTERS | NET_STATUS)
+}
+
 /// `Status::dhcp_state` of an IPv4 address set by hand (no DHCP).
 pub const DHCP_MANUAL: u8 = 5;
 

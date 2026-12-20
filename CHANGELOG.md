@@ -241,6 +241,9 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
+- The Task Manager's network capability is look-only (SEC8): netd answers
+  it only for the traffic counters and the status, and refuses every other
+  request, so the Task Manager cannot open connections.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".

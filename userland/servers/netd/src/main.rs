@@ -1196,6 +1196,10 @@ impl Stack {
 
     fn request(&mut self, clients: &mut Clients, msg: &Message, pending: Pending) {
         let badge = pending.badge;
+        if badge & proto::BADGE_LOOK != 0 && !proto::look_allows(msg.label) {
+            println!("netd: refused request {} from a look-only client", msg.label);
+            return reply_err(pending, EPERM);
+        }
         if msg.label == proto::NET_ATTACH {
             let r = if msg.cap == NO_CAP {
                 Err(EINVAL)
