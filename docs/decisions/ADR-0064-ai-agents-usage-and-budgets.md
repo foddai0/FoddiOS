@@ -102,15 +102,33 @@ the pages to add providers and assign tasks. A new installation uses Claude for 
 ### Keys
 Keys are entered by the user, never shown again, never logged, never written to the ledger or
 the configuration, and never in the repository (tests use the stand-in API and its placeholder).
-Today the Claude key is a file readable only by `claude-d`'s protocol but not encrypted on the
-disk. Step 3 moves every provider key into one store encrypted with ChaCha20-Poly1305 under a
-device key; the ADR for that step will say plainly what that does and does not protect against
-until there is a user password or a TPM to derive the key from.
+Until step 3 the Claude key was a file readable only through `claude-d`'s protocol but not
+encrypted on the disk.
+
+**The key store (step 3, done).** Every agent's key is in `FoddiOS/agent-keys.bin`, each one
+sealed on its own with ChaCha20-Poly1305 (RFC 8439) under the device key and bound to its slot
+number, with a fresh random nonce at every save. The device key is 32 random bytes from the
+kernel, made at the first use and kept in `FoddiOS/device-key`. `claude-d` opens a key only for
+the request that needs it (Claude's stays in memory while the service runs, as before) and wipes the copies it makes itself; the HTTP and TLS layers' buffers are overwritten by later traffic, not wiped, and the device key stays in memory while the service runs. A key found as text (`FoddiOS/claude-key` from earlier versions, or
+`FoddiOS/agent-keys/N`) is taken into the store at start and its file removed.
+
+What this protects against: a key read from the store file alone, from a backup or a copy of
+that file, or by a tool that is shown that one file; a record moved to another agent's slot; a
+changed store (it does not open). What it does not protect against: someone who holds the whole
+disk has the device key too and can open the store, exactly as with a text file. Removing the
+old text file frees its blocks but does not overwrite them, so a key that was once saved as
+text may still be found on the raw disk until those blocks are reused: replace such a key at
+the provider if the disk leaves your hands. Both limits go away only when the device key is
+derived from the user's password or kept in a TPM, and when the disk itself is encrypted; this
+is the next step for the store, not a claim made today. An older copy of the store put back in
+place still opens: there is no rollback protection.
 
 ### Privacy and the providers' terms
 Each provider gets only what the task it was assigned sends, already redacted as ADR-0042
-describes. Adding a provider shows where the data goes and under whose terms, as the Claude
-connect screen does today. Provider and model names are used only to say which service the user
+describes. The Settings page that adds a provider will show where the data goes and under whose
+terms before anything is sent, as the Claude connect screen does; it does not exist yet. Until
+then a provider other than Claude can only be added by editing `FoddiOS/agents.conf` by hand,
+with no notice from the system. Provider and model names are used only to say which service the user
 connected; FoddiOS stays independent of all of them, and the trademark notice in About will list
 each provider added.
 
@@ -119,7 +137,12 @@ each provider added.
    cache and repeat detection in `claude-d`; Settings > AI agents > Usage and budget.
 2. OpenAI-compatible client, `llmd` as a provider, pages to add providers and assign tasks,
    the user's own price for a model that is not listed.
-3. Encrypted key store for every provider.
+   First part done: `foddi-chatapi` and the diagnosis through the agents of the analysis
+   task, with the next agent of the route standing in when one fails. In a request to an
+   OpenAI-compatible service the answer limit
+   is `max_completion_tokens` for OpenAI and `max_tokens` for the others; a service that
+   reports no usage leaves no row in the ledger.
+3. Encrypted key store for every provider (done, see "Keys").
 4. Batch interface for work that can wait; usage of the security and repair features as they
    start to use a model; a notification when the budget stops the work.
 

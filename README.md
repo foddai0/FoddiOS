@@ -101,6 +101,11 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+If you assign a task to another AI service in `FoddiOS/agents.conf` (there is
+no Settings page for this yet), what that task sends, such as an incident with
+the health report and recent warnings, goes to the host you entered, with your
+own key for it and under that service's terms and privacy policy, not
+Anthropic's. FoddiOS shows no notice for such a service yet.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
@@ -167,9 +172,10 @@ of the Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
 NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
 trademarks of Docker, Inc. in the United States and/or other countries.
 GitHub is a trademark of GitHub, Inc. Qwen is a trademark of Alibaba Cloud;
-Hugging Face and SmolLM are trademarks of Hugging Face, Inc.; FoddiOS is not
-affiliated with or
-endorsed by them. Other names are trademarks of their owners and are used
+Hugging Face and SmolLM are trademarks of Hugging Face, Inc. OpenAI is a
+trademark of OpenAI; Kimi and Moonshot AI are trademarks of their owners.
+FoddiOS is not affiliated with or endorsed by them. Other names are
+trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or

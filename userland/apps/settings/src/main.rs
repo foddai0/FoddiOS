@@ -142,7 +142,7 @@ const HOME_TILES_Y: i32 = HOME_STATUS.y + HOME_STATUS.h + 52;
 const HOME_TILE_H: i32 = 96;
 const HOME_TILE_GAP: i32 = 12;
 /// The user at the foot of the sidebar.
-const USER_Y: i32 = H - 52;
+const USER_Y: i32 = H - 27;
 /// The Claude page: connection card and the key field in it.
 const CLAUDE_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
 const KEY_CARD: Rect = Rect::new(CONTENT_X, 172, CONTENT_W, 150);
@@ -302,6 +302,10 @@ enum Page {
     Background,
     /// AI agents > Usage: tokens, estimated cost and the budget.
     Usage,
+    /// Security > Security log (SEC6).
+    SecurityLog,
+    /// Appearance > Taskbar: its place, style and icons (ADR-0069).
+    Taskbar,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -326,6 +330,8 @@ enum Target {
     Sharing,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
+    /// The Security page's "Security log" button.
+    SecurityLog,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
     /// The Connection page: automatic (0) or manual (1) IPv4 address, a
@@ -366,6 +372,8 @@ enum Target {
     GpuDecline,
     /// The Health page's History button.
     HealthHistory,
+    /// The Undo button of the `n`-th history row shown.
+    HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
@@ -377,6 +385,15 @@ enum Target {
     BackgroundRow,
     /// Background: a wallpaper.
     Wallpaper(usize),
+    /// Appearance: the row that opens the Taskbar page.
+    TaskbarRow,
+    /// Taskbar: an edge of the screen, docked or floating, coloured or
+    /// one-colour icons, square or round icons, and round icons everywhere.
+    BarEdge(usize),
+    BarStyle(usize),
+    IconStyle(usize),
+    IconShape(usize),
+    ShapeEverywhere,
     /// Date & time: "Sync now", the automatic switch, a server, the
     /// time zone row, and a zone of the list.
     SyncNow,
@@ -597,8 +614,9 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
-            Page::Background => NAV_APPEARANCE,
+            Page::Background | Page::Taskbar => NAV_APPEARANCE,
             Page::Usage => NAV_CLAUDE,
+            Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
     }
@@ -752,7 +770,13 @@ impl Settings<'_> {
                 }
                 None
             }
-            Page::History => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::History => self
+                .history_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_SECURITY) => {
+                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
+            }
+            Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -767,6 +791,7 @@ impl Settings<'_> {
             Page::Section(NAV_BACKUP) => self.backup_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Background => self.background_target(x, y),
+            Page::Taskbar => self.taskbar_target(x, y),
             Page::Section(NAV_UPDATES) => {
                 if self.update_action().is_some() && UPDATE_BUTTON.contains(x, y) {
                     Some(Target::UpdateButton)
@@ -843,6 +868,7 @@ impl Settings<'_> {
             Page::Section(NAV_TIME) => self.draw_datetime(c),
             Page::TimeZones => self.draw_zones(c),
             Page::Background => self.draw_background(c),
+            Page::Taskbar => self.draw_taskbar(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(NAV_BACKUP) => self.draw_backup(c),
             Page::Section(i) => self.draw_soon(c, i),
@@ -852,6 +878,7 @@ impl Settings<'_> {
             Page::Graphics => self.draw_graphics(c),
             Page::Usage => self.draw_usage(c),
             Page::History => self.draw_history(c),
+            Page::SecurityLog => self.draw_security_log(c),
         }
     }
 
@@ -867,13 +894,23 @@ impl Settings<'_> {
         let version = tr_fmt(self.lang, "settings.device.version", number, &mut vbuf);
         f.regular14.draw(c, 84, 56, version, color::muted());
         f.regular14.draw(c, 84, 76, build.trim_end_matches(')'), color::muted());
-        // The user at the foot.
-        c.fill_circle(26 + 16, USER_Y + 16, 16, color::brand_soft());
+        // The user at the foot, on one line: the menu reaches down to
+        // here.
+        c.fill_circle(26 + 11, USER_Y + 12, 11, color::brand_soft());
         let initial = self.name.as_str().get(..1).unwrap_or("?");
-        let iw = f.medium14.width(initial);
-        f.medium14.draw_centered_v(c, 42 - iw / 2, USER_Y, 32, initial, color::nav_active_text());
-        f.medium14.draw(c, 70, USER_Y + 14, self.name.as_str(), color::foreground());
-        f.regular14.draw(c, 70, USER_Y + 32, tr(self.lang, "settings.account"), color::muted());
+        let iw = f.regular14.width(initial);
+        f.regular14.draw_centered_v(c, 37 - iw / 2, USER_Y, 24, initial, color::nav_active_text());
+        let name = self.name.as_str();
+        f.medium14.draw_centered_v(c, 58, USER_Y, 24, name, color::foreground());
+        let x = 58 + f.medium14.width(name) + 10;
+        f.regular14.draw_centered_v(
+            c,
+            x,
+            USER_Y,
+            24,
+            tr(self.lang, "settings.account"),
+            color::muted(),
+        );
 
         let current = match self.page {
             Page::Section(i) => i,
@@ -881,8 +918,9 @@ impl Settings<'_> {
             Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
-            Page::Background => NAV_APPEARANCE,
+            Page::Background | Page::Taskbar => NAV_APPEARANCE,
             Page::Usage => NAV_CLAUDE,
+            Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -968,7 +1006,7 @@ impl Settings<'_> {
         let updates = tr_fmt(l, update_key, pending, &mut ubuf);
         let lines = [
             (color::success(), tr(l, "settings.displays"), screens),
-            (claude_dot, "Claude", claude),
+            (claude_dot, tr(l, "settings.nav.agents"), claude),
             (update_dot, tr(l, "settings.nav.updates"), updates),
         ];
         for (i, (dot, title, value)) in lines.iter().enumerate() {
@@ -1124,7 +1162,7 @@ impl Settings<'_> {
     fn head_in(&self, c: &mut Canvas, r: Rect, state: State, glyph: Icon, title: &str, desc: &str) {
         Self::card(c, r, state);
         let t = Rect::new(r.x + 20, r.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, glyph, t.x + 9, t.y + 9, 22, color::nav_active_text());
         self.f.medium14.draw(c, r.x + 76, r.y + 32, title, color::foreground());
         self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
@@ -1810,7 +1848,7 @@ impl Settings<'_> {
         let r = OPT_HEAD;
         Self::card(c, r, State::Normal);
         let t = Rect::new(r.x + 20, r.y + 26, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, icons::SLIDERS_HORIZONTAL, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let Some(st) = self.opt_status else {
             let title = tr(l, "settings.opt.unavailable");
@@ -2001,7 +2039,7 @@ impl Settings<'_> {
         let head = CLAUDE_HEAD;
         Self::card(c, head, State::Normal);
         let t = Rect::new(head.x + 20, head.y + 18, 40, 40);
-        c.fill_round_rect(t, 10, color::brand_soft());
+        c.fill_round_rect(t, ui::icon_radius(t.w, 10), color::brand_soft());
         icon::draw(c, icons::SPARKLES, t.x + 9, t.y + 9, 22, color::nav_active_text());
         let (title, desc) = match self.claude_status {
             Some((true, _)) => ("settings.claude.connected", "settings.claude.connected.desc"),
@@ -2326,6 +2364,7 @@ impl Settings<'_> {
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
             Page::Background => "background",
+            Page::Taskbar => "taskbar",
             Page::Section(NAV_TIME) => {
                 self.load_time();
                 "time"
@@ -2448,6 +2487,11 @@ impl Settings<'_> {
                 }
                 "security"
             }
+            Page::SecurityLog => {
+                self.security.reload_log();
+                self.security.report_log();
+                "security log"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -2529,7 +2573,15 @@ impl Settings<'_> {
             }
             Target::ZoneRow => self.open(Page::TimeZones),
             Target::BackgroundRow => self.open(Page::Background),
-            Target::Mode(_) | Target::Theme(_) | Target::Wallpaper(_) => {
+            Target::TaskbarRow => self.open(Page::Taskbar),
+            Target::Mode(_)
+            | Target::Theme(_)
+            | Target::Wallpaper(_)
+            | Target::BarEdge(_)
+            | Target::BarStyle(_)
+            | Target::IconStyle(_)
+            | Target::IconShape(_)
+            | Target::ShapeEverywhere => {
                 if let Some(a) = appearance::chosen(t) {
                     self.set_appearance(d, a);
                 }
@@ -2542,6 +2594,7 @@ impl Settings<'_> {
             Target::AboutGpu => self.open(Page::Graphics),
             Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
             Target::HealthHistory => self.open(Page::History),
+            Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)
@@ -2551,6 +2604,7 @@ impl Settings<'_> {
             Target::UsageLink => self.open(Page::Usage),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
+            Target::SecurityLog => self.open(Page::SecurityLog),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
@@ -2558,9 +2612,13 @@ impl Settings<'_> {
             Target::V4Field(i) => self.v4_focus = i,
             Target::V4Save => self.save_manual(),
             Target::PortField => {}
-            Target::RuleProto(i) => self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp },
+            Target::RuleProto(i) => {
+                self.rule_proto = if i == 0 { Proto::Tcp } else { Proto::Udp };
+                println!("settings: new rule protocol {}", if i == 0 { "TCP" } else { "UDP" });
+            }
             Target::RuleScope(i) => {
-                self.rule_scope = if i == 0 { Scope::Local } else { Scope::Anyone }
+                self.rule_scope = if i == 0 { Scope::Local } else { Scope::Anyone };
+                println!("settings: new rule scope {}", if i == 0 { "local" } else { "anyone" });
             }
             Target::AddRule => self.add_rule(),
             Target::RemoveRule(i) => {

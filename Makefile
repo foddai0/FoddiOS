@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm
+HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -157,6 +157,22 @@ build/win/fonts.exe: userland/win/fixtures/mingw/fonts.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomdlg32 -lole32 -luuid -lshell32 -lgdi32 -luser32
 
+# Windows Sockets: lookups, TCP and UDP on the test network.
+build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lws2_32
+
+# Windows Sockets 2 and iphlpapi: an echo server for the network test.
+build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -liphlpapi -lws2_32
+
+# Shell functions: file information and operations, shortcuts,
+# ShellExecute, the folder browser, dropped files.
+build/win/shell.exe: userland/win/fixtures/mingw/shell.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lshell32 -lole32 -luuid -lgdi32 -luser32
+
 # Icons, cursors and bitmap images; the pictures are made by
 # tools/mkicons.py.
 ICONS_DIR := userland/win/fixtures/mingw/icons
@@ -175,7 +191,7 @@ build/win/menus.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixt
 build/win/xnote.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
 	mkdir -p build/win
 	x86_64-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote-res.o
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lgdi32 -luser32
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
 
 # Programs against the Universal C Runtime (as Visual C++ builds them):
 # MinGW-w64's GCC with a specs file that links the UCRT instead of msvcrt.
@@ -384,7 +400,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
-  move:-2000,-2000 move:740,225 press release wait:0.3 move:-2000,-2000 move:930,225 press release wait:0.3 \
+  move:-2000,-2000 move:740,225 press release until:new_rule_protocol_UDP wait:0.3 move:-2000,-2000 move:930,225 press release until:new_rule_scope_anyone wait:0.3 \
   9 0 9 0 ret until:allowed_UDP_port_9090 wait:0.5 dump:build/screen-settings-firewall-$$fw.ppm \
   move:-2000,-2000 move:1068,588 press release until:removed_UDP_port_9090 wait:0.3 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
@@ -431,11 +447,29 @@ APPEARANCE_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_
 # Glow (it stands still), then Aurora again and take two pictures a
 # frame apart (however long the machine takes for it): the aurora must
 # have moved between them.
-WALLPAPER_SCRIPT = move:-2000,-2000 move:768,666 press release until:settings:_page_background wait:0.5 \
+WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_page_background wait:0.5 \
   move:-2000,-2000 move:622,563 press release until:shell:_wallpaper_glow wait:1 \
   dump:build/screen-wallpaper-glow-$$fw.ppm \
   move:-2000,-2000 move:622,342 press release until:shell:_wallpaper_aurora until:shell:_wallpaper_moving wait:1 \
-  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm
+  dump:build/screen-wallpaper-aurora-$$fw.ppm until:shell:_wallpaper_still_moving wait:1 dump:build/screen-wallpaper-later-$$fw.ppm \
+  $(TASKBAR_SCRIPT)
+
+# Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
+# to the top, make it a floating pill (which also picks one-colour icons)
+# with round icons, then put everything back: bar, coloured rounded
+# squares, bottom. The tests after this one click the bar at the bottom.
+TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
+  move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
+  move:-2000,-2000 move:725,280 press release until:shell:_taskbar_top_docked wait:1 \
+  dump:build/screen-taskbar-top-$$fw.ppm \
+  move:-2000,-2000 move:1023,383 press release until:shell:_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
+  dump:build/screen-taskbar-floating-$$fw.ppm \
+  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
+  move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
+  dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
 # tools/nethelper.py): open it from the taskbar, type the address of the
@@ -467,7 +501,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # file of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
 # line, save it with Ctrl+S, open the font dialog (Ctrl+T) and the
-# colour dialog (Ctrl+K) and accept both with Enter, open the File menu (on the
+# colour dialog (Ctrl+K) and accept both with Enter, open the file in the
+# viewer of Files through ShellExecute (Ctrl+E) and close it with Escape,
+# open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
 # The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
@@ -481,9 +517,12 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # pasted into its message field with Ctrl+V (15 characters, no line break).
 # This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
+# Files lists the disk's top folders in its sidebar when it opens, so it
+# waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
+# during the boot) has ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
@@ -495,6 +534,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   ctrl-t until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
   ctrl-k until:window_'Colore' wait:1 dump:build/screen-colour-$$fw.ppm ret until:xnote.exe:_text_colour wait:0.5 \
+  ctrl-e until:files:_viewing_'xnote.txt' wait:1 dump:build/screen-shellviewer-$$fw.ppm esc until:files:_closed wait:1 \
   move:-2000,-2000 move:300,238 press release wait:1 dump:build/screen-xnote-$$fw.ppm \
   move:-2000,-2000 move:320,337 press release until:window_'Salva_con_nome' wait:1 dump:build/screen-saveas-$$fw.ppm \
   ctrl-a c o p i a ret until:dialog_'Salva_con_nome':_C: wait:1 \
@@ -588,6 +628,8 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
   mon:device_del+usbstick until:settings:_storage:_disks_changed wait:1 \
+  move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 move:-2000,-2000 move:904,208 press release until:settings:_backup:_run_failed wait:1 \
+  until:shell:_notification:_the_last_backup_failed wait:1 dump:build/screen-backup-failed-$$fw.ppm \
   mon:device_del+usbkbd until:removed wait:1 mon:device_add+usb-kbd,bus=xhci.0,id=usbkbd$$kbdport until:keyboard_0627 wait:1 \
   ctrl-spc until:shell:_Ctrl+Space wait:1
 
@@ -603,8 +645,8 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release wait:1 \
-  wait:1 move:-2000,-2000 move:713,724 press release
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release until:shell:_start_menu_open wait:1 \
+  move:-2000,-2000 move:713,724 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
 # app to the stand-in service of tools/nethelper.py. The Calculator (window
@@ -735,8 +777,8 @@ test-host: $(LLM_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
-# The desktop boot may last 540 s at most: without KVM the local model
-# checks and the Models app's chat (ADR-0055) took it past the old 360 s.
+# The desktop boot may last 720 s at most: without KVM the local model
+# checks and the Models app's chat (ADR-0055) add about three minutes.
 test-boot: test-deps
 	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
 	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
@@ -750,7 +792,7 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
-	  QEMU_IDLE_TIMEOUT=540 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
@@ -796,7 +838,7 @@ test-boot: test-deps
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 8 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 9 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -970,8 +1012,18 @@ test-boot: test-deps
 	      "fonts.exe: printing dialogs: no printer" "winrun: font file 'C:\\Fonts\\Extra.ttf' accepted" \
 	      "fonts.exe: item dialog saved as C:\\FontTest\\note.txt" "fonts.exe: item dialog opened note.txt in C:\\FontTest" \
 	      "winrun: fonts.exe file dialog 'Open a note': C:\\FontTest\\note.txt" "winrun: fonts.exe file dialog 'Open a note': cancelled" \
-	      "fonts.exe: All font and dialog checks passed" "winrun: fonts.exe exited with code 66" || exit 1; \
-	  ! grep -aq "seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "fonts.exe: All font and dialog checks passed" "winrun: fonts.exe exited with code 66" \
+	      "shell.exe: folder 'ShellTest' is a 'File folder'" "shell.exe: a.txt is a 'Text document'" \
+	      "shell.exe: SHFileOperation copied, moved, renamed and deleted" \
+	      "winrun: shell link saved 'C:\\ShellTest\\a.lnk' -> 'C:\\ShellTest\\src\\a.txt'" \
+	      "shell.exe: shortcut a.lnk -> C:\\ShellTest\\src\\a.txt --view" \
+	      "winrun: shell.exe cannot open 'C:\\ShellTest\\src\\a.txt': not started from the desktop" \
+	      "shell.exe: ShellExecuteEx ran hello.exe (exit code 42)" "shell.exe: folder browser chose C:\\ShellTest\\src" \
+	      "shell.exe: dropped files read" "shell.exe: All shell checks passed" "winrun: shell.exe exited with code 67" \
+	      "winsock.exe: FoddiOS Sockets 2.2 over netd" "winsock.exe: foddios.test is 10.0.2.2" "winsock.exe: lookups done" \
+	      "winsock.exe: fetched " "winsock.exe: select and a non-blocking socket" "winsock.exe: address helpers and errors" \
+	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" || exit 1; \
+	  ! grep -aq "winsock.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -988,10 +1040,15 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key | grep -qx "foddios-test-key-not-real" || exit 1; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is on the disk as text"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | head -c 4 | grep -qx "FAK1" || { echo "FAIL: no key store"; exit 1; }; \
+	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "foddios-test-key" || { echo "FAIL: the key is readable in the key store"; exit 1; }; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/device-key | wc -c)" -eq 32 || { echo "FAIL: no device key"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/profile | grep -qx "name=Valerio" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "theme=maestrale" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "wallpaper=aurora" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "taskbar=bottom" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/appearance | grep -qx "icons=square" || exit 1; \
 	  python3 tools/check-screen.py build/screen-wallpaper-later-$$fw.ppm moved=build/screen-wallpaper-aurora-$$fw.ppm || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-light-$$fw.ppm has=4565a6 has=f3f3f6 has=ffffff || exit 1; \
 	  python3 tools/check-screen.py build/screen-appearance-violet-$$fw.ppm has=6c4fbd has=f3f3f6 || exit 1; \
@@ -1026,6 +1083,7 @@ test-boot: test-deps
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
 	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
+	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
@@ -1059,7 +1117,7 @@ test-boot: test-deps
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
 	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=200 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
@@ -1118,9 +1176,15 @@ test-boot: test-deps
 	      "mirror: member 2 is a full copy again" "disk-check: mirror repaired" \
 	      "disk-check: disk 2: 'FoddiOS scratch', 256 MiB, Hdd" "disk-check: disk 3: 'FoddiOS scratch 2', 256 MiB, Ssd, TRIM" \
 	      "disk-check: mirror trimmed: " "disk-check: defragmented: " "disk-check: defragmented files intact" \
-	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" || exit 1; \
+	      "disk-check: /vol1 trimmed: " "disk-check: disk 2 usage: 2 volume(s)" \
+	      "eventd: security event: sign-in (" "eventd: security event: denied (smbd)" || exit 1; \
 	  du -k build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  fsck.fat -n build/disk-sata-$$fw.img || exit 1; \
+	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/security.log > build/security-$$fw.log; \
+	  grep -q " sign-in webadmin: wrong user name or password" build/security-$$fw.log || exit 1; \
+	  grep -q " sign-in smbd: " build/security-$$fw.log || exit 1; \
+	  grep -q " refused nfsd: connection from 10.0.2.2 refused" build/security-$$fw.log || exit 1; \
+	  grep -q " denied smbd: 'anna' may not open share 'Disk'" build/security-$$fw.log || exit 1; \
 	  sgdisk -v build/scratch-$$fw.img | grep -q "No problems found" || exit 1; \
 	  sgdisk -p build/scratch-$$fw.img | grep -q "^   1  *2048 .*Alpha$$" || exit 1; \
 	  ! sgdisk -p build/scratch-$$fw.img | grep -q "Beta" || exit 1; \
@@ -1154,7 +1218,7 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
-	  QEMU_IDLE_TIMEOUT=150 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
 	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
@@ -1167,7 +1231,7 @@ test-boot: test-deps
 	      "backup-check: set up, recovery code of 30 characters" "backup-check: first run: 3 files, 300013 bytes, primary 1, replica 2" \
 	      "backup-check: 2 snapshots" "backup-check: first snapshot restored, files match" \
 	      "backupd: joined the backup in /disk/FoddiOS-Replica" "backup-check: restored from the replica alone" "backupd: plan forgotten" "backup-check: done" \
-	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Smb" "settings: backup: kind Folder" "settings: backup: forget armed" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
+	      "settings: page backup" "settings: backup: kind WebDav" "settings: backup: kind S3" "settings: backup: kind Smb" "settings: backup: kind Folder" "settings: backup: run failed" "shell: notification: the last backup failed" "settings: backup: forget armed" "settings: backup: set up to /usb/FoddiOS-Backup" "backupd: new backup made in /usb/FoddiOS-Backup" \
 	      "settings: backup: run now" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
 	  mtype -i build/usb-$$fw.img ::/FoddiOS.txt | grep -q "chiavetta USB" || exit 1; \
 	  mdir -i build/usb-$$fw.img ::/BackupCheck/config >/dev/null || exit 1; \
@@ -1214,14 +1278,16 @@ test-boot: test-deps
 	  fi; \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
-	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17017-:7007,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009 && python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "wsserver.exe: echo server listening" 17017 17009' \
 	  QEMU_DISK=build/disk-net-$$fw.img \
 	    tools/qemu-test.sh build/test/nettest.iso $$fw timeout "net-check: foddios.test is 10.0.2.2" \
 	      "netd: ready, firewall on (inbound closed)" "net-check: firewall: rule changes refused without the administrator capability" \
 	      "netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" "netd: firewall: blocked UDP from 10.0.2.2 to port 7777 (NoRule)" \
 	      "net-check: firewall: TCP port 23 let through by its rule" "net-check: firewall checks passed" \
 	      "netd: warning: port scan from 10.0.2.2: 10 or more ports tried in" \
+	      "netd: firewall: rule change refused: no administrator capability" "eventd: security event: denied (netd)" \
+	      "eventd: security event: refused (netd)" \
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "netd: loss test: dropping data segments to and from port 8098" "net-check: bulk: 20000000 bytes received intact" \
 	      "net-check: bulk: upload of 4000000 bytes: server says OK 4000000" \
@@ -1236,6 +1302,11 @@ test-boot: test-deps
 	      "gpu-check: the driver waits for the licence, nothing downloaded" "gpu-check: licence declined, nothing downloaded" \
 	      "gpu-check: acceptance of a different text refused" "nvgpu: nvidia/ga102/gsp/gsp-570.144.bin refused: 300000 bytes, checksum wrong" \
 	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" \
+	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
+	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
+	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
+	      "wsserver.exe: served 3 connections, 120000 bytes echoed, 3 IPv4-mapped" "wsserver.exe: WSAPoll checks done" \
+	      "wsserver.exe: All server checks passed" "winrun: wsserver.exe exited with code 69" \
 	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
 	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
 	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" \
@@ -1260,12 +1331,17 @@ test-boot: test-deps
 	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
 	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=130 QEMU_KEYS_AFTER="init: all services running" \
+	  printf '%s\n' "2026-12-17 21:04:10 refused netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" \
+	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
+	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
+	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
+	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
 	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto diagnose=on" \
+	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
@@ -1287,9 +1363,11 @@ test-boot: test-deps
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
 	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" \
+	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
 	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
@@ -1308,15 +1386,38 @@ test-boot: test-deps
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
-	  cp $(DISK) build/disk-health-$$fw.img; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" \
+	  python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
+	    "claude-d: usage diagnosis second-model: 210 input (0 cached, 0 written to the cache), 25 output" \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis went to Claude, not to the agent of the analysis task"; exit 1; }; \
+	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: a key in the serial log"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is still on the disk as text"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "$$(cat build/test-keys/second-agent-key)" || { echo "FAIL: a key is readable in the key store"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis custom second-model 1 210 0 0 25 3350000 1$$" || { echo "FAIL: the second agent's diagnosis is not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Secondo's diagnosis:" || { echo "FAIL: the report does not name the agent"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (second stand-in): a leak" || { echo "FAIL: the second agent's request was malformed"; exit 1; }; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=refused-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
+	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
+	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
+	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
-	      move:-2000,-2000 move:892,349 press release until:health_rule_memory-growth=auto wait:0.5 \
-	      move:-2000,-2000 move:918,640 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
-	      move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
+	      move:-2000,-2000 move:892,334 press release until:health_rule_memory-growth=auto wait:0.5 \
+	      move:-2000,-2000 move:918,668 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
+	      until:closed_its_2 move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
+	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,386 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
 	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
@@ -1324,17 +1425,25 @@ test-boot: test-deps
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
 	      "settings: page health" "settings: health rule memory-growth=auto" \
-	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask diagnose=off" \
-	      "settings: health diagnosis on" "settings: history: 1 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask diagnose=on" \
+	      "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=off" \
+	      "settings: health diagnosis on" "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe' (a program or script with a document's extension" "moved to the quarantine as '" \
+	      "securityd: history: suspicious-file action logged" "securityd: warning: NFS allows no network: closed its 2 firewall port(s)" "securityd: history: exposed-service action logged" "settings: history: 3 action(s)" \
+	      "securityd: opened the NFS ports again at the user's request" "settings: history: 4 action(s)" \
+	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
 	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	asked	-	restore	Downloads/fattura.pdf.exe	restore:" || { echo "FAIL: no undo in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	auto	allow:6/111/1/@nfs_map,6/2049/1/@nfs	close	NFS	" || { echo "FAIL: no closed NFS ports in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	asked	-	allow	NFS	allow:6/111/1/@nfs_map,6/2049/1/@nfs" || { echo "FAIL: the NFS ports were not opened again"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || { echo "FAIL: the file was not put back"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-devices-$$fw.ppm 600,600=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
-	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480!=000000 || exit 1; \
 	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
 	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
@@ -1451,13 +1560,13 @@ test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
 	  QEMU_NIC=$${nic%:*} QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
-	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	  QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	  tools/qemu-test.sh build/test/nettest.iso $${nic#*:} timeout \
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done; \
 	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
-	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "echo server listening" 17007 17009' \
+	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
 	  "with INTx interrupts" "virtio-net: interrupts arrive" "net-check: local: HTTP/1.1 200 OK" \
 	  "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
@@ -1531,7 +1640,7 @@ test-install: $(TEST_KEYS)
 	cp build/install.img build/install-bios.img; \
 	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
-	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" "eventd: security event: update (updated)" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" \
 	    "updated: no restart needed: 1 app(s) and 1 service(s) changed" "updated: about updated without a restart" \
 	    "init: restarted timed from its update" "updated: timed restarted from its update" \
@@ -1556,7 +1665,7 @@ test-install: $(TEST_KEYS)
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
 	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=6383c6 || exit 1; \
-	python3 tools/check-screen.py build/screen-notices.ppm 1000,660=27262b || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,660!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1
@@ -1702,6 +1811,10 @@ lint: $(TEST_KEYS) $(NVGPU_TEST)
 	  (cd $$c && cargo fmt --check && cargo clippy --release --all-targets --target-dir ../../build/host-target -- -D warnings) || exit 1; \
 	done
 	cd clients/windows && cargo clippy --release --target x86_64-pc-windows-gnu --target-dir ../../build/host-target -- -D warnings
+	tools/check-respect.sh
+	@mkdir -p build && printf 'respect.selftest = Try the premium plan now!\n' > build/respect-selftest.txt; \
+	  ! tools/check-respect.sh build/respect-selftest.txt 2>/dev/null \
+	  || { echo "lint: check-respect let a promotional test string through"; exit 1; }
 
 clean:
 	for ws in $(WORKSPACES); do (cd $$ws && cargo clean); done

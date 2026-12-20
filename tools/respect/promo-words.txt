@@ -1,0 +1,42 @@
+# Promotional phrases that may not appear in FoddiOS's user interface
+# (ADR-0066, C2 and C14 of docs/research/windows-feedback/README.md).
+# tools/check-respect.sh matches each line, as a case-insensitive extended
+# regular expression (GNU grep), against every value in locale/*.txt.
+# Changes to this list are reviewed like code: a phrase is added when it
+# reads as advertising, an upsell or pressure; it is removed only when an
+# honest string needs it and the PR says why.
+
+# English
+\btry\b.*\b(now|today)\b
+\bbuy (it )?now\b
+\bupgrade (now|today|to (pro|premium|plus))\b
+\bpremium\b
+\bspecial offers?\b
+\bpartner offers?\b
+\blimited[- ]time\b
+\bdon'?t miss\b
+\bsponsored\b
+\bpromoted\b
+\brecommended for you\b
+\bfree trial\b
+\bexclusive\b
+\bact now\b
+\b(sign up|subscribe|get it|download it) (now|today)\b
+\bunlock (more|all|premium)\b
+\byou('ll| will) love\b
+
+# Italian
+\bprova(lo|la|li|le)? (ora|subito|adesso|oggi)\b
+\bacquista(lo|la)? (ora|subito|adesso)\b
+\bofferta speciale\b
+\bofferte? (dei partner|esclusiv[aei])\b
+\bsponsorizzat[aoie]\b
+\bpromoss[aoie]\b
+\bconsigliat[aoie] per te\b
+\bprova gratuita\b
+\bnon perdere\b
+\b(a )?tempo limitato\b
+\besclusiv[aoie]\b
+\bpassa a (pro|premium|plus)\b
+\b(abbonati|iscriviti|scaricalo) (ora|subito|oggi)\b
+\bti piacer[àa]\b

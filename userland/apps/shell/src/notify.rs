@@ -4,7 +4,9 @@
 //! when a disk starts failing or needs attention (ADR-0026), `updated` when
 //! a check for updates fails or an update is ready (ADR-0018). Both signal a
 //! bit on the shell's display notification; the shell then asks them for
-//! their state and turns what changed into a notification.
+//! their state and turns what changed into a notification. Once a minute
+//! the shell also reads how the last backup went (the state file `backupd`
+//! writes after each run, ADR-0058) and tells a failed run once.
 //!
 //! A new notification shows as a card (a toast) above the right end of the
 //! taskbar. A click on the card opens Settings; its × closes it. Every
@@ -19,6 +21,7 @@ use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, time, tr, tr_fmt};
 use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
+use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 use libfoddi::storage::{Alerts, Storage, WATCH_DESKTOP};
@@ -37,6 +40,9 @@ pub const KEEP: usize = 6;
 const HEADER_H: i32 = 52;
 const ROW_H: i32 = 64;
 const LIST_H: i32 = HEADER_H + KEEP as i32 * ROW_H + 8;
+/// backupd's plan and the state of its last run (ADR-0058).
+const BACKUP_PLAN: &str = "FoddiOS/backup/plan";
+const BACKUP_STATE: &str = "FoddiOS/backup/state";
 
 /// What a notification is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +55,8 @@ pub enum Kind {
     UpdateFailed,
     /// An update is installed and waits for a restart.
     UpdateReady(Short),
+    /// The last backup run failed (or reached none of its destinations).
+    BackupFailed,
 }
 
 /// A short name (a version) that fits in a notification.
@@ -86,14 +94,16 @@ impl Kind {
     fn accent(self) -> Color {
         match self {
             Kind::DiskFailing(_) => color::danger(),
-            Kind::DiskAttention(_) | Kind::UpdateFailed => color::warning(),
+            Kind::DiskAttention(_) | Kind::UpdateFailed | Kind::BackupFailed => color::warning(),
             Kind::UpdateReady(_) => color::primary(),
         }
     }
 
     fn glyph(self) -> Icon {
         match self {
-            Kind::DiskFailing(_) | Kind::DiskAttention(_) => icons::CIRCLE_ALERT,
+            Kind::DiskFailing(_) | Kind::DiskAttention(_) | Kind::BackupFailed => {
+                icons::CIRCLE_ALERT
+            }
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
         }
     }
@@ -118,6 +128,9 @@ impl Kind {
                 tr_fmt(lang, "notice.update.ready", v.as_str(), buf),
                 tr(lang, "notice.update.ready.text"),
             ),
+            Kind::BackupFailed => {
+                (tr(lang, "notice.backup.failed"), tr(lang, "notice.backup.failed.text"))
+            }
         }
     }
 
@@ -129,6 +142,7 @@ impl Kind {
             Kind::DiskAttention(d) => ("disk ", number(d as usize, &mut n), " needs attention"),
             Kind::UpdateFailed => ("update check failed", "", ""),
             Kind::UpdateReady(_) => ("update ready", "", ""),
+            Kind::BackupFailed => ("the last backup failed", "", ""),
         };
         let mut len = 0;
         for part in [head, arg, tail] {
@@ -174,6 +188,8 @@ pub struct Center {
     told: (u64, u64),
     /// The update service's last state.
     update_state: Option<update::State>,
+    /// The end time of the failed backup run already told.
+    backup_told: u64,
     hover_clear: bool,
     /// Uptime (ms) when a click outside closed the list: a click on the
     /// bell closes it this way, and must not open it again.
@@ -182,7 +198,8 @@ pub struct Center {
 
 impl Center {
     /// Creates the (hidden) card and list at the bottom right of the screen
-    /// at `origin` sized `w` x `h`, `above` pixels over its bottom edge, and
+    /// at `origin` sized `w` x `h`, leaving `space` (bottom, right) free for
+    /// the taskbar, and
     /// asks `storaged` and `updated` to signal `disk_bit` and `update_bit`
     /// on the display notification.
     #[allow(clippy::too_many_arguments)]
@@ -193,16 +210,14 @@ impl Center {
         origin: (i32, i32),
         w: i32,
         h: i32,
-        above: i32,
+        space: (i32, i32),
         bits: (u64, u64),
     ) -> Result<Center, i64> {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
-        let right = origin.0 + w;
-        let bottom = origin.1 + h - above + MARGIN / 2;
-        let toast = d.create(sw, sh, right - sw, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
         let lh = LIST_H + 2 * MARGIN;
-        let list =
-            d.create(sw, lh, right - sw, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
+        let (x, bottom) = Self::corner(origin, w, h, space);
+        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
+        let list = d.create(sw, lh, x, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
         let storage = match storage.watch(d.notification, bits.0, WATCH_DESKTOP) {
             Ok(()) => Some(storage),
@@ -230,6 +245,7 @@ impl Center {
             unread: 0,
             told: (0, 0),
             update_state: None,
+            backup_told: 0,
             hover_clear: false,
             dismissed_ms: 0,
         })
@@ -303,6 +319,43 @@ impl Center {
         true
     }
 
+    /// Reads how the last backup went (backupd's state file, so the
+    /// desktop never waits for a run in progress) and tells a new failure
+    /// once; returns true when the list changed.
+    pub fn check_backup(
+        &mut self,
+        disk: &mut Option<Mount>,
+        d: &Display,
+        f: &Fonts,
+        lang: Lang,
+    ) -> bool {
+        let Some(m) = disk.as_mut() else { return false };
+        let mut buf = [0u8; 128];
+        let planned = m.open(BACKUP_PLAN).map(|h| m.close(h)).is_ok();
+        let n = if planned { m.read_file(BACKUP_STATE, &mut buf).unwrap_or(0) } else { 0 };
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let field = |name: &str| {
+            text.split_whitespace()
+                .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        let (last, result) = (field("last") as u64, field("result"));
+        if last == 0 || result == 0 {
+            // A later good run hides the card.
+            if self.showing == Some(Kind::BackupFailed) {
+                self.hide_toast(d);
+            }
+            return false;
+        }
+        if last == self.backup_told {
+            return false;
+        }
+        self.backup_told = last;
+        self.push(d, f, lang, Kind::BackupFailed);
+        true
+    }
+
     /// Adds a notification and shows its card (unless the list is open, or
     /// a failing disk is on the card and this is less urgent).
     fn push(&mut self, d: &Display, f: &Fonts, lang: Lang, kind: Kind) {
@@ -368,6 +421,21 @@ impl Center {
 
     fn card() -> Rect {
         Rect::new(MARGIN, MARGIN, CARD_W, CARD_H)
+    }
+
+    /// The left edge and the bottom of the card's and the list's surfaces
+    /// on the screen at `origin` sized `w` x `h`, leaving `space` (bottom,
+    /// right) free for the taskbar.
+    fn corner(origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) -> (i32, i32) {
+        let sw = CARD_W + 2 * MARGIN;
+        (origin.0 + w - space.1 - sw, origin.1 + h - space.0 + MARGIN / 2)
+    }
+
+    /// Moves the card and the list after the taskbar or the screen changed.
+    pub fn place(&self, d: &Display, origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) {
+        let (x, bottom) = Self::corner(origin, w, h, space);
+        let _ = d.move_to(&self.toast, x, bottom - self.toast.height);
+        let _ = d.move_to(&self.list, x, bottom - self.list.height);
     }
 
     /// The list's panel: as tall as its rows (one for "No notifications"),
@@ -450,8 +518,7 @@ impl Center {
         c.clear();
         let card = Self::card();
         c.drop_shadow(card, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(card, 10, color::control_border());
-        c.fill_round_rect(card.inset(1), 9, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, card, 10);
         let accent = kind.accent();
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, accent);
         icon::draw(&mut c, kind.glyph(), card.x + 18, card.y + 18, 24, accent);
@@ -463,6 +530,7 @@ impl Center {
         f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
+        let _ = d.set_glass(&self.toast, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.toast);
     }
 
@@ -475,7 +543,7 @@ impl Center {
         let mut c = Canvas::new_argb(self.list.pixels(), w, h, w as usize);
         c.clear();
         c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        ui::menu_background(&mut c, panel);
+        let (glass, round) = ui::glass_panel(&mut c, panel, 12);
         f.semibold16.draw(
             &mut c,
             panel.x + 18,
@@ -529,6 +597,7 @@ impl Center {
             let tw = f.regular14.width(hm);
             f.regular14.draw(&mut c, r.right() - 10 - tw, r.y + 24, hm, color::muted());
         }
+        let _ = d.set_glass(&self.list, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.list);
     }
 }

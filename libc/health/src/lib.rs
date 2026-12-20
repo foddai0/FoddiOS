@@ -596,8 +596,15 @@ impl Mode {
 
 /// The families of incidents that have a repair, in the order Settings
 /// shows them.
-pub const FAMILIES: [&str; 5] =
-    ["memory-growth", "cpu-hog", "low-memory", "low-disk", "idle-memory"];
+pub const FAMILIES: [&str; 7] = [
+    "memory-growth",
+    "cpu-hog",
+    "low-memory",
+    "low-disk",
+    "idle-memory",
+    "suspicious-file",
+    "exposed-service",
+];
 
 /// The user's repair rules, one mode per family, and whether Claude is
 /// asked to explain incidents. Saved as lines `family=mode` and
@@ -735,7 +742,7 @@ mod rule_tests {
         r.write(&mut s).unwrap();
         assert_eq!(
             s,
-            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\ndiagnose=off\n"
+            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\nsuspicious-file=ask\nexposed-service=ask\ndiagnose=off\n"
         );
         assert_eq!(Rules::parse(&s), r);
         assert!(!r.diagnose);

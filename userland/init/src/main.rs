@@ -225,8 +225,11 @@ fn main() -> i32 {
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
     // The Security Center probes the home network's devices (A5).
+    // It may also close firewall rules nobody needs under the user's
+    // exposed-service rule, and open them again (ADR-0061).
     let securityd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
+            .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
     // The NVIDIA driver downloads its firmware licence and, once the user
     // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to
@@ -253,6 +256,10 @@ fn main() -> i32 {
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // claude-d reads the state of the backups (and may do nothing else).
+    let backupd_claude =
+        ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
+            .expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -269,6 +276,10 @@ fn main() -> i32 {
             .expect("init: mint");
     let health_settings =
         ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SETTINGS)
+            .expect("init: mint");
+    // securityd logs its fixes in the history (ADR-0061).
+    let health_security =
+        ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SECURITY)
             .expect("init: mint");
     // The Security Center (A4): claude-d asks it for reports.
     let securityd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -372,6 +383,17 @@ fn main() -> i32 {
     let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
     const FONTS_EXE: &[u8] = b"/boot/fonts.exe";
     let fonts_exe = text_object(FONTS_EXE, 0x5002_0000);
+    const SHELL_EXE: &[u8] = b"/boot/shell.exe";
+    let shell_exe = text_object(SHELL_EXE, 0x5002_1000);
+    const WINSOCK_EXE: &[u8] = b"/boot/winsock.exe";
+    let winsock_exe = text_object(WINSOCK_EXE, 0x5002_2000);
+    // Windows Sockets reach netd with a badge of their own.
+    let winsock_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
+    // The Windows echo server of the network test (its own netd badge).
+    const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
+    let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
+    let wsserver_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 11).expect("init: mint");
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -505,6 +527,7 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::SEND),
                 Grant::only(health_claude, rights::SEND),
                 Grant::only(security_claude, rights::SEND),
+                Grant::only(backupd_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -547,6 +570,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(securityd_ep, rights::RECV),
                 Grant::all(securityd_net),
+                Grant::only(health_security, rights::SEND),
             ],
             [0; 4],
             true,
@@ -946,6 +970,37 @@ fn main() -> i32 {
             [FONTS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Shell functions: file operations, shortcuts, ShellExecute.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(shell_exe, rights::READ)],
+            [SHELL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows Sockets: name lookups, TCP and UDP on the test network.
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winsock_exe, rights::READ),
+                Grant::only(winsock_net, rights::SEND | rights::GRANT),
+            ],
+            // Bit 62 of argument 3: capability 2 is netd.
+            [WINSOCK_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
+        // Windows Sockets 2 and iphlpapi: an echo server that the host's
+        // checker talks to (network test only, see below).
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(wsserver_exe, rights::READ),
+                Grant::only(wsserver_net, rights::SEND | rights::GRANT),
+            ],
+            [WSSERVER_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -1013,6 +1068,12 @@ fn main() -> i32 {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {
+            continue;
+        }
+        // The Windows echo server waits for the host's checker, which only
+        // the network test runs.
+        if !net_test && s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == wsserver_exe)
+        {
             continue;
         }
         // The health test uses short limits for idle programs (ADR-0061).

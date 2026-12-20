@@ -23,6 +23,7 @@ pub mod folders;
 pub mod fonts;
 pub mod gdi32;
 pub mod iconapi;
+pub mod iphlpapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod nls;
@@ -34,6 +35,8 @@ pub mod procapi;
 pub mod rsrc;
 pub mod seh;
 pub mod shell32;
+pub mod shellapi;
+pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
 pub mod timeapi;
@@ -41,6 +44,7 @@ pub mod ucrt;
 pub mod user32;
 pub mod version;
 pub mod winposapi;
+pub mod winsock;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -84,6 +88,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
     Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
+    Dll { name: "ws2_32.dll", lookup: winsock::lookup },
+    Dll { name: "wsock32.dll", lookup: winsock::lookup },
+    Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
@@ -113,7 +120,10 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
 
 /// SHELL32.dll: command lines and the known folders.
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
-    shell32::lookup(name).or_else(|| folders::lookup(name)).or_else(|| filedialog::lookup(name))
+    shell32::lookup(name)
+        .or_else(|| folders::lookup(name))
+        .or_else(|| filedialog::lookup(name))
+        .or_else(|| shellapi::lookup(name))
 }
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.

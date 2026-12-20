@@ -424,7 +424,7 @@ fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
     }
 }
 
-extern "win64" fn CreateEventW(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
+pub(super) extern "win64" fn CreateEventW(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
     create_event(manual != 0, initial != 0, named::name_arg(name, true))
 }
 
@@ -456,14 +456,14 @@ extern "win64" fn OpenEventA(_access: u32, _inherit: BOOL, name: u64) -> u64 {
     open_named(winobj::KIND_EVENT, named::name_arg(name, false))
 }
 
-extern "win64" fn SetEvent(handle: u64) -> BOOL {
+pub(super) extern "win64" fn SetEvent(handle: u64) -> BOOL {
     match object(handle) {
         Some(o) if o.set_event(true) => TRUE,
         _ => fail(error::INVALID_HANDLE, FALSE),
     }
 }
 
-extern "win64" fn ResetEvent(handle: u64) -> BOOL {
+pub(super) extern "win64" fn ResetEvent(handle: u64) -> BOOL {
     match object(handle) {
         Some(o) if o.set_event(false) => TRUE,
         _ => fail(error::INVALID_HANDLE, FALSE),
@@ -636,7 +636,7 @@ extern "win64" fn WaitForMultipleObjects(
     }
 }
 
-extern "win64" fn WaitForMultipleObjectsEx(
+pub(super) extern "win64" fn WaitForMultipleObjectsEx(
     count: u32,
     handles: *const u64,
     all: BOOL,
