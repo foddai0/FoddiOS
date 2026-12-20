@@ -399,6 +399,8 @@ fn main() -> i32 {
     let winhttp_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 12).expect("init: mint");
     const CRYPTO_EXE: &[u8] = b"/boot/crypto.exe";
     let crypto_exe = text_object(CRYPTO_EXE, 0x5002_5000);
+    const CALC32_EXE: &[u8] = b"/boot/calc32.exe";
+    let calc32_exe = text_object(CALC32_EXE, 0x5002_6000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -1027,6 +1029,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crypto_exe, rights::READ)],
             [CRYPTO_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // A 32-bit program made by hand: 32-bit code and a thunk.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(calc32_exe, rights::READ)],
+            [CALC32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's

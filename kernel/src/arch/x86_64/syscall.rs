@@ -11,6 +11,7 @@ use core::arch::{asm, global_asm};
 const IA32_EFER: u32 = 0xc000_0080;
 const IA32_STAR: u32 = 0xc000_0081;
 const IA32_LSTAR: u32 = 0xc000_0082;
+const IA32_CSTAR: u32 = 0xc000_0083;
 const IA32_FMASK: u32 = 0xc000_0084;
 const IA32_GS_BASE: u32 = 0xc000_0101;
 
@@ -90,8 +91,25 @@ global_asm!(
     dispatch = sym crate::syscall::dispatch,
 );
 
+// `syscall` from 32-bit code (AMD processors only; Intel's raise #UD,
+// which reaches the program as a fault). FoddiOS has no 32-bit system
+// calls: 32-bit code calls the system through 64-bit thunks, so the
+// process is ended. The stack is switched first, as above.
+global_asm!(
+    ".global syscall32_entry",
+    "syscall32_entry:",
+    "mov [rip + SYSCALL_USER_RSP], rsp",
+    "mov rsp, [rip + SYSCALL_KERNEL_RSP]",
+    "and rsp, -16",
+    "cld",
+    "call {kill}",
+    "ud2",
+    kill = sym crate::syscall::compat_syscall,
+);
+
 unsafe extern "C" {
     fn syscall_entry();
+    fn syscall32_entry();
 }
 
 fn write_msr(msr: u32, value: u64) {
@@ -119,6 +137,7 @@ pub fn init() {
     let sysret_base = (USER_DATA & !3) - 8;
     write_msr(IA32_STAR, ((sysret_base as u64 | 3) << 48) | ((KERNEL_CODE as u64) << 32));
     write_msr(IA32_LSTAR, syscall_entry as *const () as u64);
+    write_msr(IA32_CSTAR, syscall32_entry as *const () as u64);
     // Clear IF, TF, DF and AC on entry.
     write_msr(IA32_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
 }

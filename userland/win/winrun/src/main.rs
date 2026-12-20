@@ -50,6 +50,7 @@ mod scroll;
 mod sync;
 mod threads;
 mod user;
+mod win32;
 mod window;
 mod winpos;
 
@@ -243,7 +244,9 @@ fn main() -> i32 {
         }
     };
     drop(data);
-    if let Err(e) = memory::map_fresh(STACK_TOP - loaded.stack_size, loaded.stack_size, 0, None) {
+    // A 32-bit program's stack must be below 4 GiB.
+    let top = if loaded.pe32 { win32::STACK_TOP } else { STACK_TOP };
+    if let Err(e) = memory::map_fresh(top - loaded.stack_size, loaded.stack_size, 0, None) {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
     }
@@ -260,6 +263,9 @@ fn main() -> i32 {
     p.entry = loaded.entry;
     p.tls_callbacks = loaded.tls_callbacks;
     println!("winrun: running {name}");
+    if loaded.pe32 {
+        win32::run(p.entry)
+    }
     run()
 }
 

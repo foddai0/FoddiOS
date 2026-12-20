@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -166,6 +166,11 @@ build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
 build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtures/mingw/winhttp-inet.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $^ -o $@ -lwinhttp -lwininet -lurlmon
+
+# A 32-bit program made by hand with nasm (no 32-bit linker needed).
+build/win/calc32.exe: userland/win/fixtures/pe32/calc32.asm
+	mkdir -p build/win
+	nasm -f bin -o $@ $<
 
 # bcrypt, the CryptoAPI and crypt32: known answers, chains, DPAPI.
 build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
@@ -1062,7 +1067,9 @@ test-boot: test-deps
 	      "crypto.exe: random numbers from bcrypt, CryptGenRandom and RtlGenRandom" "crypto.exe: Base64 and hex text" \
 	      "crypto.exe: the test server's chain verifies for foddios.test only" "crypto.exe: certificate stores, names and chains" \
 	      "crypto.exe: DPAPI protects and unprotects, bound to its entropy" "crypto.exe: All cryptography checks passed" \
-	      "winrun: crypto.exe exited with code 71" || exit 1; \
+	      "winrun: crypto.exe exited with code 71" \
+	      "winrun: calc32.exe: a 32-bit x86 program" "winrun: calc32.exe: 1 imported functions provided, 0 missing" \
+	      "winrun: calc32.exe: starting 32-bit code" "winrun: calc32.exe exited with code 32" || exit 1; \
 	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
