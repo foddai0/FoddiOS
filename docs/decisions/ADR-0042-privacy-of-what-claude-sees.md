@@ -18,6 +18,11 @@ data be reduced before it leaves the computer, and that the consent texts say wh
   - the user's name, read from the shell's profile (`FoddiOS/profile`, `name=`), becomes `<user>`;
   - quoted paths outside the `FoddiOS` folder (`'Downloads/fattura.pdf.exe'`) become
     `'<path removed>'`; FoddiOS's own files (quarantine, reports) stay, so Claude can point to them.
+  - (2026-12-20, backlog LEG11) quoted Windows paths (`'C:\xnote.txt'`) the same way, and
+    unquoted paths at the start of a word on the user's volumes (`/disk/...`, `/usb/...`,
+    `/vol2/...`) or Windows drives (`C:\...`, `C:/...`), up to the next space, quote, bracket or
+    separator, become `<path removed>`; the bare roots and `FoddiOS/` under them stay. A path
+    with spaces loses only its first word: the rest is left as text.
 - claude-d applies it to the results of the system tools above and to the whole diagnosis
   question. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the
   user chose to show them.
