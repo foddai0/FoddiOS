@@ -11,8 +11,7 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
   Taskbar > Icons has a third choice, "Soft", a faint neutral tile with
-  the glyph in a shade of the app's colour. Coloured tiles stay the
-  default for now.
+  the glyph in a shade of the app's colour.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
@@ -315,6 +314,10 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
+- The taskbar floats by default, at the bottom, with soft icons
+  (ADR-0069): the look chosen for FoddiOS. A saved appearance keeps the
+  bar it asks for; Settings > Appearance > Taskbar brings back the bar
+  from corner to corner and the coloured tiles.
 - The floating taskbar has round corners instead of round ends, and no
   light rim (ADR-0069).
 - Buttons and segmented controls drawn by the shared toolkit

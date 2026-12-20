@@ -22,8 +22,7 @@ and the cards with coordinates that assumed the bottom edge.
   travels in bits 24–30 of the appearance code, so the display server and
   every program learn of a change at once, and it is saved in
   `FoddiOS/appearance` as `taskbar=`, `taskbar_style=`, `icons=` and
-  `icon_style=` lines. Old files without these lines give the bar FoddiOS
-  always had.
+  `icon_style=` lines. A file without these lines gives the default bar.
 - **One geometry for every edge.** The shell computes a `BarGeom` from the
   setting and the screen size: the strip it asks the display server for,
   the visible bar inside it, the buttons, the tray and the clock, laid out
@@ -51,8 +50,14 @@ and the cards with coordinates that assumed the bottom edge.
   small preview, and segmented controls for style, icons and shape.
 
 ## Consequences
-- The default (bottom, docked, coloured rounded squares) puts every
-  button where it was: existing test coordinates still hold.
+- **The default (since 2026-12-20)** is the look Valerio chose: a
+  floating bar at the bottom with soft icons in rounded squares. Until
+  then it was the docked bar with coloured tiles, and most boot tests
+  click that bar: their disks carry a `FoddiOS/appearance` that asks for
+  it (`classic-bar` in the Makefile), so their coordinates hold. The
+  tests without such a disk (bare, power, screens, installer, updates)
+  run with the default bar and click it where it is. Choosing "Floating"
+  in Settings turns coloured tiles into soft icons.
 - Seven more bits of the appearance code are in use (24–30); 31 is free.
 - **Soft icons (added 2026-12-20).** A third icon style between the
   coloured tiles and the one-colour icons: the tile is a faint neutral
@@ -60,9 +65,7 @@ and the cards with coordinates that assumed the bottom edge.
   shade of the app's colour (lighter in dark mode, deeper in light
   mode), a little larger and with a thinner stroke (`ui::soft_ink`).
   Valerio chose it from a sheet of four styles and then on the real
-  screen, with the floating bar at the bottom. Making that pair the
-  default is a step of its own, because the boot tests click the docked
-  bar.
+  screen, with the floating bar at the bottom. That pair is the default.
 - Programs that draw their own icon tiles keep rounded squares until they
   call `ui::icon_radius`.
 - The design is FoddiOS's own: no artwork, icon or measurement is taken

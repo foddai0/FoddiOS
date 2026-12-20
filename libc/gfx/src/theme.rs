@@ -234,11 +234,13 @@ pub struct Taskbar {
 }
 
 impl Taskbar {
+    /// A floating bar at the bottom with soft icons: the look Valerio
+    /// chose on 2026-12-20 (ADR-0069).
     pub const DEFAULT: Taskbar = Taskbar {
         edge: BarEdge::Bottom,
-        floating: false,
+        floating: true,
         minimal_icons: false,
-        soft_icons: false,
+        soft_icons: true,
         round_icons: false,
         shape_everywhere: false,
     };
