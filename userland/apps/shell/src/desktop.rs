@@ -56,7 +56,7 @@ const CLOCK_W_SLIM: i32 = 132;
 /// percent: docked, and floating (which shows more of the desktop).
 const DOCK_TINT: u32 = 80;
 const FLOAT_TINT: u32 = 58;
-/// A floating bar: space between its round ends and the first and last
+/// A floating bar: space between its round corners and the first and last
 /// button, and between the apps and the tray.
 const FLOAT_PAD: i32 = 10;
 const FLOAT_SPLIT: i32 = 17;
@@ -714,7 +714,8 @@ impl<'a> Desktop<'a> {
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
         let bar = g.bar;
-        // Highlights are round in a floating bar and with round icons.
+        // Highlights have rounder corners in a floating bar, and are round
+        // with round icons.
         let button_round = if cfg.round_icons { g.button / 2 } else { 6 };
         let tray_round = if cfg.floating { 10 } else { 6 };
         if cfg.floating {

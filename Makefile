@@ -480,7 +480,7 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
   $(TASKBAR_SCRIPT)
 
 # Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
-# to the top, make it a floating pill (which also picks one-colour icons)
+# to the top, make it floating (which also picks one-colour icons)
 # with round icons, try the soft icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
