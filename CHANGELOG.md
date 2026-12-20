@@ -324,10 +324,6 @@ release moves it under its version when `develop` is merged into `main`.
   every quoted file, share, account or machine name and the clients'
   addresses, which may be other people's (LEG12). nfsd now quotes the
   folder a client mounts.
-- Settings has a layout of its own (ADR-0080): the menu and the window
-  share one frame, the page is a rounded sheet set into it, each section
-  has a quieter title with one line that says what the page is for, and
-  cards are rounder.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
