@@ -11,3 +11,6 @@
 #define IDM_PASTE 1103
 #define IDM_SELALL 1104
 #define IDM_ABOUT 1201
+#define IDM_FONT 1301
+#define IDM_COLOUR 1302
+#define IDM_VIEW 1401

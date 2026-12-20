@@ -5,6 +5,7 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod choose;
 pub mod com;
 pub mod comctl32;
 pub mod comdlg32;
@@ -15,11 +16,14 @@ pub mod cxx;
 pub mod dwm;
 pub mod envapi;
 pub mod fileapi;
+pub mod filedialog;
 pub mod fileinfo;
 pub mod filemap;
 pub mod folders;
+pub mod fonts;
 pub mod gdi32;
 pub mod iconapi;
+pub mod iphlpapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod nls;
@@ -31,6 +35,8 @@ pub mod procapi;
 pub mod rsrc;
 pub mod seh;
 pub mod shell32;
+pub mod shellapi;
+pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
 pub mod timeapi;
@@ -38,6 +44,7 @@ pub mod ucrt;
 pub mod user32;
 pub mod version;
 pub mod winposapi;
+pub mod winsock;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
@@ -69,9 +76,9 @@ pub static DLLS: &[Dll] = &[
     // The Visual C++ runtime: C++ exceptions, and C parts from msvcrt.
     Dll { name: "vcruntime140.dll", lookup: cxx::lookup },
     Dll { name: "user32.dll", lookup: user32_lookup },
-    Dll { name: "gdi32.dll", lookup: gdi32::lookup },
+    Dll { name: "gdi32.dll", lookup: gdi32_lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
-    Dll { name: "comdlg32.dll", lookup: comdlg32::lookup },
+    Dll { name: "comdlg32.dll", lookup: comdlg32_lookup },
     Dll { name: "shell32.dll", lookup: shell32_lookup },
     Dll { name: "ole32.dll", lookup: ole32_lookup },
     Dll { name: "combase.dll", lookup: ole32_lookup },
@@ -81,6 +88,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
     Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
+    Dll { name: "ws2_32.dll", lookup: winsock::lookup },
+    Dll { name: "wsock32.dll", lookup: winsock::lookup },
+    Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
@@ -93,6 +103,16 @@ fn ole32_lookup(name: &[u8]) -> Option<usize> {
     ole32::lookup(name).or_else(|| com::lookup(name))
 }
 
+/// GDI32.dll: drawing, and fonts in their own module.
+fn gdi32_lookup(name: &[u8]) -> Option<usize> {
+    gdi32::lookup(name).or_else(|| fonts::lookup(name))
+}
+
+/// COMDLG32.dll: file dialogs, then the colour, font and print dialogs.
+fn comdlg32_lookup(name: &[u8]) -> Option<usize> {
+    comdlg32::lookup(name).or_else(|| choose::lookup(name))
+}
+
 /// USER32.dll: windows, their placement, icons and cursors.
 fn user32_lookup(name: &[u8]) -> Option<usize> {
     user32::lookup(name).or_else(|| winposapi::lookup(name)).or_else(|| iconapi::lookup(name))
@@ -100,7 +120,10 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
 
 /// SHELL32.dll: command lines and the known folders.
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
-    shell32::lookup(name).or_else(|| folders::lookup(name))
+    shell32::lookup(name)
+        .or_else(|| folders::lookup(name))
+        .or_else(|| filedialog::lookup(name))
+        .or_else(|| shellapi::lookup(name))
 }
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.

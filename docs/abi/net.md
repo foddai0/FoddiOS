@@ -45,11 +45,32 @@ arrive, so `netd` never polls.
 | 21 | `UDP_EXCHANGE` | the 16-byte server address in the buffer, then the datagram; `data[0]` its length (1-512), `data[1]` the server's port, `data[2]` timeout in ms (0 = 2 s, at most 10 s) | `data[0]` length of the answer, copied to the start of the buffer (`ETIMEDOUT`, `ENETUNREACH`) |
 | 22 | `NET_LISTENING` | – | `data[0]` TCP ports listened on, written to the buffer (2 bytes each, little endian, each once); any client may ask (A4 step 3) |
 | 23 | `NET_COUNTERS` | – | `data[0]` bytes received on the card since boot, `data[1]` bytes sent, `data[2]` frames received, `data[3]` frames sent, `data[4]` 1 when an IPv4 lease or a global IPv6 address is set (ADR-0072, the Task Manager) |
+| 24 | `UDP_OPEN` | `data[0]` local port (0: a free one from 49152 up) | `data[0]` socket id (its `NET_WAIT` bit, from 32 up), `data[1]` the local port (`EADDRINUSE`, `ENOMEM`) |
+| 25 | `UDP_SENDTO` | the 16-byte address in the buffer, then the datagram; `data[0]` socket id, `data[1]` its length (at most 1472), `data[2]` the port | `data[0]` bytes sent (`ENETUNREACH`) |
+| 26 | `UDP_RECVFROM` | `data[0]` socket id, `data[1]` most bytes to copy | `data[0]` bytes copied after the sender's 16-byte address at the start of the buffer, `data[1]` the sender's port, `data[2]` the datagram's length; `EAGAIN` when none waits (it never blocks) |
+| 27 | `UDP_CLOSE` | `data[0]` socket id | – |
 
 `UDP_EXCHANGE` (ADR-0045, used by the time service for SNTP) sends from a
 random local port; only a datagram from the server's address and port to
 that local port answers it, before the firewall looks at anything, and
 the port is forgotten once the call returns.
+
+UDP sockets (`UDP_OPEN`..`UDP_CLOSE`, Windows Sockets) keep up to eight
+datagrams each. A datagram from an address and port the socket has sent
+to is an answer and is kept without asking the firewall; any other one
+reaches the socket only if the firewall lets it in. `NET_WAIT` reports
+UDP sockets with their ids (32 and up): readable while a datagram
+waits, always writable.
+
+Apps (badges from `APP_BADGE_BASE`, 0x1000, up, without the
+administrator bit: what the shell starts, Windows programs included) may
+not listen on or open ports below 1024, nor ports the firewall has a
+system allow rule for: those belong to the system services (`EACCES` from
+`TCP_LISTEN` and `UDP_OPEN`). A rule the user made in Settings (named
+`@custom`) opens its port for programs instead, as allowing a program
+through the firewall does elsewhere. The opening is per port, not per
+program: any app may then listen on it, and Settings says so. A remembered peer is forgotten two minutes
+after the socket last sent to it.
 
 Servers are single-threaded: they listen, then loop on `NET_WAIT`, accept
 and read with `NOWAIT`, and write what fits (`TCP_SEND` returns the number
@@ -140,7 +161,7 @@ queueing, window scaling, TIME-WAIT.
 ## Manual IPv4 address
 
 `NET_IPV4_SET` replaces DHCP with an address set by hand (Settings >
-Network & internet > Connection, Manual). netd saves it in
+Network > Connection, Manual). netd saves it in
 `FoddiOS/network.conf` and uses it from the next start without asking
 DHCP:
 

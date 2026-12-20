@@ -101,6 +101,11 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+If you assign a task to another AI service in `FoddiOS/agents.conf` (there is
+no Settings page for this yet), what that task sends, such as an incident with
+the health report and recent warnings, goes to the host you entered, with your
+own key for it and under that service's terms and privacy policy, not
+Anthropic's. FoddiOS shows no notice for such a service yet.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
@@ -115,7 +120,7 @@ under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/priv
 The live system from the ISO does not check. A different update server can be
 set in `/system/foddios/server`, checks are turned off by writing `off` there,
 and an image built with `make UPDATE_URL=` never checks. If you turn on network
-discovery (Settings > Network & internet > Devices), the Security Center
+discovery (Settings > Network > Devices), the Security Center
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,
@@ -125,6 +130,13 @@ The Weather app sends Open-Meteo.com only the names you search for, the
 places you save or open, and the area of the map you are looking at (as
 coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
 policy, keeps request logs for up to 90 days.
+If you download a model in the Local models app, FoddiOS fetches it from the
+publisher's repository on Hugging Face (huggingface.co, a US company, and its
+storage servers). Like any web request, Hugging Face sees your internet
+address and which model files you download, under its
+[privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
+account, no key, only the request for the file. What you write to a local
+model never leaves your computer.
 
 ## Security
 
@@ -148,7 +160,10 @@ country's rules before redistributing it.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
-group of companies. Other names are trademarks of their owners and are used
+group of companies. Qwen is a trademark of Alibaba Cloud; Hugging Face and
+SmolLM are trademarks of Hugging Face, Inc. OpenAI is a trademark of OpenAI;
+Kimi and Moonshot AI are trademarks of their owners. FoddiOS is not
+affiliated with or endorsed by them. Other names are trademarks of their owners and are used
 only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or

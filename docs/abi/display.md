@@ -51,6 +51,7 @@ notification after queueing.
 | 11 Scroll | The mouse wheel turned over the surface (or the one holding the pointer while a button is down) | steps as `i32`, positive towards the user (scroll down) | surface coordinates |
 | 12 Resize | The user maximized or restored a resizable window, or resized it by its edges: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 for maximize and restore, else the edges being dragged (1 left, 2 right, 4 top, 8 bottom) | new width, height |
 | 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
+| 14 KeyUp | A key was released while the surface had the focus (every key that sends Key). Programs that only type ignore it; games use it to follow held keys, and take every key as released when they lose the focus | key code, with the modifiers held at the release | – |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -142,6 +143,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 8 | `SURFACE_DESTROY` | `data[0]` id | – |
 | 9 | `SURFACE_RESIZE` | `data[0]` id, `data[1]` w,h, `cap` = new pixels (only when the old memory is too small) | – (`EINVAL` if the memory is too small) |
 | 10 | `SURFACE_CURSOR` | `data[0]` id, `data[1]` pointer shape: 0 arrow, 1 text (I-beam), 2 wait, 3 cross, 4 hand, 5 resize left-right, 6 resize up-down, 7 resize top-left to bottom-right, 8 resize top-right to bottom-left, 9 move, 10 not allowed, 11 none (hidden); other values give the arrow | – (shown while the pointer is over the surface's content, and while a press on it holds the pointer) |
+| 11 | `SURFACE_GLASS` | `data[0]` id, `data[1]` x,y and `data[2]` w,h of a rounded rectangle in surface coordinates (w = 0: off; clipped to the surface), `data[3]` corner radius | – (alpha surfaces only: the server blurs what is below that shape before blending the surface, ADR-0070) |
 | 16 | `WINDOW_LIST` | `data[0]` index (bottom first) | `data[0]` id (0 = none), `data[1]` bit 0 focused, bit 1 visible, title length `<< 8`, owner's client id `<< 32`, `data[2..6]` title |
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
@@ -155,7 +157,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 26 | `CLIPBOARD_GET` | `cap` (optional) = memory to copy the text into, as much as fits | `data[0]` text length in bytes, `data[1]` sequence number |
 | 27 | `APPEARANCE_SET` | `data[0]` appearance code (shell and system clients) | – (every client gets `AppearanceChanged`) |
 | 28 | `KEYBOARD_LAYOUT` | `data[0]` layout (0 US English, 1 Italian; `u64::MAX` only asks). Setting needs a system client | `data[0]` the layout in use |
-| 32 | `INPUT_KEY` | `data[0]` key position (a usage of the HID keyboard page), `data[1]` modifiers (bit 0 Shift, 1 Ctrl, 2 AltGr, 3 Caps Lock) | – (the server applies the keyboard layout, ADR-0041) |
+| 32 | `INPUT_KEY` | `data[0]` key position (a usage of the HID keyboard page), `data[1]` modifiers (bit 0 Shift, 1 Ctrl, 2 AltGr, 3 Caps Lock), `data[2]` 1 when the key was released (0 or absent: pressed) | – (the server applies the keyboard layout, ADR-0041) |
 | 33 | `INPUT_MOUSE` | `data[0]` dx, `data[1]` dy (y down), `data[2]` buttons, `data[3]` wheel steps (positive towards the user) | – |
 
 Errors: `EINVAL` (bad id or arguments), `EPERM` (privileged message from
@@ -166,8 +168,10 @@ the wrong badge), `ENOMEM` (no free slot).
 The server keeps the appearance every program draws with (ADR-0031): a
 code with the theme in bits 0–7 (0 Orange, 1 Maestrale, 2 Violet) and the
 mode in bits 8–15 (0 dark, 1 light), bit 16 set when animations are off
-(ADR-0062) and the wallpaper in bits 20–23
-(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068), as `foddi_gfx::theme::Appearance`
+(ADR-0062), the wallpaper in bits 20–23
+(0 Aurora, 1 Currents, 2 Glow, 3 Plain; ADR-0068) and the taskbar in bits 24–29
+(edge in 24–25: 0 bottom, 1 top, 2 left, 3 right; 26 floating; 27 round icons;
+28 round icons everywhere; 29 one-colour icons; ADR-0069), as `foddi_gfx::theme::Appearance`
 encodes it. Programs read it from `DISPLAY_HELLO` and apply it with
 `foddi_gfx::theme::apply` before drawing; the server draws window frames
 with the same tokens. The shell sets the saved appearance at boot and

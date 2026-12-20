@@ -17,6 +17,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod budget;
+pub mod keys;
 pub mod pricing;
 pub mod route;
 pub mod seen;

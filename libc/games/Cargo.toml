@@ -1,0 +1,11 @@
+[package]
+name = "foddi-games"
+version = "0.1.0"
+edition = "2024"
+description = "The games of FoddiOS: chess, Italian draughts and a 3D drive, with their rules, computer players, drawing and screens"
+publish = false
+
+[dependencies]
+foddi-gfx = { path = "../gfx" }
+foddi-locale = { path = "../locale" }
+foddi-keymap = { path = "../keymap" }

@@ -1,4 +1,4 @@
-//! The Devices page (Network & internet > Devices, A5, ADR-0036): the
+//! The Devices page (Network > Devices, A5, ADR-0036): the
 //! switch that allows network discovery, and the devices netd found on
 //! the home network. Discovery is off until the user turns it on here.
 //! Each device shows the name the user gave it (through Claude, step 3)

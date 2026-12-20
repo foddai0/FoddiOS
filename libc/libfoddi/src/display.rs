@@ -56,6 +56,13 @@ pub const POINTER_NO: u64 = 10;
 /// No pointer at all (a program hid it over its window).
 pub const POINTER_NONE: u64 = 11;
 
+/// Frosted glass: before blending alpha surface `data[0]`, the server
+/// blurs what is below the rounded rectangle `data[1]` = `x << 32 | y`,
+/// `data[2]` = `w << 32 | h` (surface coordinates), corner radius
+/// `data[3]`. A width of 0 turns it off. The surface draws its own
+/// translucent tint over that area.
+pub const SURFACE_GLASS: u64 = 11;
+
 /// Shell only: the `data[0]`-th window in stacking order (bottom first).
 /// Reply: `data[0]` id (0 past the end), `data[1]` flags (bit 0 focused,
 /// bit 1 visible), `data[2..6]` up to 32 title bytes, length in bits
@@ -121,7 +128,8 @@ pub const KEYBOARD_LAYOUT: u64 = 28;
 /// Input driver: a key press. `data[0]` is where the key is (a usage of
 /// the HID keyboard page, see [`foddi_keymap::usage`]), `data[1]` the
 /// modifiers held ([`foddi_keymap::mods`]); the server turns it into a
-/// [`key`] code with the keyboard layout.
+/// [`key`] code with the keyboard layout. `data[2]` is 1 when the key was
+/// released instead (sent on as [`EventKind::KeyUp`]).
 pub const INPUT_KEY: u64 = 32;
 /// Input driver: relative mouse motion. `data[0]` dx, `data[1]` dy (as
 /// `i64`, y grows downwards), `data[2]` buttons (bit 0 left, 1 right, 2
@@ -266,6 +274,12 @@ pub enum EventKind {
     /// client): `code` is the new appearance code. Apply it and redraw
     /// everything.
     AppearanceChanged = 13,
+    /// A key was released while the surface had the focus; `code` is its
+    /// [`key`] code with the modifiers held at that moment. Sent for
+    /// every key that sends [`EventKind::Key`]; programs that only type
+    /// ignore it, games use it to know how long a key is held. A program
+    /// that loses the focus should take every key as released.
+    KeyUp = 14,
 }
 
 /// One input event.
@@ -514,6 +528,17 @@ impl Display {
     /// over the content of `s`.
     pub fn set_cursor(&self, s: &Surface, shape: u64) -> Result<(), i64> {
         self.call(SURFACE_CURSOR, &[s.id as u64, shape]).map(|_| ())
+    }
+
+    /// Asks for frosted glass below the rounded rectangle (x, y, w, h) of
+    /// alpha surface `s` (see [`SURFACE_GLASS`]); `w` = 0 turns it off.
+    pub fn set_glass(
+        &self,
+        s: &Surface,
+        (x, y, w, h): (i32, i32, i32, i32),
+        radius: i32,
+    ) -> Result<(), i64> {
+        self.call(SURFACE_GLASS, &[s.id as u64, pack(x, y), pack(w, h), radius as u64]).map(|_| ())
     }
 
     /// First half of a resize (see [`EventKind::Resize`]): gives `s` room

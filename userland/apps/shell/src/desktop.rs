@@ -4,22 +4,23 @@
 //! The taskbar spans the bottom of the main screen. In the middle sit the
 //! Start button (the FoddiOS mark, it opens the Start menu above it) and one
 //! icon per app: a short bar under an icon marks a running app, a longer
-//! orange bar the app in front, and a click opens the app or brings its
-//! window to the front. At the right are the system icons (Claude, the
-//! language) and the time and date; a click on the time and date opens
+//! accent-coloured bar the app in front, and a click opens the app or brings its
+//! window to the front. At the right are the system icons (notifications,
+//! Claude, the language) and the time and date; a click on the time and date opens
 //! the calendar flyout (`calendar`).
 
 use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
+use foddi_gfx::theme::{BarEdge, Taskbar};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, aurora, icons};
 use foddi_keymap::Layout;
 use foddi_locale::{Lang, Text, time, tr, tr_dyn};
 use libfoddi::display::{
     Display, Event, EventKind, FLAG_ALPHA, FLAG_POPUP, LAYER_BACKGROUND, LAYER_TOP, MAX_OUTPUTS,
-    Surface, TASKBAR_HEIGHT, TASKBAR_SPACE, key,
+    Surface, TASKBAR_SPACE, key,
 };
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
@@ -28,30 +29,37 @@ use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
-use crate::notice::{Click, Notice};
+use crate::notify::{Center, Click};
 use crate::profile;
 use crate::setup::Name;
-use crate::{APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_WALL};
+use crate::{
+    APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_UPDATES, TIMER_WALL,
+};
 use libfoddi::fs::Mount;
 use libfoddi::health;
 
-/// The taskbar surface: a strip at the bottom of the main screen holding
-/// the taskbar and, above it, the name of the button under the pointer.
-/// Fully transparent pixels let clicks through to the windows below.
-const STRIP_H: i32 = TASKBAR_SPACE + 34;
-/// Taskbar height.
-const BAR_H: i32 = TASKBAR_HEIGHT;
-/// The taskbar's top inside the strip.
-const BAR_Y: i32 = STRIP_H - BAR_H;
-/// Centre buttons (Start and the apps): size and gap.
-const BUTTON: i32 = 40;
+/// Room for the name of the button under the pointer, next to the taskbar
+/// inside its surface: above or below a bar at the bottom or the top,
+/// beside one at the left or the right.
+const TIP_ROOM: i32 = 34;
+const TIP_ROOM_SIDE: i32 = 190;
+/// Gap between the centre buttons (Start and the apps).
 const BUTTON_GAP: i32 = 4;
-/// The coloured app tile inside a button.
-const TILE: i32 = 28;
-/// Tray buttons (Claude, language) at the right.
+/// Tray buttons (notifications, Claude, language, clock): their length
+/// along the bar.
 const TRAY_W: i32 = 36;
 const LANG_W: i32 = 44;
 const CLOCK_W: i32 = 96;
+/// The clock on one line, in the slim bar at the top.
+const CLOCK_W_SLIM: i32 = 132;
+/// How much of the taskbar tint's opacity stays over frosted glass, in
+/// percent: docked, and floating (which shows more of the desktop).
+const DOCK_TINT: u32 = 80;
+const FLOAT_TINT: u32 = 58;
+/// A floating bar: space between its round ends and the first and last
+/// button, and between the apps and the tray.
+const FLOAT_PAD: i32 = 10;
+const FLOAT_SPLIT: i32 = 17;
 /// Gap between the Start menu and the taskbar.
 const MENU_GAP: i32 = 10;
 /// Shadow margin around the app menu inside its surface.
@@ -102,6 +110,13 @@ enum Service {
     /// netd with a badge of its own, and the vfs (`service netfiles`: the
     /// weather app's forecasts and saved places).
     NetFiles,
+    /// The vfs, system control, claude-d and a netd badge of its own (the
+    /// terminal).
+    Terminal,
+    /// The virtual machine manager (`vmmd`): the Virtual machines app.
+    Vms,
+    /// The local model service (`llmd`): the Local models app.
+    Models,
 }
 
 /// `Running::app` of a Windows program (winrun), which is not in `APPS`.
@@ -110,7 +125,7 @@ const WINDOWS_PROGRAM: usize = usize::MAX;
 const INSTALLER: usize = usize::MAX - 1;
 
 /// netd badges for apps start above this (init uses 1 and 2).
-const NET_BADGE_BASE: u64 = 0x1000;
+const NET_BADGE_BASE: u64 = libfoddi::net::APP_BADGE_BASE;
 
 /// An app tile in the theme's accent colour instead of its own.
 const BRAND_TILE: Color = Color(1 << 24);
@@ -122,12 +137,162 @@ fn tile_color(c: Color) -> Color {
 
 include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
+/// Where the taskbar is and how its buttons are laid out (ADR-0069),
+/// worked out from the setting and the main screen's size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct BarGeom {
+    cfg: Taskbar,
+    /// The taskbar's surface on the main screen (relative to the screen's
+    /// corner): the bar and the room for the names of its buttons. Fully
+    /// transparent pixels let clicks through to the windows below.
+    strip: Rect,
+    /// The bar inside the surface.
+    bar: Rect,
+    /// Side of a centre button, of the app tile inside it and of its glyph.
+    button: i32,
+    tile: i32,
+    glyph: i32,
+    /// Along the bar, from its start: where the centre buttons begin and
+    /// where the tray ends.
+    first: i32,
+    tray_end: i32,
+    /// The clock's length along the bar.
+    clock: i32,
+}
+
+impl BarGeom {
+    fn new(cfg: Taskbar, w: i32, h: i32) -> BarGeom {
+        let vertical = cfg.edge.vertical();
+        let thick = cfg.thickness();
+        let slim = cfg.edge == BarEdge::Top;
+        let (button, tile, glyph) = if slim { (30, 22, 14) } else { (40, 28, 18) };
+        let n = PINNED as i32 + 1;
+        let centre = n * button + (n - 1) * BUTTON_GAP;
+        let clock = match (vertical, slim) {
+            (true, _) => 44,
+            (false, true) => CLOCK_W_SLIM,
+            (false, false) => CLOCK_W,
+        };
+        let tray = if vertical {
+            36 + 4 + 36 + 4 + 32 + 4 + clock
+        } else {
+            TRAY_W + 4 + TRAY_W + 4 + LANG_W + 4 + clock
+        };
+        // The screen's size along the bar and across it.
+        let (along, across) = if vertical { (h, w) } else { (w, h) };
+        let tip = if vertical { TIP_ROOM_SIDE } else { TIP_ROOM };
+        // The bar's length and start along its edge, and the layout in it.
+        let (len, start, first, tray_end) = if cfg.floating {
+            let len = (FLOAT_PAD + centre + FLOAT_SPLIT + tray + FLOAT_PAD).min(along);
+            (len, (along - len) / 2, FLOAT_PAD, len - FLOAT_PAD)
+        } else {
+            (along, 0, (along - centre) / 2, along - 8)
+        };
+        let margin = if cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 };
+        // The surface: along the edge it is the bar (a floating one with
+        // room at both ends for the names of its end buttons); across it
+        // is the margin, the bar and the room for the names. A docked bar
+        // at the bottom keeps the extra room it always had.
+        let grow = if cfg.floating && !vertical { 80.min(start) } else { 0 };
+        let (s_start, s_len) = (start - grow, len + 2 * grow);
+        let s_across = match (cfg.edge, cfg.floating) {
+            (BarEdge::Bottom, false) => TASKBAR_SPACE + TIP_ROOM,
+            _ => margin + thick + tip,
+        };
+        // Offsets across: from the screen edge the bar sits on.
+        let far = matches!(cfg.edge, BarEdge::Bottom | BarEdge::Right);
+        let s_pos = if far { across - s_across } else { 0 };
+        let b_pos = if far { s_across - margin - thick } else { margin };
+        let (strip, bar) = if vertical {
+            (Rect::new(s_pos, s_start, s_across, s_len), Rect::new(b_pos, grow, thick, len))
+        } else {
+            (Rect::new(s_start, s_pos, s_len, s_across), Rect::new(grow, b_pos, len, thick))
+        };
+        BarGeom { cfg, strip, bar, button, tile, glyph, first, tray_end, clock }
+    }
+
+    fn vertical(&self) -> bool {
+        self.cfg.edge.vertical()
+    }
+
+    /// A rectangle on the bar: `len` long from `at` along it, `cross`
+    /// wide and centred across it.
+    fn item(&self, at: i32, len: i32, cross: i32) -> Rect {
+        let b = self.bar;
+        if self.vertical() {
+            Rect::new(b.x + (b.w - cross) / 2, b.y + at, cross, len)
+        } else {
+            Rect::new(b.x + at, b.y + (b.h - cross) / 2, len, cross)
+        }
+    }
+
+    /// Centre button `k` (0 is Start).
+    fn button(&self, k: usize) -> Rect {
+        self.item(self.first + k as i32 * (self.button + BUTTON_GAP), self.button, self.button)
+    }
+
+    /// The tray buttons: notifications, Claude, the keyboard layout, the
+    /// clock.
+    fn tray(&self) -> [Rect; 4] {
+        let cross = self.cfg.thickness() - 8;
+        let (claude, lang) = if self.vertical() { (36, 32) } else { (TRAY_W, LANG_W) };
+        let clock = self.tray_end - self.clock;
+        let lang_at = clock - 4 - lang;
+        let claude_at = lang_at - 4 - claude;
+        let bell_at = claude_at - 4 - claude;
+        [
+            self.item(bell_at, claude, cross),
+            self.item(claude_at, claude, cross),
+            self.item(lang_at, lang, cross),
+            self.item(clock, self.clock, cross),
+        ]
+    }
+
+    /// How far the bar's inner side is from its screen edge.
+    fn depth(&self) -> i32 {
+        self.cfg.thickness() + if self.cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 }
+    }
+
+    /// Where a flyout `w` x `h` (its panel `margin` inside its surface)
+    /// goes on a screen `sw` x `sh`: next to the bar, at the middle of the
+    /// screen along the bar or at the bar's tray end (`at_end`).
+    fn flyout(&self, sw: i32, sh: i32, w: i32, h: i32, margin: i32, at_end: bool) -> (i32, i32) {
+        let gap = self.depth() + MENU_GAP - margin;
+        let (along, size) = if self.vertical() { (sh, h) } else { (sw, w) };
+        let end =
+            if self.vertical() { self.strip.y + self.bar.y } else { self.strip.x + self.bar.x }
+                + self.tray_end
+                + if self.cfg.floating { FLOAT_PAD } else { 0 };
+        let pos = if at_end { end - size + margin } else { (along - size) / 2 };
+        let pos = pos.clamp(-margin, (along - size + margin).max(-margin));
+        match self.cfg.edge {
+            BarEdge::Bottom => (pos, sh - gap - h),
+            BarEdge::Top => (pos, gap),
+            BarEdge::Left => (gap, pos),
+            BarEdge::Right => (sw - gap - w, pos),
+        }
+    }
+
+    /// Space the notification cards keep free at the bottom and at the
+    /// right of the screen.
+    fn card_space(&self) -> (i32, i32) {
+        match self.cfg.edge {
+            BarEdge::Bottom if !self.cfg.floating => (TASKBAR_SPACE + TIP_ROOM, 0),
+            BarEdge::Bottom => (self.depth() + TIP_ROOM, 0),
+            BarEdge::Right => (24, self.depth()),
+            _ => (24, 0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
     /// The Start button (the FoddiOS mark) in the middle of the taskbar.
     Start,
     /// An app button on the taskbar.
     App(usize),
+    /// The bell among the system icons: opens the notification list.
+    TrayBell,
     /// The Claude icon among the system icons.
     TrayClaude,
     /// The keyboard layout among the system icons (a click switches it).
@@ -177,6 +342,8 @@ pub struct Desktop<'a> {
     height: i32,
     /// One wallpaper per screen, with the screen's rectangle.
     walls: [Option<(Surface, Rect)>; MAX_OUTPUTS],
+    /// The taskbar's place and layout.
+    geom: BarGeom,
     /// The moving wallpaper's clock.
     motion: WallClock,
     bar: Surface,
@@ -194,8 +361,8 @@ pub struct Desktop<'a> {
     shown_minute: i64,
     /// The last netd badge given to an app.
     net_badge: u64,
-    /// The disk alert card, if it could be made.
-    notice: Option<Notice>,
+    /// The notification centre, if its surfaces could be made.
+    notices: Option<Center>,
     health: Option<HealthCard>,
     /// The keyboard layout.
     layout: Layout,
@@ -226,15 +393,17 @@ impl<'a> Desktop<'a> {
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
-        let bar = d.create(w, STRIP_H, p.x, p.y + h - STRIP_H, LAYER_TOP | FLAG_ALPHA, "")?;
+        let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h);
+        let g = geom.strip;
+        let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
         let menu_h = 76 + APPS.len() as i32 * ROW_H + 8 + POWER_H;
         let m = MENU_MARGIN;
-        let (mx, my) = menu_origin(p.x, p.y, w, h, menu_h + 2 * m);
+        let (mx, my) = geom.flyout(w, h, MENU_W + 2 * m, menu_h + 2 * m, m, false);
         let menu = d.create(
             MENU_W + 2 * m,
             menu_h + 2 * m,
-            mx,
-            my,
+            p.x + mx,
+            p.y + my,
             LAYER_TOP | FLAG_POPUP | FLAG_ALPHA,
             "",
         )?;
@@ -246,6 +415,7 @@ impl<'a> Desktop<'a> {
             width: w,
             height: h,
             walls: [const { None }; MAX_OUTPUTS],
+            geom,
             motion: WallClock::new(),
             bar,
             menu,
@@ -258,16 +428,18 @@ impl<'a> Desktop<'a> {
             pressed: None,
             shown_minute: -1,
             net_badge: NET_BADGE_BASE,
-            notice: None,
+            notices: None,
             health: None,
             layout,
             disk,
             calendar: None,
             settings_page: 0,
         };
-        let (cx, cy) = calendar_origin(p.x, p.y, w, h);
-        desk.calendar =
-            Calendar::new(d, cx, cy).map_err(|e| println!("shell: no calendar: error {e}")).ok();
+        let (cw, ch) = calendar::size();
+        let (cx, cy) = geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
+        desk.calendar = Calendar::new(d, p.x + cx, p.y + cy)
+            .map_err(|e| println!("shell: no calendar: error {e}"))
+            .ok();
         desk.place_walls(d, &outputs);
         println!("shell: wallpaper {}", foddi_gfx::theme::get().wallpaper.id());
         desk.motion.arm(d, aurora::FRAME_MS);
@@ -275,13 +447,17 @@ impl<'a> Desktop<'a> {
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
         desk.arm_clock(d);
-        desk.notice = Notice::new(d, crate::STORAGE, (p.x, p.y), w, h, STRIP_H, TIMER_DISKS)
-            .map_err(|e| println!("shell: no notification card: error {e}"))
-            .ok();
-        desk.check_disks(d);
-        desk.health = HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, STRIP_H, TIMER_HEALTH)
-            .map_err(|e| println!("shell: no health card: error {e}"))
-            .ok();
+        let bits = (TIMER_DISKS, TIMER_UPDATES);
+        let space = geom.card_space();
+        desk.notices =
+            Center::new(d, crate::STORAGE, crate::UPDATES, (p.x, p.y), w, h, space, bits)
+                .map_err(|e| println!("shell: no notification centre: error {e}"))
+                .ok();
+        desk.check_notices(d, TIMER_DISKS | TIMER_UPDATES);
+        desk.health =
+            HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, geom.card_space(), TIMER_HEALTH)
+                .map_err(|e| println!("shell: no health card: error {e}"))
+                .ok();
         desk.check_health(d);
         // The power button shuts down like Start > Shut down (ADR-0071).
         match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
@@ -334,35 +510,60 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    /// Moves `s` to (x, y), or replaces it with a surface `w` wide when the
-    /// width changed.
-    fn refit(d: &mut Display, s: &mut Surface, x: i32, y: i32, w: i32) -> bool {
-        if s.width == w {
-            let _ = d.move_to(s, x, y);
-            return false;
+    /// Puts the taskbar, the Start menu, the calendar and the cards where
+    /// the taskbar setting and the main screen's size say; the taskbar
+    /// gets a new surface when its size changed.
+    fn place_bar(&mut self, d: &mut Display) {
+        let (ox, oy) = self.origin;
+        let (w, h) = (self.width, self.height);
+        self.geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h);
+        let g = self.geom.strip;
+        if (self.bar.width, self.bar.height) == (g.w, g.h) {
+            let _ = d.move_to(&self.bar, ox + g.x, oy + g.y);
+            self.draw_bar(d);
+        } else {
+            match d.create(g.w, g.h, ox + g.x, oy + g.y, LAYER_TOP | FLAG_ALPHA, "") {
+                Ok(new) => {
+                    let old = core::mem::replace(&mut self.bar, new);
+                    let _ = d.destroy(old);
+                    self.draw_bar(d);
+                    let _ = d.show(&self.bar, true);
+                }
+                Err(e) => println!("shell: cannot resize the taskbar: error {e}"),
+            }
         }
-        match d.create(w, s.height, x, y, LAYER_TOP | FLAG_ALPHA, "") {
-            Ok(new) => {
-                let old = core::mem::replace(s, new);
-                let _ = d.destroy(old);
-                true
-            }
-            Err(e) => {
-                println!("shell: cannot resize a bar: error {e}");
-                false
-            }
+        let m = MENU_MARGIN;
+        let (mx, my) = self.geom.flyout(w, h, self.menu.width, self.menu.height, m, false);
+        let _ = d.move_to(&self.menu, ox + mx, oy + my);
+        if let Some(cal) = &self.calendar {
+            let (cw, ch) = calendar::size();
+            let (cx, cy) = self.geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
+            let _ = d.move_to(&cal.surface, ox + cx, oy + cy);
+        }
+        let space = self.geom.card_space();
+        if let Some(n) = &self.notices {
+            n.place(d, self.origin, w, h, space);
+        }
+        if let Some(c) = &self.health {
+            c.place(d, self.origin, w, h, space);
         }
     }
 
     /// Settings changed the theme or the mode: redraw everything and save
     /// it for the next boot.
     fn restyle(&mut self, d: &mut Display, code: u32) {
-        let old = foddi_gfx::theme::get().wallpaper;
+        let before = foddi_gfx::theme::get();
         foddi_gfx::theme::apply(code);
-        let new = foddi_gfx::theme::get().wallpaper;
-        if new != old {
-            println!("shell: wallpaper {}", new.id());
+        let now = foddi_gfx::theme::get();
+        if now.wallpaper != before.wallpaper {
+            println!("shell: wallpaper {}", now.wallpaper.id());
             self.motion.frames = 0;
+        }
+        if now.taskbar != before.taskbar {
+            self.set_menu(d, false);
+            self.set_calendar(d, false);
+            self.place_bar(d);
+            self.log_bar();
         }
         let t = self.motion.now();
         for (s, _) in self.walls.iter_mut().flatten() {
@@ -375,7 +576,7 @@ impl<'a> Desktop<'a> {
         if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
             cal.draw(d, self.fonts, self.lang);
         }
-        if let Some(n) = self.notice.as_mut() {
+        if let Some(n) = self.notices.as_mut() {
             n.restyle(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
@@ -389,18 +590,8 @@ impl<'a> Desktop<'a> {
         self.place_walls(d, &outputs);
         self.origin = (p.x, p.y);
         (self.width, self.height) = (p.width, p.height);
-        let new_bar = Self::refit(d, &mut self.bar, p.x, p.y + p.height - STRIP_H, p.width);
-        self.draw_bar(d);
-        if new_bar {
-            let _ = d.show(&self.bar, true);
-        }
-        let (mx, my) = menu_origin(p.x, p.y, p.width, p.height, self.menu.height);
-        let _ = d.move_to(&self.menu, mx, my);
         self.set_calendar(d, false);
-        if let Some(cal) = &self.calendar {
-            let (cx, cy) = calendar_origin(p.x, p.y, p.width, p.height);
-            let _ = d.move_to(&cal.surface, cx, cy);
-        }
+        self.place_bar(d);
         let n = outputs.iter().flatten().count();
         println!("shell: {n} screen(s), primary at {},{} size {}x{}", p.x, p.y, p.width, p.height);
         self.log_bar();
@@ -434,35 +625,30 @@ impl<'a> Desktop<'a> {
 
     // ---- layout -------------------------------------------------------------
 
-    /// The Start button, then one button per app, centred on the taskbar
-    /// (taskbar-surface coordinates).
-    fn button_rect(&self, k: usize) -> Rect {
-        let n = PINNED as i32 + 1;
-        let w = n * BUTTON + (n - 1) * BUTTON_GAP;
-        let x = (self.width - w) / 2 + k as i32 * (BUTTON + BUTTON_GAP);
-        Rect::new(x, BAR_Y + (BAR_H - BUTTON) / 2, BUTTON, BUTTON)
-    }
-
+    /// The Start button (taskbar-surface coordinates).
     fn start_rect(&self) -> Rect {
-        self.button_rect(0)
+        self.geom.button(0)
     }
 
+    /// The button of pinned app `i`.
     fn icon_rect(&self, i: usize) -> Rect {
-        self.button_rect(i + 1)
+        self.geom.button(i + 1)
     }
 
     fn clock_rect(&self) -> Rect {
-        Rect::new(self.width - 8 - CLOCK_W, BAR_Y + 4, CLOCK_W, BAR_H - 8)
+        self.geom.tray()[3]
     }
 
     fn lang_rect(&self) -> Rect {
-        let clock = self.clock_rect();
-        Rect::new(clock.x - 4 - LANG_W, clock.y, LANG_W, clock.h)
+        self.geom.tray()[2]
     }
 
     fn claude_rect(&self) -> Rect {
-        let lang = self.lang_rect();
-        Rect::new(lang.x - 4 - TRAY_W, lang.y, TRAY_W, lang.h)
+        self.geom.tray()[1]
+    }
+
+    fn bell_rect(&self) -> Rect {
+        self.geom.tray()[0]
     }
 
     fn state(&self, t: Target) -> State {
@@ -491,7 +677,9 @@ impl<'a> Desktop<'a> {
     /// Redraws the taskbar, its tooltip and the clock.
     fn draw_bar(&mut self, d: &Display) {
         let f = self.fonts;
-        let (w, h) = (self.width, STRIP_H);
+        let g = self.geom;
+        let cfg = g.cfg;
+        let (w, h) = (self.bar.width, self.bar.height);
         let lang = self.lang;
         let start = self.start_rect();
         let start_state = self.state(Target::Start);
@@ -501,6 +689,10 @@ impl<'a> Desktop<'a> {
         let open: [bool; PINNED] = core::array::from_fn(|i| self.windows_of(i).next().is_some());
         let front: [bool; PINNED] =
             core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
+        let bell = self.bell_rect();
+        let bell_state = self.state(Target::TrayBell);
+        let (unread, list_open) =
+            self.notices.as_ref().map_or((false, false), |n| (n.unread(), n.list_open()));
         let claude = self.claude_rect();
         let claude_state = self.state(Target::TrayClaude);
         let lang_r = self.lang_rect();
@@ -511,27 +703,60 @@ impl<'a> Desktop<'a> {
         let clock_state = if clock_open { State::Hover } else { self.state(Target::TrayClock) };
         let now = time::local(syscall::time_zone(), syscall::time_now_ms());
         let tip = match self.hover {
-            Some(Target::Start) => Some((start, tr(lang, "taskbar.start"))),
+            // Not over the open menu, which the tip would poke out of.
+            Some(Target::Start) if !menu_open => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::TrayBell) => Some((bell, tr(lang, "notice.title"))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
         };
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
-        // The bar: translucent graphite with a hairline on top.
-        let bar = Rect::new(0, BAR_Y, w, BAR_H);
-        c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha());
-        let edge = Rect::new(0, BAR_Y, w, 1);
-        c.fill_rect_alpha(edge, color::taskbar_edge(), color::taskbar_edge_alpha());
+        let bar = g.bar;
+        // Highlights are round in a floating bar and with round icons.
+        let button_round = if cfg.round_icons { g.button / 2 } else { 6 };
+        let tray_round = if cfg.floating { clock.w.min(clock.h) / 2 } else { 6 };
+        if cfg.floating {
+            // A pill of glass: round ends, a soft shadow, a light rim, and
+            // more of the desktop showing through than a docked bar lets.
+            let round = bar.w.min(bar.h) / 2;
+            c.drop_shadow(bar, round, 8, 2, color::shadow(), color::shadow_alpha() / 3);
+            c.fill_round_rect_alpha(
+                bar,
+                round,
+                color::taskbar_edge(),
+                3 * color::taskbar_edge_alpha(),
+            );
+            c.clear_round_rect(bar.inset(1), round - 1);
+            let alpha = color::taskbar_alpha() * FLOAT_TINT / 100;
+            c.fill_round_rect_alpha(bar.inset(1), round - 1, color::taskbar(), alpha);
+            // A hairline between the apps and the tray.
+            let n = PINNED as i32 + 1;
+            let at = g.first + n * g.button + (n - 1) * BUTTON_GAP + FLOAT_SPLIT / 2;
+            let line = g.item(at, 1, g.button - 16);
+            c.fill_rect_alpha(line, color::taskbar_edge(), 2 * color::taskbar_edge_alpha());
+        } else {
+            // Translucent, with a hairline on the side facing the desktop.
+            c.fill_rect_alpha(bar, color::taskbar(), color::taskbar_alpha() * DOCK_TINT / 100);
+            let edge = match cfg.edge {
+                BarEdge::Bottom => Rect::new(bar.x, bar.y, bar.w, 1),
+                BarEdge::Top => Rect::new(bar.x, bar.bottom() - 1, bar.w, 1),
+                BarEdge::Left => Rect::new(bar.right() - 1, bar.y, 1, bar.h),
+                BarEdge::Right => Rect::new(bar.x, bar.y, 1, bar.h),
+            };
+            c.fill_rect_alpha(edge, color::taskbar_edge(), color::taskbar_edge_alpha());
+        }
 
-        // Start: the FoddiOS mark on an orange tile.
-        hover_pill(&mut c, start, if menu_open { State::Hover } else { start_state });
-        let tile = centred(start, TILE);
-        c.fill_round_rect(tile, 8, color::primary());
+        // Start: the FoddiOS mark on a tile in the accent colour.
+        let pill = if menu_open { State::Hover } else { start_state };
+        hover_pill(&mut c, start, pill, button_round);
+        let tile = centred(start, g.tile);
+        ui::app_tile(&mut c, tile, cfg.tile_radius(g.tile), color::primary());
         let mark = "F";
-        let mw = f.semibold18.width(mark);
-        f.semibold18.draw_centered_v(
+        let mark_font = if g.tile >= 28 { &f.semibold18 } else { &f.medium14 };
+        let mw = mark_font.width(mark);
+        mark_font.draw_centered_v(
             &mut c,
             tile.x + (tile.w - mw) / 2,
             tile.y,
@@ -540,8 +765,9 @@ impl<'a> Desktop<'a> {
             color::on_primary(),
         );
 
-        // The apps: a coloured tile with a white line icon, and a bar under
-        // it while the app runs (long and orange for the app in front).
+        // The apps: a line icon on a coloured tile (or alone, with one-colour
+        // icons), and a mark next to it while the app runs: long and in
+        // the accent colour for the app in front.
         for (i, app) in APPS.iter().enumerate().take(PINNED) {
             let r = buttons[i];
             let ready = !app.program.is_empty();
@@ -549,37 +775,59 @@ impl<'a> Desktop<'a> {
                 &mut c,
                 r,
                 if open[i] && states[i] == State::Normal { State::Disabled } else { states[i] },
+                button_round,
             );
             let lift = if states[i] == State::Pressed { 1 } else { 0 };
-            let t = centred(r, TILE);
+            let t = centred(r, g.tile);
             let t = Rect::new(t.x, t.y + lift, t.w, t.h);
-            c.fill_round_rect(
-                t,
-                8,
-                if ready { tile_color(app.color) } else { color::tile_disabled() },
-            );
-            let s = 18;
-            let glyph = if ready { color::on_tile() } else { color::muted() };
-            icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, glyph);
+            if cfg.minimal_icons {
+                let s = g.glyph + 4;
+                let ink = if ready { color::foreground() } else { color::muted() };
+                icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, ink);
+            } else {
+                let fill = if ready { tile_color(app.color) } else { color::tile_disabled() };
+                if ready {
+                    ui::app_tile(&mut c, t, cfg.tile_radius(g.tile), fill);
+                } else {
+                    c.fill_round_rect(t, cfg.tile_radius(g.tile), fill);
+                }
+                let s = g.glyph;
+                let ink = if ready { color::on_tile() } else { color::muted() };
+                icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, ink);
+            }
             if open[i] {
-                let (iw, col) = if front[i] { (16, color::primary()) } else { (6, color::muted()) };
-                let line = Rect::new(r.x + (r.w - iw) / 2, r.bottom() - 3, iw, 3);
+                let (len, col) =
+                    if front[i] { (16, color::primary()) } else { (6, color::muted()) };
+                // Under the icon, or on the screen-edge side of a bar at the side.
+                let line = match cfg.edge {
+                    BarEdge::Left => Rect::new(r.x - 2, r.y + (r.h - len) / 2, 3, len),
+                    BarEdge::Right => Rect::new(r.right() - 1, r.y + (r.h - len) / 2, 3, len),
+                    _ => Rect::new(r.x + (r.w - len) / 2, r.bottom() - 3, len, 3),
+                };
                 c.fill_round_rect(line, 1, col);
             }
         }
 
-        // System icons: Claude and the language, then the time and date.
-        hover_pill(&mut c, claude, claude_state);
+        // System icons: notifications (a dot while some are unseen),
+        // Claude and the language, then the time and date.
         let s = 18;
+        hover_pill(&mut c, bell, if list_open { State::Hover } else { bell_state }, tray_round);
+        let (bx, by) = (bell.x + (bell.w - s) / 2, bell.y + (bell.h - s) / 2);
+        icon::draw(&mut c, icons::BELL, bx, by, s, color::foreground());
+        if unread {
+            c.fill_round_rect(Rect::new(bx + s - 5, by - 2, 8, 8), 4, color::primary());
+        }
+        hover_pill(&mut c, claude, claude_state, tray_round);
+        let spark = if cfg.minimal_icons { color::foreground() } else { Color::hex(0x6366f1) };
         icon::draw(
             &mut c,
             icons::SPARKLES,
             claude.x + (claude.w - s) / 2,
             claude.y + (claude.h - s) / 2,
             s,
-            Color::hex(0x6366f1),
+            spark,
         );
-        hover_pill(&mut c, lang_r, layout_state);
+        hover_pill(&mut c, lang_r, layout_state, tray_round);
         let code = tr(lang, layout_label(layout));
         let cw = f.medium14.width(code);
         f.medium14.draw_centered_v(
@@ -590,7 +838,7 @@ impl<'a> Desktop<'a> {
             code,
             color::foreground(),
         );
-        hover_pill(&mut c, clock, clock_state);
+        hover_pill(&mut c, clock, clock_state, tray_round);
         let mut time_text = Text::<8>::new();
         let _ = write!(time_text, "{:02}:{:02}", now.hour, now.minute);
         let days = time::days_from_civil(now.year, now.month, now.day);
@@ -599,24 +847,63 @@ impl<'a> Desktop<'a> {
         let mut month_key = Text::<12>::new();
         let _ = write!(month_key, "month.{}", now.month);
         let mut date_text = Text::<24>::new();
-        let _ = write!(
-            date_text,
-            "{} {} {}",
-            tr_dyn(lang, day_key.as_str()),
-            now.day,
-            tr_dyn(lang, month_key.as_str())
-        );
-        let right = clock.right() - 8;
+        if cfg.edge.vertical() {
+            // No room for the day's name beside the bar's buttons.
+            let _ = write!(date_text, "{} {}", now.day, tr_dyn(lang, month_key.as_str()));
+        } else {
+            let _ = write!(
+                date_text,
+                "{} {} {}",
+                tr_dyn(lang, day_key.as_str()),
+                now.day,
+                tr_dyn(lang, month_key.as_str())
+            );
+        }
         let tw = f.medium14.width(time_text.as_str());
-        f.medium14.draw(&mut c, right - tw, clock.y + 17, time_text.as_str(), color::foreground());
         let dw = f.regular14.width(date_text.as_str());
-        f.regular14.draw(&mut c, right - dw, clock.y + 35, date_text.as_str(), color::muted());
+        if cfg.edge == BarEdge::Top {
+            // The slim bar: the date, then the time, on one line.
+            let x = clock.right() - 8 - tw;
+            f.medium14.draw_centered_v(
+                &mut c,
+                x,
+                clock.y,
+                clock.h,
+                time_text.as_str(),
+                color::foreground(),
+            );
+            f.regular14.draw_centered_v(
+                &mut c,
+                x - 8 - dw,
+                clock.y,
+                clock.h,
+                date_text.as_str(),
+                color::muted(),
+            );
+        } else {
+            // Two lines: at the right of a bar at the bottom, centred in
+            // one at the side.
+            let top = clock.y + (clock.h - 40) / 2;
+            let (tx, dx) = if cfg.edge.vertical() {
+                (clock.x + (clock.w - tw) / 2, clock.x + (clock.w - dw) / 2)
+            } else {
+                (clock.right() - 8 - tw, clock.right() - 8 - dw)
+            };
+            f.medium14.draw(&mut c, tx, top + 17, time_text.as_str(), color::foreground());
+            f.regular14.draw(&mut c, dx, top + 35, date_text.as_str(), color::muted());
+        }
 
-        // The name of the button under the pointer, above it.
+        // The name of the button under the pointer, next to it on the
+        // side of the desktop.
         if let Some((r, label)) = tip {
             let lw = f.medium14.width(label) + 20;
-            let x = (r.x + r.w / 2 - lw / 2).clamp(4, w - 4 - lw);
-            let tip = Rect::new(x, BAR_Y - 34, lw, 26);
+            let across = (r.x + r.w / 2 - lw / 2).clamp(4, (w - 4 - lw).max(4));
+            let tip = match cfg.edge {
+                BarEdge::Bottom => Rect::new(across, bar.y - 34, lw, 26),
+                BarEdge::Top => Rect::new(across, bar.bottom() + 8, lw, 26),
+                BarEdge::Left => Rect::new(bar.right() + 8, r.y + (r.h - 26) / 2, lw, 26),
+                BarEdge::Right => Rect::new(bar.x - 8 - lw, r.y + (r.h - 26) / 2, lw, 26),
+            };
             c.fill_round_rect_alpha(tip, 7, color::tooltip(), 236);
             c.stroke_round_rect(tip, 7, 1, color::tooltip_border());
             f.medium14.draw_centered_v(
@@ -628,6 +915,10 @@ impl<'a> Desktop<'a> {
                 color::foreground(),
             );
         }
+        // Glass: the server blurs the desktop below the bar itself.
+        let (glass, round) =
+            if cfg.floating { (bar.inset(1), bar.w.min(bar.h) / 2 - 1) } else { (bar, 0) };
+        let _ = d.set_glass(&self.bar, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.bar);
     }
 
@@ -715,8 +1006,7 @@ impl<'a> Desktop<'a> {
         c.clear();
         let panel = Rect::new(m, m, MENU_W, h - 2 * m);
         c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(panel, 12, color::control_border());
-        c.fill_round_rect(panel.inset(1), 11, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, panel, 12);
         // Header: avatar with the initial, name, system name.
         let avatar = Rect::new(m + 16, m + 16, 40, 40);
         c.fill_circle(avatar.x + 20, avatar.y + 20, 20, color::primary());
@@ -790,6 +1080,7 @@ impl<'a> Desktop<'a> {
             icon::draw(&mut c, glyph, x, r.y + (r.h - 16) / 2, 16, color::foreground());
             f.medium14.draw_centered_v(&mut c, x + 24, r.y, r.h, label, color::foreground());
         }
+        let _ = d.set_glass(&self.menu, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.menu);
     }
 
@@ -798,6 +1089,7 @@ impl<'a> Desktop<'a> {
             Some(
                 Target::Start
                 | Target::App(_)
+                | Target::TrayBell
                 | Target::TrayClaude
                 | Target::TrayLayout
                 | Target::TrayClock,
@@ -807,11 +1099,20 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    // ---- disk alerts ----------------------------------------------------
+    // ---- notifications --------------------------------------------------
 
-    fn check_disks(&mut self, d: &Display) {
-        if let Some(n) = &mut self.notice {
-            n.check(d, self.fonts, self.lang);
+    /// storaged or updated signalled (`bits`): asks them what changed.
+    fn check_notices(&mut self, d: &Display, bits: u64) {
+        let Some(n) = &mut self.notices else { return };
+        let mut changed = false;
+        if bits & TIMER_DISKS != 0 {
+            changed |= n.check_disks(d, self.fonts, self.lang);
+        }
+        if bits & TIMER_UPDATES != 0 {
+            changed |= n.check_updates(d, self.fonts, self.lang);
+        }
+        if changed {
+            self.draw_bar(d);
         }
     }
 
@@ -833,23 +1134,34 @@ impl<'a> Desktop<'a> {
         true
     }
 
-    /// A click on the notification card: opens Settings or closes it.
-    fn notice_click(&mut self, d: &Display, e: &Event) -> bool {
-        let Some(n) = &mut self.notice else { return false };
-        if e.surface != n.surface_id() {
+    fn set_notice_list(&mut self, d: &Display, open: bool) {
+        if let Some(n) = &mut self.notices {
+            n.set_list(d, self.fonts, self.lang, open);
+            self.draw_bar(d);
+        }
+    }
+
+    /// Events on the notification card or list: true when handled.
+    fn notice_event(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(n) = &mut self.notices else { return false };
+        if !n.owns(e.surface) {
             return false;
         }
-        if e.is(EventKind::ButtonUp) && e.code == 0 {
-            let click = n.click(e.x, e.y);
+        if e.is(EventKind::Dismissed) {
+            n.dismissed();
+            self.draw_bar(d);
+        } else if e.is(EventKind::MouseMove) {
+            n.hover(d, self.fonts, self.lang, e.surface, e.x, e.y);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            let click = n.click(d, self.fonts, self.lang, e.surface, e.x, e.y);
             if click.is_some() {
-                n.hide(d);
+                self.draw_bar(d);
             }
-            if let Some(Click::Open) = click {
-                println!("shell: notification opens Settings");
-                if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
-                    self.set_menu(d, false);
-                    self.open_app(d, i);
-                }
+            if let Some(Click::OpenSettings) = click
+                && let Some(i) = APPS.iter().position(|a| a.program == "settings")
+            {
+                self.set_menu(d, false);
+                self.open_app(d, i);
             }
         }
         true
@@ -969,11 +1281,23 @@ impl<'a> Desktop<'a> {
 
     fn log_bar(&self) {
         let first = self.start_rect();
-        let (x, y) = (self.origin.0 + first.x, self.origin.1 + self.height - STRIP_H + first.y);
-        println!("shell: taskbar buttons at {x},{y}, Start menu above");
+        let g = self.geom;
+        let (x, y) = (self.origin.0 + g.strip.x + first.x, self.origin.1 + g.strip.y + first.y);
+        if g.cfg == Taskbar::DEFAULT {
+            println!("shell: taskbar buttons at {x},{y}, Start menu above");
+        } else {
+            let style = if g.cfg.floating { "floating" } else { "docked" };
+            println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
+        }
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
+        self.start_app_for(d, index, None);
+    }
+
+    /// Starts app `index`; Files may get a path to open (a memory object
+    /// and the path's length, `SHELL_OPEN_PATH`).
+    fn start_app_for(&mut self, d: &Display, index: usize, open: Option<(Handle, u64)>) {
         let app = &APPS[index];
         if app.program.is_empty() {
             return;
@@ -996,7 +1320,10 @@ impl<'a> Desktop<'a> {
         let net_grants;
         let monitor_grants;
         let net_files_grants;
+        let terminal_grants;
+        let terminal_plain;
         let settings_grants;
+        let files_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
                 // Bit 16: running live, offer the installer.
@@ -1004,11 +1331,24 @@ impl<'a> Desktop<'a> {
                 &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
             }
             Service::Installer | Service::Display => &[Grant::all(cap)],
-            Service::Files => &[
-                Grant::all(cap),
-                Grant::only(crate::VFS, rights::SEND),
-                Grant::only(crate::SHELL_APPS, rights::SEND),
-            ],
+            Service::Files => match open {
+                Some((path, len)) => {
+                    // Capability 3: the path to open, its length from bit 32.
+                    args[0] |= len << 32;
+                    files_grants = [
+                        Grant::all(cap),
+                        Grant::only(crate::VFS, rights::SEND),
+                        Grant::only(crate::SHELL_APPS, rights::SEND),
+                        Grant::all(path),
+                    ];
+                    &files_grants[..]
+                }
+                None => &[
+                    Grant::all(cap),
+                    Grant::only(crate::VFS, rights::SEND),
+                    Grant::only(crate::SHELL_APPS, rights::SEND),
+                ][..],
+            },
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
             Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
             Service::ClaudeSettings => {
@@ -1093,6 +1433,34 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
+            Service::Terminal => {
+                self.net_badge += 1;
+                match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
+                    Ok(h) => {
+                        net_cap = Some(h);
+                        terminal_grants = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
+                            Grant::only(h, rights::SEND),
+                        ];
+                        &terminal_grants[..]
+                    }
+                    Err(e) => {
+                        println!("shell: no network capability for {}: error {e}", app.program);
+                        terminal_plain = [
+                            Grant::all(cap),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::all(crate::SYSTEM),
+                            Grant::only(crate::CLAUDE, rights::SEND),
+                        ];
+                        &terminal_plain[..]
+                    }
+                }
+            }
+            Service::Vms => &[Grant::all(cap), Grant::only(crate::VMS, rights::SEND)],
+            Service::Models => &[Grant::all(cap), Grant::only(crate::LLMD, rights::SEND)],
             Service::Net => {
                 // netd keeps one shared buffer per badge, so every start
                 // gets a badge of its own.
@@ -1135,14 +1503,28 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        // GRANT: winrun passes the filesystem on to the programs it starts.
+        // GRANT: winrun passes the filesystem, the shell and the network
+        // on to the programs it starts. Capability 3 lets ShellExecute
+        // open documents (`SHELL_OPEN_PATH`); capability 4 is netd, with a
+        // badge of its own, for Windows Sockets.
+        self.net_badge += 1;
+        let net = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+            .inspect_err(|e| println!("shell: no network capability for winrun: {e}"))
+            .ok();
         let grants = [
             Grant::only(crate::VFS, rights::SEND | rights::GRANT),
             Grant::all(path),
             Grant::all(cap),
+            Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT),
+            Grant::only(net.unwrap_or(crate::VFS), rights::SEND | rights::GRANT),
         ];
-        let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 0]);
+        // Bit 63 of argument 3: the shell capability is there; bit 62: netd.
+        let (flags, count) = if net.is_some() { (3u64 << 62, 5) } else { (1u64 << 63, 4) };
+        let result = process::spawn("winrun", &grants[..count], [len, self.lang.index(), 1, flags]);
         let _ = ipc::cap_close(cap);
+        if let Some(h) = net {
+            let _ = ipc::cap_close(h);
+        }
         match result {
             Ok(p) => {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
@@ -1219,6 +1601,9 @@ impl<'a> Desktop<'a> {
             self.draw_menu(d);
         }
         let _ = d.show(&self.menu, open);
+        if open {
+            println!("shell: start menu open");
+        }
         self.draw_bar(d);
     }
 
@@ -1226,6 +1611,8 @@ impl<'a> Desktop<'a> {
         if e.surface == self.bar.id {
             if self.start_rect().contains(e.x, e.y) {
                 Some(Target::Start)
+            } else if self.bell_rect().contains(e.x, e.y) {
+                Some(Target::TrayBell)
             } else if self.claude_rect().contains(e.x, e.y) {
                 Some(Target::TrayClaude)
             } else if self.lang_rect().contains(e.x, e.y) {
@@ -1276,6 +1663,12 @@ impl<'a> Desktop<'a> {
                 self.set_calendar(d, open);
             }
             Target::App(i) => self.open_app(d, i),
+            Target::TrayBell => {
+                self.set_menu(d, false);
+                let open =
+                    self.notices.as_ref().is_some_and(|n| !n.list_open() && !n.just_dismissed());
+                self.set_notice_list(d, open);
+            }
             Target::TrayClaude => {
                 self.set_menu(d, false);
                 self.open_app(d, CLAUDE_APP);
@@ -1351,7 +1744,7 @@ impl<'a> Desktop<'a> {
         if self.health_click(d, &e) {
             return;
         }
-        if self.notice_click(d, &e) {
+        if self.notice_event(d, &e) {
             return;
         }
         let target = self.target(&e);
@@ -1366,6 +1759,7 @@ impl<'a> Desktop<'a> {
                         Some(
                             Target::Start
                                 | Target::App(_)
+                                | Target::TrayBell
                                 | Target::TrayClaude
                                 | Target::TrayLayout
                                 | Target::TrayClock
@@ -1416,6 +1810,21 @@ impl<'a> Desktop<'a> {
                 result
             }
             SHELL_INSTALL if badge == BADGE_APPS => self.start_installer(d),
+            SHELL_OPEN_PATH if badge == BADGE_APPS && msg.cap != ipc::NO_CAP => {
+                let path = msg.cap as Handle;
+                let len = msg.data[0].min(4096);
+                let result = match APPS.iter().position(|a| a.program == "files") {
+                    Some(i) if len > 0 => {
+                        println!("shell: opening a path with files");
+                        self.set_menu(d, false);
+                        self.start_app_for(d, i, Some((path, len)));
+                        Ok(())
+                    }
+                    _ => Err(syscall::EINVAL),
+                };
+                let _ = ipc::cap_close(path);
+                result
+            }
             _ if badge != 0 => Err(syscall::EPERM),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];
@@ -1487,12 +1896,17 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
+                if let Some(n) = &mut self.notices
+                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
+                {
+                    self.draw_bar(d);
+                }
             }
             if bits & TIMER_WALL != 0 {
                 self.wall_frame(d);
             }
-            if bits & TIMER_DISKS != 0 {
-                self.check_disks(d);
+            if bits & (TIMER_DISKS | TIMER_UPDATES) != 0 {
+                self.check_notices(d, bits);
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
@@ -1513,29 +1927,15 @@ impl<'a> Desktop<'a> {
 /// Settings' start page for Date & time (start argument 0, bits 24-31).
 const SETTINGS_PAGE_TIME: u64 = 1;
 
-/// Where the calendar surface goes: its panel's right edge lines up with
-/// the clock, above the taskbar of the screen at (x, y) sized `w` x `h`.
-fn calendar_origin(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
-    let (sw, sh) = calendar::size();
-    let m = (sw - calendar::PANEL_W) / 2;
-    (x + w - 8 - sw + m, y + h - BAR_H - MENU_GAP - sh + m)
-}
-
-/// Where the Start menu surface goes: centred above the taskbar of the
-/// screen at (x, y) sized `w` x `h`, for a menu surface `menu_h` high.
-fn menu_origin(x: i32, y: i32, w: i32, h: i32, menu_h: i32) -> (i32, i32) {
-    let mw = MENU_W + 2 * MENU_MARGIN;
-    (x + (w - mw) / 2, y + h - BAR_H - MENU_GAP - menu_h + MENU_MARGIN)
-}
-
 /// A square of side `s` centred in `r`.
 fn centred(r: Rect, s: i32) -> Rect {
     Rect::new(r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, s)
 }
 
-/// The rounded highlight behind a taskbar button. `Disabled` stands for an
-/// app that runs but is not under the pointer: a faint fill.
-fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
+/// The rounded highlight behind a taskbar button, with corners of
+/// `radius`. `Disabled` stands for an app that runs but is not under the
+/// pointer: a faint fill.
+fn hover_pill(c: &mut Canvas, r: Rect, state: State, radius: i32) {
     // Weights relative to the overlay token's own alpha.
     let weight = match state {
         State::Normal => return,
@@ -1544,7 +1944,7 @@ fn hover_pill(c: &mut Canvas, r: Rect, state: State) {
         State::Pressed => 8,
     };
     let alpha = color::overlay_alpha() * weight / 10;
-    c.fill_round_rect_alpha(r, 6, color::overlay(), alpha);
+    c.fill_round_rect_alpha(r, radius, color::overlay(), alpha);
 }
 
 /// True while the wallpaper should be animated: it is one that moves and
@@ -1673,13 +2073,12 @@ fn installed() -> Option<&'static mut Installed> {
     slot.as_mut().and_then(|s| s.as_mut())
 }
 
-/// Starts `program`: a bundled app from the copy `updated` installed when
-/// it is newer than the system's, otherwise (and if that fails) from the
-/// system.
+/// Starts app `program` from the copy `updated` installed when it is newer
+/// than the system's (a bundled app's own update, ADR-0052, or any app of
+/// a system update applied without a restart, ADR-0053), otherwise (and if
+/// that fails) from the system.
 fn spawn_app(program: &str, grants: &[Grant], args: [u64; 4]) -> Result<ipc::Handle, i64> {
-    if BUNDLED.contains(&program)
-        && let Some(i) = installed()
-    {
+    if let Some(i) = installed() {
         match libfoddi::apps::image(&mut i.system, program, i.build, IMAGE_BUF) {
             Ok((image, len, build)) => {
                 let started = process::spawn_image(program, image, len, grants, args);

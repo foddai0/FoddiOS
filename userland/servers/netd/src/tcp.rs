@@ -1078,6 +1078,9 @@ pub fn listen(st: &mut Stack, pending: Pending, port: u16) {
     if port == 0 {
         return reply_err(pending, EINVAL);
     }
+    if st.port_reserved(pending.badge, foddi_netfilter::Proto::Tcp, port) {
+        return reply_err(pending, libfoddi::syscall::EACCES);
+    }
     if st.tcp.list.iter().any(|s| s.state == State::Listen && s.local_port == port) {
         return reply_err(pending, EEXIST);
     }

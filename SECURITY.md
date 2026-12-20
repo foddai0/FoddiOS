@@ -1,8 +1,9 @@
 # Security policy
 
-FoddiOS is an experimental, free-time project. Its cryptography (TLS and the
-primitives under it) is written from scratch and has not been audited: do not
-rely on FoddiOS to protect real data or to face an untrusted network.
+FoddiOS is an experimental, free-time project. Its cryptography (TLS, the
+primitives under it and the store that keeps API keys on the disk) is
+written from scratch and has not been audited: do not rely on FoddiOS to
+protect real data or to face an untrusted network.
 
 ## Supported versions
 

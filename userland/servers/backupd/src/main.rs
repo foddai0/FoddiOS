@@ -43,6 +43,7 @@ use foddi_backup::keys::DEFAULT_ITERATIONS;
 use foddi_backup::plan::{DestKind, DestOutcome, Destination, Plan};
 use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
 use foddi_backup::s3::S3;
+use foddi_backup::smb::Smb;
 use foddi_backup::store::Store;
 use foddi_backup::webdav::WebDav;
 use foddi_backup::{Error, Rng};
@@ -50,7 +51,7 @@ use libfoddi::backup::*;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT};
+use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT, EPERM};
 use net::Https;
 use vfs::{Files, FolderStore};
 
@@ -115,6 +116,7 @@ struct Backupd {
 enum AnyStore {
     Folder(FolderStore),
     WebDav(WebDav<Https>),
+    Smb(Smb<net::SmbLink, KernelRng>),
     S3(S3<Https>),
 }
 
@@ -123,6 +125,7 @@ impl Store for AnyStore {
         match self {
             AnyStore::Folder(s) => s.put(name, data),
             AnyStore::WebDav(s) => s.put(name, data),
+            AnyStore::Smb(s) => s.put(name, data),
             AnyStore::S3(s) => s.put(name, data),
         }
     }
@@ -130,6 +133,7 @@ impl Store for AnyStore {
         match self {
             AnyStore::Folder(s) => s.get(name),
             AnyStore::WebDav(s) => s.get(name),
+            AnyStore::Smb(s) => s.get(name),
             AnyStore::S3(s) => s.get(name),
         }
     }
@@ -137,6 +141,7 @@ impl Store for AnyStore {
         match self {
             AnyStore::Folder(s) => s.get_range(name, offset, len),
             AnyStore::WebDav(s) => s.get_range(name, offset, len),
+            AnyStore::Smb(s) => s.get_range(name, offset, len),
             AnyStore::S3(s) => s.get_range(name, offset, len),
         }
     }
@@ -144,6 +149,7 @@ impl Store for AnyStore {
         match self {
             AnyStore::Folder(s) => s.list(prefix),
             AnyStore::WebDav(s) => s.list(prefix),
+            AnyStore::Smb(s) => s.list(prefix),
             AnyStore::S3(s) => s.list(prefix),
         }
     }
@@ -151,6 +157,7 @@ impl Store for AnyStore {
         match self {
             AnyStore::Folder(s) => s.delete(name),
             AnyStore::WebDav(s) => s.delete(name),
+            AnyStore::Smb(s) => s.delete(name),
             AnyStore::S3(s) => s.delete(name),
         }
     }
@@ -201,6 +208,13 @@ fn open_store(i: usize, d: &Destination, secrets: &[(usize, String)]) -> Result<
             let key = option(d, "key")
                 .ok_or(Error::Unsupported("the S3 destination has no access key"))?;
             AnyStore::S3(S3::new(Https::new(host)?, url, region, key, secret, now_s)?)
+        }
+        DestKind::Smb => {
+            let addr = foddi_backup::smb::split_url(url)?;
+            let user = option(d, "user").unwrap_or("");
+            let domain = option(d, "domain").unwrap_or("");
+            let link = net::SmbLink::connect(addr.host, addr.port)?;
+            AnyStore::Smb(Smb::connect(link, KernelRng, &addr, user, domain, secret)?)
         }
         _ => return Err(Error::Unsupported("this kind of destination is not supported yet")),
     };
@@ -620,7 +634,7 @@ fn main() -> i32 {
     let _ = ipc::notify_after(timer, 1, TICK_MS);
     let mut msg = Message::new(0);
     loop {
-        let Ok(token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+        let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == ipc::NOTIFICATION {
             if b.due() {
                 println!("backupd: scheduled run");
@@ -640,7 +654,13 @@ fn main() -> i32 {
         } else {
             &mut empty
         };
-        let r = b.request(&msg, text, &mut reply);
+        // Claude only reads the state of the backups.
+        let r = if badge == BADGE_CLAUDE && !matches!(msg.label, BK_STATUS | BK_SNAPSHOTS | BK_PLAN)
+        {
+            Err(EPERM)
+        } else {
+            b.request(&msg, text, &mut reply)
+        };
         if mapped {
             let _ = ipc::mem_unmap(TEXT_MAP);
         }

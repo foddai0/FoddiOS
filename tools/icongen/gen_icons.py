@@ -46,6 +46,8 @@ ICONS = [
     "calculator", "cloud", "cloud-sun", "cloud-moon", "cloud-rain", "cloud-drizzle",
     "cloud-snow", "cloud-lightning", "cloud-fog", "wind", "droplets", "thermometer",
     "umbrella", "map-pin", "navigation-2", "gauge", "sunrise", "sunset", "map", "delete",
+    # Games
+    "gamepad-2",
 ]
 
 UNIT = 64  # fixed-point units per icon unit

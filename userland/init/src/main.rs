@@ -9,7 +9,9 @@
 //! the update test; 58 text mode; 54 the server console instead of the
 //! desktop). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
-//! restarts a service when it exits or crashes.
+//! restarts a service when it exits or crashes. `updated` may ask it to
+//! restart a restartable service from a new image, so that an update needs
+//! no restart of the machine (ADR-0053, `libfoddi::supervisor`).
 
 #![no_std]
 #![no_main]
@@ -19,6 +21,8 @@ use libfoddi::fs;
 use libfoddi::ipc::{self, Handle, rights};
 use libfoddi::println;
 use libfoddi::process::{self, Grant};
+use libfoddi::supervisor;
+use libfoddi::syscall::{EINVAL, EIO, ENOENT};
 use libfoddi::system;
 
 libfoddi::entry!(main);
@@ -43,7 +47,10 @@ const STABLE_MS: u64 = 60_000;
 
 /// The most capabilities a service starts with (the kernel's limit for
 /// `PROC_SPAWN`).
-const MAX_GRANTS: usize = 16;
+const MAX_GRANTS: usize = 32;
+
+/// The badge of `updated`'s capability to init's supervisor endpoint.
+const UPDATED_BADGE: u64 = 1;
 
 struct Service {
     name: &'static str,
@@ -55,6 +62,9 @@ struct Service {
     /// screen), so the pointer and the keys answer at once under load.
     interactive: bool,
     process: Option<Handle>,
+    /// The image it runs when not the initrd's: a memory object and its
+    /// length, given by `updated` (ADR-0053).
+    image: Option<(Handle, u64)>,
     restarts: u32,
     /// When it was last started (milliseconds since boot).
     started: u64,
@@ -74,6 +84,7 @@ impl Service {
             keep_alive,
             interactive: false,
             process: None,
+            image: None,
             restarts: 0,
             started: 0,
         }
@@ -91,7 +102,13 @@ impl Service {
             grants[n] = *g;
             n += 1;
         }
-        match process::spawn(self.name, &grants[..n], self.args) {
+        let spawned = match self.image {
+            Some((image, len)) => {
+                process::spawn_image(self.name, image, len, &grants[..n], self.args)
+            }
+            None => process::spawn(self.name, &grants[..n], self.args),
+        };
+        match spawned {
             Ok(p) => {
                 let _ = process::watch(p, events, bit);
                 if self.interactive {
@@ -128,7 +145,8 @@ fn main() -> i32 {
     // the screen instead of the desktop shell.
     let server_mode = shifts >> 54 & 1 != 0;
     let vm_linux_test = shifts >> 53 & 1 != 0;
-    let shifts = shifts & !(0x7ff << 53);
+    let vmmd_test = shifts >> 52 & 1 != 0;
+    let shifts = shifts & !(0xfff << 52);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -202,8 +220,11 @@ fn main() -> i32 {
     let nfsd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
     // The Security Center probes the home network's devices (A5).
+    // It may also close firewall rules nobody needs under the user's
+    // exposed-service rule, and open them again (ADR-0061).
     let securityd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7).expect("init: mint");
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
+            .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
     // Backups to WebDAV and S3 destinations (ADR-0058).
     let backupd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
@@ -213,9 +234,29 @@ fn main() -> i32 {
     // backupd's endpoint (ADR-0058): Settings (through the shell) and
     // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // vmmd's endpoint: the Virtual machines app (through the shell) lists,
+    // creates, starts and stops machines.
+    let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // llmd's endpoint (local models, ADR-0055): the engine check uses
+    // badge 1, the shell passes badge 2 on to the Models app.
+    let llmd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Model downloads (netd badge 55, after the ADR's number).
+    let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
+    let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // claude-d reads the state of the backups (and may do nothing else).
+    let backupd_claude =
+        ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
+            .expect("init: mint");
     // updated's endpoint: Settings (through the shell) asks it for the
     // update status.
     let updated_ep = ipc::endpoint_create().expect("init: endpoint");
+    // init's own endpoint: `updated` asks it to restart services from new
+    // images (ADR-0053). Nobody else gets a capability to it.
+    let supervisor_ep = ipc::endpoint_create().expect("init: endpoint");
+    let supervisor_updated =
+        ipc::cap_mint(supervisor_ep, rights::SEND | rights::GRANT, UPDATED_BADGE)
+            .expect("init: mint");
     // The health monitor (A2): claude-d and Settings ask it for reports.
     let healthd_ep = ipc::endpoint_create().expect("init: endpoint");
     let health_claude =
@@ -223,6 +264,10 @@ fn main() -> i32 {
             .expect("init: mint");
     let health_settings =
         ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SETTINGS)
+            .expect("init: mint");
+    // securityd logs its fixes in the history (ADR-0061).
+    let health_security =
+        ipc::cap_mint(healthd_ep, rights::SEND | rights::GRANT, libfoddi::health::BADGE_SECURITY)
             .expect("init: mint");
     // The Security Center (A4): claude-d asks it for reports.
     let securityd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -324,6 +369,19 @@ fn main() -> i32 {
     let winpos_exe = text_object(WINPOS_EXE, 0x5001_e000);
     const ICONS_EXE: &[u8] = b"/boot/icons.exe";
     let icons_exe = text_object(ICONS_EXE, 0x5001_f000);
+    const FONTS_EXE: &[u8] = b"/boot/fonts.exe";
+    let fonts_exe = text_object(FONTS_EXE, 0x5002_0000);
+    const SHELL_EXE: &[u8] = b"/boot/shell.exe";
+    let shell_exe = text_object(SHELL_EXE, 0x5002_1000);
+    const WINSOCK_EXE: &[u8] = b"/boot/winsock.exe";
+    let winsock_exe = text_object(WINSOCK_EXE, 0x5002_2000);
+    // Windows Sockets reach netd with a badge of their own.
+    let winsock_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
+    // The Windows echo server of the network test (its own netd badge).
+    const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
+    let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
+    let wsserver_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 11).expect("init: mint");
     // winrun passes the filesystem on to the programs it starts
     // (`CreateProcess`), so it may grant its capability.
     const WINRUN_VFS: u32 = rights::SEND | rights::GRANT;
@@ -454,6 +512,7 @@ fn main() -> i32 {
                 Grant::only(shell_ep, rights::SEND),
                 Grant::only(health_claude, rights::SEND),
                 Grant::only(security_claude, rights::SEND),
+                Grant::only(backupd_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -496,6 +555,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(securityd_ep, rights::RECV),
                 Grant::all(securityd_net),
+                Grant::only(health_security, rights::SEND),
             ],
             [0; 4],
             true,
@@ -508,6 +568,7 @@ fn main() -> i32 {
                 Grant::all(updated_net),
                 Grant::all(SYSTEM),
                 Grant::only(updated_ep, rights::RECV),
+                Grant::only(supervisor_updated, rights::SEND | rights::GRANT),
             ],
             [slot, update_test, 0, 0],
             false,
@@ -533,6 +594,31 @@ fn main() -> i32 {
                 Grant::all(backupd_net),
             ],
             [u64::from(net_test), 0, 0, 0],
+            true,
+        ),
+        // The virtual machine manager (V5): one monitor per running
+        // machine, each with its own port on netd's switch.
+        Service::new(
+            "vmmd",
+            &[
+                // Passed on to the monitors.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
+                Grant::all(HYPERVISOR),
+                Grant::only(netd_ep, rights::SEND | rights::GRANT),
+                Grant::only(vmmd_ep, rights::RECV),
+            ],
+            [0; 4],
+            true,
+        ),
+        // Local language models (ADR-0055).
+        Service::new(
+            "llmd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(llmd_ep, rights::RECV),
+                Grant::all(llmd_net),
+            ],
+            [0; 4],
             true,
         ),
         Service::new(
@@ -571,6 +657,11 @@ fn main() -> i32 {
                 Grant::only(security_settings, rights::SEND | rights::GRANT),
                 // The backup service, passed on to Settings.
                 Grant::only(backupd_ep, rights::SEND | rights::GRANT),
+                // The virtual machine manager, passed on to the Virtual
+                // machines app.
+                Grant::only(vmmd_ep, rights::SEND | rights::GRANT),
+                // Local models, passed on to the Models app.
+                Grant::all(llmd_apps),
             ],
             [slot, 0, 0, 0],
             true,
@@ -608,6 +699,14 @@ fn main() -> i32 {
         ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
+        // Checks the local model engine on the tiny test models, when the
+        // disk has them (only tests put them there; ADR-0055).
+        Service::new(
+            "llm-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check)],
+            [0; 4],
+            false,
+        ),
         // Demos of the Windows subsystem: /boot/hello.exe (the default),
         // a program that calls a function FoddiOS does not provide, and a
         // C runtime program.
@@ -837,6 +936,44 @@ fn main() -> i32 {
             [ICONS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Fonts and the colour, font and print dialogs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(fonts_exe, rights::READ)],
+            [FONTS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Shell functions: file operations, shortcuts, ShellExecute.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(shell_exe, rights::READ)],
+            [SHELL_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows Sockets: name lookups, TCP and UDP on the test network.
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winsock_exe, rights::READ),
+                Grant::only(winsock_net, rights::SEND | rights::GRANT),
+            ],
+            // Bit 62 of argument 3: capability 2 is netd.
+            [WINSOCK_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
+        // Windows Sockets 2 and iphlpapi: an echo server that the host's
+        // checker talks to (network test only, see below).
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(wsserver_exe, rights::READ),
+                Grant::only(wsserver_net, rights::SEND | rights::GRANT),
+            ],
+            [WSSERVER_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
         Service::new(
             "net-check",
             &net_check_grants[..if net_test { 2 } else { 1 }],
@@ -903,6 +1040,12 @@ fn main() -> i32 {
         {
             continue;
         }
+        // The Windows echo server waits for the host's checker, which only
+        // the network test runs.
+        if !net_test && s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == wsserver_exe)
+        {
+            continue;
+        }
         // The health test uses short limits for idle programs (ADR-0061).
         if health_test && s.name == "healthd" {
             s.args[0] = 1;
@@ -910,7 +1053,10 @@ fn main() -> i32 {
         // A release image (ADR-0050) runs none of the boot checks: they
         // write test files to the user's disk and reach test servers.
         if RELEASE
-            && matches!(s.name, "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check")
+            && matches!(
+                s.name,
+                "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check" | "llm-check"
+            )
         {
             continue;
         }
@@ -961,6 +1107,12 @@ fn main() -> i32 {
             ],
         );
     }
+    if vmmd_test {
+        match process::spawn("vms-check", &[Grant::only(vmmd_ep, rights::SEND)], [0; 4]) {
+            Ok(_) => println!("init: started vms-check"),
+            Err(e) => println!("init: cannot start vms-check: error {e}"),
+        }
+    }
     if vm_linux_test {
         // One Linux guest from /disk/vms/linux (V3), on the NAT switch
         // (V4).
@@ -976,8 +1128,36 @@ fn main() -> i32 {
         println!("init: take a photo of this screen, then switch off with the power button.");
     }
 
+    // Exits, the power button and requests from `updated` all arrive on
+    // the supervisor endpoint.
+    if let Err(e) = ipc::notify_bind(supervisor_ep, events) {
+        println!("init: cannot bind the service events: error {e}");
+        return 1;
+    }
+    let mut msg = ipc::Message::new(0);
     loop {
-        let Ok(bits) = ipc::notify_wait(events) else { return 1 };
+        let Ok((token, badge)) = ipc::recv_badged(supervisor_ep, &mut msg) else { return 1 };
+        if msg.label != ipc::NOTIFICATION {
+            let mut reply = ipc::Message::new(0);
+            let result = match msg.label {
+                // Only `updated` may ask.
+                _ if badge != UPDATED_BADGE => {
+                    if msg.cap != ipc::NO_CAP {
+                        let _ = ipc::cap_close(msg.cap as Handle);
+                    }
+                    Err(EINVAL)
+                }
+                supervisor::RESTART_SERVICE => restart_request(&mut services, events, &msg),
+                _ => Err(EINVAL),
+            };
+            match result {
+                Ok(pid) => reply.data[0] = pid,
+                Err(e) => reply.label = e as u64,
+            }
+            let _ = ipc::reply(token, &reply);
+            continue;
+        }
+        let bits = msg.data[0];
         if bits & POWER_BUTTON != 0 {
             println!("init: power button pressed, shutting down");
             let e = system::power_off(SYSTEM);
@@ -987,11 +1167,11 @@ fn main() -> i32 {
             if bits & service_bit(i) == 0 {
                 continue;
             }
-            let Some(p) = s.process else { continue };
-            // Services can share a bit (there are more of them than bits):
-            // leave the ones that still run.
-            let Some(code) = process::exit_code(p) else { continue };
-            s.process = None;
+            // Services can share a bit (there are more of them than bits),
+            // and a bit can come late for a process that was already
+            // replaced: only an ended process counts.
+            let Some(code) = s.process.and_then(process::exit_code) else { continue };
+            let Some(p) = s.process.take() else { continue };
             let pid = process::pid(p);
             let _ = ipc::cap_close(p);
             if !s.keep_alive {
@@ -1024,6 +1204,82 @@ fn main() -> i32 {
 /// would read as an error from `notify_wait`).
 fn service_bit(i: usize) -> u64 {
     1 << (i % 62)
+}
+
+/// Handles `supervisor::RESTART_SERVICE`: returns the new process id.
+fn restart_request(
+    services: &mut [Service],
+    events: Handle,
+    msg: &ipc::Message,
+) -> Result<u64, i64> {
+    let image = msg.cap;
+    let mut buf = [0u8; 16];
+    let name = supervisor::name_from_words([msg.data[0], msg.data[1]], &mut buf);
+    let found = services
+        .iter_mut()
+        .enumerate()
+        .find(|(_, s)| s.name == name && s.keep_alive && s.process.is_some());
+    let result = match found {
+        _ if image == ipc::NO_CAP || msg.data[2] == 0 => Err(EINVAL),
+        _ if !supervisor::RESTARTABLE.contains(&name) => Err(EINVAL),
+        None => Err(ENOENT),
+        Some((i, s)) => restart_from_image(s, events, service_bit(i), image as Handle, msg.data[2]),
+    };
+    if result.is_err() && image != ipc::NO_CAP {
+        // Kept only when the new image runs.
+        let _ = ipc::cap_close(image as Handle);
+    }
+    match result {
+        Ok(pid) => println!("init: restarted {name} from its update (pid {pid})"),
+        Err(e) => println!("init: cannot restart {name} from its update: error {e}"),
+    }
+    result
+}
+
+/// Ends `s` and starts it again from `image`; when the new image does not
+/// keep running, starts the previous one again and returns `EIO`.
+fn restart_from_image(
+    s: &mut Service,
+    events: Handle,
+    bit: u64,
+    image: Handle,
+    len: u64,
+) -> Result<u64, i64> {
+    let Some(old) = s.process.take() else { return Err(ENOENT) };
+    if let Err(e) = process::terminate(old, 0) {
+        s.process = Some(old);
+        return Err(e);
+    }
+    // It ends at once; wait for that so two copies never serve together.
+    for _ in 0..200 {
+        if process::exit_code(old).is_some() {
+            break;
+        }
+        libfoddi::syscall::sleep_ms(5);
+    }
+    let _ = ipc::cap_close(old);
+    let previous = s.image.replace((image, len));
+    if s.start(events, bit) {
+        // A new image that does not start properly ends within moments.
+        libfoddi::syscall::sleep_ms(500);
+        if let Some(p) = s.process
+            && process::exit_code(p).is_none()
+        {
+            if let Some((h, _)) = previous {
+                let _ = ipc::cap_close(h);
+            }
+            return Ok(process::pid(p));
+        }
+        if let Some(p) = s.process.take() {
+            let _ = ipc::cap_close(p);
+        }
+    }
+    // Back to the image it ran before; the caller closes the new one.
+    s.image = previous;
+    if s.start(events, bit) {
+        println!("init: {} runs its previous image again", s.name);
+    }
+    Err(EIO)
 }
 
 /// Notification bit of a power button press (the services use the low

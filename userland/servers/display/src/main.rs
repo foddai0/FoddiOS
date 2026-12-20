@@ -29,7 +29,7 @@ use pointer::Cursor;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::theme::{self, Appearance};
 use foddi_gfx::ui::color;
-use foddi_gfx::{Canvas, Color, Rect, icon, icons, round_rect_coverage};
+use foddi_gfx::{Canvas, Color, Rect, frost, icon, icons, round_rect_coverage};
 use foddi_keymap::Layout;
 use libfoddi::display::*;
 use libfoddi::ipc::{self, Handle, Message, rights};
@@ -104,6 +104,9 @@ struct Surface {
     decorated: bool,
     popup: bool,
     alpha: bool,
+    /// Frosted glass (`SURFACE_GLASS`): the rounded rectangle, in surface
+    /// coordinates, below which the desktop is blurred, and its radius.
+    glass: Option<(Rect, i32)>,
     visible: bool,
     /// Stacking order within the layer (higher is on top).
     z: u32,
@@ -152,6 +155,13 @@ impl Surface {
     }
 
     /// Everything the surface may paint, shadow included.
+    /// The glass pane on screen, if the surface has one.
+    fn glass_rect(&self) -> Option<Rect> {
+        let (g, _) = self.glass.filter(|_| self.alpha)?;
+        let r = Rect::new(self.rect.x + g.x, self.rect.y + g.y, g.w, g.h).intersect(&self.rect);
+        (!r.is_empty()).then_some(r)
+    }
+
     fn footprint(&self) -> Rect {
         if !self.decorated {
             return self.rect;
@@ -671,9 +681,13 @@ impl Server {
     /// frames are redrawn here, the programs redraw their surfaces.
     fn set_appearance(&mut self, code: u32) {
         let a = Appearance::from_code(code);
+        let moved = Appearance::from_code(self.appearance).taskbar.insets() != a.taskbar.insets();
         self.appearance = a.code();
         theme::set(a);
         println!("display: appearance {} {}", a.theme.id(), a.mode.id());
+        if moved {
+            self.refit_maximized();
+        }
         for i in 0..MAX_OUTPUTS {
             if let Some(o) = self.outputs[i] {
                 self.compose(o.rect);
@@ -730,6 +744,22 @@ impl Server {
     fn compose(&mut self, r: Rect) {
         let start = libfoddi::fs::tsc();
         let (order, n) = self.order();
+        // Glass is blurred from what is below it, which is only on the
+        // back buffer while the whole pane is being redrawn: grow the area
+        // to every pane it touches (and the panes those touch).
+        let mut r = r;
+        for _ in 0..MAX_SURFACES {
+            let mut grown = r;
+            for s in self.surfaces.iter().flatten().filter(|s| s.visible) {
+                if let Some(g) = s.glass_rect().filter(|g| !g.intersect(&grown).is_empty()) {
+                    grown = grown.union(&g);
+                }
+            }
+            if grown == r {
+                break;
+            }
+            r = grown;
+        }
         for o in self.outputs.iter().flatten() {
             let area = r.intersect(&o.rect);
             if area.is_empty() {
@@ -755,6 +785,10 @@ impl Server {
                         _ => None,
                     };
                     draw_frame(&mut c, &t, focused, over, &self.fonts.medium14);
+                }
+                if let (Some(g), Some((_, radius))) = (t.glass_rect(), t.glass) {
+                    // Too large for the working memory: plain translucency.
+                    frost::frost(&mut c, g, radius, frost_scratch());
                 }
                 copy_content(&mut c, &t, local);
             }
@@ -917,9 +951,35 @@ impl Server {
         let o =
             self.outputs().find(|o| o.rect.contains(cx, cy)).or(self.outputs().find(|o| o.primary));
         let Some(o) = o else { return s.rect };
-        let bar = if o.primary { TASKBAR_HEIGHT } else { 0 };
+        // The taskbar's edge of the main screen stays free (ADR-0069).
+        let (top, bottom, left, right) = if o.primary {
+            Appearance::from_code(self.appearance).taskbar.insets()
+        } else {
+            (0, 0, 0, 0)
+        };
         let r = o.rect;
-        Rect::new(r.x + 1, r.y + TITLE_HEIGHT, r.w - 2, r.h - TITLE_HEIGHT - bar - 1)
+        Rect::new(
+            r.x + 1 + left,
+            r.y + top + TITLE_HEIGHT,
+            r.w - 2 - left - right,
+            r.h - TITLE_HEIGHT - top - bottom - 1,
+        )
+    }
+
+    /// The taskbar moved: maximized windows follow the space it leaves.
+    fn refit_maximized(&mut self) {
+        for i in 0..MAX_SURFACES {
+            let Some(s) = self.surfaces[i] else { continue };
+            if s.restore.is_none() || !s.resizable {
+                continue;
+            }
+            let target = self.maximized_rect(&s);
+            if target == s.rect || target.w <= 0 || target.h <= 0 {
+                continue;
+            }
+            self.surfaces[i].as_mut().unwrap().target = Some(target);
+            self.send_to(i, EventKind::Resize, 0, target.w, target.h);
+        }
     }
 
     /// Asks the program of a resizable window to fill the screen, or to go
@@ -1386,6 +1446,15 @@ impl Server {
         }
     }
 
+    /// A key was released: the focused window hears of it (games follow
+    /// held keys). System shortcuts and the shell's popups only act on
+    /// presses.
+    fn key_up(&mut self, code: u32) {
+        if let Some(i) = self.focus {
+            self.send_to(i, EventKind::KeyUp, code, self.x, self.y);
+        }
+    }
+
     // ---- requests -------------------------------------------------------
 
     fn create(&mut self, badge: u64, msg: &Message) -> Result<u64, i64> {
@@ -1409,13 +1478,16 @@ impl Server {
             let k = self.placed % 6;
             self.placed += 1;
             let p = self.primary();
+            // Keep clear of the taskbar wherever it is (ADR-0069); at the
+            // bottom that is the space windows always left free.
+            let (top, bottom, left, right) =
+                Appearance::from_code(self.appearance).taskbar.insets();
+            let top = MENU_BAR_SPACE.max(top) + TITLE_HEIGHT + 12;
+            let bottom = if bottom > 0 { TASKBAR_SPACE.max(bottom) } else { 16 };
             x = p.x + (p.w - w) / 2 - 150 + k * 36;
             y = p.y + (p.h - TASKBAR_SPACE - h) / 2 - 20 + k * 30;
-            x = x.clamp(p.x + 16, (p.right() - w - 16).max(p.x + 16));
-            y = y.clamp(
-                p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12,
-                (p.bottom() - TASKBAR_SPACE - 8 - h).max(p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 12),
-            );
+            x = x.clamp(p.x + left + 16, (p.right() - right - w - 16).max(p.x + left + 16));
+            y = y.clamp(p.y + top, (p.bottom() - bottom - 8 - h).max(p.y + top));
         }
         self.next_id += 1;
         self.surfaces[slot] = Some(Surface {
@@ -1427,6 +1499,7 @@ impl Server {
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
             alpha: msg.data[2] & FLAG_ALPHA != 0,
+            glass: None,
             visible: false,
             z: 0,
             title: [0; 32],
@@ -1584,6 +1657,28 @@ impl Server {
                     self.compose(before.union(&after));
                 }
             }
+            SURFACE_GLASS => {
+                let i = surface(self)?;
+                let ((x, y), (w, h)) = (unpack(msg.data[1]), unpack(msg.data[2]));
+                let radius = (msg.data[3] as i32).clamp(0, 4096);
+                let s = self.surfaces[i].as_mut().unwrap();
+                let before = s.glass;
+                // Clip to the surface: a program gets glass under itself only,
+                // and no later sum of coordinates can overflow.
+                const FAR: i32 = 16384;
+                let own = Rect::new(0, 0, s.rect.w, s.rect.h);
+                let pane = Rect::new(
+                    x.clamp(-FAR, FAR),
+                    y.clamp(-FAR, FAR),
+                    w.clamp(0, FAR),
+                    h.clamp(0, FAR),
+                )
+                .intersect(&own);
+                s.glass = (!pane.is_empty() && s.alpha).then_some((pane, radius));
+                if s.visible && s.glass != before {
+                    self.compose_surface(i);
+                }
+            }
             SURFACE_DESTROY => {
                 let i = surface(self)?;
                 self.destroy(i);
@@ -1731,8 +1826,10 @@ impl Server {
             INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
-                if let Some(code) = code {
-                    self.key(code);
+                match code {
+                    Some(code) if msg.data[2] == 1 => self.key_up(code),
+                    Some(code) => self.key(code),
+                    None => {}
                 }
             }
             KEYBOARD_LAYOUT => {
@@ -1893,6 +1990,18 @@ fn draw_frame(
         let (x, y) = (r.x + (r.w - BUTTON_ICON) / 2, r.y + (r.h - BUTTON_ICON) / 2);
         icon::draw_weight(c, shape, x, y, BUTTON_ICON, mark, 3);
     }
+}
+
+/// Cells of working memory for frosted glass: enough for a pane of
+/// 1024 x 640 pixels, or a taskbar across an 8K screen.
+const FROST_WORDS: usize = 2 * 256 * 160;
+
+/// The working memory of [`frost::frost`].
+fn frost_scratch() -> &'static mut [u32] {
+    static mut SCRATCH: [u32; FROST_WORDS] = [0; FROST_WORDS];
+    // SAFETY: the server has one thread, and the slice is used only for
+    // the length of one `frost` call, so no two borrows are alive at once.
+    unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }
 }
 
 /// Copies a surface's pixels inside `clip`, rounding a window's bottom

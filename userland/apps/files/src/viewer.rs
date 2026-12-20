@@ -7,8 +7,8 @@ use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Rect};
 use foddi_locale::{Lang, tr};
 use libfoddi::display::{
-    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
-    key,
+    Display, Event, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, MENU_BAR_SPACE,
+    PLACE_AUTO, Surface, TASKBAR_SPACE, TITLE_HEIGHT, key,
 };
 use libfoddi::fs::Mount;
 use libfoddi::println;
@@ -40,9 +40,21 @@ pub struct Viewer {
     /// First wrapped line shown.
     top: i32,
     lines: i32,
+    /// Opens centred on the main screen instead of taking a place in the
+    /// display server's cascade (Files started only to show one file).
+    pub centred: bool,
     /// Window size.
     w: i32,
     h: i32,
+}
+
+/// The position that centres a `w` x `h` window on the main screen, below
+/// the menu bar and above the taskbar.
+pub fn centre(d: &Display, w: i32, h: i32) -> (i32, i32) {
+    let (sw, sh) = (d.width as i32, d.height as i32);
+    let x = ((sw - w) / 2).max(16);
+    let y = ((sh - TASKBAR_SPACE - h) / 2).max(MENU_BAR_SPACE + TITLE_HEIGHT + 12);
+    (x, y)
 }
 
 impl Viewer {
@@ -50,6 +62,7 @@ impl Viewer {
         Viewer {
             lang,
             surface: None,
+            centred: false,
             visible: false,
             len: 0,
             binary: false,
@@ -149,14 +162,8 @@ impl Viewer {
         self.lines = lines;
 
         if self.surface.is_none() {
-            let s = d.create(
-                W,
-                H,
-                PLACE_AUTO,
-                PLACE_AUTO,
-                LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
-                name,
-            )?;
+            let (x, y) = if self.centred { centre(d, W, H) } else { (PLACE_AUTO, PLACE_AUTO) };
+            let s = d.create(W, H, x, y, LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE, name)?;
             self.surface = Some(s);
         } else if let Some(s) = &self.surface {
             d.set_title(s, name)?;

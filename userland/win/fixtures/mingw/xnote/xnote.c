@@ -4,11 +4,14 @@
  * shortcuts, a multi-line EDIT control filling it, and a text file it
  * loads and saves (C:\xnote.txt at first; Open and Save As choose another
  * through the common dialogs). The desktop test opens it from Files,
- * types, saves with Ctrl+S, saves a copy with Save As, and quits through
- * the File menu.
+ * types, saves with Ctrl+S, picks a font and a text colour with the
+ * common dialogs (Ctrl+T, Ctrl+K), opens the file in FoddiOS's
+ * viewer through ShellExecute (Ctrl+E), saves a copy with Save As,
+ * and quits through the File menu.
  */
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +20,50 @@
 static char path[MAX_PATH] = "C:\\xnote.txt";
 static HWND edit;
 static BOOL dirty;
+static HFONT font;
+static COLORREF text_colour;
+static COLORREF custom_colours[16];
+
+/* Font: the edit control is drawn with the font chosen. */
+static void choose_font(HWND h)
+{
+    LOGFONTW lf = {0};
+    if (font)
+        GetObjectW(font, sizeof lf, &lf);
+    else
+        SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof lf, &lf, 0);
+    CHOOSEFONTW cf = {0};
+    cf.lStructSize = sizeof cf;
+    cf.hwndOwner = h;
+    cf.lpLogFont = &lf;
+    cf.Flags = CF_INITTOLOGFONTSTRUCT | CF_SCREENFONTS;
+    if (!ChooseFontW(&cf))
+        return;
+    HFONT chosen = CreateFontIndirectW(&lf);
+    SendMessageW(edit, WM_SETFONT, (WPARAM)chosen, TRUE);
+    if (font)
+        DeleteObject(font);
+    font = chosen;
+    printf("xnote.exe: font %ls %d pt\n", lf.lfFaceName, cf.iPointSize / 10);
+    fflush(stdout);
+}
+
+/* Colour: the text of the edit control. */
+static void choose_colour(HWND h)
+{
+    CHOOSECOLORW cc = {0};
+    cc.lStructSize = sizeof cc;
+    cc.hwndOwner = h;
+    cc.rgbResult = text_colour;
+    cc.lpCustColors = custom_colours;
+    cc.Flags = CC_RGBINIT;
+    if (!ChooseColorW(&cc))
+        return;
+    text_colour = cc.rgbResult;
+    InvalidateRect(edit, NULL, TRUE);
+    printf("xnote.exe: text colour %06lx\n", (unsigned long)text_colour);
+    fflush(stdout);
+}
 
 static void set_title(HWND h)
 {
@@ -110,6 +157,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         EnableMenuItem((HMENU)wp, IDM_COPY, MF_BYCOMMAND | state);
         return 0;
     }
+    case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)wp, text_colour);
+        SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     case WM_COMMAND:
         if (LOWORD(wp) == 1 && HIWORD(wp) == EN_CHANGE) {
             if (!dirty) {
@@ -156,6 +207,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_SELALL:
             SendMessageW(edit, EM_SETSEL, 0, -1);
             return 0;
+        case IDM_FONT:
+            choose_font(h);
+            return 0;
+        case IDM_COLOUR:
+            choose_colour(h);
+            return 0;
+        case IDM_VIEW: {
+            INT_PTR r = (INT_PTR)ShellExecuteA(h, "open", path, NULL, NULL, SW_SHOWNORMAL);
+            printf("xnote.exe: ShellExecute %s: %s\n", path, r > 32 ? "opened" : "failed");
+            fflush(stdout);
+            return 0;
+        }
         case IDM_ABOUT:
             MessageBoxW(h, L"xnote, a small text editor for testing FoddiOS.", L"About xnote",
                         MB_OK | MB_ICONINFORMATION);

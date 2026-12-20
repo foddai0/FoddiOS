@@ -6,3 +6,4 @@ description = "FoddiOS AI agents: providers, routing of tasks, token usage, pric
 publish = false
 
 [dependencies]
+foddi-crypto = { path = "../crypto" }

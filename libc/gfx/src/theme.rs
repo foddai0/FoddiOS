@@ -38,11 +38,12 @@ pub enum Theme {
 impl Theme {
     pub const ALL: [Theme; 3] = [Theme::Orange, Theme::Maestrale, Theme::Violet];
 
+    /// An unknown index gives Maestrale, the default theme (ADR-0062).
     pub const fn from_index(i: u32) -> Theme {
         match i {
-            1 => Theme::Maestrale,
+            0 => Theme::Orange,
             2 => Theme::Violet,
-            _ => Theme::Orange,
+            _ => Theme::Maestrale,
         }
     }
 
@@ -161,8 +162,142 @@ impl Wallpaper {
     }
 }
 
-/// A theme in a mode, with a wallpaper, and whether the interface
-/// animates.
+/// The screen edge the taskbar sits on (ADR-0069).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum BarEdge {
+    Bottom = 0,
+    /// A slimmer bar.
+    Top = 1,
+    Left = 2,
+    Right = 3,
+}
+
+impl BarEdge {
+    pub const ALL: [BarEdge; 4] = [BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right];
+
+    pub const fn from_index(i: u32) -> BarEdge {
+        match i {
+            1 => BarEdge::Top,
+            2 => BarEdge::Left,
+            3 => BarEdge::Right,
+            _ => BarEdge::Bottom,
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            BarEdge::Bottom => "bottom",
+            BarEdge::Top => "top",
+            BarEdge::Left => "left",
+            BarEdge::Right => "right",
+        }
+    }
+
+    pub const fn name_key(self) -> &'static str {
+        match self {
+            BarEdge::Bottom => "taskbar.edge.bottom",
+            BarEdge::Top => "taskbar.edge.top",
+            BarEdge::Left => "taskbar.edge.left",
+            BarEdge::Right => "taskbar.edge.right",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<BarEdge> {
+        BarEdge::ALL.into_iter().find(|e| e.id() == s)
+    }
+
+    /// True for the left and right edges: the buttons run top to bottom.
+    pub const fn vertical(self) -> bool {
+        matches!(self, BarEdge::Left | BarEdge::Right)
+    }
+}
+
+/// Where the taskbar is and what it looks like (ADR-0069).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Taskbar {
+    pub edge: BarEdge,
+    /// A pill that floats off the edge, as wide as its buttons, strongly
+    /// translucent; otherwise a bar from corner to corner.
+    pub floating: bool,
+    /// App icons are plain one-colour glyphs instead of coloured tiles.
+    pub minimal_icons: bool,
+    /// App icons are circles instead of rounded squares.
+    pub round_icons: bool,
+    /// The icon shape applies to every app icon in the system, not only
+    /// to the taskbar's.
+    pub shape_everywhere: bool,
+}
+
+impl Taskbar {
+    pub const DEFAULT: Taskbar = Taskbar {
+        edge: BarEdge::Bottom,
+        floating: false,
+        minimal_icons: false,
+        round_icons: false,
+        shape_everywhere: false,
+    };
+
+    /// Gap between a floating taskbar and its screen edge.
+    pub const FLOAT_MARGIN: i32 = 10;
+
+    /// The bar's size across: its height at the bottom or the top, its
+    /// width at the sides.
+    pub const fn thickness(self) -> i32 {
+        match (self.edge, self.floating) {
+            (BarEdge::Bottom, false) => 48,
+            (BarEdge::Bottom, true) => 52,
+            (BarEdge::Top, false) => 36,
+            (BarEdge::Top, true) => 40,
+            (_, false) => 56,
+            (_, true) => 52,
+        }
+    }
+
+    /// How much of its edge of the main screen maximized windows leave
+    /// free for the bar.
+    pub const fn reserved(self) -> i32 {
+        if self.floating { self.thickness() + 2 * Self::FLOAT_MARGIN } else { self.thickness() }
+    }
+
+    /// The space kept free on the (top, bottom, left, right) of the main
+    /// screen.
+    pub const fn insets(self) -> (i32, i32, i32, i32) {
+        let r = self.reserved();
+        match self.edge {
+            BarEdge::Top => (r, 0, 0, 0),
+            BarEdge::Bottom => (0, r, 0, 0),
+            BarEdge::Left => (0, 0, r, 0),
+            BarEdge::Right => (0, 0, 0, r),
+        }
+    }
+
+    /// The corner radius of an app icon tile of side `size` on the taskbar.
+    pub const fn tile_radius(self, size: i32) -> i32 {
+        if self.round_icons { size / 2 } else { size * 2 / 7 }
+    }
+
+    const fn bits(self) -> u32 {
+        self.edge as u32
+            | (self.floating as u32) << 2
+            | (self.round_icons as u32) << 3
+            | (self.shape_everywhere as u32) << 4
+            | (self.minimal_icons as u32) << 5
+    }
+
+    const fn from_bits(b: u32) -> Taskbar {
+        Taskbar {
+            edge: BarEdge::from_index(b & 3),
+            floating: b & 4 != 0,
+            round_icons: b & 8 != 0,
+            shape_everywhere: b & 16 != 0,
+            minimal_icons: b & 32 != 0,
+        }
+    }
+}
+
+/// A theme in a mode, with a wallpaper, the taskbar's arrangement, and
+/// whether the interface animates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Appearance {
     pub theme: Theme,
@@ -172,6 +307,7 @@ pub struct Appearance {
     /// every transition is then instant and the wallpaper stands still
     /// (ADR-0062).
     pub motion: bool,
+    pub taskbar: Taskbar,
 }
 
 impl Appearance {
@@ -182,16 +318,19 @@ impl Appearance {
         mode: Mode::Dark,
         wallpaper: Wallpaper::Aurora,
         motion: true,
+        taskbar: Taskbar::DEFAULT,
     };
 
     /// The form the display protocol carries: theme in bits 0-7, mode in
     /// bits 8-15, bit 16 set when animations are off, wallpaper in bits
-    /// 20-23.
+    /// 20-23, taskbar in bits 24-29 (edge in 24-25, floating 26, round
+    /// icons 27, round icons everywhere 28, one-colour icons 29).
     pub const fn code(self) -> u32 {
         self.theme as u32
             | (self.mode as u32) << 8
             | (!self.motion as u32) << 16
             | (self.wallpaper as u32) << 20
+            | self.taskbar.bits() << 24
     }
 
     pub const fn from_code(code: u32) -> Appearance {
@@ -200,12 +339,18 @@ impl Appearance {
             mode: Mode::from_index(code >> 8 & 0xff),
             wallpaper: Wallpaper::from_index(code >> 20 & 0xf),
             motion: code >> 16 & 1 == 0,
+            taskbar: Taskbar::from_bits(code >> 24 & 0x3f),
         }
     }
 
     /// The saved setting, as [`Appearance::parse`] reads it.
     pub fn write(self, out: &mut [u8]) -> usize {
-        let motion = if self.motion { "on" } else { "off" };
+        let t = self.taskbar;
+        let icons = match (t.round_icons, t.shape_everywhere) {
+            (false, _) => "square",
+            (true, false) => "round",
+            (true, true) => "round-everywhere",
+        };
         let mut len = 0;
         for part in [
             "theme=",
@@ -215,7 +360,15 @@ impl Appearance {
             "\nwallpaper=",
             self.wallpaper.id(),
             "\nanimations=",
-            motion,
+            if self.motion { "on" } else { "off" },
+            "\ntaskbar=",
+            t.edge.id(),
+            "\ntaskbar_style=",
+            if t.floating { "floating" } else { "docked" },
+            "\nicons=",
+            icons,
+            "\nicon_style=",
+            if t.minimal_icons { "minimal" } else { "colour" },
             "\n",
         ] {
             let n = part.len().min(out.len() - len);
@@ -226,8 +379,10 @@ impl Appearance {
     }
 
     /// Parses the saved setting: `theme=<id>`, `mode=<id>`,
-    /// `wallpaper=<id>` and `animations=on|off` lines; missing or unknown
-    /// values keep the default.
+    /// `wallpaper=<id>`, `animations=on|off`, `taskbar=<edge>`,
+    /// `taskbar_style=docked|floating`,
+    /// `icons=square|round|round-everywhere` and `icon_style=colour|minimal`
+    /// lines; missing or unknown values keep the default.
     pub fn parse(text: &str) -> Appearance {
         let mut a = Appearance::DEFAULT;
         for line in text.lines() {
@@ -239,6 +394,15 @@ impl Appearance {
                     a.wallpaper = Wallpaper::from_id(v.trim()).unwrap_or(a.wallpaper);
                 }
                 "animations" => a.motion = v.trim() != "off",
+                "taskbar" => {
+                    a.taskbar.edge = BarEdge::from_id(v.trim()).unwrap_or(a.taskbar.edge);
+                }
+                "taskbar_style" => a.taskbar.floating = v.trim() == "floating",
+                "icon_style" => a.taskbar.minimal_icons = v.trim() == "minimal",
+                "icons" => {
+                    a.taskbar.round_icons = v.trim().starts_with("round");
+                    a.taskbar.shape_everywhere = v.trim() == "round-everywhere";
+                }
                 _ => {}
             }
         }
@@ -683,8 +847,8 @@ mod tests {
                 [true, false].map(|motion| Appearance {
                     theme,
                     mode,
-                    wallpaper: Wallpaper::Aurora,
                     motion,
+                    ..Appearance::DEFAULT
                 })
             })
     }
@@ -771,10 +935,21 @@ mod tests {
             for wallpaper in Wallpaper::ALL {
                 let a = Appearance { wallpaper, ..a };
                 assert_eq!(Appearance::from_code(a.code()), a);
-                let mut buf = [0u8; 96];
+                let mut buf = [0u8; 192];
                 let n = a.write(&mut buf);
                 assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
             }
+        }
+        // Every taskbar arrangement survives the code and the saved text.
+        for bits in 0..64 {
+            let a = Appearance { taskbar: Taskbar::from_bits(bits), ..Appearance::DEFAULT };
+            if bits & 16 != 0 && bits & 8 == 0 {
+                continue; // not a setting: "everywhere" only means something for round icons
+            }
+            assert_eq!(Appearance::from_code(a.code()), a);
+            let mut buf = [0u8; 192];
+            let n = a.write(&mut buf);
+            assert_eq!(Appearance::parse(core::str::from_utf8(&buf[..n]).unwrap()), a);
         }
         // A setting saved before wallpapers existed keeps the default one.
         assert_eq!(Appearance::parse("theme=violet\nmode=light\n").wallpaper, Wallpaper::Aurora);

@@ -580,10 +580,11 @@ fn main() -> i32 {
             Ok(()) => println!("net-check: firewall checks passed"),
             Err(e) => println!("net-check: firewall: FAILED: {e}"),
         }
-        // The echo server's port, and the closed port the host expects a
-        // reset from: a port the firewall lets through but nobody listens
-        // on is answered with a reset; a port without a rule gets nothing.
-        for port in [7, 9] {
+        // The echo servers' ports (this one's, and 7007 of the Windows
+        // wsserver.exe), and the closed port the host expects a reset
+        // from: a port the firewall lets through but nobody listens on is
+        // answered with a reset; a port without a rule gets nothing.
+        for port in [7, 7007, 9] {
             if let Err(e) =
                 admin.firewall_allow(&Rule::new(Proto::Tcp, port, Scope::Local, "Echo test"))
             {

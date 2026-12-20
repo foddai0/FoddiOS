@@ -30,6 +30,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"system_health","description":"Reads FoddiOS's health monitor: processor and memory use, free disk space, the largest programs, and incidents now or earlier (a program whose memory keeps growing, one that keeps the processor busy, memory or disk running out).","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"name_device","description":"Gives a device of the user's home network the name the user chose (shown in Settings and in the network map), or removes its name when the name is empty. The device is given by its IPv4 address or its MAC address, as network_devices lists them.","input_schema":{"type":"object","properties":{"device":{"type":"string","description":"IPv4 address (e.g. 192.168.1.20) or MAC address (aa:bb:cc:dd:ee:ff)"},"name":{"type":"string","description":"The new name, at most 40 characters; empty to remove the name"}},"required":["device","name"]}},"#,
     r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen; then the Security Center's probe of common ports: open ports, service banners and risks such as an open Telnet or an old camera web server.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"backup_status","description":"Reads the state of FoddiOS's backups: whether a backup plan is set up, its destinations by kind (folder with its volume, WebDAV, S3, SMB; no addresses) with how each did in the last run, when the last run ended and how it went, and the newest versions kept (reading the versions contacts the backup storage). It cannot change, run or restore backups: the user does that in Settings > Backup.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
@@ -126,6 +127,89 @@ fn security_status(out: &mut Out) -> Result<(), i64> {
     Ok(())
 }
 
+/// The backup service's endpoint (S7), read only.
+const BACKUPD: Handle = 6;
+/// Where the text object for its answers is mapped.
+const BACKUP_BUF: u64 = 0x3200_0000;
+
+/// Writes a summary of the backups: the plan's destinations (addresses
+/// without their options), the last run and the newest snapshots.
+fn backup_status(out: &mut Out) -> Result<(), i64> {
+    use libfoddi::backup as bk;
+    let _ = writeln!(out, "FoddiOS backup report");
+    let s = bk::call(BACKUPD, bk::BK_STATUS).map_err(|_| EIO)?;
+    if s.data[0] == bk::STATE_NO_PLAN {
+        let _ = write!(out, "no backup is set up: the user can set one up in Settings > Backup");
+        return Ok(());
+    }
+    let mut text = bk::TextBuf::new(BACKUP_BUF).map_err(|_| EIO)?;
+    let plan = text.call(BACKUPD, bk::BK_PLAN, "").map_err(|_| EIO)?;
+    let mut i = 0;
+    for line in text.text(&plan).lines() {
+        let mut w = line.split_whitespace();
+        match w.next() {
+            Some("name") => {
+                let _ = writeln!(out, "plan: {}", line[4..].trim());
+            }
+            Some("schedule") => {
+                let _ = writeln!(out, "schedule: {}", line[8..].trim());
+            }
+            Some("destination") => {
+                let kind = w.next().unwrap_or("?");
+                let addr = w.next().unwrap_or("");
+                let outcome = match bk::outcome(s.data[5], i) {
+                    bk::OUT_WRITTEN => "backed up",
+                    bk::OUT_MIRRORED => "copy brought up to date",
+                    bk::OUT_FAILED => "failed",
+                    _ => "not reached",
+                };
+                let role = if i == 0 { "primary" } else { "replica" };
+                // Only the kind and, for a folder, its volume: hosts, paths,
+                // buckets and shares can name the user or the account.
+                let place = match kind {
+                    "folder" => addr.split('/').nth(1).unwrap_or(""),
+                    _ => "network storage",
+                };
+                let _ = writeln!(
+                    out,
+                    "destination {}: {role}, {kind} on {place}, last run: {outcome}",
+                    i + 1
+                );
+                i += 1;
+            }
+            _ => {}
+        }
+    }
+    if s.data[2] == 0 {
+        let _ = writeln!(out, "last run: never");
+    } else {
+        let t = foddi_locale::time::local(libfoddi::syscall::time_zone(), s.data[2]);
+        let result = if s.data[3] == 0 { "ok" } else { "failed" };
+        let _ = writeln!(
+            out,
+            "last run: {}-{:02}-{:02} {:02}:{:02}, {result}",
+            t.year, t.month, t.day, t.hour, t.minute
+        );
+    }
+    let _ = writeln!(out, "versions kept: {}", s.data[1]);
+    text.clear();
+    let snaps = text.call(BACKUPD, bk::BK_SNAPSHOTS, "").map_err(|_| EIO)?;
+    let list = text.text(&snaps);
+    for line in list.lines().rev().take(5) {
+        let mut w = line.split_whitespace();
+        let (Some(ms), Some(files)) = (w.next().and_then(|v| v.parse().ok()), w.next()) else {
+            continue;
+        };
+        let t = foddi_locale::time::local(libfoddi::syscall::time_zone(), ms);
+        let _ = writeln!(
+            out,
+            "version {}-{:02}-{:02} {:02}:{:02}: {files} files",
+            t.year, t.month, t.day, t.hour, t.minute
+        );
+    }
+    Ok(())
+}
+
 /// Writes the home network map (A5) from netd.
 fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
     let net = crate::net()?;
@@ -133,7 +217,7 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
     if !allowed {
         let _ = write!(
             out,
-            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network & internet > Devices"
+            "network discovery is off: FoddiOS looks for devices only after the user allows it in Settings > Network > Devices"
         );
         return Ok(());
     }
@@ -458,6 +542,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         b"focus_window" => (ACTION_FOCUS, Path::text(call.input, "title")?, none),
         b"system_health" => (ACTION_SYSTEM_HEALTH, none, none),
         b"security_status" => (ACTION_SECURITY_STATUS, none, none),
+        b"backup_status" => (ACTION_BACKUP_STATUS, none, none),
         b"network_devices" => (ACTION_NETWORK_DEVICES, none, none),
         b"name_device" => {
             let name = Path::text(call.input, "name")?;
@@ -490,6 +575,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
             | ACTION_SYSTEM_EVENTS
             | ACTION_SYSTEM_HEALTH
             | ACTION_SECURITY_STATUS
+            | ACTION_BACKUP_STATUS
             | ACTION_NETWORK_DEVICES
     );
     if needs_target && a.len == 0 {
@@ -656,6 +742,7 @@ pub fn run(
         ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
         ACTION_SYSTEM_HEALTH => system_health(out),
         ACTION_SECURITY_STATUS => security_status(out),
+        ACTION_BACKUP_STATUS => backup_status(out),
         ACTION_NETWORK_DEVICES => network_devices(disk, out),
         ACTION_NAME_DEVICE => name_device(disk, a, b, out),
         _ => Ok(()),
@@ -665,6 +752,7 @@ pub fn run(
         ACTION_SYSTEM_EVENTS
             | ACTION_SYSTEM_HEALTH
             | ACTION_SECURITY_STATUS
+            | ACTION_BACKUP_STATUS
             | ACTION_NETWORK_DEVICES
             | ACTION_NAME_DEVICE
     ) {

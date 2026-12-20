@@ -5,7 +5,7 @@
 //! sub-page picks the wallpaper (ADR-0068): each one is shown in the
 //! current theme's colours, since they all follow it.
 
-use foddi_gfx::theme::{self, Appearance, Mode, Theme, Wallpaper};
+use foddi_gfx::theme::{self, Appearance, BarEdge, Mode, Taskbar, Theme, Wallpaper};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Rect, icon, icons};
 use foddi_locale::tr;
@@ -16,8 +16,15 @@ use crate::{CARD_RADIUS, CONTENT_W, CONTENT_X, H, Settings, Target};
 
 pub const MODE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 214);
 pub const THEME_CARD: Rect = Rect::new(CONTENT_X, 310, CONTENT_W, 230);
-/// The row that opens the Background page.
-pub const BACKGROUND_ROW: Rect = Rect::new(CONTENT_X, 556, CONTENT_W, 56);
+/// The rows that open the Background and the Taskbar pages, side by side.
+const ROW_W: i32 = (CONTENT_W - 12) / 2;
+pub const BACKGROUND_ROW: Rect = Rect::new(CONTENT_X, 556, ROW_W, 56);
+pub const TASKBAR_ROW: Rect = Rect::new(CONTENT_X + ROW_W + 12, 556, ROW_W, 56);
+/// Taskbar: where it is, then one card per choice with the choice at its
+/// right, then the switch for round icons everywhere.
+pub const EDGE_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 172);
+const OPTION_H: i32 = 76;
+const SEG_W: i32 = 230;
 /// Background: the card with the wallpapers, two by two.
 pub const WALLPAPER_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, H - 80 - 24);
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
@@ -39,6 +46,64 @@ fn wallpaper_tile(i: usize) -> Rect {
     let h = (c.h - 76 - 20 - 12) / 2;
     let (col, row) = ((i % 2) as i32, (i / 2) as i32);
     Rect::new(c.x + 20 + col * (w + 16), c.y + 76 + row * (h + 12), w, h)
+}
+
+/// A two-way choice of the Taskbar page: icon, title and description
+/// keys, the two labels, which one is on, and the target of each.
+type BarOption = (
+    foddi_gfx::icon::Icon,
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    usize,
+    fn(usize) -> Target,
+);
+
+fn option_card(i: usize) -> Rect {
+    Rect::new(CONTENT_X, EDGE_CARD.bottom() + 12 + i as i32 * (OPTION_H + 12), CONTENT_W, OPTION_H)
+}
+
+fn option_seg(i: usize) -> Rect {
+    let c = option_card(i);
+    Rect::new(c.right() - 20 - SEG_W, c.y + (c.h - 32) / 2, SEG_W, 32)
+}
+
+fn edge_tile(i: usize) -> Rect {
+    let w = (EDGE_CARD.w - 40 - 3 * 12) / 4;
+    Rect::new(EDGE_CARD.x + 20 + i as i32 * (w + 12), EDGE_CARD.y + 76, w, 80)
+}
+
+/// A small screen with taskbar `t` on it.
+fn bar_preview(c: &mut Canvas, r: Rect, t: Taskbar) {
+    let old = c.set_clip(r.intersect(&c.clip()));
+    ui::wallpaper(c, r);
+    let thick = if t.edge == BarEdge::Top { 5 } else { 7 };
+    let m = if t.floating { 3 } else { 0 };
+    let len = |full: i32| if t.floating { full * 6 / 10 } else { full };
+    let bar = match t.edge {
+        BarEdge::Bottom => {
+            Rect::new(r.x + (r.w - len(r.w)) / 2, r.bottom() - m - thick, len(r.w), thick)
+        }
+        BarEdge::Top => Rect::new(r.x + (r.w - len(r.w)) / 2, r.y + m, len(r.w), thick),
+        BarEdge::Left => Rect::new(r.x + m, r.y + (r.h - len(r.h)) / 2, thick, len(r.h)),
+        BarEdge::Right => {
+            Rect::new(r.right() - m - thick, r.y + (r.h - len(r.h)) / 2, thick, len(r.h))
+        }
+    };
+    let round = if t.floating { thick / 2 } else { 0 };
+    c.fill_round_rect_alpha(bar, round, color::taskbar(), 235);
+    // Three buttons in the middle of the bar.
+    for k in -1..=1 {
+        let (cx, cy) = if t.edge.vertical() {
+            (bar.x + bar.w / 2, bar.y + bar.h / 2 + k * 6)
+        } else {
+            (bar.x + bar.w / 2 + k * 6, bar.y + bar.h / 2)
+        };
+        let dot = Rect::new(cx - 2, cy - 2, 4, 4);
+        let fill = if k == -1 { color::primary() } else { color::muted() };
+        c.fill_round_rect(dot, if t.round_icons { 2 } else { 1 }, fill);
+    }
+    c.set_clip(old);
 }
 
 /// A small desktop in appearance `a`: wallpaper, a window with a sidebar,
@@ -94,6 +159,9 @@ impl Settings<'_> {
         if BACKGROUND_ROW.contains(x, y) {
             return Some(Target::BackgroundRow);
         }
+        if TASKBAR_ROW.contains(x, y) {
+            return Some(Target::TaskbarRow);
+        }
         (0..Theme::ALL.len()).find(|&i| theme_tile(i).contains(x, y)).map(Target::Theme)
     }
 
@@ -102,6 +170,25 @@ impl Settings<'_> {
             return Some(Target::Crumb);
         }
         (0..Wallpaper::ALL.len()).find(|&i| wallpaper_tile(i).contains(x, y)).map(Target::Wallpaper)
+    }
+
+    pub fn taskbar_target(&self, x: i32, y: i32) -> Option<Target> {
+        if self.crumb_rect().contains(x, y) {
+            return Some(Target::Crumb);
+        }
+        if let Some(i) = (0..4).find(|&i| edge_tile(i).contains(x, y)) {
+            return Some(Target::BarEdge(i));
+        }
+        let makers: [fn(usize) -> Target; 3] =
+            [Target::BarStyle, Target::IconStyle, Target::IconShape];
+        for (i, make) in makers.into_iter().enumerate() {
+            let hit = ui::segments::<2>(option_seg(i)).iter().position(|s| s.contains(x, y));
+            if let Some(k) = hit {
+                return Some(make(k));
+            }
+        }
+        (theme::get().taskbar.round_icons && option_card(3).contains(x, y))
+            .then_some(Target::ShapeEverywhere)
     }
 
     /// A choice: its picture, a radio mark and its name; the chosen one
@@ -181,24 +268,100 @@ impl Settings<'_> {
             let label = tr(lang, t.name_key());
             self.choice(c, theme_tile(i), a, label, t == look.theme, Target::Theme(i));
         }
-        // The row to the Background page: the wallpaper small, its name.
-        let r = BACKGROUND_ROW;
-        Self::card(c, r, self.state(Target::BackgroundRow));
-        let pic = Rect::new(r.x + 20, r.y + 10, 58, 36);
-        c.fill_round_rect(pic, 6, color::control_border());
-        let old = c.set_clip(pic.inset(1).intersect(&c.clip()));
-        ui::wallpaper(c, pic.inset(1));
-        c.set_clip(old);
-        self.f.medium14.draw(
+        // The rows to the Background and Taskbar pages: a small picture,
+        // the name and what is chosen now.
+        let bar = look.taskbar;
+        let rows = [
+            (
+                BACKGROUND_ROW,
+                Target::BackgroundRow,
+                "appearance.wallpaper",
+                look.wallpaper.name_key(),
+            ),
+            (TASKBAR_ROW, Target::TaskbarRow, "appearance.taskbar", bar.edge.name_key()),
+        ];
+        for (i, (r, target, title, value)) in rows.into_iter().enumerate() {
+            Self::card(c, r, self.state(target));
+            let pic = Rect::new(r.x + 20, r.y + 10, 58, 36);
+            c.fill_round_rect(pic, 6, color::control_border());
+            if i == 0 {
+                let old = c.set_clip(pic.inset(1).intersect(&c.clip()));
+                ui::wallpaper(c, pic.inset(1));
+                c.set_clip(old);
+            } else {
+                bar_preview(c, pic.inset(1), bar);
+            }
+            self.f.medium14.draw(c, r.x + 94, r.y + 25, tr(lang, title), color::foreground());
+            self.f.regular14.draw(c, r.x + 94, r.y + 44, tr(lang, value), color::muted());
+            ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        }
+    }
+
+    pub fn draw_taskbar(&self, c: &mut Canvas) {
+        let lang = self.lang;
+        let bar = theme::get().taskbar;
+        self.crumb_title(c, tr(lang, "appearance.taskbar"));
+        self.head(
             c,
-            r.x + 94,
-            r.y + 25,
-            tr(lang, "appearance.wallpaper"),
-            color::foreground(),
+            EDGE_CARD,
+            icons::APP_WINDOW,
+            tr(lang, "taskbar.edge"),
+            tr(lang, "taskbar.edge.desc"),
         );
-        let name = tr(lang, look.wallpaper.name_key());
-        self.f.regular14.draw(c, r.x + 94, r.y + 44, name, color::muted());
-        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        for (i, edge) in BarEdge::ALL.into_iter().enumerate() {
+            let label = tr(lang, edge.name_key());
+            let on = edge == bar.edge;
+            self.choice_with(c, edge_tile(i), label, on, Target::BarEdge(i), |c, pic| {
+                bar_preview(c, pic, Taskbar { edge, ..bar });
+            });
+        }
+        // Style, icon style and icon shape: two choices each.
+        let options: [BarOption; 3] = [
+            (
+                icons::MONITOR,
+                "taskbar.style",
+                "taskbar.style.desc",
+                ["taskbar.style.docked", "taskbar.style.floating"],
+                usize::from(bar.floating),
+                Target::BarStyle,
+            ),
+            (
+                icons::PALETTE,
+                "taskbar.icons",
+                "taskbar.icons.desc",
+                ["taskbar.icons.colour", "taskbar.icons.minimal"],
+                usize::from(bar.minimal_icons),
+                Target::IconStyle,
+            ),
+            (
+                icons::SQUARE,
+                "taskbar.shape",
+                "taskbar.shape.desc",
+                ["taskbar.shape.square", "taskbar.shape.round"],
+                usize::from(bar.round_icons),
+                Target::IconShape,
+            ),
+        ];
+        for (i, (glyph, title, desc, labels, chosen, make)) in options.into_iter().enumerate() {
+            self.head(c, option_card(i), glyph, tr(lang, title), tr(lang, desc));
+            let hover = (0..2).find(|&k| self.hover == Some(make(k)));
+            let labels = labels.map(|k| tr(lang, k));
+            ui::segmented(c, &self.f.medium14, option_seg(i), labels, chosen, hover);
+        }
+        // Round icons in the whole system: only with round icons.
+        let r = option_card(3);
+        let state =
+            if bar.round_icons { self.state(Target::ShapeEverywhere) } else { State::Disabled };
+        self.head_in(
+            c,
+            r,
+            if state == State::Disabled { State::Normal } else { state },
+            icons::LAYOUT_GRID,
+            tr(lang, "taskbar.everywhere"),
+            tr(lang, "taskbar.everywhere.desc"),
+        );
+        let (tx, ty) = (r.right() - 20 - ui::TOGGLE_W, r.y + (r.h - ui::TOGGLE_H) / 2);
+        ui::toggle(c, tx, ty, bar.round_icons && bar.shape_everywhere, state);
     }
 
     pub fn draw_background(&self, c: &mut Canvas) {
@@ -236,12 +399,23 @@ impl Settings<'_> {
             return;
         }
         match d.set_appearance(a.code()) {
-            Ok(()) => println!(
-                "settings: appearance {} {}, wallpaper {}",
-                a.theme.id(),
-                a.mode.id(),
-                a.wallpaper.id()
-            ),
+            Ok(()) => {
+                let t = a.taskbar;
+                println!(
+                    "settings: appearance {} {}, wallpaper {}, taskbar {} {}{}{}",
+                    a.theme.id(),
+                    a.mode.id(),
+                    a.wallpaper.id(),
+                    t.edge.id(),
+                    if t.floating { "floating" } else { "docked" },
+                    if t.minimal_icons { ", one-colour icons" } else { "" },
+                    match (t.round_icons, t.shape_everywhere) {
+                        (false, _) => "",
+                        (true, false) => ", round icons",
+                        (true, true) => ", round icons everywhere",
+                    },
+                );
+            }
             Err(e) => println!("settings: cannot change the appearance: error {e}"),
         }
     }
@@ -254,6 +428,28 @@ pub fn chosen(t: Target) -> Option<Appearance> {
         Target::Mode(i) => Some(Appearance { mode: MODES[i], ..look }),
         Target::Theme(i) => Some(Appearance { theme: Theme::ALL[i], ..look }),
         Target::Wallpaper(i) => Some(Appearance { wallpaper: Wallpaper::ALL[i], ..look }),
+        Target::BarEdge(i) => Some(with_bar(Taskbar { edge: BarEdge::ALL[i], ..look.taskbar })),
+        // A floating bar starts with one-colour icons (they can be changed back).
+        Target::BarStyle(i) => Some(with_bar(Taskbar {
+            floating: i == 1,
+            minimal_icons: look.taskbar.minimal_icons || (i == 1 && !look.taskbar.floating),
+            ..look.taskbar
+        })),
+        Target::IconStyle(i) => Some(with_bar(Taskbar { minimal_icons: i == 1, ..look.taskbar })),
+        Target::IconShape(i) => Some(with_bar(Taskbar {
+            round_icons: i == 1,
+            shape_everywhere: i == 1 && look.taskbar.shape_everywhere,
+            ..look.taskbar
+        })),
+        Target::ShapeEverywhere => Some(with_bar(Taskbar {
+            shape_everywhere: !look.taskbar.shape_everywhere,
+            ..look.taskbar
+        })),
         _ => None,
     }
+}
+
+/// The current appearance with taskbar `taskbar`.
+fn with_bar(taskbar: Taskbar) -> Appearance {
+    Appearance { taskbar, ..theme::get() }
 }

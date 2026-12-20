@@ -16,7 +16,8 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   (ADR-0018): files from build/updates/ under /stable/, also reached
   through GitHub-style redirects from /releases/latest/download/. The first request
   for the manifest gets a copy with one changed byte, which FoddiOS must
-  refuse before it tries again.
+  refuse before it tries again; the sixth (the second check asked by hand in the
+  last boot) gets HTTP 503.
 - HTTPS on TCP 127.0.0.1:8446: `openssl s_server` offering only
   TLS_AES_128_GCM_SHA256 and the P-256 key exchange (the other servers
   pick ChaCha20-Poly1305 and X25519).
@@ -30,6 +31,14 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - HTTPS on TCP 127.0.0.1:8445: a stand-in for the Claude API
   (api.anthropic.com) for the boot tests: GET /v1/models checks the key,
   POST /v1/messages streams a canned answer as server-sent events.
+- On 8443, local model downloads (ADR-0055): /models/NAME redirects to
+  /lfs/NAME, which serves build/llm/NAME with range requests. A request
+  without a Range header stops half way, so the download must resume;
+  /lfs/broken.gguf is tiny-llama-f32.gguf with one byte changed, which
+  FoddiOS must refuse.
+  It also stands in for a second AI service with an OpenAI-compatible
+  API (ADR-0064): POST /v1/chat/completions, with the key that the test
+  made in build/test-keys/second-agent-key as the bearer token.
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
@@ -89,11 +98,33 @@ def dns_server():
 
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
+LLM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "llm")
+
+
+def llm_file(name):
+    """The bytes of a test model, or None."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.gguf", name):
+        return None
+    broken = name == "broken.gguf"
+    path = os.path.join(LLM_DIR, "tiny-llama-f32.gguf" if broken else name)
+    try:
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+    except OSError:
+        return None
+    if broken:
+        data[len(data) // 2] ^= 0x5a
+    return bytes(data)
+
+
 BIG = b"".join(f"line {i}".ljust(49).encode() + b"\n" for i in range(2000))
 CERTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys")
 
 
 TEST_KEY = "foddios-test-key-not-real"
+# The key of the second AI service: made by the test run, never written
+# in the repository.
+SECOND_KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "test-keys", "second-agent-key")
 
 def test_png():
     """A 160x40 PNG for the browser test: violet with a teal band on the
@@ -351,7 +382,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
+    def model_download(self):
+        name = self.path.rsplit("/", 1)[1]
+        if self.path.startswith("/models/"):
+            self.send_response(302)
+            self.send_header("Location", "/lfs/" + name)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        data = llm_file(name)
+        if data is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+        m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        start = int(m.group(1)) if m else 0
+        self.send_response(206 if m else 200)
+        if m:
+            self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data) - start))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        body = data[start:]
+        # A download from the start (no Range) always breaks off half way,
+        # so every boot (BIOS, then UEFI, against the same helper) must
+        # resume it; the damaged copy is sent whole, to be refused.
+        cut = not m and name != "broken.gguf"
+        self.wfile.write(body[:len(body) // 2] if cut else body)
+        self.wfile.flush()
+        self.close_connection = True
+
     def do_GET(self):
+        if self.path.startswith("/models/") or self.path.startswith("/lfs/"):
+            self.model_download()
+            return
         if self.path == "/web/form.html":
             self.send_page(FORM_PAGE, extra=[("Set-Cookie", "foddi=biscotto; Path=/web"),
                                              ("Set-Cookie", "altro=1; Path=/elsewhere")])
@@ -441,6 +511,7 @@ APP_STEPS = [
     ("system_events", {"min_severity": "warning"}),
     ("system_health", {}),
     ("security_status", {}),
+    ("backup_status", {}),
     ("network_devices", {}),
     ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
     ("focus_window", {"title": "Claude"}),
@@ -537,9 +608,60 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         self.wfile.flush()
 
+    def chat_completions(self, request):
+        """The second AI service: an OpenAI-compatible chat completion."""
+        try:
+            with open(SECOND_KEY) as f:
+                key = f.read().strip()
+        except OSError:
+            key = None
+        def refuse(status, message):
+            self.reply_json(status, {"error": {"message": message, "type": "invalid_request_error"}})
+        if not key or self.headers.get("Authorization") != "Bearer " + key:
+            return refuse(401, "Incorrect API key provided.")
+        if self.headers.get("x-api-key"):
+            return refuse(400, "the Claude key was sent to another service")
+        messages = request.get("messages") or []
+        if (request.get("model") != "second-model" or request.get("stream") is not True
+                or request.get("stream_options") != {"include_usage": True}
+                or request.get("max_tokens") != 2048 or len(messages) != 2
+                or messages[0].get("role") != "system" or messages[1].get("role") != "user"):
+            return refuse(400, "bad chat completions request")
+        question = messages[1]["content"]
+        ok = ("diagnosis service" in messages[0]["content"]
+              and "Incident found by the health monitor" in question
+              and "FoddiOS health report" in question and "Recent warnings and errors" in question
+              and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
+        answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
+                  if ok else "Diagnosis request malformed.")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        def chunk(obj):
+            data = f"data: {obj if isinstance(obj, str) else json.dumps(obj)}\n\n".encode()
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            self.wfile.flush()
+        def piece(delta, reason=None):
+            return {"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+        chunk(piece({"role": "assistant", "content": ""}))
+        for i in range(0, len(answer), 12):
+            chunk(piece({"content": answer[i:i + 12]}))
+        chunk(piece({}, "stop"))
+        chunk({"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model", "choices": [],
+               "usage": {"prompt_tokens": 210, "completion_tokens": 25, "total_tokens": 235,
+                         "prompt_tokens_details": {"cached_tokens": 0}}})
+        chunk("[DONE]")
+        self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         request = json.loads(self.rfile.read(length) or b"{}")
+        if self.path == "/v1/chat/completions":
+            return self.chat_completions(request)
         if not self.authorized():
             return
         if not request.get("stream") or not request.get("model") or not request.get("messages"):
@@ -623,6 +745,7 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                                        "message": f"round {j}: tool results for {ids}"}})
             want = {"system_events": "notice eventd: boot", "system_health": "FoddiOS health report",
                     "security_status": "FoddiOS security report",
+                    "backup_status": "no backup is set up",
                     "network_devices": "network discovery is off",
                     "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
             if steps[j][0] in want:
@@ -723,6 +846,14 @@ class UpdateHandler(http.server.BaseHTTPRequestHandler):
             update_requests["manifest"] += 1
             if update_requests["manifest"] == 1:
                 data = data.replace(b"size ", b"size 1", 1)
+            elif update_requests["manifest"] == 6:
+                # The check asked by the user in the last boot of the
+                # update test: the server is down for a moment, so the
+                # shell shows a notification (backlog D8).
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

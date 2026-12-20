@@ -71,7 +71,7 @@ impl Guid {
     }
 
     /// One of the interfaces COM defines, {xxxxxxxx-0000-0000-C000-000000000046}.
-    const fn ole(d1: u32) -> Guid {
+    pub(crate) const fn ole(d1: u32) -> Guid {
         Guid::new(d1, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
     }
 
@@ -184,7 +184,7 @@ pub fn task_string(text: &str) -> *mut u16 {
     p
 }
 
-fn give_string(text: &str, out: *mut *mut u16) -> HRESULT {
+pub(crate) fn give_string(text: &str, out: *mut *mut u16) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -205,7 +205,7 @@ extern "win64" fn StringFromIID(g: *const Guid, out: *mut *mut u16) -> HRESULT {
     StringFromCLSID(g, out)
 }
 
-fn wide_arg(p: *const u16) -> Option<String> {
+pub(crate) fn wide_arg(p: *const u16) -> Option<String> {
     // SAFETY: null or a NUL-terminated string.
     (!p.is_null()).then(|| super::utf16_to_string(unsafe { wstr(p) }))
 }
@@ -636,7 +636,7 @@ unsafe impl Sync for Static {}
 
 /// A vtable: the methods' addresses.
 #[repr(transparent)]
-struct VTable<const N: usize>([*const (); N]);
+pub(crate) struct VTable<const N: usize>(pub(crate) [*const (); N]);
 
 // SAFETY: immutable function addresses.
 unsafe impl<const N: usize> Sync for VTable<N> {}
@@ -790,15 +790,37 @@ static GIT: Static = Static { vtable: &GIT_VTABLE as *const VTable<6> as *const 
 
 // Class factories of the built-in classes.
 
-/// A built-in class: its factory object and the object it creates.
+/// A built-in class: its factory object and how it makes an object,
+/// given the IID asked for and where to put the interface.
 struct Builtin {
     clsid: Guid,
     factory: &'static Static,
-    object: &'static Static,
+    make: fn(*const Guid, *mut u64) -> HRESULT,
 }
 
-static BUILTINS: [Builtin; 1] =
-    [Builtin { clsid: CLSID_STDGLOBALINTERFACETABLE, factory: &GIT_FACTORY, object: &GIT }];
+static BUILTINS: [Builtin; 4] = [
+    Builtin { clsid: CLSID_STDGLOBALINTERFACETABLE, factory: &GIT_FACTORY, make: make_git },
+    Builtin {
+        clsid: super::filedialog::CLSID_FILEOPENDIALOG,
+        factory: &OPEN_DIALOG_FACTORY,
+        make: super::filedialog::make_open,
+    },
+    Builtin {
+        clsid: super::filedialog::CLSID_FILESAVEDIALOG,
+        factory: &SAVE_DIALOG_FACTORY,
+        make: super::filedialog::make_save,
+    },
+    Builtin {
+        clsid: super::shelllink::CLSID_SHELLLINK,
+        factory: &SHELL_LINK_FACTORY,
+        make: super::shelllink::make,
+    },
+];
+
+/// The global interface table is one static object.
+fn make_git(iid: *const Guid, out: *mut u64) -> HRESULT {
+    git_query(&GIT as *const Static as u64, iid, out)
+}
 
 extern "win64" fn factory_query_method(this: u64, iid: *const Guid, out: *mut u64) -> HRESULT {
     static_query(this, &IID_ICLASSFACTORY, iid, out)
@@ -821,10 +843,7 @@ extern "win64" fn factory_create(
     let Some(b) = BUILTINS.iter().find(|b| b.factory as *const Static as u64 == this) else {
         return CLASS_E_CLASSNOTAVAILABLE;
     };
-    let object = b.object as *const Static as u64;
-    // SAFETY: the object's first method is its QueryInterface.
-    let f: QueryInterfaceFn = unsafe { core::mem::transmute(method(object, 0)) };
-    f(object, iid, out)
+    guarded(|| (b.make)(iid, out))
 }
 
 extern "win64" fn factory_lock(_this: u64, _lock: i32) -> HRESULT {
@@ -840,6 +859,12 @@ static FACTORY_VTABLE: VTable<5> = VTable([
 ]);
 
 static GIT_FACTORY: Static = Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
+static OPEN_DIALOG_FACTORY: Static =
+    Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
+static SAVE_DIALOG_FACTORY: Static =
+    Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
+static SHELL_LINK_FACTORY: Static =
+    Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
 
 fn builtin_factory(clsid: &Guid) -> Option<u64> {
     BUILTINS.iter().find(|b| b.clsid == *clsid).map(|b| b.factory as *const Static as u64)
