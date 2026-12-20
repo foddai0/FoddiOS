@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -159,6 +159,11 @@ build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
 build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtures/mingw/winhttp-inet.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $^ -o $@ -lwinhttp -lwininet -lurlmon
+
+# bcrypt, the CryptoAPI and crypt32: known answers, chains, DPAPI.
+build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lbcrypt -lcrypt32 -ladvapi32
 
 # Windows Sockets 2 and iphlpapi: an echo server for the network test.
 build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
@@ -784,6 +789,7 @@ test-boot: test-deps
 	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
+	  mmd -i build/disk-$$fw.img ::/CryptoTest; mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/CryptoTest/chain.pem; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
@@ -1021,8 +1027,13 @@ test-boot: test-deps
 	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" \
 	      "winhttp.exe: WinHTTP read 100000 bytes over HTTPS" "winhttp.exe: WinHTTP checks done" "winhttp.exe: WinINet read 100000 bytes over HTTPS" \
 	      "winhttp.exe: WinINet checks done" "winhttp.exe: URLDownloadToFile saved 100000 bytes" "winhttp.exe: All HTTP checks passed" \
-	      "winrun: winhttp.exe exited with code 70" || exit 1; \
-	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: winhttp.exe exited with code 70" \
+	      "crypto.exe: MD5, SHA-1, SHA-2 and HMAC match the known answers" "crypto.exe: AES ECB, CBC, GCM and PBKDF2 match the known answers" \
+	      "crypto.exe: random numbers from bcrypt, CryptGenRandom and RtlGenRandom" "crypto.exe: Base64 and hex text" \
+	      "crypto.exe: the test server's chain verifies for foddios.test only" "crypto.exe: certificate stores, names and chains" \
+	      "crypto.exe: DPAPI protects and unprotects, bound to its entropy" "crypto.exe: All cryptography checks passed" \
+	      "winrun: crypto.exe exited with code 71" || exit 1; \
+	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

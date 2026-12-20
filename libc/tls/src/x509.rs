@@ -49,6 +49,8 @@ pub struct Certificate<'a> {
     pub tbs: &'a [u8],
     pub sig_alg: SigAlg,
     pub signature: &'a [u8],
+    /// The serial number INTEGER's contents (big-endian).
+    pub serial: &'a [u8],
     /// Issuer and subject names, as their whole DER encoding (compared
     /// byte for byte).
     pub issuer: &'a [u8],
@@ -129,7 +131,7 @@ impl<'a> Certificate<'a> {
         if version != Some(&[0x02, 0x01, 0x02][..]) {
             return Err(Error::BadCertificate);
         }
-        tbs.expect(der::INTEGER)?; // serial number
+        let serial = tbs.expect(der::INTEGER)?;
         if sig_alg(tbs.expect(der::SEQUENCE)?)? != outer_alg {
             return Err(Error::BadCertificate);
         }
@@ -144,6 +146,7 @@ impl<'a> Certificate<'a> {
             tbs: tbs_el.raw,
             sig_alg: outer_alg,
             signature: &sig_bits[1..],
+            serial,
             issuer,
             subject,
             not_before,

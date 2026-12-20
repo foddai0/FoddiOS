@@ -666,6 +666,7 @@ dependencies = [
 name = "winrun"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-gfx",
  "foddi-image",
  "foddi-locale",

@@ -260,7 +260,9 @@ pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 1
 pub fn open(key: &[u8], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], expected: &[u8]) -> bool {
     let aes = Aes::new(key);
     // A tag may be cut to 12..16 bytes (SP 800-38D section 5.2.1.2).
-    if !(12..=16).contains(&expected.len()) || !ct_eq(&tag(&aes, nonce, aad, data)[..expected.len()], expected) {
+    if !(12..=16).contains(&expected.len())
+        || !ct_eq(&tag(&aes, nonce, aad, data)[..expected.len()], expected)
+    {
         return false;
     }
     ctr_xor(&aes, nonce, data);
@@ -452,7 +454,10 @@ mod tests {
         // Appendix C.1, C.2 (AES-192) and C.3, in both directions.
         for (key, cipher) in [
             ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-            ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
+            (
+                "000102030405060708090a0b0c0d0e0f1011121314151617",
+                "dda97ca4864cdfe06eaf70a0ec0d7191",
+            ),
             (
                 "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
                 "8ea2b7ca516745bfeafc49904b496089",

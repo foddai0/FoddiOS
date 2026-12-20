@@ -239,6 +239,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs, day 19: HTTP and HTTPS for programs through WinHTTP,
   WinINet and `URLDownloadToFile`, with certificates checked against the
   bundled roots.
+- Windows programs, day 20: cryptography through bcrypt (hashes, HMAC, AES,
+  PBKDF2, random numbers), the CryptoAPI and crypt32 (certificate stores,
+  chain checks, Base64), and DPAPI to keep a user's secrets.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

@@ -380,6 +380,8 @@ fn main() -> i32 {
     const WINHTTP_EXE: &[u8] = b"/boot/winhttp.exe";
     let winhttp_exe = text_object(WINHTTP_EXE, 0x5002_4000);
     let winhttp_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 12).expect("init: mint");
+    const CRYPTO_EXE: &[u8] = b"/boot/crypto.exe";
+    let crypto_exe = text_object(CRYPTO_EXE, 0x5002_5000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -974,6 +976,14 @@ fn main() -> i32 {
                 Grant::only(winhttp_net, rights::SEND | rights::GRANT),
             ],
             [WINHTTP_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
+        // bcrypt, the CryptoAPI and crypt32: known answers, the test
+        // server's certificate chain, DPAPI.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crypto_exe, rights::READ)],
+            [CRYPTO_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's
