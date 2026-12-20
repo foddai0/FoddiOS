@@ -789,7 +789,7 @@ extern "win64" fn GetNativeSystemInfo(info: *mut u8) {
 
 const LMEM_ZEROINIT: u32 = 0x40;
 
-extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
+pub(crate) extern "win64" fn LocalAlloc(flags: u32, size: usize) -> *mut u8 {
     HeapAlloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, size)
 }
 

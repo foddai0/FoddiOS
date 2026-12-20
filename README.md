@@ -154,7 +154,10 @@ model never leaves your computer.
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
-its backups is experimental and unaudited too. Do not rely on them to
+its backups is experimental and unaudited too. The cryptography offered to
+Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
+DPAPI's key is stored unencrypted in the user's registry hive and its data cannot
+be exchanged with Windows. Do not rely on them to
 protect real data. Remote administration (the web panel) and file sharing
 (SMB, NFS) are off until you turn them on in Settings > System. Please report vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md).
