@@ -32,8 +32,10 @@ and the cards with coordinates that assumed the bottom edge.
   vertical bar stacks the clock and the date and writes the keyboard
   layout under the tray icons. The bar at the top is slimmer (36 pixels)
   than at the bottom (48); on the sides it is 56 wide.
-- **The floating style** is a pill with round ends, centred on its edge
-  with a 10 pixel margin, a soft shadow and a light rim, over frosted
+- **The floating style** is a sheet with round corners (17 pixels; it
+  was a pill with a light rim until Valerio chose this shape on
+  2026-12-20), centred on its edge with a 10 pixel margin and a soft
+  shadow, over frosted
   glass (ADR-0070) with a lighter tint than the docked bar. Choosing it in
   Settings also turns on the one-colour icons, which the user can turn
   back.
@@ -53,13 +55,14 @@ and the cards with coordinates that assumed the bottom edge.
   button where it was: existing test coordinates still hold.
 - Seven more bits of the appearance code are in use (24–30); 31 is free.
 - **Soft icons (added 2026-12-20).** A third icon style between the
-  coloured tiles and the one-colour icons: the tile is a light tint of the
-  app's colour with a hairline of that colour (`ui::soft_tile`), and the
-  glyph is drawn in a shade of the colour (lighter in dark mode, deeper
-  in light mode), a little larger and with a thinner stroke
-  (`ui::soft_ink`). It was tried on a sheet of four styles first; which
-  style is the default is Valerio's choice, and until he makes it the
-  coloured tiles stay.
+  coloured tiles and the one-colour icons: the tile is a faint neutral
+  pane with a hairline (`ui::soft_tile`), and the glyph is drawn in a
+  shade of the app's colour (lighter in dark mode, deeper in light
+  mode), a little larger and with a thinner stroke (`ui::soft_ink`).
+  Valerio chose it from a sheet of four styles and then on the real
+  screen, with the floating bar at the bottom. Making that pair the
+  default is a step of its own, because the boot tests click the docked
+  bar.
 - Programs that draw their own icon tiles keep rounded squares until they
   call `ui::icon_radius`.
 - The design is FoddiOS's own: no artwork, icon or measurement is taken
