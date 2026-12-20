@@ -258,6 +258,9 @@ release moves it under its version when `develop` is merged into `main`.
   now holds 18, with the backup, virtual machine and local model services.
 
 ### Fixed
+- The virtual machine network test no longer fails now and then on a busy
+  build machine: each test guest keeps answering pings for 20 s after its
+  own, so a guest that started late still reaches it.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.
