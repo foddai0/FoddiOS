@@ -256,6 +256,11 @@ fn main() -> i32 {
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
+    // containersd's endpoint (containers, ADR-0056) and its network
+    // badge (56, after the ADR's number) for image pulls.
+    let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let containersd_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
         ipc::cap_mint(backupd_ep, rights::SEND | rights::GRANT, libfoddi::backup::BADGE_CLAUDE)
@@ -635,6 +640,17 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(llmd_ep, rights::RECV),
                 Grant::all(llmd_net),
+            ],
+            [0; 4],
+            true,
+        ),
+        // Containers (ADR-0056): the image store and image pulls.
+        Service::new(
+            "containersd",
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(containersd_ep, rights::RECV),
+                Grant::all(containersd_net),
             ],
             [0; 4],
             true,
