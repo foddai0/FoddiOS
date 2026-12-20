@@ -407,6 +407,12 @@ fn main() -> i32 {
     let hello32_exe = text_object(HELLO32_EXE, 0x5002_7000);
     const CRT32_EXE: &[u8] = b"/boot/crt32.exe";
     let crt32_exe = text_object(CRT32_EXE, 0x5002_8000);
+    const SEH32_EXE: &[u8] = b"/boot/seh32.exe";
+    let seh32_exe = text_object(SEH32_EXE, 0x5002_9000);
+    const THREADS32_EXE: &[u8] = b"/boot/threads32.exe";
+    let threads32_exe = text_object(THREADS32_EXE, 0x5002_a000);
+    const CXX32_EXE: &[u8] = b"/boot/cxx32.exe";
+    let cxx32_exe = text_object(CXX32_EXE, 0x5002_b000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -1057,6 +1063,27 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crt32_exe, rights::READ)],
             [CRT32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Structured exception handling in 32-bit code: the x86 SEH chain.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(seh32_exe, rights::READ)],
+            [SEH32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Threads of a 32-bit program: their own TEB, stack and TLS.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(threads32_exe, rights::READ)],
+            [THREADS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // C++ exceptions of a 32-bit Visual C++ program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(cxx32_exe, rights::READ)],
+            [CXX32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's
