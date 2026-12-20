@@ -20,7 +20,7 @@ use foddi_locale::time;
 use libfoddi::fs::Mount;
 use libfoddi::llm;
 use libfoddi::println;
-use libfoddi::syscall::{self, EEXIST, EIO, ENOENT};
+use libfoddi::syscall::{self, EEXIST, EIO, ENOENT, ENOMEM};
 
 use crate::tools::{self, HEALTHD, Out};
 use crate::{
@@ -431,18 +431,45 @@ fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static
         println!("claude-d: {name}: the local models service is not running");
         return Err(ENOENT);
     };
-    let info = m.load(model).map_err(|e| {
+    let info = m.load(model).inspect_err(|e| {
         println!("claude-d: {name}: the model {model} cannot be loaded (error {e})");
-        e
     })?;
-    let at = llm::put_record(m.buffer(), 0, llm::ROLE_SYSTEM, SYSTEM)
-        .and_then(|at| llm::put_record(m.buffer(), at, llm::ROLE_USER, question))
-        .ok_or(EIO)?;
-    // A low temperature: a diagnosis should not be inventive.
-    let (prompt, _) = m.chat(at, 200, LOCAL_MAX_TOKENS, 1)?;
+    // A small model's context may not hold the whole report: the incident
+    // comes first in the question, so its end (the oldest warnings) is cut
+    // until the rest fits.
+    let mut len = question.len();
+    let prompt = loop {
+        let part = &question[..len];
+        let at = llm::put_record(m.buffer(), 0, llm::ROLE_SYSTEM, SYSTEM)
+            .and_then(|at| llm::put_record(m.buffer(), at, llm::ROLE_USER, part))
+            .ok_or(EIO)?;
+        // A low temperature: a diagnosis should not be inventive.
+        match m.chat(at, 200, LOCAL_MAX_TOKENS, 1) {
+            Ok((prompt, _)) => break prompt,
+            Err(ENOMEM) if len > 512 => {
+                len /= 2;
+                while !question.is_char_boundary(len) {
+                    len -= 1;
+                }
+            }
+            Err(e) => {
+                println!(
+                    "claude-d: {name}: the incident does not fit the model's context ({} tokens)",
+                    info.ctx
+                );
+                return Err(e);
+            }
+        }
+    };
+    if len < question.len() {
+        println!(
+            "claude-d: {name}: the report was cut from {} to {len} bytes to fit the model's context ({} tokens)",
+            question.len(),
+            info.ctx
+        );
+    }
     println!(
-        "claude-d: asking {name} for a diagnosis on this computer ({} bytes of context, {prompt} tokens)",
-        question.len()
+        "claude-d: asking {name} for a diagnosis on this computer ({len} bytes of context, {prompt} tokens)"
     );
     let mut text = Collected { len: 0 };
     loop {
@@ -454,10 +481,6 @@ fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static
         let usage = Usage { input: prompt, cache_write: 0, cache_read: 0, output: p.tokens };
         account::record_for(disk, Feature::Diagnosis, Provider::Local, model, &usage);
         if p.state == llm::STATE_FULL && p.tokens == 0 {
-            println!(
-                "claude-d: {name}: the incident does not fit the model's context ({} tokens)",
-                info.ctx
-            );
             return Err(EIO);
         }
         if p.state == llm::STATE_IDLE {

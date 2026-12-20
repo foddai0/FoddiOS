@@ -91,7 +91,13 @@ ready does the work and the next ones stand in. Provider kinds:
 - `anthropic`: Claude through the Anthropic API with the user's API key from the Console. Never
   a subscription sign-in, never another product's client (ADR-0011).
 - `local`: a model run by `llmd` on the computer (ADR-0055). No key, no cost per token, nothing
-  leaves the computer.
+  leaves the computer. `claude-d` reaches `llmd` with its own badge (3), loads the model file
+  the agent names from `FoddiOS/models` and asks it with the same system text and question as
+  a service, a low temperature and at most 256 tokens of answer; the tokens go into the ledger
+  at no cost. Limits, all said on the page that adds the agent: `claude-d` serves nobody else
+  while the model writes; loading the agent's model replaces the one open in the Models app;
+  when the report does not fit the model's context its end (the oldest warnings) is cut by
+  halves until it does, and the log says so.
 - `openai`, `moonshot`, `custom`: services with an OpenAI-compatible chat completions API,
   reached at the host the user enters, with the user's own key for that service. Only official,
   documented APIs.
@@ -144,6 +150,9 @@ the providers the page offers (OpenAI, Moonshot AI); a host of the user's choice
    cache and repeat detection in `claude-d`; Settings > AI agents > Usage and budget.
 2. OpenAI-compatible client, `llmd` as a provider, pages to add providers and assign tasks,
    the user's own price for a model that is not listed.
+   Done for the diagnosis of incidents: the Settings page Agents and tasks, and a model on
+   this computer as an agent. Still open: the other tasks through the routes, the user's own
+   price.
    First part done: `foddi-chatapi` and the diagnosis through the agents of the analysis
    task, with the next agent of the route standing in when one fails. In a request to an
    OpenAI-compatible service the answer limit
