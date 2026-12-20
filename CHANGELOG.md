@@ -248,7 +248,8 @@ release moves it under its version when `develop` is merged into `main`.
   so none of it can reach a Claude diagnosis of the journal.
 - What goes to Claude for a diagnosis or a system tool also loses unquoted
   paths on the user's volumes (`/disk/...`, `/usb/...`, `/vol2/...`) and on
-  Windows drives (`C:\...`), and quoted Windows paths (LEG11, ADR-0042).
+  Windows drives (`C:\...`), spaces included, and paths in double quotes
+  (LEG11, ADR-0042).
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".

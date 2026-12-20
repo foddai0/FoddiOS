@@ -34,8 +34,10 @@ const ROOTS: [&[u8]; 2] = [b"/disk/", b"/usb/"];
 
 /// Length of an unquoted path of the user's starting at `b` (0 if none):
 /// a volume path (`/disk/x`, `/usb/x`, `/vol2/x`; not the bare root and not
-/// `FoddiOS/` under it) or a Windows drive path (`C:\x`, `C:/x`), up to a
-/// space, a quote, a bracket or a separator; a final `.` or `:` stays.
+/// `FoddiOS/` under it) or a Windows drive path (`C:\x`, `C:/x`). A path
+/// may hold spaces, so it ends only at a line end, a quote, a closing
+/// bracket, `,` `;` `|` `>`, or ` (` or `: `; a final `.`, `:` or space
+/// stays.
 fn path_at(b: &[u8]) -> usize {
     let root = if let Some(r) = ROOTS.iter().find(|r| b.starts_with(r)) {
         r.len()
@@ -55,19 +57,28 @@ fn path_at(b: &[u8]) -> usize {
         return 0;
     };
     let rest = &b[root..];
-    if rest.starts_with(b"FoddiOS/") || rest.starts_with(b"FoddiOS\\") {
-        return 0;
-    }
-    let mut len = rest
-        .iter()
-        .position(|&c| {
-            c.is_ascii_whitespace() || matches!(c, b'\'' | b'"' | b')' | b']' | b',' | b';')
+    let mut len = (0..rest.len())
+        .find(|&k| {
+            let c = rest[k];
+            matches!(c, b'\n' | b'\r' | b'\'' | b'"' | b')' | b']' | b',' | b';' | b'|' | b'>')
+                || (c == b' ' && rest.get(k + 1) == Some(&b'('))
+                || (c == b':' && rest.get(k + 1) == Some(&b' '))
         })
         .unwrap_or(rest.len());
-    while len > 0 && matches!(rest[len - 1], b'.' | b':') {
+    while len > 0 && matches!(rest[len - 1], b'.' | b':' | b' ' | b'\t') {
         len -= 1;
     }
+    let path = &rest[..len];
+    if (path.starts_with(b"FoddiOS/") || path.starts_with(b"FoddiOS\\")) && !has_dotdot(path) {
+        return 0;
+    }
     if len == 0 { 0 } else { root + len }
+}
+
+/// Whether a path climbs out of its folder (`..`), which would defeat the
+/// exception for FoddiOS's own files.
+fn has_dotdot(path: &[u8]) -> bool {
+    path.windows(2).any(|w| w == b"..")
 }
 
 /// Writes `text` into `out` with MAC addresses masked, `user` (when two
@@ -114,16 +125,19 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             i += user.len();
             continue;
         }
-        if b[i] == b'\'' {
-            // A quoted path: 'Downloads/x.pdf' or '/Disk/x'.
-            if let Some(len) = b[i + 1..].iter().position(|&c| c == b'\'' || c == b'\n') {
+        if b[i] == b'\'' || b[i] == b'"' {
+            // A quoted path: 'Downloads/x.pdf', '/disk/x' or "C:\a b\x".
+            let q = b[i];
+            if let Some(len) = b[i + 1..].iter().position(|&c| c == q || c == b'\n') {
                 let inner = &b[i + 1..i + 1 + len];
-                let closed = b.get(i + 1 + len) == Some(&b'\'');
+                let closed = b.get(i + 1 + len) == Some(&q);
                 let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
-                if closed && pathlike && !inner.starts_with(b"FoddiOS/") {
-                    if !put(b"'", &mut n)
+                let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
+                if closed && pathlike && !system {
+                    let quote = [q];
+                    if !put(&quote, &mut n)
                         || !put(PATH_REMOVED.as_bytes(), &mut n)
-                        || !put(b"'", &mut n)
+                        || !put(&quote, &mut n)
                     {
                         break;
                     }
@@ -133,8 +147,7 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             }
         }
         // An unquoted path, at the start of a word.
-        let starts_word =
-            i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'(' | b'[' | b'=' | b'"');
+        let starts_word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'/');
         if starts_word {
             let len = path_at(&b[i..]);
             if len > 0 {
@@ -213,7 +226,17 @@ mod tests {
         );
         assert_eq!(
             core::str::from_utf8(&o[..n]).unwrap(),
-            "xnote.exe: saved 27 bytes to <path removed>\nfs-check: <path removed> (dir), <path removed> b. <path removed>: ok"
+            "xnote.exe: saved 27 bytes to <path removed>\nfs-check: <path removed> (dir), <path removed>: ok"
+        );
+        // Spaces inside paths, double quotes, paths after punctuation, and
+        // a way out of the FoddiOS folder.
+        let (o, n) = run(
+            "a C:\\Users\\Mario Rossi\\cartella clinica.pdf\nb \"C:\\Program Files\\x.pdf\" ok\nfs-check:/disk/P\n<C:\\x.txt>\n/disk/FoddiOS/../Privato/x\n'FoddiOS/../y/z'\n/disk/FoddiOS/log then /disk/Privato",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "a <path removed>\nb \"<path removed>\" ok\nfs-check:<path removed>\n<<path removed>>\n<path removed>\n'<path removed>'\n/disk/FoddiOS/log then <path removed>"
         );
         // Roots, system files and other text are left alone.
         let (o, n) = run(
