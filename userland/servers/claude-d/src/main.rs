@@ -779,6 +779,73 @@ fn main() -> i32 {
                         );
                         Ok(())
                     }
+                    CLAUDE_AGENTS => {
+                        reply.data[0] = account::write_agents(buf) as u64;
+                        let mut with_key = 0u64;
+                        for slot in 0..foddi_agents::route::PROVIDERS as u8 {
+                            if keys::has(slot) {
+                                with_key |= 1 << slot;
+                            }
+                        }
+                        reply.data[1] = with_key;
+                        Ok(())
+                    }
+                    CLAUDE_SET_AGENTS => {
+                        if badge != SETTINGS_BADGE {
+                            return Err(libfoddi::syscall::EPERM);
+                        }
+                        let text = buf.get(..msg.data[0] as usize).ok_or(EINVAL)?;
+                        let text = core::str::from_utf8(text).map_err(|_| EINVAL)?;
+                        let forget = account::set_agents(&mut disk, text)?;
+                        for slot in 1..foddi_agents::route::PROVIDERS as u8 {
+                            if forget & (1 << slot) != 0 && keys::has(slot) {
+                                keys::remove(&mut disk, slot)?;
+                                println!(
+                                    "claude-d: agent {slot} changed service: its key is forgotten"
+                                );
+                            }
+                        }
+                        println!("claude-d: agents and tasks saved");
+                        Ok(())
+                    }
+                    CLAUDE_SET_AGENT_KEY => {
+                        if badge != SETTINGS_BADGE {
+                            return Err(libfoddi::syscall::EPERM);
+                        }
+                        // Slot 0 is Claude: its key goes through
+                        // CLAUDE_SET_KEY, which checks it first.
+                        let slot = msg.data[0] as usize;
+                        let len = msg.data[1] as usize;
+                        let agent = account::agent(slot)
+                            .filter(|a| slot > 0 && a.kind != foddi_agents::Provider::Local);
+                        if agent.is_none() || len > buf.len() {
+                            // The key does not stay in the shared buffer.
+                            wipe(buf);
+                            return Err(EINVAL);
+                        }
+                        if len == 0 {
+                            keys::remove(&mut disk, slot as u8)?;
+                            println!("claude-d: key of agent {slot} removed");
+                            return Ok(());
+                        }
+                        let k = buf.get_mut(..len).ok_or(EINVAL)?;
+                        let ok = len <= foddi_agents::keys::KEY_MAX
+                            && k.iter().all(|b| b.is_ascii_graphic());
+                        let saved =
+                            if ok { keys::set(&mut disk, slot as u8, k) } else { Err(EINVAL) };
+                        wipe(k);
+                        match saved {
+                            Ok(()) => println!("claude-d: key of agent {slot} saved"),
+                            Err(ENODEV) => {
+                                println!(
+                                    "claude-d: no disk, key of agent {slot} kept until restart"
+                                );
+                                reply.data[0] = 1;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                        Ok(())
+                    }
                     CLAUDE_CONFIRM => {
                         let s = session.as_mut().filter(|_| owner == badge).ok_or(EINVAL)?;
                         match &mut s.phase {

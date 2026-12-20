@@ -8,8 +8,8 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms games
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -38,14 +38,14 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
 all: iso
 
@@ -60,6 +60,13 @@ $(TEST_KEYS): tools/mktestkeys.sh
 	tools/mktestkeys.sh build/test-keys >/dev/null 2>&1
 test-keys: $(TEST_KEYS)
 
+# Stand-in GSP firmware files and licence for the NVIDIA driver's
+# download test (ADR-0049): random bytes, never NVIDIA's files.
+NVGPU_TEST := build/nvgpu-test/manifest
+$(NVGPU_TEST): tools/nvgen/mktestfw.py
+	rm -rf build/nvgpu-test
+	python3 tools/nvgen/mktestfw.py build/nvgpu-test
+
 $(LLM_FIXTURES): tools/llm/mktiny.py
 	mkdir -p build/llm
 	python3 tools/llm/mktiny.py build/llm
@@ -70,7 +77,7 @@ llm-fixtures: $(LLM_FIXTURES)
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
 
-userland: $(TEST_KEYS)
+userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
 
 # What the installer and the updater copy to a disk, besides the initrd
@@ -154,6 +161,11 @@ build/win/fonts.exe: userland/win/fixtures/mingw/fonts.c
 build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lws2_32
+
+# WinHTTP, WinINet and URLDownloadToFile against the test servers.
+build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtures/mingw/winhttp-inet.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $^ -o $@ -lwinhttp -lwininet -lurlmon
 
 # Windows Sockets 2 and iphlpapi: an echo server for the network test.
 build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
@@ -261,6 +273,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -307,8 +320,8 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
-  move:-2000,-2000 move:415,127 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
-  move:-2000,-2000 move:913,227 press release until:about_exited wait:1 \
+  move:-2000,-2000 move:415,117 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
+  move:-2000,-2000 move:913,217 press release until:about_exited wait:1 \
   move:-2000,-2000 move:605,185 press release until:Benvenuto'_minimized wait:0.5 \
   move:-2000,-2000 move:552,776 press release until:Benvenuto'_shown wait:0.5 \
   move:-2000,-2000 move:552,776 press release wait:1.5 dump:build/screen-minimized-$$fw.ppm \
@@ -404,7 +417,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:1025,613 press release until:settings:_optimization_on,_suggestions_only wait:0.3 \
   move:-2000,-2000 move:1022,200 press release until:settings:_optimization_finished wait:0.5 \
   move:-2000,-2000 move:262,474 press release until:settings:_page_agents wait:0.5 \
-  move:-2000,-2000 move:780,454 press release until:settings:_page_usage wait:0.5 \
+  move:-2000,-2000 move:950,454 press release until:settings:_page_usage wait:0.5 \
   move:-2000,-2000 move:681,342 press release until:settings:_AI_budget_50_cent wait:1 dump:build/screen-settings-usage-$$fw.ppm \
   $(APPEARANCE_SCRIPT) \
   ctrl-spc wait:1 d i spc n u o v o spc l a spc c a r t e l l a ret until:claude:_answer_done wait:1 \
@@ -644,7 +657,8 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # app to the stand-in service of tools/nethelper.py. The Calculator (window
 # content at 326,80) adds 12 + 30 from the keyboard, switches to Scientific
 # and works out 2^10 - sqrt(9) (1.021 in Italian). Weather (content at
-# 72,80) looks up "cagliari", opens the first place, saves it with the
+# 72,80) looks up "cagliari", opens the first place, scrolls down to the
+# hour-by-hour list, saves it with the
 # star, opens the map, switches to the temperature layer, clicks a point
 # and asks for the forecast there; the host then checks the saved place in
 # FoddiOS/weather.conf.
@@ -656,6 +670,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   app:weather until:weather:_ready wait:1 \
   move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
   move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:500,600 wheel:8 until:weather:_page_scrolled_to wait:1 dump:build/screen-weather-hours-$$fw.ppm \
   move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
   move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
@@ -746,6 +761,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
+	@$(MAKE) --no-print-directory test-readonly
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -770,6 +786,23 @@ test-host: $(LLM_FIXTURES)
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model
 # checks and the Models app's chat (ADR-0055) add about three minutes.
+# Container images pulled from the stand-in registry of tools/nethelper.py
+# during the desktop boot (ADR-0056): a good image twice (the second time
+# from the store), one with a damaged layer and one whose layer would
+# write outside its tree.
+CONTAINER_TEST_IMAGES := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
+	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1
+CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
+	"containersd: pulling registry.foddios.test:8456/test/hello:1" \
+	"containersd: the registry asks for a token from auth.foddios.test:8456" \
+	"containersd: index, picked linux/amd64 manifest sha256:" \
+	"containersd: layer 2 of 2: " \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 0 reused, " \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 8 files)" \
+	"containersd: registry.foddios.test:8456/test/hello:1 starts with: /app/hello --ciao" \
+	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
+	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
+
 test-boot: test-deps
 	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
 	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
@@ -783,11 +816,13 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
+	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
+	      $(CONTAINER_TEST_LINES) \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
@@ -798,7 +833,7 @@ test-boot: test-deps
 	      "models: ready, 3 in the catalog, 2 on the disk" "models: loaded tiny-" "models: asked (" "models: answer done (" \
 	      "display: ready (1280x800)" "timed: ready, time zone Europe/Rome, automatic time" "timed: time server 10.0.2.2:10123" \
 	      "timed: synced with 10.0.2.2:10123 (10.0.2.2, stratum 2), offset +30" "ps2: keyboard ready" "ps2: mouse ready" "shell: ready" "shell: language it" "shell: name 'Valerio' language it" \
-	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,108" \
+	      "shell: desktop ready" "welcome: ready" "on App(4)" "about: ready" "display: window 'Informazioni su FoddiOS' at 315,98" \
 	      "about: closed" "shell: about exited with code 0" "display: window 'Benvenuto' minimized" "display: window 'Benvenuto' shown" "on App(0)" \
 	      "files: renamed 'Nuova cartella' to 'Progetti'" "files: open Disk:/Progetti (0 items)" \
 	      "files: renamed 'Nuovo documento di testo.txt' to 'nota.txt'" "files: viewing 'Vision.txt'" \
@@ -1013,11 +1048,15 @@ test-boot: test-deps
 	      "shell.exe: dropped files read" "shell.exe: All shell checks passed" "winrun: shell.exe exited with code 67" \
 	      "winsock.exe: FoddiOS Sockets 2.2 over netd" "winsock.exe: foddios.test is 10.0.2.2" "winsock.exe: lookups done" \
 	      "winsock.exe: fetched " "winsock.exe: select and a non-blocking socket" "winsock.exe: address helpers and errors" \
-	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" || exit 1; \
-	  ! grep -aq "winsock.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" \
+	      "winhttp.exe: WinHTTP read 100000 bytes over HTTPS" "winhttp.exe: WinHTTP checks done" "winhttp.exe: WinINet read 100000 bytes over HTTPS" \
+	      "winhttp.exe: WinINet checks done" "winhttp.exe: URLDownloadToFile saved 100000 bytes" "winhttp.exe: All HTTP checks passed" \
+	      "winrun: winhttp.exe exited with code 70" || exit 1; \
+	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
+	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
@@ -1067,7 +1106,7 @@ test-boot: test-deps
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=200 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=260 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
@@ -1100,7 +1139,7 @@ test-boot: test-deps
 	  mtype -i build/disk-$$fw.img "::/fs-check/Renamed folder/nota con un nome lungo.txt" | grep -q "Scritto da FoddiOS" || exit 1; \
 	  python3 tools/check-screen.py build/screen-welcome-$$fw.ppm 420,600=1c1b1f has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-desktop-$$fw.ppm has=6383c6 has=242328 || exit 1; \
-	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,214=242328 || exit 1; \
+	  python3 tools/check-screen.py build/screen-dragged-$$fw.ppm 850,204=242328 || exit 1; \
 	  python3 tools/check-screen.py build/screen-minimized-$$fw.ppm 400,300!=1c1b1f 400,300!=242328 723,762=14b8a6 || exit 1; \
 	  QEMU_TIMEOUT=150 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(BARE_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "ACPI power button: ready" "devmgr: started ahci" "ahci: 6 port(s), no SATA disk" "devmgr: no network card found" \
@@ -1121,10 +1160,11 @@ test-boot: test-deps
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
 	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
-	      "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
+	      "weather: page scrolled to" "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
 	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
 	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-map-$$fw.ppm has=6383c6 || exit 1; \
 	  mtype -i build/disk-apps-$$fw.img ::/FoddiOS/weather.conf | grep -q '^place=Cagliari|Sardegna, Italia|39.23|9.12' || { echo "weather.conf: no saved place"; exit 1; }; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
@@ -1282,6 +1322,7 @@ test-boot: test-deps
 	      "net-check: local: HTTP/1.1 200 OK" "net-check: local: body: Ciao dall'host!" \
 	      "netd: loss test: dropping data segments to and from port 8098" "net-check: bulk: 20000000 bytes received intact" \
 	      "net-check: bulk: upload of 4000000 bytes: server says OK 4000000" \
+	      "netd: loss test: congestion window cut to " "netd: loss test: 4000012 bytes sent and acknowledged, congestion window cut " \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \
@@ -1290,6 +1331,9 @@ test-boot: test-deps
 	      "net-check: https-aes256: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes256: HTTP 200 with" \
 	      "net-check: https-tls12-aes256: TLS 1.2 handshake ok, certificate valid for foddios.test" "net-check: https-tls12-aes256: HTTP 200 with" \
 	      "net-check: https-untrusted: HTTPS failed: certificate not issued by a trusted authority" "net-check: echo server served 3 connections" "net-check: done" \
+	      "gpu-check: the driver waits for the licence, nothing downloaded" "gpu-check: licence declined, nothing downloaded" \
+	      "gpu-check: acceptance of a different text refused" "nvgpu: nvidia/ga102/gsp/gsp-570.144.bin refused: 300000 bytes, checksum wrong" \
+	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" \
 	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
 	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
@@ -1370,30 +1414,46 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^action taken: the program was ended automatically" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 2 220 0 0 60 52000 0$$" || { echo "FAIL: the two diagnoses (leak, idle program) are not in the usage ledger"; exit 1; }; \
 	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
-	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" || exit 1; \
-	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
-	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
-	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
+	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
+	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
+	      move:-2000,-2000 move:856,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
+	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
+	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
+	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
+	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
+	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
+	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
+	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
+	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0$$" || { echo "FAIL: the diagnosis is not assigned to the new agent first"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -v "^budget " > build/agents-$$fw.conf; mcopy -o -i build/disk-health-$$fw.img build/agents-$$fw.conf ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
 	    "claude-d: usage diagnosis second-model: 210 input (0 cached, 0 written to the cache), 25 output" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis went to Claude, not to the agent of the analysis task"; exit 1; }; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: a key in the serial log"; exit 1; }; \
-	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is still on the disk as text"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "$$(cat build/test-keys/second-agent-key)" || { echo "FAIL: a key is readable in the key store"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis custom second-model 1 210 0 0 25 3350000 1$$" || { echo "FAIL: the second agent's diagnosis is not in the usage ledger"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Secondo's diagnosis:" || { echo "FAIL: the report does not name the agent"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^Diagnosis (second stand-in): a leak" || { echo "FAIL: the second agent's request was malformed"; exit 1; }; \
 	  printf 'provider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=refused-model host=second.test path=/v1\nroute analysis 1 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
 	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
@@ -1511,6 +1571,30 @@ test-boot: test-deps
 	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
+	done
+
+# The hardware test session (`readonlydisks`, ADR-0049): a live boot with a
+# SATA disk kept writable at the QEMU level; FoddiOS reads it, refuses the
+# file checks' writes, and the image must come out byte for byte unchanged.
+# Under UEFI, OVMF (with no variable store of its own in these tests) saves
+# its variables as NvVars on the FAT volume before FoddiOS starts, so there
+# the files are compared instead, without NvVars.
+test-readonly: $(DISK)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ro-$$fw.img; \
+	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-ro-$$fw.img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/readonlytest.iso $$fw timeout \
+	    "devmgr: hardware test session: the disks are read only" "devmgr: 1 disk(s) on 1 disk controllers, read only" \
+	    "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write check '" "fs-check: done" || exit 1; \
+	  if [ $$fw = bios ]; then \
+	    cmp -s $(DISK) build/disk-ro-$$fw.img || { echo "FAIL: the read-only session changed the disk"; exit 1; }; \
+	    echo "    $$fw: the disk is byte for byte unchanged"; \
+	  else \
+	    rm -rf build/ro-before build/ro-after; mkdir -p build/ro-before build/ro-after; \
+	    mcopy -s -i $(DISK) ::/ build/ro-before/ && mcopy -s -i build/disk-ro-$$fw.img ::/ build/ro-after/ && rm -f build/ro-after/NvVars; \
+	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
+	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
+	  fi; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
@@ -1764,7 +1848,7 @@ test-release: release-iso $(DISK)
 	  echo "release image ($$fw): ok"; \
 	done
 
-lint: $(TEST_KEYS)
+lint: $(TEST_KEYS) $(NVGPU_TEST)
 	@v=$$(cat VERSION); \
 	  grep -q "^version = \"$$v\"" kernel/Cargo.toml && grep -q "VERSION: &str = \"$$v\"" libc/libfoddi/src/lib.rs \
 	  || { echo "lint: VERSION ($$v) differs from kernel/Cargo.toml or libfoddi::VERSION"; exit 1; }

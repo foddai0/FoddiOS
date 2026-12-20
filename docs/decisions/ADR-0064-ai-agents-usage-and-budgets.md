@@ -125,12 +125,19 @@ place still opens: there is no rollback protection.
 
 ### Privacy and the providers' terms
 Each provider gets only what the task it was assigned sends, already redacted as ADR-0042
-describes. The Settings page that adds a provider will show where the data goes and under whose
-terms before anything is sent, as the Claude connect screen does; it does not exist yet. Until
-then a provider other than Claude can only be added by editing `FoddiOS/agents.conf` by hand,
-with no notice from the system. Provider and model names are used only to say which service the user
-connected; FoddiOS stays independent of all of them, and the trademark notice in About will list
-each provider added.
+describes. Settings > AI agents > Agents and tasks adds a provider (OpenAI, Kimi by Moonshot AI,
+or any host with a compatible API) and, on the same form and before the agent and its key are
+saved, shows where the requests go: the company and what its terms and privacy policy say, as
+read on the date shown (`CHECKED` in `userland/apps/settings/src/providers.rs`; read the
+providers' pages again when that text is touched), or, for a host of the user's choice, that
+FoddiOS does not know who runs it. The save button says "I understand: save". The page offers
+only the task the system really routes today (the diagnosis of incidents) and says that the
+others still use Claude. A key never follows its slot to another service: `claude-d` forgets it
+when the slot's kind, host or path changes (`Config::keys_to_forget`). A provider written into
+`FoddiOS/agents.conf` by hand still gets no notice from the system. Provider and model names are used only to say which service the user
+connected; FoddiOS stays independent of all of them, and the trademark notice in About names
+the providers the page offers (OpenAI, Moonshot AI); a host of the user's choice is covered by
+"Other names are trademarks of their owners".
 
 ## Steps
 1. (this change) `foddi-agents`; usage in `foddi-claude`; ledger, budget, cheaper models, prompt

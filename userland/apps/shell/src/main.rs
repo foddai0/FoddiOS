@@ -19,7 +19,8 @@
 //! Settings), 13 = the time service `timed` (SEND and GRANT, passed on to
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
-//! Local models app). Start argument 0: the system slot (0
+//! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
+//! Settings only, ADR-0049). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -82,6 +83,8 @@ pub const BACKUP: ipc::Handle = 15;
 pub const VMS: ipc::Handle = 16;
 /// The local model service (`llmd`), passed on to the Local models app.
 pub const LLMD: ipc::Handle = 17;
+/// The NVIDIA driver (ADR-0049): passed on to Settings and to nothing else.
+pub const NVGPU: ipc::Handle = 18;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

@@ -7,7 +7,7 @@ These rules apply to every contributor, human or AI.
 - **The OS user interface is bilingual: English (default) and Italian.** User-visible strings are never hard-coded; they go through the localization catalogs in `locale/` (from milestone M10).
 
 ## Project rules
-- Everything is written from scratch: no code from Linux, BSD, Minix, SerenityOS, Redox or other kernels. Study specs and papers, do not copy code.
+- Everything is written from scratch: no code from Linux, BSD, Minix, SerenityOS, Redox or other kernels. Study specs and papers, do not copy code. NVIDIA's MIT-licensed GPU documentation and headers may be used as described in ADR-0049.
 - Read `VISION.md`, `ARCHITECTURE.md` and `ROADMAP.md` before starting work. `ROADMAP.md` is the one roadmap of the project: every milestone has an area (Core, Desktop, AI, Windows, Server/NAS, VM) and a status. Whenever it changes (a milestone added, moved or finished), update the website's `/roadmap` page (`foddai0/foddios-website`, `src/content/roadmap.ts`) the same day so the two match. Important decisions go into `docs/decisions/ADR-xxxx-*.md`.
 - Pull requests target `develop`; `main` only gets release merges, tagged `vX.Y.Z` (ADR-0022, CONTRIBUTING.md). Add a `CHANGELOG.md` line under "Unreleased".
 - One milestone at a time, on a branch `mN-name`, merged through a PR once `make lint` and the full `make test` (BIOS and UEFI) pass locally on the PR's head commit (`tools/local-gate.sh`; GitHub Actions no longer runs on push, see CONTRIBUTING.md). Tag `mN` after merge.

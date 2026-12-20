@@ -23,6 +23,7 @@ pub mod folders;
 pub mod fonts;
 pub mod gdi32;
 pub mod iconapi;
+pub mod inet;
 pub mod iphlpapi;
 pub mod kernel32;
 pub mod msvcrt;
@@ -41,8 +42,11 @@ pub mod synch;
 pub mod sysinfo;
 pub mod timeapi;
 pub mod ucrt;
+pub mod urlmon;
 pub mod user32;
 pub mod version;
+pub mod winhttp;
+pub mod wininet;
 pub mod winposapi;
 pub mod winsock;
 
@@ -91,6 +95,9 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "ws2_32.dll", lookup: winsock::lookup },
     Dll { name: "wsock32.dll", lookup: winsock::lookup },
     Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
+    Dll { name: "winhttp.dll", lookup: winhttp::lookup },
+    Dll { name: "wininet.dll", lookup: wininet::lookup },
+    Dll { name: "urlmon.dll", lookup: urlmon::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.

@@ -148,6 +148,24 @@ impl Config {
         }
     }
 
+    /// The slots whose saved key must be forgotten when `new` replaces
+    /// this configuration (bit `n` for slot `n`): the agent is gone, or it
+    /// now names another service. A key is for one service only: it must
+    /// never follow the slot to a different host.
+    pub fn keys_to_forget(&self, new: &Config) -> u8 {
+        let mut mask = 0;
+        for slot in 0..PROVIDERS {
+            let Some(old) = &self.agents[slot] else { continue };
+            let same = new.agents[slot]
+                .as_ref()
+                .is_some_and(|n| n.kind == old.kind && n.host == old.host && n.path == old.path);
+            if !same {
+                mask |= 1 << slot;
+            }
+        }
+        mask
+    }
+
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
         let mut w = crate::Out::new(out);
         let _ = writeln!(w, "budget daily={} monthly={}", self.caps.daily, self.caps.monthly);
@@ -269,6 +287,24 @@ mod tests {
         route security 1 0\n\
         route repair 3 1 0\n\
         route optimization 0\n";
+
+    #[test]
+    fn a_key_never_follows_its_slot_to_another_service() {
+        let old = Config::parse(FILE);
+        // Only the model changes: the key stays.
+        let renamed = Config::parse(&FILE.replace("kimi-k3", "kimi-k4"));
+        assert_eq!(old.keys_to_forget(&renamed), 0);
+        // Another host, another path, another kind, or no agent: it goes.
+        let moved = Config::parse(&FILE.replace("api.moonshot.ai", "example.org"));
+        assert_eq!(old.keys_to_forget(&moved), 1 << 1);
+        let path = Config::parse(&FILE.replace("path=/v1", "path=/v2"));
+        assert_eq!(old.keys_to_forget(&path), 1 << 1);
+        let kind = Config::parse(&FILE.replace("kind=local", "kind=custom"));
+        assert_eq!(old.keys_to_forget(&kind), 1 << 3);
+        let mut gone = old;
+        gone.remove(1);
+        assert_eq!(old.keys_to_forget(&gone), 1 << 1);
+    }
 
     fn slots(c: &Config, t: Task) -> Vec<usize> {
         c.agents_for(t).map(|(s, _)| s).collect()

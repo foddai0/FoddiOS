@@ -241,7 +241,8 @@ extern "C" fn kmain() -> ! {
     };
     // "updatetest": the boot tests' update server and key. "textmode":
     // no desktop, the log stays on the screen (the hardware report for
-    // machines where the desktop cannot be used yet).
+    // machines where the desktop cannot be used yet). "readonlydisks": the
+    // hardware test session, the internal disks are read only (ADR-0049).
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),
@@ -252,7 +253,8 @@ extern "C" fn kmain() -> ! {
             | (has_flag("healthtest") as u64) << 6
             | (has_flag("server") as u64) << 7
             | (has_flag("vmlinuxtest") as u64) << 8
-            | (has_flag("vmmdtest") as u64) << 9,
+            | (has_flag("vmmdtest") as u64) << 9
+            | (has_flag("readonlydisks") as u64) << 10,
     );
 
     kprintln!();
@@ -276,7 +278,7 @@ extern "C" fn kmain() -> ! {
 /// network test; bits 60-61 give the system slot (0 live from the ISO,
 /// 1 slot A, 2 slot B of an installed system), bit 59 the update test,
 /// bit 58 text mode, bit 57 the virtual machine network test, bit 56 the
-/// IPv6-only network test.
+/// IPv6-only network test, bit 55 the health test, bit 54 the server console, bit 53 the Linux VM test, bit 52 read-only disks.
 fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
@@ -322,7 +324,7 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     // 59, text mode (bit 3) in 58, the VM network test (bit 4) in 57, the
     // IPv6-only network test (bit 5) in 56, the health test (bit 6) in 55,
     // the server console (bit 7) in 54, the Linux VM test (bit 8) in 53,
-    // the VM manager test (bit 9) in 52.
+    // the VM manager test (bit 9) in 52, read-only disks (bit 10) in 51.
     args[3] |= (slot_flags & 3) << 60
         | (slot_flags >> 2 & 1) << 59
         | (slot_flags >> 3 & 1) << 58
@@ -331,7 +333,8 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         | (slot_flags >> 6 & 1) << 55
         | (slot_flags >> 7 & 1) << 54
         | (slot_flags >> 8 & 1) << 53
-        | (slot_flags >> 9 & 1) << 52;
+        | (slot_flags >> 9 & 1) << 52
+        | (slot_flags >> 10 & 1) << 51;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) if text_mode => {
             log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));

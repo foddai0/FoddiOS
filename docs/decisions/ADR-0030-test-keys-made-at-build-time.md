@@ -31,8 +31,9 @@ flag them and they look like leaked keys.
 ## Consequences
 
 - Each build machine has its own test root and test update key. An image
-  built on one machine trusts that machine's test root and test key; both
-  are still used only for `foddios.test` and with `updatetest` on the
-  kernel command line, as before.
+  built on one machine trusts that machine's test root and test key: the
+  root only for hosts under the reserved `.test` domain (the boot tests'
+  servers; llmd and winrun), the key only with `updatetest` on the kernel
+  command line.
 - `make distclean` (or removing `build/`) makes new keys at the next build.
 - Building needs `openssl`, which the tests already needed.

@@ -1,0 +1,210 @@
+# ADR-0049: A driver for NVIDIA GPUs (`nvgpu`)
+
+- Status: accepted (2026-12-17). Valerio chose option 1 of "How the NVIDIA
+  source may be used": written by us, NVIDIA's code read only as a guide.
+
+## Context
+
+FoddiOS draws through the firmware framebuffer (UEFI GOP, handed over by
+Limine) and, in QEMU, through `drivers/virtio-gpu` (ADR-0008, ADR-0009). On a
+real PC the GOP framebuffer works on any card but is stuck at the resolution
+the firmware picked, has one screen, no refresh-rate control and no
+acceleration. Valerio asked for a real driver for NVIDIA cards, starting with
+the card in his own PC, because NVIDIA is the hardest vendor: if FoddiOS can
+drive an NVIDIA GPU, Intel and AMD will be easier.
+
+His PC (read on 2026-12-17, read only): NVIDIA GeForce RTX 3060 Ti, PCI
+`10de:2489`, chip GA104 (Ampere), 8 GB GDDR6, a 3440x1440 monitor.
+
+### What is available
+
+- **NVIDIA open GPU kernel modules**
+  (https://github.com/NVIDIA/open-gpu-kernel-modules). Their `COPYING` says
+  the files are MIT "except where noted otherwise", and dual MIT/GPLv2 only
+  when linked into a Linux kernel module. Out of about 2,940 files with SPDX
+  tags, 2,936 are MIT. The exceptions are a GPL-2.0-or-later file in
+  `kernel-open/nvidia-uvm`, a Mellanox header in `kernel-open/nvidia-peermem`,
+  an Apache-2.0 LLVM header, and bundled BSD code (libspdm/cryptlib,
+  softfloat, x86emu). The driver supports Turing (RTX 20) and later only, and
+  on those chips almost all of the work is done by the **GSP**, a RISC-V
+  processor on the card that runs NVIDIA's "GSP-RM" firmware. The host driver
+  boots the GSP and then talks to it through RPC messages in shared memory.
+- **open-gpu-doc** (https://github.com/NVIDIA/open-gpu-doc, MIT): published
+  register manuals, display class headers and documents.
+- **GSP firmware** (`gsp_ga10x.bin` and others, in linux-firmware under
+  `LICENCE.nvidia`). It may be redistributed only unmodified, with its licence,
+  "solely for use on operating systems distributed under the terms of an
+  OSI-approved open source license" (§2.1.2). That covers FoddiOS (MIT). It
+  may not be reverse engineered, decompiled, disassembled or translated
+  (§2.1.3). The firmware is signed and checked by the card. The RPC interface
+  is tied to one firmware version, so the driver must speak exactly the
+  version it loads.
+- **The proprietary Windows driver** is out of scope. It is a WDDM kernel
+  driver, its licence forbids reverse engineering and modified binaries, and
+  running it would need a large part of the Windows kernel. FoddiOS's Windows
+  layer (ADR-0013) runs user programs, not kernel drivers.
+
+### The legal review (2026-12-17)
+
+The legal reviewer (ADR-0043) found the plan **OK with fixes**:
+
+- MIT allows FoddiOS to use and rewrite the NVIDIA-authored files, but a port
+  or a translation into Rust is a *derivative work*. Each such file must keep
+  NVIDIA's copyright and the MIT notice, and the component must be listed in
+  `docs/THIRD_PARTY.md` and `NOTICES.txt`. "MIT" does not make the code ours.
+- Never use the GPL, Mellanox, Apache or BSD files listed above, and never
+  read nouveau or nova (both GPL) while writing `nvgpu`.
+- The firmware is not MIT. Never commit it to git, never modify or
+  disassemble it, never try to get around its signature. The safer way is to
+  download it at install time or at first boot from linux-firmware, pinned to
+  the version the driver speaks, and check its hash. Shipping it unmodified in
+  the ISO with `LICENCE.nvidia` in `NOTICES.txt` is also allowed.
+- Trademarks: the driver is called `nvgpu`. No "NVIDIA", "GeForce" or "RTX" in
+  product, app or package names, no NVIDIA logo, no NVIDIA green. Descriptive
+  text is fine ("driver for NVIDIA GeForce RTX 20-series and later GPUs"),
+  with "NVIDIA, GeForce and RTX are trademarks of NVIDIA Corporation. FoddiOS
+  is not affiliated with or endorsed by NVIDIA." in `docs/THIRD_PARTY.md`,
+  the README, the website and the About window.
+- MIT gives no patent licence; the risk is low for a non-commercial project.
+  `LICENCE.nvidia` has a US export clause: mention it in the README export
+  note when the firmware is first fetched or shipped.
+
+This is an automated review, not legal advice.
+
+## How the NVIDIA source may be used
+
+`CLAUDE.md` says "everything is written from scratch: no code from Linux,
+BSD, ... or other kernels". NVIDIA's driver is kernel-driver code from another
+project, so the rule covers it. Two ways are legally fine:
+
+1. **Recommended: written from the documentation, with generated register
+   tables.** `nvgpu` is new Rust code written from open-gpu-doc. The
+   open-gpu-kernel-modules source is read the way a specification is read, for
+   the interfaces that open-gpu-doc does not describe (the GSP boot sequence,
+   the layout of the RPC messages, register offsets), without translating its
+   functions. Register and structure definitions are generated by a tool from
+   the MIT headers (`src/common/inc/swref/published`, open-gpu-doc), and each
+   generated file carries NVIDIA's notice, like the generated fonts and icons.
+   The rule in `CLAUDE.md` gets one sentence: "NVIDIA's MIT-licensed GPU
+   documentation and headers may be used as described in ADR-0049."
+2. **A port of the Resource Manager into Rust.** Faster for some parts, but a
+   large share of FoddiOS's graphics stack becomes NVIDIA-derived code with
+   NVIDIA's notice on each file, and `CLAUDE.md`, the README and this ADR must
+   say that the "from scratch" rule has an exception.
+
+Valerio chose option 1 on 2026-12-17, and `CLAUDE.md` has the sentence above.
+
+## Decision
+
+A new user-space driver, `drivers/nvgpu`, started by `devmgr` for NVIDIA cards
+of the Turing generation and later (vendor `10de`, display class `0300`).
+Older cards keep the GOP framebuffer. The driver talks to the display server
+through the same output protocol as virtio-gpu (`docs/abi/display.md`), so
+several screens, arrangement and the main screen work as they do in QEMU.
+
+It is built in three milestones:
+
+| # | Milestone | What | Done when |
+|---|-----------|------|-----------|
+| G1 | Detection and GSP boot | BAR mapping and the chip id, VRAM size from the card, the firmware fetched and checked by hash, the GSP booted (FWSEC, booter and the RISC-V core), the RPC channel opened, the GPU's name and memory read from GSP-RM and shown in Settings > About; inactive and harmless when no NVIDIA card is present | On the RTX 3060 Ti, booted from a USB stick, Settings > About shows the card and 8 GB read from the GSP; in QEMU `make test` still passes, and the driver runs only in the network boot test, without a card |
+| G2 | Modesetting | Display engine through GSP-RM: monitors and their modes (EDID), native resolution and refresh rate, several monitors, hot-plug, the display server's outputs | On the RTX 3060 Ti the desktop runs at 3440x1440 at the monitor's native refresh rate, and a second monitor is arranged in Settings > Displays |
+| G3 | Acceleration | VRAM memory manager, GPU channels, copy engine; the display server composes with GPU copies instead of the CPU; groundwork for 3D (shaders and Vulkan stay in "Later") | On the RTX 3060 Ti, dragging a window over a 3440x1440 desktop uses the copy engine, and the frame time is measured lower than with CPU composition |
+
+### Testing
+
+QEMU cannot emulate an NVIDIA GPU, so `make test` can only check that FoddiOS
+boots unchanged with no NVIDIA card, that the firmware fetch and hash check
+work against a stand-in server, and that the RPC message encoder and decoder
+match recorded messages. The real check of each milestone needs real hardware:
+FoddiOS booted from a USB stick on a PC with a Turing or later card. On
+Valerio's PC that means choosing the USB stick in the boot menu. The live
+system is meant not to write to the internal disks, but today it can mount a
+FAT32 volume it finds (ADR-0018) and run automatic optimization (ADR-0031).
+For the hardware tests the ISO's boot menu has an entry, "FoddiOS:
+hardware test (internal disks are read only)", which boots with
+`readonlydisks`: devmgr puts the disk multiplexer in front of every disk
+controller (SATA, NVMe, RAID, virtio), even a single one, and it refuses
+every write and TRIM with `EROFS`, whoever asks (files, the journal, the
+installer, disk optimization). `make test-readonly` boots it with a writable
+disk image and checks that the image comes out byte for byte unchanged.
+USB disks are not covered: they are served by the xHCI driver, not by the
+multiplexer, so the USB stick FoddiOS boots from stays writable. The mode
+covers what FoddiOS writes; it does not cover the disks' own firmware (for
+example SMART counters) or the PC's firmware settings. The QEMU test covers
+SATA; NVMe, RAID and virtio go through the same multiplexer code. The hardware test is the one step only he can do, and he decides
+when.
+
+### The firmware download (G1 step 3b)
+
+FoddiOS never ships NVIDIA's firmware; the driver downloads it, and only
+with the user's agreement to the licence it comes with:
+
+- The driver's endpoint goes from init through devmgr to `nvgpu`
+  (`libfoddi::gpu`); devmgr drops its own hold after the scan, so without a
+  supported card the calls fail at once (`EPIPE`) and Settings shows no
+  NVIDIA section. The driver gets netd under its own badge (9), and no
+  file system access: nothing is written to disk.
+- Nothing goes over the network until the user asks to see the licence
+  (`GPU_FETCH_LICENCE`). The driver then downloads `LICENCE.nvidia` from
+  linux-firmware at the pinned commit (gitlab.com, HTTPS with the built-in
+  roots) and checks its size and SHA-256 against `foddi_nvgpu::firmware`,
+  so the text shown is exactly the one the hash names. Settings shows the
+  whole text (`GPU_READ_LICENCE`) with Accept and Decline, and a line saying
+  that accepting downloads about 64 MB from gitlab.com.
+- Accepting sends the SHA-256 of the text that was shown (`GPU_ACCEPT`); the
+  driver refuses any other value, so a firmware download can only follow
+  acceptance of the pinned licence. Declining downloads nothing.
+- The four files then go into memory (16 MiB objects mapped back to back,
+  each file at a page boundary); a file is refused if it is larger than
+  listed or its size or SHA-256 differ at the end, and the request can be
+  repeated.
+- The firmware is used as downloaded, unmodified, and stays in memory; it is
+  downloaded again at each boot (G1 keeps no copy, so nothing is
+  redistributed and no licence record is needed on disk yet). Whether to
+  remember the acceptance and keep a copy on an installed system is decided
+  with the Settings page (step 3c), with a new legal review.
+- Who accepts (step 3c): only the user, by a click in Settings > About >
+  Graphics card. init gives the driver's capability to the shell, which
+  passes it on to Settings and to no other program: not to claude-d or
+  Claude's tools (which can open apps but not click in them), not to the
+  web panel or any script. Claude may explain the licence but never
+  accepts it. The one exception is `gpu-check`, which runs only in the
+  network boot test of non-release images, against the stand-in licence;
+  init never starts it in a release image. The page shows the licence whole, in English as published
+  (a line in the user's language says so), with Decline and Accept;
+  Accept stays disabled until the text has been scrolled to its end, and
+  sends the SHA-256 of the bytes on screen. Before the first contact the
+  page says that showing the licence connects to gitlab.com; next to the
+  buttons it gives the size of the download for the chip, says that it
+  repeats at every start while no copy is kept, and that the licence has
+  US export restrictions and California law.
+- Test: under the network boot test devmgr starts the driver without a card
+  (a stand-in GA104) against a stand-in server in `tools/nethelper.py`
+  (port 8450) that serves random files and a stand-in licence made at build
+  time by `tools/nvgen/mktestfw.py`, and corrupts every other download of
+  the GSP image. `gpu-check` checks the order: nothing is downloaded before
+  the licence is shown, an acceptance before that or of another text is
+  refused, declining downloads nothing, a corrupted file is refused, and
+  the second try verifies all four files.
+
+## Consequences
+
+- The largest driver in FoddiOS. G1 alone is estimated at 25–35 days, G2 at
+  15–25, G3 at 30–45. Firmware updates will need driver updates, because the
+  RPC interface is version-locked.
+- A new third-party component in `docs/THIRD_PARTY.md` (NVIDIA's MIT headers,
+  and the firmware with `LICENCE.nvidia` once it is fetched or shipped), and
+  the trademark note in the places listed above.
+- On the website and the roadmap these milestones are `next` until work
+  starts. Nothing about NVIDIA support is described as available before it
+  works on real hardware.
+- The work also prepares Intel and AMD drivers: the display-server side, the
+  firmware fetch and the hardware-test routine are shared.
+- FoddiOS runs on one processor core today; SMP comes with M20. G1 (the GSP
+  boot) and G2 (modesetting) do not need it. G3 does: GPU composition is
+  worth measuring only once the display server and the driver can run on
+  their own cores, so G3 starts after M20's SMP.
+- A virtio-gpu 3D milestone (G0, planned on the virtual machines side) builds
+  the generic pieces a GPU driver needs: GPU memory shared with programs,
+  command queues and fences. G3 reuses them instead of making NVIDIA-only
+  ones.

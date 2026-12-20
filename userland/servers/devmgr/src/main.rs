@@ -10,7 +10,14 @@
 //! 7 = the display server endpoint with the GPU badge (for the GPU driver),
 //! 8 = system control (to give the GPU driver the display's priority),
 //! 9 = the display server endpoint with the input badge (for USB keyboards
-//! and mice), 10 = the USB disk's block endpoint (for the USB driver).
+//! and mice), 10 = the USB disk's block endpoint (for the USB driver),
+//! 11 = netd with the NVIDIA driver's badge and 12 = the NVIDIA driver's
+//! endpoint (RECV), both for the NVIDIA driver (ADR-0049).
+//!
+//! Start arguments: 1 = text mode (a short device list), 2 = the internal
+//! disks are read only (the hardware test session), 3 = 1 under the
+//! network boot test (the NVIDIA driver is started without a card,
+//! against the test firmware server).
 //!
 //! Disks: one driver per disk controller (virtio-blk, AHCI, NVMe). With a
 //! single controller its driver serves the block endpoint itself; with
@@ -44,6 +51,8 @@ const DISPLAY_GPU: Handle = 7;
 const SYSTEM: Handle = 8;
 const DISPLAY_INPUT: Handle = 9;
 const USB_BLOCK_ENDPOINT: Handle = 10;
+const NVGPU_NET: Handle = 11;
+const NVGPU_ENDPOINT: Handle = 12;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -61,6 +70,7 @@ const VIRTIO_BLK_LEGACY: u32 = 0x1001;
 const VIRTIO_NET_LEGACY: u32 = 0x1000;
 /// Modern (virtio 1.x) GPU: 0x1040 + device type 16.
 const VIRTIO_GPU: u32 = 0x1050;
+const NVIDIA_VENDOR: u32 = 0x10de;
 const CONFIG_ADDRESS: u16 = 0xcf8;
 const CONFIG_DATA: u16 = 0xcfc;
 
@@ -537,6 +547,68 @@ fn start_virtio_gpu(bus: u8, dev: u8, func: u8) {
     }
 }
 
+/// Starts the NVIDIA driver (ADR-0049) with the first 64 KiB of BAR0, where
+/// the boot registers are. The BAR is not sized (that would turn memory
+/// decoding off while the firmware framebuffer in another BAR is on the
+/// screen): every NVIDIA card's BAR0 is at least 16 MiB.
+fn start_nvgpu(bus: u8, dev: u8, func: u8, device: u32) {
+    if NVGPU_STARTED.load(Ordering::Relaxed) {
+        println!("devmgr: nvgpu: only the first NVIDIA card is driven");
+        return;
+    }
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: nvgpu: card without a register BAR, skipped");
+        return;
+    };
+    let size = 0x10000u64;
+    // Memory decoding on (it already is when the card drives the screen).
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    if command & 0x2 == 0 {
+        write(bus, dev, func, 0x04, command | 0x2);
+    }
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map nvgpu registers: error {e}");
+            return;
+        }
+    };
+    let address = (bus as u64) << 8 | (dev as u64) << 3 | func as u64;
+    spawn_nvgpu(
+        &[Grant::all(NVGPU_NET), Grant::only(NVGPU_ENDPOINT, rights::RECV), Grant::all(mem)],
+        [size, device as u64, address, 0],
+        &format_args!("for {bus:02x}:{dev:02x}.{func}"),
+    );
+}
+
+static NVGPU_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn spawn_nvgpu(grants: &[Grant], args: [u64; 4], what: &core::fmt::Arguments) {
+    match process::spawn("nvgpu", grants, args) {
+        Ok(p) => {
+            NVGPU_STARTED.store(true, Ordering::Relaxed);
+            println!("devmgr: started nvgpu (pid {}) {what}", process::pid(p));
+        }
+        Err(e) => println!("devmgr: cannot start nvgpu: error {e}"),
+    }
+}
+
+/// After the scan: under the network boot test, starts the NVIDIA driver
+/// without a card (it stands in for one). Then drops devmgr's own hold
+/// on the driver's endpoint, so that without a driver Settings' calls fail
+/// at once (no NVIDIA card) instead of waiting.
+fn finish_nvgpu(test: bool) {
+    if test && !NVGPU_STARTED.load(Ordering::Relaxed) {
+        spawn_nvgpu(
+            &[Grant::all(NVGPU_NET), Grant::only(NVGPU_ENDPOINT, rights::RECV)],
+            [0, 0, 0, 1],
+            &format_args!("without a card (boot test)"),
+        );
+    }
+    let _ = libfoddi::ipc::cap_close(NVGPU_ENDPOINT);
+    let _ = libfoddi::ipc::cap_close(NVGPU_NET);
+}
+
 /// Sets up plain MSI (for devices without MSI-X): one message, the
 /// vector's address and data, INTx off. Returns the interrupt capability.
 fn enable_msi(bus: u8, dev: u8, func: u8) -> Option<Handle> {
@@ -696,6 +768,9 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
             " (Broadcom NetXtreme II: no driver yet; use an Intel gigabit card)"
         }
         (0x02, _) => " (no driver yet)",
+        (0x03, _) if vendor == NVIDIA_VENDOR => {
+            " (NVIDIA: nvgpu identifies Turing and later cards; the screen stays on the firmware framebuffer)"
+        }
         (0x0c, 0x03) => match interface {
             0x00 => " (UHCI, USB 1: no driver yet)",
             0x10 => " (OHCI, USB 1: no driver yet)",
@@ -708,13 +783,14 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
 }
 
 fn main() -> i32 {
-    let [mode, summary, ..] = libfoddi::start_args();
+    let [mode, summary, readonly, net_test] = libfoddi::start_args();
     if mode == NO_DEVICE {
         return serve_no_device();
     }
     if mode == DISK_MUX {
-        return blkmux::serve(summary as usize);
+        return blkmux::serve(summary as usize, readonly != 0);
     }
+    let readonly = readonly != 0;
     // In text mode the log is read on the screen: list only what matters
     // for running FoddiOS (storage, network, display, USB).
     let summary = summary != 0;
@@ -788,6 +864,9 @@ fn main() -> i32 {
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_GPU {
                     start_virtio_gpu(bus, dev, func);
                 }
+                if id & 0xffff == NVIDIA_VENDOR && c == 0x03 {
+                    start_nvgpu(bus, dev, func, id >> 16);
+                }
                 // xHCI: serial bus, USB, programming interface 0x30.
                 if (c, sc, (class >> 8) as u8) == (0x0c, 0x03, 0x30) {
                     start_xhci(bus, dev, func, id & 0xffff);
@@ -804,7 +883,9 @@ fn main() -> i32 {
         disk_controllers.rotate_right(1);
         disk_controllers[0] = Some(DiskController::Ahci(bus, dev, func));
     }
-    start_disks(&disk_controllers);
+    start_disks(&disk_controllers, readonly);
+    // Release images (ADR-0050) have no test trust paths.
+    finish_nvgpu(net_test == 1 && option_env!("FODDIOS_RELEASE").is_none());
     // One driver serves the NIC endpoint: virtio-net if there is one,
     // otherwise the first Intel gigabit card.
     if !NIC_STARTED.load(Ordering::Relaxed)
@@ -844,8 +925,10 @@ const MAX_DISK_CONTROLLERS: usize = 4;
 const DISK_MUX: u64 = 0x6d75_7864_6973_6b73;
 
 /// Starts a driver for each disk controller: the only one serves the
-/// block endpoint, several are joined by the multiplexer.
-fn start_disks(controllers: &[Option<DiskController>]) {
+/// block endpoint, several are joined by the multiplexer. With `readonly`
+/// (the hardware test session, ADR-0049) the multiplexer always stands in
+/// front, even of one driver, and refuses every write.
+fn start_disks(controllers: &[Option<DiskController>], readonly: bool) {
     let list = || controllers.iter().flatten();
     let n = list().count();
     let start = |c: &DiskController, ep: Handle| match *c {
@@ -854,7 +937,13 @@ fn start_disks(controllers: &[Option<DiskController>]) {
         DiskController::Nvme(b, d, f) => start_nvme(b, d, f, ep),
         DiskController::Megaraid(b, d, f) => start_megaraid(b, d, f, ep),
     };
-    if n <= 1 {
+    if n == 0 {
+        return;
+    }
+    if readonly {
+        println!("devmgr: hardware test session: the disks are read only");
+    }
+    if n == 1 && !readonly {
         if let Some(c) = list().next() {
             start(c, BLOCK_ENDPOINT);
         }
@@ -868,7 +957,11 @@ fn start_disks(controllers: &[Option<DiskController>]) {
         drivers += 1;
         grants[drivers] = Grant::only(ep, rights::SEND | rights::GRANT);
     }
-    match process::spawn("devmgr", &grants[..1 + drivers], [DISK_MUX, drivers as u64, 0, 0]) {
+    match process::spawn(
+        "devmgr",
+        &grants[..1 + drivers],
+        [DISK_MUX, drivers as u64, u64::from(readonly), 0],
+    ) {
         Ok(p) => println!("devmgr: {drivers} disk controllers, joined by pid {}", process::pid(p)),
         Err(e) => println!("devmgr: cannot start the disk multiplexer: error {e}"),
     }
