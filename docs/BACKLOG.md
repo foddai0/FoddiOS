@@ -138,7 +138,7 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 
 ## Legal review follow-ups for A14 step 2 (ADR-0064)
 
-- Website footer: name OpenAI and Moonshot AI in the non-affiliation sentence, as About and the README Trademarks section do since the Agents and tasks page.
+- Website footer: name NVIDIA, OpenAI and Moonshot AI in the non-affiliation sentence, as About and the README Trademarks section do since the Agents and tasks page.
 - The optimization switch (`settings.opt.claude.desc`) names the assigned service once optimization follows the routes; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
 - Read each provider's pages again before a release and when `providers.rs` is touched (the notices carry the date they were checked, 2026-12-19); add a provider's prices only with the exact source page.
 - Agents and tasks: let the user reopen an agent's where-your-data-goes notice from its row (today it is shown only when the agent is added). The serial message "waits for Claude's diagnosis" should name the agent asked.

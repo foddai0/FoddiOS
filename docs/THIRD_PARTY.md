@@ -42,12 +42,14 @@ installed systems and update packages carry it too.
 ## Trademarks
 
 FoddiOS is an independent project. It is not affiliated with, endorsed or
-sponsored by Anthropic, PBC, Microsoft Corporation or NVIDIA Corporation.
-Claude and Anthropic are trademarks of Anthropic, PBC. Windows is a trademark
-of the Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
-NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
-trademarks of Docker, Inc. in the United States and/or other countries.
-GitHub is a trademark of GitHub, Inc. GitLab is a trademark of GitLab Inc. Qwen is a trademark of Alibaba Cloud.
-Hugging Face and SmolLM are trademarks of Hugging Face, Inc. FoddiOS is not
+sponsored by Anthropic, PBC, Microsoft Corporation, NVIDIA Corporation,
+OpenAI or Moonshot AI. Claude and Anthropic are trademarks of Anthropic, PBC.
+Windows is a trademark of the Microsoft group of companies. NVIDIA, GeForce
+and RTX are trademarks of NVIDIA Corporation. Docker and Docker Hub are
+trademarks or registered trademarks of Docker, Inc. in the United States
+and/or other countries. GitHub is a trademark of GitHub, Inc. GitLab is a
+trademark of GitLab Inc. Qwen is a trademark of Alibaba Cloud. Hugging Face
+and SmolLM are trademarks of Hugging Face, Inc. OpenAI is a trademark of
+OpenAI; Kimi and Moonshot AI are trademarks of their owners. FoddiOS is not
 affiliated with or endorsed by them. Other names are trademarks of their
 owners and are used only to describe compatibility.

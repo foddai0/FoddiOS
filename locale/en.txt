@@ -24,7 +24,7 @@ about.kernel.value = Microkernel written in Rust
 about.screen = Screen
 about.uptime = Running for
 about.language = Language
-about.trademarks = FoddiOS is an independent project, not affiliated with or endorsed by Anthropic, Microsoft, OpenAI or Moonshot AI. Claude is a trademark of Anthropic, PBC. Windows is a trademark of Microsoft. Other names are trademarks of their owners.
+about.trademarks = FoddiOS is an independent project, not affiliated with or endorsed by Anthropic, Microsoft, NVIDIA, OpenAI or Moonshot AI. Claude is a trademark of Anthropic, PBC. Windows is a trademark of Microsoft. Other names are trademarks of their owners.
 about.ok = OK
 
 
