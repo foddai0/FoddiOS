@@ -49,6 +49,8 @@ pub struct Certificate<'a> {
     pub tbs: &'a [u8],
     pub sig_alg: SigAlg,
     pub signature: &'a [u8],
+    /// The serial number INTEGER's contents (big-endian).
+    pub serial: &'a [u8],
     /// Issuer and subject names, as their whole DER encoding (compared
     /// byte for byte).
     pub issuer: &'a [u8],
@@ -129,7 +131,7 @@ impl<'a> Certificate<'a> {
         if version != Some(&[0x02, 0x01, 0x02][..]) {
             return Err(Error::BadCertificate);
         }
-        tbs.expect(der::INTEGER)?; // serial number
+        let serial = tbs.expect(der::INTEGER)?;
         if sig_alg(tbs.expect(der::SEQUENCE)?)? != outer_alg {
             return Err(Error::BadCertificate);
         }
@@ -144,6 +146,7 @@ impl<'a> Certificate<'a> {
             tbs: tbs_el.raw,
             sig_alg: outer_alg,
             signature: &sig_bits[1..],
+            serial,
             issuer,
             subject,
             not_before,
@@ -245,7 +248,8 @@ impl<'a> Certificate<'a> {
         false
     }
 
-    fn check_time(&self, now: i64) -> Result<(), Error> {
+    /// `Expired` unless `now` (seconds since 1970) is within the validity.
+    pub fn check_time(&self, now: i64) -> Result<(), Error> {
         if now < self.not_before || now > self.not_after {
             return Err(Error::Expired);
         }
@@ -294,6 +298,63 @@ pub fn each_cert(blob: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Largest number of certificates the server may send.
 pub const MAX_CHAIN: usize = 10;
 
+/// A certification path found by [`build_path`]: indexes into the
+/// chain given (`order[..len]`, the leaf first), and the root that signed
+/// the last of them.
+#[derive(Clone, Copy)]
+pub struct Path<'r> {
+    pub order: [usize; MAX_CHAIN],
+    pub len: usize,
+    pub root: &'r [u8],
+}
+
+/// Finds a path from `chain[0]` up to one of `roots` (concatenated DER)
+/// through the other certificates of `chain` (in any order), checking
+/// each intermediate's validity at `now` and its CA constraints. The leaf
+/// itself is not checked here (see [`verify_chain`]).
+pub fn build_path<'r>(chain: &[&[u8]], now: i64, roots: &'r [u8]) -> Result<Path<'r>, Error> {
+    let leaf_der = *chain.first().ok_or(Error::BadCertificate)?;
+    let mut current = Certificate::parse(leaf_der)?;
+    let mut path = Path { order: [0; MAX_CHAIN], len: 1, root: &[] };
+    let mut used = [false; MAX_CHAIN];
+    used[0] = true;
+    for depth in 0..MAX_CHAIN {
+        // Signed by a root?
+        for root_der in each_cert(roots) {
+            let Ok(root) = Certificate::parse(root_der) else {
+                continue;
+            };
+            if root.subject == current.issuer && current.signed_by(&root.key) {
+                path.root = root_der;
+                return Ok(path);
+            }
+        }
+        // Otherwise by one of the other certificates.
+        let mut next = None;
+        for (i, der) in chain.iter().enumerate().take(MAX_CHAIN) {
+            if used[i] {
+                continue;
+            }
+            let Ok(cand) = Certificate::parse(der) else {
+                continue;
+            };
+            if cand.subject == current.issuer && current.signed_by(&cand.key) {
+                cand.check_time(now)?;
+                cand.check_ca(depth)?;
+                used[i] = true;
+                if path.len < MAX_CHAIN {
+                    path.order[path.len] = i;
+                    path.len += 1;
+                }
+                next = Some(cand);
+                break;
+            }
+        }
+        current = next.ok_or(Error::UnknownIssuer)?;
+    }
+    Err(Error::UnknownIssuer)
+}
+
 /// Checks a server's certificate chain (`chain[0]` is its own
 /// certificate, the others may come in any order) for `host` at time
 /// `now` (seconds since 1970) against the roots in `roots` (concatenated
@@ -313,39 +374,8 @@ pub fn verify_chain<'a>(
     if !leaf.server_auth {
         return Err(Error::BadCertificate);
     }
-    let mut current = leaf;
-    let mut used = [false; MAX_CHAIN];
-    used[0] = true;
-    for depth in 0..MAX_CHAIN {
-        // Signed by a root?
-        for root_der in each_cert(roots) {
-            let Ok(root) = Certificate::parse(root_der) else {
-                continue;
-            };
-            if root.subject == current.issuer && current.signed_by(&root.key) {
-                return Ok(leaf);
-            }
-        }
-        // Otherwise by one of the certificates the server sent.
-        let mut next = None;
-        for (i, der) in chain.iter().enumerate() {
-            if used[i] {
-                continue;
-            }
-            let Ok(cand) = Certificate::parse(der) else {
-                continue;
-            };
-            if cand.subject == current.issuer && current.signed_by(&cand.key) {
-                cand.check_time(now)?;
-                cand.check_ca(depth)?;
-                used[i] = true;
-                next = Some(cand);
-                break;
-            }
-        }
-        current = next.ok_or(Error::UnknownIssuer)?;
-    }
-    Err(Error::UnknownIssuer)
+    build_path(chain, now, roots)?;
+    Ok(leaf)
 }
 
 #[cfg(test)]

@@ -5,12 +5,14 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod bcrypt;
 pub mod choose;
 pub mod com;
 pub mod comctl32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
+pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
 pub mod dwm;
@@ -98,6 +100,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "winhttp.dll", lookup: winhttp::lookup },
     Dll { name: "wininet.dll", lookup: wininet::lookup },
     Dll { name: "urlmon.dll", lookup: urlmon::lookup },
+    Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
+    Dll { name: "crypt32.dll", lookup: crypt32::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
@@ -135,7 +139,7 @@ fn shell32_lookup(name: &[u8]) -> Option<usize> {
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name).or(match name {
+    advapi32::lookup(name).or_else(|| bcrypt::advapi::lookup(name)).or(match name {
         b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
         b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
         _ => None,

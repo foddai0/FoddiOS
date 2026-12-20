@@ -15,7 +15,7 @@ use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::{Error, x509};
 use libfoddi::syscall;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../../../build/test-keys/root.der");
+pub(super) static TEST_ROOT: &[u8] = include_bytes!("../../../../../build/test-keys/root.der");
 
 /// Redirects followed before giving up (`ERROR_*_REDIRECT_FAILED`).
 const MAX_REDIRECTS: usize = 10;
@@ -128,7 +128,7 @@ fn split_host_port(a: &str, default: u16) -> Option<(&str, u16)> {
     }
 }
 
-fn is_test_host(host: &str) -> bool {
+pub(super) fn is_test_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
     h == "test" || h.ends_with(".test")
 }

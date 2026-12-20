@@ -81,6 +81,12 @@ release moves it under its version when `develop` is merged into `main`.
   order. Before an agent is saved the page says where the requests go and
   under whose terms. The key goes straight into the encrypted store and is
   forgotten when the agent is removed or pointed at another service.
+- A model on this computer as an AI agent (ADR-0064, ADR-0055): Agents and
+  tasks can add a local model by its file name; an incident it is given is
+  diagnosed on the machine, with nothing sent and no charge. If the model
+  cannot answer, the incident goes to the next agent of the task, which may
+  be a service, under that agent's notice. A report too long for the model's
+  context is cut at its end.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
@@ -285,6 +291,15 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs, day 19: HTTP and HTTPS for programs through WinHTTP,
   WinINet and `URLDownloadToFile`, with certificates checked against the
   bundled roots.
+- Windows programs, day 20: cryptography through bcrypt (hashes, HMAC, AES,
+  PBKDF2, random numbers), the CryptoAPI and crypt32 (certificate stores,
+  chain checks, Base64), and DPAPI (experimental and unaudited; its key is
+  kept unencrypted in the user's registry hive, so it is only as safe as
+  the disk's access rules).
+- Windows programs, day 21: the first 32-bit (x86) programs run. The
+  kernel offers 32-bit code a segment of its own, and winrun loads PE32
+  images below 4 GiB and calls the system for them through thunks
+  (ADR-0081).
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
@@ -293,10 +308,17 @@ release moves it under its version when `develop` is merged into `main`.
 - The Task Manager's network capability is look-only (SEC8): netd answers
   it only for the traffic counters and the status, and refuses every other
   request, so the Task Manager cannot open connections.
+- Buttons and segmented controls drawn by the shared toolkit
+  (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
   share one frame, the page is a rounded sheet set into it, each section
   has a quieter title with one line that says what the page is for, and
   cards are rounder.
+- The terminal no longer copies file and folder names to the system log
+  (LEG10): the paths given to `cd`, `ls` and `cat` and the names of
+  unknown commands are left out of the log, and what `pwd`, `cd`, `ls`,
+  `cat` and `ps` print, error messages included, is logged only as counts,
+  so none of it can reach a Claude diagnosis of the journal.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".

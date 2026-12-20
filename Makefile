@@ -38,12 +38,12 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -166,6 +166,16 @@ build/win/winsock.exe: userland/win/fixtures/mingw/winsock.c
 build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtures/mingw/winhttp-inet.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $^ -o $@ -lwinhttp -lwininet -lurlmon
+
+# A 32-bit program made by hand with nasm (no 32-bit linker needed).
+build/win/calc32.exe: userland/win/fixtures/pe32/calc32.asm
+	mkdir -p build/win
+	nasm -f bin -o $@ $<
+
+# bcrypt, the CryptoAPI and crypt32: known answers, chains, DPAPI.
+build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lbcrypt -lcrypt32 -ladvapi32
 
 # Windows Sockets 2 and iphlpapi: an echo server for the network test.
 build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
@@ -551,9 +561,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
-  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  l s ret until:terminal:_ls_showed wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_pwd_showed \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  c a t spc n o t a dot t x t ret wait:0.5 c a t spc m a n c a ret until:terminal:_cat_showed wait:0.5 p s ret until:terminal:_ps_showed wait:1 \
   q u a n t i spc f i l e spc h o ret until:terminal:_>_Questo_non wait:0.5 s until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm \
   $(TIME_SCRIPT)
 
@@ -813,6 +823,7 @@ test-boot: test-deps
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
+	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
@@ -1051,8 +1062,15 @@ test-boot: test-deps
 	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" \
 	      "winhttp.exe: WinHTTP read 100000 bytes over HTTPS" "winhttp.exe: WinHTTP checks done" "winhttp.exe: WinINet read 100000 bytes over HTTPS" \
 	      "winhttp.exe: WinINet checks done" "winhttp.exe: URLDownloadToFile saved 100000 bytes" "winhttp.exe: All HTTP checks passed" \
-	      "winrun: winhttp.exe exited with code 70" || exit 1; \
-	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: winhttp.exe exited with code 70" \
+	      "crypto.exe: MD5, SHA-1, SHA-2 and HMAC match the known answers" "crypto.exe: AES ECB, CBC, GCM and PBKDF2 match the known answers" \
+	      "crypto.exe: random numbers from bcrypt, CryptGenRandom and RtlGenRandom" "crypto.exe: Base64 and hex text" \
+	      "crypto.exe: the test server's chain verifies for foddios.test only" "crypto.exe: certificate stores, names and chains" \
+	      "crypto.exe: DPAPI protects and unprotects, bound to its entropy" "crypto.exe: All cryptography checks passed" \
+	      "winrun: crypto.exe exited with code 71" \
+	      "winrun: calc32.exe: a 32-bit x86 program" "winrun: calc32.exe: 1 imported functions provided, 0 missing" \
+	      "winrun: calc32.exe: starting 32-bit code" "winrun: calc32.exe exited with code 32" || exit 1; \
+	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -1116,15 +1134,16 @@ test-boot: test-deps
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
-	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
+	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
 	      "terminal: $$ (a sentence of 14 characters)" "terminal: sentences go to Claude in this session" "terminal: asking Claude" "terminal: answer done (" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
@@ -1419,22 +1438,29 @@ test-boot: test-deps
 	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
-	      move:-2000,-2000 move:856,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      move:-2000,-2000 move:760,383 press release until:form_for_a_new_agent_(custom) wait:1 \
 	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
 	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
 	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1" \
+	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1 \
+	      move:-2000,-2000 move:895,383 press release until:form_for_a_new_agent_(local) wait:1 \
+	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
+	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
+	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
-	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" || exit 1; \
+	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
+	    "settings: agents: 3 agent(s), 2 with a key, diagnosis asks 1 0 2" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0$$" || { echo "FAIL: the diagnosis is not assigned to the new agent first"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0 2$$" || { echo "FAIL: the diagnosis is not assigned to the new agents in order"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 2 kind=local name=locale model=tiny-long.gguf$$" || { echo "FAIL: the local model added in Settings is not in agents.conf"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-agent-local-$$fw.ppm 900,560=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -v "^budget " > build/agents-$$fw.conf; mcopy -o -i build/disk-health-$$fw.img build/agents-$$fw.conf ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
@@ -1454,6 +1480,15 @@ test-boot: test-deps
 	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/models; mcopy -o -i build/disk-health-$$fw.img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=120 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " \
+	    "claude-d: asking locale for a diagnosis on this computer (" "claude-d: usage diagnosis tiny-long.gguf: " \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
