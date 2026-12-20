@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
+  Taskbar > Icons has a third choice, "Soft", a light tint of each app's
+  colour with the glyph in a shade of that colour. Coloured tiles stay the
+  default.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
@@ -81,6 +85,12 @@ release moves it under its version when `develop` is merged into `main`.
   order. Before an agent is saved the page says where the requests go and
   under whose terms. The key goes straight into the encrypted store and is
   forgotten when the agent is removed or pointed at another service.
+- A model on this computer as an AI agent (ADR-0064, ADR-0055): Agents and
+  tasks can add a local model by its file name; an incident it is given is
+  diagnosed on the machine, with nothing sent and no charge. If the model
+  cannot answer, the incident goes to the next agent of the task, which may
+  be a service, under that agent's notice. A report too long for the model's
+  context is cut at its end.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
@@ -314,10 +324,25 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
+- Buttons and segmented controls drawn by the shared toolkit
+  (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
   share one frame, the page is a rounded sheet set into it, each section
   has a quieter title with one line that says what the page is for, and
   cards are rounder.
+- The terminal no longer copies file and folder names to the system log
+  (LEG10): the paths given to `cd`, `ls` and `cat` and the names of
+  unknown commands are left out of the log, and what `pwd`, `cd`, `ls`,
+  `cat` and `ps` print, error messages included, is logged only as counts,
+  so none of it can reach a Claude diagnosis of the journal.
+- What goes to Claude for a diagnosis or a system tool also loses unquoted
+  paths on the user's volumes (`/disk/...`, `/usb/...`, `/vol2/...`) and on
+  Windows drives (`C:\...`), spaces included, and paths in double quotes
+  (LEG11, ADR-0042), network paths (`\\host\share`), and in the lines of
+  the file-sharing and remote-access servers (smbd, nfsd, remoted, webadmin)
+  every quoted file, share, account or machine name and the clients'
+  addresses, which may be other people's (LEG12). nfsd now quotes the
+  folder a client mounts.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
@@ -334,8 +359,9 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Fixed
 - The virtual machine network test no longer fails now and then on a busy
-  build machine: each test guest keeps answering pings for 20 s after its
-  own, so a guest that started late still reaches it.
+  build machine, when one test machine starts late: the two NAT machines
+  try each other longer, and each keeps answering pings until the other
+  has pinged it (at most a minute), instead of for a fixed time.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.

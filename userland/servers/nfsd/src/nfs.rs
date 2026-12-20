@@ -318,7 +318,7 @@ impl Server {
                     w.u32(ERR_SERVERFAULT);
                     return SUCCESS;
                 };
-                println!("nfsd: {dir} mounted");
+                println!("nfsd: '{dir}' mounted");
                 w.u32(0);
                 w.opaque(&h);
                 w.u32(1); // auth flavors: AUTH_SYS

@@ -533,7 +533,7 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
 
 # Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
 # to the top, make it a floating pill (which also picks one-colour icons)
-# with round icons, then put everything back: bar, coloured rounded
+# with round icons, try the soft icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
   move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
@@ -543,6 +543,8 @@ TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_pag
   move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
   dump:build/screen-taskbar-floating-$$fw.ppm \
   move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:966,471 press release until:taskbar_top_floating,_soft_icons wait:1 \
+  dump:build/screen-taskbar-soft-$$fw.ppm \
   move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
   move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
   move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
@@ -624,9 +626,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
-  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  l s ret until:terminal:_ls_showed wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_pwd_showed \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  c a t spc n o t a dot t x t ret wait:0.5 c a t spc m a n c a ret until:terminal:_cat_showed wait:0.5 p s ret until:terminal:_ps_showed wait:1 \
   q u a n t i spc f i l e spc h o ret until:terminal:_>_Questo_non wait:0.5 s until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm \
   $(TIME_SCRIPT)
 
@@ -1254,15 +1256,16 @@ test-boot: test-deps
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
 	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
-	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
+	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
 	      "terminal: $$ (a sentence of 14 characters)" "terminal: sentences go to Claude in this session" "terminal: asking Claude" "terminal: answer done (" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
@@ -1327,7 +1330,7 @@ test-boot: test-deps
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
 	      "smbd: 'anna' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: 'anna' may not open share 'Disk'" "smbd: 'bruno' may not open share 'Anna'" \
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
-	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: '/Disk' mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
 	      "nfsd: deleted 'linux.bin'" \
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
@@ -1557,22 +1560,29 @@ test-boot: test-deps
 	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
-	      move:-2000,-2000 move:856,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      move:-2000,-2000 move:760,383 press release until:form_for_a_new_agent_(custom) wait:1 \
 	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
 	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
 	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1" \
+	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1 \
+	      move:-2000,-2000 move:895,383 press release until:form_for_a_new_agent_(local) wait:1 \
+	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
+	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
+	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
-	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" || exit 1; \
+	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
+	    "settings: agents: 3 agent(s), 2 with a key, diagnosis asks 1 0 2" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0$$" || { echo "FAIL: the diagnosis is not assigned to the new agent first"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0 2$$" || { echo "FAIL: the diagnosis is not assigned to the new agents in order"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 2 kind=local name=locale model=tiny-long.gguf$$" || { echo "FAIL: the local model added in Settings is not in agents.conf"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-agent-local-$$fw.ppm 900,560=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -v "^budget " > build/agents-$$fw.conf; mcopy -o -i build/disk-health-$$fw.img build/agents-$$fw.conf ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
@@ -1592,6 +1602,15 @@ test-boot: test-deps
 	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/models; mcopy -o -i build/disk-health-$$fw.img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " \
+	    "claude-d: asking locale for a diagnosis on this computer (" "claude-d: usage diagnosis tiny-long.gguf: " \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \

@@ -784,6 +784,12 @@ impl<'a> Desktop<'a> {
                 let s = g.glyph + 4;
                 let ink = if ready { color::foreground() } else { color::muted() };
                 icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, ink);
+            } else if cfg.soft_icons && ready {
+                let fill = tile_color(app.color);
+                ui::soft_tile(&mut c, t, cfg.tile_radius(g.tile), fill);
+                let s = g.glyph + 2;
+                let (ix, iy) = (t.x + (t.w - s) / 2, t.y + (t.h - s) / 2);
+                icon::draw_weight(&mut c, app.glyph, ix, iy, s, ui::soft_ink(fill), 3);
             } else {
                 let fill = if ready { tile_color(app.color) } else { color::tile_disabled() };
                 if ready {
