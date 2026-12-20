@@ -1,7 +1,8 @@
 //! AES (FIPS 197) with AES-GCM (NIST SP 800-38D), AES-CMAC (RFC 4493,
-//! NIST SP 800-38B) and AES-CCM (RFC 3610, NIST SP 800-38C), encryption
-//! direction only (none of these modes runs the inverse cipher). GCM is
-//! used by TLS; CMAC and CCM by SMB 3 signing and encryption.
+//! NIST SP 800-38B) and AES-CCM (RFC 3610, NIST SP 800-38C). GCM is used
+//! by TLS; CMAC and CCM by SMB 3 signing and encryption. None of these
+//! modes runs the inverse cipher; `decrypt_block` is there for CBC and ECB
+//! (the Windows programs' `bcrypt`).
 //!
 //! No lookup tables indexed by secrets: the S-box is computed as the
 //! inverse in GF(2^8) followed by the affine map, for all 16 bytes of the
@@ -36,6 +37,21 @@ fn rotl_lanes(v: u128, k: u32) -> u128 {
 /// The AES S-box on every byte lane: x^254 (the inverse, with 0 -> 0),
 /// then the affine transformation.
 fn sub_bytes(x: u128) -> u128 {
+    let inv = gf_inv(x);
+    inv ^ rotl_lanes(inv, 1)
+        ^ rotl_lanes(inv, 2)
+        ^ rotl_lanes(inv, 3)
+        ^ rotl_lanes(inv, 4)
+        ^ (ONES * 0x63)
+}
+
+/// The inverse S-box: the inverse affine transformation, then x^254.
+fn inv_sub_bytes(x: u128) -> u128 {
+    gf_inv(rotl_lanes(x, 1) ^ rotl_lanes(x, 3) ^ rotl_lanes(x, 6) ^ (ONES * 0x05))
+}
+
+/// x^254 on every byte lane: the multiplicative inverse, with 0 -> 0.
+fn gf_inv(x: u128) -> u128 {
     let x2 = gf_mul(x, x);
     let x3 = gf_mul(x2, x);
     let x6 = gf_mul(x3, x3);
@@ -46,15 +62,10 @@ fn sub_bytes(x: u128) -> u128 {
     let x120 = gf_mul(x60, x60);
     let x126 = gf_mul(x120, x6);
     let x127 = gf_mul(x126, x);
-    let inv = gf_mul(x127, x127);
-    inv ^ rotl_lanes(inv, 1)
-        ^ rotl_lanes(inv, 2)
-        ^ rotl_lanes(inv, 3)
-        ^ rotl_lanes(inv, 4)
-        ^ (ONES * 0x63)
+    gf_mul(x127, x127)
 }
 
-/// An expanded AES-128 or AES-256 key.
+/// An expanded AES-128, AES-192 or AES-256 key.
 pub struct Aes {
     /// Round keys as states (byte i of the block in lane i).
     round_keys: [u128; 15],
@@ -71,10 +82,10 @@ impl Drop for Aes {
 }
 
 impl Aes {
-    /// Expands a 16-byte or 32-byte key. Panics on other lengths.
+    /// Expands a 16-, 24- or 32-byte key. Panics on other lengths.
     pub fn new(key: &[u8]) -> Aes {
         let nk = key.len() / 4;
-        assert!(key.len() == 16 || key.len() == 32, "AES key must be 16 or 32 bytes");
+        assert!(matches!(key.len(), 16 | 24 | 32), "AES key must be 16, 24 or 32 bytes");
         let rounds = nk + 6;
         let mut w = [0u32; 60];
         for (i, c) in key.chunks(4).enumerate() {
@@ -118,6 +129,42 @@ impl Aes {
         }
         *block = s.to_le_bytes();
     }
+
+    /// Decrypts one block in place (the inverse cipher, FIPS 197 section 5.3).
+    pub fn decrypt_block(&self, block: &mut [u8; 16]) {
+        let mut s = u128::from_le_bytes(*block) ^ self.round_keys[self.rounds];
+        for r in (0..self.rounds).rev() {
+            s = inv_sub_bytes(inv_shift_rows(s)) ^ self.round_keys[r];
+            if r != 0 {
+                s = inv_mix_columns(s);
+            }
+        }
+        *block = s.to_le_bytes();
+    }
+}
+
+/// The inverse of `shift_rows`: row r rotates right by r columns.
+fn inv_shift_rows(s: u128) -> u128 {
+    let row = |r: u32| (0xffu128 << (8 * r)) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+    let mut out = s & row(0);
+    for r in 1..4 {
+        out |= (s & row(r)).rotate_left(32 * r);
+    }
+    out
+}
+
+/// Rotates the bytes inside each 32-bit column so that a_{i+k} is in lane i.
+fn rot_col(v: u128, k: u32) -> u128 {
+    let lo = (0xffff_ffffu128 >> (8 * k)) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+    ((v >> (8 * k)) & lo) | ((v << (32 - 8 * k)) & !lo)
+}
+
+/// Each column becomes 14*a_i + 11*a_{i+1} + 13*a_{i+2} + 9*a_{i+3}.
+fn inv_mix_columns(s: u128) -> u128 {
+    gf_mul(s, ONES * 14)
+        ^ gf_mul(rot_col(s, 1), ONES * 11)
+        ^ gf_mul(rot_col(s, 2), ONES * 13)
+        ^ gf_mul(rot_col(s, 3), ONES * 9)
 }
 
 /// Row r of the state (lanes r, r+4, r+8, r+12) rotates left by r columns.
@@ -132,13 +179,8 @@ fn shift_rows(s: u128) -> u128 {
 
 /// Each column (a0, a1, a2, a3) becomes 2*a_i + 3*a_{i+1} + a_{i+2} + a_{i+3}.
 fn mix_columns(s: u128) -> u128 {
-    // Rotating the bytes inside each 32-bit column brings a_{i+k} to lane i.
-    let rot = |v: u128, k: u32| {
-        let lo = (0xffff_ffffu128 >> (8 * k)) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
-        ((v >> (8 * k)) & lo) | ((v << (32 - 8 * k)) & !lo)
-    };
-    let a1 = rot(s, 1);
-    xtime(s ^ a1) ^ a1 ^ rot(s, 2) ^ rot(s, 3)
+    let a1 = rot_col(s, 1);
+    xtime(s ^ a1) ^ a1 ^ rot_col(s, 2) ^ rot_col(s, 3)
 }
 
 /// GHASH (SP 800-38D section 6.4) over the hash key H.
@@ -402,6 +444,24 @@ mod tests {
         let mut b: [u8; 16] = hex(plain).try_into().unwrap();
         Aes::new(&hex(key)).encrypt_block(&mut b);
         b.to_vec()
+    }
+
+    #[test]
+    fn fips197_decrypt() {
+        // Appendix C.1, C.2 (AES-192) and C.3, in both directions.
+        for (key, cipher) in [
+            ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
+            ("000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191"),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "8ea2b7ca516745bfeafc49904b496089",
+            ),
+        ] {
+            assert_eq!(block(key, "00112233445566778899aabbccddeeff"), hex(cipher));
+            let mut b: [u8; 16] = hex(cipher).try_into().unwrap();
+            Aes::new(&hex(key)).decrypt_block(&mut b);
+            assert_eq!(b.to_vec(), hex("00112233445566778899aabbccddeeff"));
+        }
     }
 
     #[test]
