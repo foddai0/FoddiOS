@@ -752,7 +752,11 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # hour-by-hour list, saves it with the
 # star, opens the map, switches to the temperature layer, clicks a point
 # and asks for the forecast there; the host then checks the saved place in
-# FoddiOS/weather.conf.
+# FoddiOS/weather.conf. Then the Windows programs (ADR-0082): with
+# C:\fnotes-keep.txt on the disk, installcheck.exe leaves Foddi Notes
+# installed; the Start menu's search opens it (its console window closes
+# with Enter), Settings (at 173,44 after the windows before it) > Apps lists
+# it, and Uninstall, asked twice, removes it.
 APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
   1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
@@ -770,8 +774,8 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   seen:installed_again_for_the_desktop_test app:notes until:fnotes.exe:_running_from until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,360 press release until:settings:_page_apps wait:1 dump:build/screen-winapps-$$fw.ppm \
-  move:-2000,-2000 move:914,242 press release until:asking_before_uninstalling wait:1 dump:build/screen-winapps-confirm-$$fw.ppm \
-  move:-2000,-2000 move:914,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
+  move:-2000,-2000 move:986,242 press release until:asking_before_uninstalling wait:1 dump:build/screen-winapps-confirm-$$fw.ppm \
+  move:-2000,-2000 move:986,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
