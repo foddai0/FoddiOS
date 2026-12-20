@@ -366,6 +366,9 @@ fn main() -> i32 {
     let winsock_exe = text_object(WINSOCK_EXE, 0x5002_2000);
     // Windows Sockets reach netd with a badge of their own.
     let winsock_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
+    const WINHTTP_EXE: &[u8] = b"/boot/winhttp.exe";
+    let winhttp_exe = text_object(WINHTTP_EXE, 0x5002_4000);
+    let winhttp_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 12).expect("init: mint");
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -947,6 +950,17 @@ fn main() -> i32 {
             ],
             // Bit 62 of argument 3: capability 2 is netd.
             [WINSOCK_EXE.len() as u64, 0, 0, 1 << 62],
+            false,
+        ),
+        // WinHTTP, WinINet and URLDownloadToFile from the test servers.
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winhttp_exe, rights::READ),
+                Grant::only(winhttp_net, rights::SEND | rights::GRANT),
+            ],
+            [WINHTTP_EXE.len() as u64, 0, 0, 1 << 62],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's

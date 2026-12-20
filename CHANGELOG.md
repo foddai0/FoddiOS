@@ -514,6 +514,9 @@ Release (`docs/RELEASING.md`).
   peers; `GetAdaptersAddresses`, `GetAdaptersInfo`, `GetBestRoute`,
   `GetIfTable2` and `GetNetworkParams` describe the network card. A port
   opened in Settings > Firewall may now be used by programs.
+- Windows programs, day 19: HTTP and HTTPS for programs through WinHTTP,
+  WinINet and `URLDownloadToFile`, with certificates checked against the
+  bundled roots.
 
 ### Fixed
 - The kernel frees an ended thread's memory as soon as another thread has
