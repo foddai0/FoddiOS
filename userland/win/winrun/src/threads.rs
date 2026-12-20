@@ -63,6 +63,8 @@ pub struct Thread {
     pub catches: cxx::Catches,
     /// C++ catch blocks of 32-bit code being run.
     pub catches32: crate::cxx32::Catches32,
+    /// Message parameters converted for 32-bit window procedures.
+    pub gui32: crate::gui32::State32,
     /// The object behind the thread's handles.
     pub object: Option<Arc<Waitable>>,
     /// The thread's slot ([`SLOT_NONE`] for the first thread).
@@ -363,6 +365,7 @@ fn new_record(id: u32, teb: u64, slot: usize) -> Thread {
         seh: seh::State::NEW,
         catches: cxx::Catches::NEW,
         catches32: crate::cxx32::Catches32::NEW,
+        gui32: crate::gui32::State32::NEW,
         object: None,
         slot,
         in_use: true,

@@ -413,6 +413,16 @@ fn main() -> i32 {
     let threads32_exe = text_object(THREADS32_EXE, 0x5002_a000);
     const CXX32_EXE: &[u8] = b"/boot/cxx32.exe";
     let cxx32_exe = text_object(CXX32_EXE, 0x5002_b000);
+    const GUI32_EXE: &[u8] = b"/boot/gui32.exe";
+    let gui32_exe = text_object(GUI32_EXE, 0x5002_c000);
+    const DIALOGS32_EXE: &[u8] = b"/boot/dialogs32.exe";
+    let dialogs32_exe = text_object(DIALOGS32_EXE, 0x5002_d000);
+    const MENUS32_EXE: &[u8] = b"/boot/menus32.exe";
+    let menus32_exe = text_object(MENUS32_EXE, 0x5002_e000);
+    const COMCTL32_EXE: &[u8] = b"/boot/comctl32.exe";
+    let comctl32_exe = text_object(COMCTL32_EXE, 0x5002_f000);
+    const VIEWS32_EXE: &[u8] = b"/boot/views32.exe";
+    let views32_exe = text_object(VIEWS32_EXE, 0x5003_0000);
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -1084,6 +1094,39 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(cxx32_exe, rights::READ)],
             [CXX32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows and drawing of a 32-bit program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gui32_exe, rights::READ)],
+            [GUI32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Dialogs, resources and menus of 32-bit programs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dialogs32_exe, rights::READ)],
+            [DIALOGS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(menus32_exe, rights::READ)],
+            [MENUS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls in a 32-bit program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl32_exe, rights::READ)],
+            [COMCTL32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views32_exe, rights::READ)],
+            [VIEWS32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's

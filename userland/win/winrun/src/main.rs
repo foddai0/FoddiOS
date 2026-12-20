@@ -24,6 +24,7 @@
 extern crate alloc;
 
 mod api;
+mod cc32;
 mod clipboard;
 mod comctl;
 mod console;
@@ -32,6 +33,7 @@ mod cxx32;
 mod env;
 mod files;
 mod gdi;
+mod gui32;
 mod icons;
 mod input;
 mod layout;

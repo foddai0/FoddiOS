@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -193,6 +193,38 @@ build/win/seh32.exe: userland/win/fixtures/seh.c build/win/x86/kernel32.lib buil
 build/win/cxx32.exe: userland/win/fixtures/vcxx.cpp build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
 	clang++ --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/cxx32.obj
 	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/cxx32.obj build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
+
+# xnote.exe built for x86: the desktop test's second editing run uses it.
+build/win/xnote32.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote32-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
+
+# The dialog and menu tests, built for x86.
+build/win/dialogs32.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/win/fixtures/mingw/dialogs/dialogs.rc userland/win/fixtures/mingw/dialogs/dialogs.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs32-res.o -o $@ -lgdi32 -luser32
+
+build/win/menus32.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/menus/menus.rc -O coff -o build/win/menus32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/menus/menus.c build/win/menus32-res.o -o $@ -lgdi32 -luser32
+
+# The common control tests, built for x86.
+build/win/comctl32.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && i686-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl32-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+build/win/views32.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
+build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lgdi32 -luser32
 
 build/win/threads32.exe: userland/win/fixtures/mingw/threads.c
 	mkdir -p build/win
@@ -544,8 +576,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
-# the window with a key after it ends. Then a Windows GUI program: the last
-# file of System is xnote.exe (a small editor with a menu bar), opened at
+# the window with a key after it ends. Then a Windows GUI program: the file
+# above the last one of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
 # line, save it with Ctrl+S, open the font dialog (Ctrl+T) and the
 # colour dialog (Ctrl+K) and accept both with Enter, open the file in the
@@ -553,8 +585,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
-# The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
-# process, pastes it from the system clipboard at the start of xnote.txt,
+# The line was copied (Ctrl+A, Ctrl+C) before: xnote32.exe (the same
+# editor built for x86, the last file of System; xnote.exe is the one
+# above it), a new process, pastes it from the system clipboard at the start of xnote.txt,
 # selects the second line with Shift+End and types over it, then adds "!"
 # at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
 # keyboard layout is switched to Italian on the taskbar (at 1150,776), so
@@ -562,7 +595,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # "Ciao da FoddiOS\r\nfineè@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
-# This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
+# xnote32.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
 # waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
@@ -576,7 +609,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
-  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end up ret until:xnote.exe:_ready wait:1.5 \
   move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   ctrl-t until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
@@ -1134,13 +1167,42 @@ test-boot: test-deps
 	      "cxx32.exe: nested catch sum 137" "cxx32.exe: caught B* with b = 2" \
 	      "cxx32.exe: the second exception replaced the first: 9" "cxx32.exe: longjmp returned 7" \
 	      "cxx32.exe: uncaught exceptions while unwinding: 1" "cxx32.exe: objects destroyed: 19" \
-	      "cxx32.exe: All C++ exception checks passed" "winrun: cxx32.exe exited with code 37" || exit 1; \
+	      "cxx32.exe: All C++ exception checks passed" "winrun: cxx32.exe exited with code 37" \
+	      "gui32.exe: window created, client area 400x300" "gui32.exe: title: Finestra di prova" \
+	      "gui32.exe: painted and checked the pixels" "gui32.exe: three timer ticks" \
+	      "gui32.exe: the other thread got 42 from SendMessage" "gui32.exe: message loop ended with 43" \
+	      "gui32.exe: All window checks passed" "winrun: gui32.exe exited with code 43" \
+	      "dialogs32.exe: resources: FODDIOS-RCDATA, strings ok" "dialogs32.exe: edit control: Roma! (" \
+	      "dialogs32.exe: notes: 3 lines" "dialogs32.exe: form dialog closed" "dialogs32.exe: modal dialog returned 77" \
+	      "winrun: dialogs32.exe message box 'Domanda': Salvare le modifiche?" \
+	      "dialogs32.exe: All dialog checks passed" "winrun: dialogs32.exe exited with code 45" \
+	      "menus32.exe: menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus32.exe: menus.exe: menu bar height 22" \
+	      "menus32.exe: menus.exe: accelerators: 2 commands (1201, 1004)" "menus32.exe: menus.exe: All menu checks passed" \
+	      "winrun: menus32.exe exited with code 46" \
+	      "comctl32.exe: comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl32.exe: comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl32.exe: comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl32.exe: comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl32.exe: comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl32.exe: comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl32.exe: comctl.exe: All common control checks passed" "winrun: comctl32.exe exited with code 62" \
+	      "views32.exe: views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views32.exe: views.exe: sorted by lParam and by text through the callback" \
+	      "views32.exe: views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views32.exe: views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views32.exe: views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
+	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" || exit 1; \
 	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
@@ -1198,7 +1260,8 @@ test-boot: test-deps
 	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
-	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
+	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
+	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
 	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
 	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \

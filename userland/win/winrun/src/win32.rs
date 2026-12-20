@@ -122,6 +122,11 @@ struct State {
     stack_size: u64,
     /// EAX shims written so far.
     eax_shims: u64,
+    /// The 32-bit procedures behind the reverse thunks, in order: target
+    /// and kind (see [`proc64`]).
+    reverse: Vec<(u32, u32)>,
+    /// Stubs made for 64-bit procedures handed to 32-bit code.
+    forward: Vec<(u64, u32)>,
 }
 
 struct Shared(UnsafeCell<State>);
@@ -134,6 +139,8 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     tls_callbacks: Vec::new(),
     stack_size: 0,
     eax_shims: 0,
+    reverse: Vec::new(),
+    forward: Vec::new(),
 }));
 
 fn state() -> &'static mut State {
@@ -479,7 +486,7 @@ fn eax_shim(stub: u32) -> Option<u32> {
 fn stub(name: String, pop: u16, target: Target) -> Option<u32> {
     let list = &mut state().entries;
     let index = list.len() as u64;
-    if STUBS + (index + 1) * STUB_SIZE > AREA + AREA_SIZE {
+    if STUBS + (index + 1) * STUB_SIZE > REVERSE {
         return None;
     }
     list.push(Entry { name, target });
@@ -531,6 +538,108 @@ pub fn import(dll: &str, function: &str) -> Option<(u32, bool)> {
 fn slots(args: &str) -> u16 {
     args.bytes().map(|c| if matches!(c, b'q' | b'd') { 2 } else { 1 }).sum::<u16>()
         - args.contains('.') as u16
+}
+
+// ---- Procedures passed between the two sides --------------------------------
+//
+// winrun keeps window procedures, timer procedures and the like as 64-bit
+// function addresses and calls them as Windows x64 functions. A procedure
+// of a 32-bit program gets a reverse thunk, 64-bit code in the thunk area
+// that calls [`crate::gui32::proc_entry`] with the procedure and its kind
+// (whether its arguments are those of a window procedure, whose message
+// parameters may need converting); the program gets its own procedure
+// back wherever Windows would return it. A 64-bit procedure of winrun's
+// (the one of a built-in window class) gets a stub when the program asks
+// for it, so that it can call it like its own.
+
+const REVERSE: u64 = AREA + 0x8_0000;
+const REVERSE_SIZE: u64 = 32;
+
+/// Reverse thunks: `mov r10, target | kind << 32; mov rax, winrun_proc32;
+/// jmp rax`.
+fn reverse_thunk(at: u64, tag: u64) {
+    let mut c = [0xccu8; REVERSE_SIZE as usize];
+    c[0..2].copy_from_slice(&[0x49, 0xba]);
+    c[2..10].copy_from_slice(&tag.to_le_bytes());
+    c[10..12].copy_from_slice(&[0x48, 0xb8]);
+    c[12..20].copy_from_slice(&(winrun_proc32 as *const () as u64).to_le_bytes());
+    c[20..22].copy_from_slice(&[0xff, 0xe0]);
+    write(at, &c);
+}
+
+// The common part of the reverse thunks: passes R10 as a fifth argument
+// and the address of the caller's fifth argument (for procedures with
+// more than four) as a sixth.
+core::arch::global_asm!(
+    ".global winrun_proc32",
+    "winrun_proc32:",
+    "sub rsp, 0x38",
+    "mov [rsp + 0x20], r10",
+    "lea rax, [rsp + 0x60]",
+    "mov [rsp + 0x28], rax",
+    "call {entry}",
+    "add rsp, 0x38",
+    "ret",
+    entry = sym crate::gui32::proc_entry,
+);
+
+unsafe extern "win64" {
+    fn winrun_proc32();
+}
+
+/// The 64-bit procedure for a procedure `p` of the 32-bit program (0 for
+/// none): its reverse thunk, made the first time; a stub of winrun's own
+/// function comes back as that function.
+pub fn proc64(p: u32, kind: u32) -> u64 {
+    let p64 = p as u64;
+    if p == 0 || (REVERSE..AREA + AREA_SIZE).contains(&p64) {
+        return p64;
+    }
+    if let Some(i) = p64.checked_sub(STUBS).map(|o| o / STUB_SIZE)
+        && p64 < REVERSE
+        && let Some(Entry { target: Target::Win64 { address, .. }, .. }) =
+            state().entries.get(i as usize)
+    {
+        return *address;
+    }
+    let s = state();
+    let i = match s.reverse.iter().position(|&e| e == (p, kind)) {
+        Some(i) => i,
+        None => {
+            let i = s.reverse.len();
+            let at = REVERSE + i as u64 * REVERSE_SIZE;
+            if at + REVERSE_SIZE > AREA + AREA_SIZE {
+                return 0;
+            }
+            s.reverse.push((p, kind));
+            reverse_thunk(at, p64 | (kind as u64) << 32);
+            i
+        }
+    };
+    REVERSE + i as u64 * REVERSE_SIZE
+}
+
+/// The address the 32-bit program sees for the 64-bit procedure `p`: its
+/// own procedure for a reverse thunk, else a stub that calls `p` as a
+/// window procedure (`stdcall`, four arguments).
+pub fn proc32(p: u64) -> u32 {
+    if p == 0 {
+        return 0;
+    }
+    if let Some(i) = p.checked_sub(REVERSE).map(|o| o / REVERSE_SIZE)
+        && let Some(&(target, _)) = state().reverse.get(i as usize)
+    {
+        return target;
+    }
+    if let Some(&(_, stub32)) = state().forward.iter().find(|e| e.0 == p) {
+        return stub32;
+    }
+    let target = Target::Win64 { address: p, args: b"huui", ret: b'i', raw: false };
+    let Some(stub32) = stub(alloc::format!("winrun!{p:#x}"), 16, target) else {
+        return 0;
+    };
+    state().forward.push((p, stub32));
+    stub32
 }
 
 /// The 64-bit module handle of a 32-bit one.

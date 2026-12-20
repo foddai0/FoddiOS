@@ -48,19 +48,24 @@ pub struct Fn32 {
     pub imp: Imp,
 }
 
-const fn f(name: &'static str, args: &'static str, ret: u8) -> Fn32 {
+pub(crate) const fn f(name: &'static str, args: &'static str, ret: u8) -> Fn32 {
     Fn32 { name, args, ret, imp: Imp::Same }
 }
 
-const fn named(name: &'static str, target: &'static str, args: &'static str, ret: u8) -> Fn32 {
+pub(crate) const fn named(
+    name: &'static str,
+    target: &'static str,
+    args: &'static str,
+    ret: u8,
+) -> Fn32 {
     Fn32 { name, args, ret, imp: Imp::Named(target) }
 }
 
-const fn custom(name: &'static str, args: &'static str, c: win32::Custom) -> Fn32 {
+pub(crate) const fn custom(name: &'static str, args: &'static str, c: win32::Custom) -> Fn32 {
     Fn32 { name, args, ret: b'u', imp: Imp::Custom(c) }
 }
 
-const fn data(name: &'static str) -> Fn32 {
+pub(crate) const fn data(name: &'static str) -> Fn32 {
     Fn32 { name, args: "", ret: b'v', imp: Imp::Data }
 }
 
@@ -70,6 +75,8 @@ const KERNEL32: &[Fn32] = &[
     f("AcquireSRWLockShared", "p", b'v'),
     f("CloseHandle", "h", b'u'),
     f("CreateEventA", "puup", b'h'),
+    f("CreateFileA", "puupuuh", b'h'),
+    f("CreateFileW", "puupuuh", b'h'),
     f("CreateEventW", "puup", b'h'),
     f("CreateMutexA", "pup", b'h'),
     f("CreateMutexW", "pup", b'h'),
@@ -82,7 +89,17 @@ const KERNEL32: &[Fn32] = &[
     f("ExitThread", "u", b'v'),
     custom("RaiseException", "uuup", crate::seh32::raise_exception),
     custom("RtlUnwind", "pppu", crate::seh32::rtl_unwind),
+    f("FindResourceA", "mpp", b'h'),
+    f("FindResourceW", "mpp", b'h'),
     f("FreeLibrary", "m", b'u'),
+    f("GlobalAlloc", "uu", b'h'),
+    f("GlobalFree", "h", b'h'),
+    f("GlobalLock", "h", b'p'),
+    f("GlobalSize", "h", b'u'),
+    f("GlobalUnlock", "h", b'u'),
+    f("LoadResource", "mh", b'h'),
+    f("LockResource", "h", b'p'),
+    f("SizeofResource", "mh", b'u'),
     f("GetCommandLineA", "", b'p'),
     f("GetCommandLineW", "", b'p'),
     f("GetCurrentProcessId", "", b'u'),
@@ -90,11 +107,13 @@ const KERNEL32: &[Fn32] = &[
     f("GetCurrentThreadId", "", b'u'),
     f("GetExitCodeThread", "hp", b'u'),
     f("GetThreadId", "h", b'u'),
+    f("GetFileSize", "hp", b'u'),
     f("GetLastError", "", b'u'),
     f("GetModuleHandleA", "p", b'm'),
     f("GetModuleHandleW", "p", b'm'),
     custom("GetProcAddress", "mp", get_proc_address),
     f("GetProcessHeap", "", b'h'),
+    custom("GetStartupInfoA", "p", get_startup_info_a),
     f("GetStdHandle", "u", b'h'),
     f("GetTickCount", "", b'u'),
     f("HeapAlloc", "huu", b'p'),
@@ -116,6 +135,7 @@ const KERNEL32: &[Fn32] = &[
     f("LeaveCriticalSection", "p", b'v'),
     f("LoadLibraryA", "p", b'm'),
     f("LoadLibraryW", "p", b'm'),
+    f("ReadFile", "hpupp", b'u'),
     f("ReleaseMutex", "h", b'u'),
     f("ReleaseSRWLockExclusive", "p", b'v'),
     f("ReleaseSRWLockShared", "p", b'v'),
@@ -157,6 +177,7 @@ const MSVCRT: &[Fn32] = &[
     custom("__getmainargs", "ppp", getmainargs),
     data("__initenv"),
     data("__mb_cur_max"),
+    custom("__p__acmdln", "", |_| msvcrt::acmdln32() as u64),
     f("__p__commode", "", b'p'),
     f("__p__fmode", "", b'p'),
     f("__set_app_type", "i", b'v'),
@@ -172,6 +193,7 @@ const MSVCRT: &[Fn32] = &[
     custom("_except_handler3", "pppp", crate::seh32::except_handler3),
     custom("_initterm", "pp", initterm),
     Fn32 { name: "_iob", args: "", ret: b'v', imp: Imp::DataAt(iob) },
+    f("_ismbblead", "u", b'i'),
     f("_lock", "i", b'v'),
     custom("_onexit", "p", onexit),
     Fn32 { name: "_setjmp3", args: "", ret: b'v', imp: Imp::Native(NATIVE_SETJMP) },
@@ -191,6 +213,8 @@ const MSVCRT: &[Fn32] = &[
     f("fopen", "pp", b'p'),
     named("fprintf", "vfprintf", "pp.", b'i'),
     f("fputc", "ip", b'i'),
+    f("fputwc", "ip", b'i'),
+    named("fwprintf", "vfwprintf", "pp.", b'i'),
     f("fputs", "pp", b'i'),
     f("fread", "puup", b'u'),
     f("free", "p", b'v'),
@@ -240,7 +264,10 @@ const MSVCRT: &[Fn32] = &[
     f("vprintf", "pp", b'i'),
     f("vsnprintf", "pupp", b'i'),
     f("vsprintf", "ppp", b'i'),
+    f("_wcsicmp", "pp", b'i'),
     f("wcscmp", "pp", b'i'),
+    f("wcsncmp", "ppu", b'i'),
+    f("wcsncpy", "ppu", b'p'),
     f("wcscpy", "pp", b'p'),
     f("wcslen", "p", b'u'),
 ];
@@ -268,6 +295,11 @@ const DLLS: &[(&str, bool, &[Fn32])] = &[
     ("kernel32.dll", true, KERNEL32),
     ("msvcrt.dll", false, MSVCRT),
     ("vcruntime140.dll", false, VCRUNTIME140),
+    ("user32.dll", true, crate::gui32::USER32),
+    ("gdi32.dll", true, crate::gui32::GDI32),
+    ("comdlg32.dll", true, crate::gui32::COMDLG32),
+    ("shell32.dll", true, crate::gui32::SHELL32),
+    ("comctl32.dll", true, crate::cc32::COMCTL32),
 ];
 
 /// A function a 32-bit program imports: the built-in DLL's index, whether
@@ -281,7 +313,7 @@ pub fn find(dll: &str, function: &str) -> Option<(usize, bool, &'static Fn32)> {
 }
 
 /// Reads argument `i` of a 32-bit call.
-fn arg(args: *const u32, i: usize) -> u32 {
+pub(crate) fn arg(args: *const u32, i: usize) -> u32 {
     // SAFETY: adapters read only the arguments their signature lists,
     // which the 32-bit caller pushed.
     unsafe { args.add(i).read_unaligned() }
@@ -289,7 +321,7 @@ fn arg(args: *const u32, i: usize) -> u32 {
 
 /// Calls winrun's 64-bit export `name` of `dll` with 64-bit arguments
 /// (pointers to memory below 4 GiB).
-fn call_export(dll: &str, name: &str, a: &[u64]) -> u64 {
+pub(crate) fn call_export(dll: &str, name: &str, a: &[u64]) -> u64 {
     let Some(address) =
         super::find(dll.as_bytes()).and_then(|i| super::raw_export(i, name.as_bytes()))
     else {
@@ -312,6 +344,36 @@ fn initialize_critical_section(a: *const u32) -> u64 {
 }
 
 fn delete_critical_section(_a: *const u32) -> u64 {
+    0
+}
+
+/// `STARTUPINFOA` is 68 bytes for 32-bit programs, 104 for x64 ones.
+fn get_startup_info_a(a: *const u32) -> u64 {
+    let out = arg(a, 0) as u64;
+    if out == 0 {
+        return 0;
+    }
+    let mut info = [0u64; 13];
+    let b = info.as_mut_ptr() as u64;
+    call_export("kernel32.dll", "GetStartupInfoA", &[b]);
+    let rd = |o: u64| {
+        // SAFETY: inside `info`.
+        unsafe { ((b + o) as *const u32).read_unaligned() }
+    };
+    let mut s = [0u32; 17];
+    s[0] = 68;
+    s[2] = rd(16);
+    s[3] = rd(24);
+    for i in 0..8 {
+        s[4 + i] = rd(32 + 4 * i as u64);
+    }
+    s[12] = rd(64);
+    s[13] = rd(72);
+    for i in 0..3 {
+        s[14 + i] = rd(80 + 8 * i as u64);
+    }
+    // SAFETY: the program's STARTUPINFOA, 68 bytes.
+    unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), out as usize as *mut u32, 17) };
     0
 }
 
