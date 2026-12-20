@@ -11,7 +11,8 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
   Taskbar > Icons has a third choice, "Soft", a light tint of each app's
-  colour with the glyph in that colour. Coloured tiles stay the default.
+  colour with the glyph in a shade of that colour. Coloured tiles stay the
+  default.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded

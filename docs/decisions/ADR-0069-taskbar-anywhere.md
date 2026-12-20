@@ -55,7 +55,8 @@ and the cards with coordinates that assumed the bottom edge.
 - **Soft icons (added 2026-12-20).** A third icon style between the
   coloured tiles and the one-colour icons: the tile is a light tint of the
   app's colour with a hairline of that colour (`ui::soft_tile`), and the
-  glyph is drawn in the colour, a little larger and with a thinner stroke
+  glyph is drawn in a shade of the colour (lighter in dark mode, deeper
+  in light mode), a little larger and with a thinner stroke
   (`ui::soft_ink`). It was tried on a sheet of four styles first; which
   style is the default is Valerio's choice, and until he makes it the
   coloured tiles stay.
