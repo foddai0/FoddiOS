@@ -25,6 +25,12 @@ data be reduced before it leaves the computer, and that the consent texts say wh
     path ends only at a line end, a quote, a closing bracket, `,` `;` `|` `>`, or ` (` or `: `
     (so some text after it may go too). The bare roots and `FoddiOS/` under them stay, unless the
     path holds `..`.
+  - (2026-12-20, backlog LEG12) network paths (`\\host\share\x`) like drive paths; and in a
+    line from the file-sharing servers (smbd, nfsd), every quoted text becomes
+    `'<name removed>'` (or `'<path removed>'`) and every IPv4 address `<address>`, since file,
+    share and account names and client addresses there may belong to other people in the
+    household. Addresses in other lines (the Security Center's network map) stay, because the
+    analysis needs them.
 - claude-d applies it to the results of the system tools above and to the whole diagnosis
   question. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the
   user chose to show them.

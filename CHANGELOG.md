@@ -249,7 +249,9 @@ release moves it under its version when `develop` is merged into `main`.
 - What goes to Claude for a diagnosis or a system tool also loses unquoted
   paths on the user's volumes (`/disk/...`, `/usb/...`, `/vol2/...`) and on
   Windows drives (`C:\...`), spaces included, and paths in double quotes
-  (LEG11, ADR-0042).
+  (LEG11, ADR-0042), network paths (`\\host\share`), and in the file
+  sharing servers' lines every quoted file, share or account name and the
+  clients' addresses, which may be other people's (LEG12).
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
