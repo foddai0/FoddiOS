@@ -296,6 +296,8 @@ enum Page {
     Usage,
     /// Appearance > Taskbar: its place, style and icons (ADR-0069).
     Taskbar,
+    /// Security > Security log (SEC6).
+    SecurityLog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -320,6 +322,8 @@ enum Target {
     Sharing,
     /// The row of the Network page that opens the Firewall page.
     FirewallRules,
+    /// The Security page's "Security log" button.
+    SecurityLog,
     /// The connection card of the Network page (opens the Connection page).
     Connection,
     /// The Connection page: automatic (0) or manual (1) IPv4 address, a
@@ -354,6 +358,8 @@ enum Target {
     HealthDiagnose,
     /// The Health page's History button.
     HealthHistory,
+    /// The Undo button of the `n`-th history row shown.
+    HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
@@ -594,6 +600,7 @@ impl Settings<'_> {
             Page::TimeZones => NAV_TIME,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
             Page::Usage => NAV_CLAUDE,
+            Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
     }
@@ -747,7 +754,13 @@ impl Settings<'_> {
                 }
                 None
             }
-            Page::History => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
+            Page::History => self
+                .history_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_SECURITY) => {
+                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
+            }
+            Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -842,6 +855,7 @@ impl Settings<'_> {
             Page::Health => self.draw_health(c),
             Page::Usage => self.draw_usage(c),
             Page::History => self.draw_history(c),
+            Page::SecurityLog => self.draw_security_log(c),
         }
     }
 
@@ -882,6 +896,7 @@ impl Settings<'_> {
             Page::TimeZones => NAV_TIME,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
             Page::Usage => NAV_CLAUDE,
+            Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
         for (i, (key, glyph)) in NAV.iter().enumerate() {
@@ -2440,6 +2455,11 @@ impl Settings<'_> {
                 }
                 "security"
             }
+            Page::SecurityLog => {
+                self.security.reload_log();
+                self.security.report_log();
+                "security log"
+            }
             Page::Section(_) => "soon",
         };
         println!("settings: page {name}");
@@ -2540,6 +2560,7 @@ impl Settings<'_> {
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::HealthHistory => self.open(Page::History),
+            Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)
@@ -2549,6 +2570,7 @@ impl Settings<'_> {
             Target::UsageLink => self.open(Page::Usage),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
+            Target::SecurityLog => self.open(Page::SecurityLog),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),

@@ -705,6 +705,7 @@ impl Server {
                 page(c, 401, "", false, |o, l, _s| pages::login(o, l, Some("web.login.wrong")))
             }
             Login::Locked => {
+                println!("webadmin: sign-in locked after too many wrong passwords");
                 page(c, 429, "", false, |o, l, _s| pages::login(o, l, Some("web.login.locked")))
             }
         }

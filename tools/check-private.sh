@@ -29,7 +29,7 @@ done < <(git log --format='%H|%ae|%ce' "${RANGE[@]}")
 
 # 2. Keys and tokens anywhere in the tree (this script and the legal
 #    reviewer's checklist name the patterns, so they are skipped).
-KEYS='-----BEGIN ([A-Z]+ )*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+KEYS='-----BEGIN ([A-Z]+ )*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{6,}|sk-(proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
 rc=0
 git grep -n -I -E -e "$KEYS" -- . ':!tools/check-private.sh' ':!.claude/agents/legal-reviewer.md' >&2 || rc=$?
 if [[ $rc -eq 0 ]]; then

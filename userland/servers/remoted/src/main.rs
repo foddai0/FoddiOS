@@ -448,6 +448,22 @@ impl Server {
         }
     }
 
+    /// Ends the session: closes its connection, lets go of every button
+    /// and gives the desktop back. Returns false, the new value of "a
+    /// session is in use".
+    fn end(&mut self, s: &mut Session, t: &mut Tls) -> bool {
+        t.close();
+        let _ = send_tls(&mut self.net, s.socket, t);
+        self.net.tcp_close(s.socket);
+        // No button stays held on the machine after the client left.
+        if s.buttons != 0 && s.phase == Phase::Active {
+            self.screens.pointer(s.pointer, 0, 0);
+        }
+        self.screens.end();
+        println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
+        false
+    }
+
     /// Receives into the session's input. `Ok(0)`: the peer closed.
     fn receive(&mut self, s: &mut Session, t: &mut Tls) -> Result<usize, i64> {
         let id = self.keys.identity();
@@ -1092,6 +1108,20 @@ fn main() -> i32 {
         };
         if readable & 1 << listener != 0 {
             while let Ok((socket, peer, _)) = server.net.tcp_accept(listener, false) {
+                // A client that vanished must not turn the next one away:
+                // before refusing, the socket of the session is asked
+                // whether the other end is still there.
+                if used && s.in_len < IN_SIZE {
+                    match server.receive(s, t) {
+                        Ok(0) => used = server.end(s, t),
+                        Ok(n) => {
+                            s.in_len += n;
+                            s.last_in = uptime_ms();
+                        }
+                        Err(EAGAIN) => {}
+                        Err(_) => used = server.end(s, t),
+                    }
+                }
                 if used {
                     // One session at a time; the sign-in work answers
                     // "in use" properly.
@@ -1163,19 +1193,7 @@ fn main() -> i32 {
             alive = false;
         }
         if !alive {
-            t.close();
-            let _ = send_tls(&mut server.net, s.socket, t);
-            server.net.tcp_close(s.socket);
-            // No button stays held on the machine after the client left.
-            if s.buttons != 0 && s.phase == Phase::Active {
-                server.screens.pointer(s.pointer, 0, 0);
-            }
-            server.screens.end();
-            println!(
-                "remoted: {}: disconnected ({} frames, {} bytes sent)",
-                s.peer, s.frames, s.bytes
-            );
-            used = false;
+            used = server.end(s, t);
         }
     }
 }

@@ -51,7 +51,7 @@ use libfoddi::backup::*;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT};
+use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT, EPERM};
 use net::Https;
 use vfs::{Files, FolderStore};
 
@@ -634,7 +634,7 @@ fn main() -> i32 {
     let _ = ipc::notify_after(timer, 1, TICK_MS);
     let mut msg = Message::new(0);
     loop {
-        let Ok(token) = ipc::recv(ENDPOINT, &mut msg) else { return 1 };
+        let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == ipc::NOTIFICATION {
             if b.due() {
                 println!("backupd: scheduled run");
@@ -654,7 +654,13 @@ fn main() -> i32 {
         } else {
             &mut empty
         };
-        let r = b.request(&msg, text, &mut reply);
+        // Claude only reads the state of the backups.
+        let r = if badge == BADGE_CLAUDE && !matches!(msg.label, BK_STATUS | BK_SNAPSHOTS | BK_PLAN)
+        {
+            Err(EPERM)
+        } else {
+            b.request(&msg, text, &mut reply)
+        };
         if mapped {
             let _ = ipc::mem_unmap(TEXT_MAP);
         }

@@ -26,6 +26,10 @@ BEGIN
         MENUITEM "&Font...\tCtrl+T", IDM_FONT
         MENUITEM "&Colour...\tCtrl+K", IDM_COLOUR
     END
+    POPUP "&View"
+    BEGIN
+        MENUITEM "Open in &Files\tCtrl+E", IDM_VIEW
+    END
     POPUP "&Help"
     BEGIN
         MENUITEM "&About xnote", IDM_ABOUT
@@ -40,4 +44,5 @@ BEGIN
     "Q", IDM_EXIT, VIRTKEY, CONTROL
     "T", IDM_FONT, VIRTKEY, CONTROL
     "K", IDM_COLOUR, VIRTKEY, CONTROL
+    "E", IDM_VIEW, VIRTKEY, CONTROL
 END

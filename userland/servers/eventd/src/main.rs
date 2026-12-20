@@ -12,6 +12,11 @@
 //! - marks each boot in `events.log`, and at start says what the previous
 //!   boot recorded, so a crash before a restart is not forgotten.
 //!
+//! - copies the security events (`foddi_events::security`: refused
+//!   connections, wrong passwords, refused requests, refused updates) to
+//!   `FoddiOS/security.log`, which Settings shows (SEC6, ADR-0078), and
+//!   says the first of each kind in a boot (`eventd: security event: ...`).
+//!
 //! Day files older than [`KEEP_DAYS`] are removed; `events.log` moves to
 //! `events.old.log` when it grows past [`EVENTS_MAX`]. Until the disk can be
 //! reached (a live system, or the disk server still starting) lines wait
@@ -24,7 +29,7 @@
 
 use core::fmt::{self, Write};
 
-use foddi_events::{Event, Severity, Stamp};
+use foddi_events::{Event, Severity, Stamp, security};
 use foddi_locale::time;
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::Handle;
@@ -44,6 +49,10 @@ const EVENTS_OLD: &str = "FoddiOS/journal/events.old.log";
 const KEEP_DAYS: i64 = 14;
 /// `events.log` is rotated beyond this size.
 const EVENTS_MAX: u64 = 256 * 1024;
+const SECURITY: &str = "FoddiOS/security.log";
+const SECURITY_OLD: &str = "FoddiOS/security.old.log";
+/// `security.log` is rotated beyond this size.
+const SECURITY_MAX: u64 = 128 * 1024;
 /// How often the log ring is read, and the disk tried again.
 const PERIOD_MS: u64 = 1000;
 const RETRY_MS: u64 = 5000;
@@ -86,6 +95,9 @@ struct State {
     /// Lines for the day file, and for `events.log`.
     day: Pending,
     events: Pending,
+    security: Pending,
+    /// Security events seen in this boot, by kind.
+    security_seen: [bool; 4],
     /// The day the lines in `day` belong to.
     day_date: (u32, u32, u32),
     /// A line still being read from the ring.
@@ -99,6 +111,8 @@ static mut STATE: State = State {
     disk: None,
     day: Pending::new(),
     events: Pending::new(),
+    security: Pending::new(),
+    security_seen: [false; 4],
     day_date: (0, 0, 0),
     line: [0; LINE_MAX],
     line_len: 0,
@@ -135,7 +149,18 @@ impl State {
         let _ = writeln!(self.day, "{:02}:{:02}:{:02} {text}", at.hour, at.minute, at.second);
         let e = foddi_events::classify(text);
         // eventd's own lines are not events (they would echo for ever).
-        if e.source == "eventd" || e.severity < Severity::Notice {
+        if e.source == "eventd" {
+            return;
+        }
+        if let Some(k) = security::kind(&e) {
+            let _ = writeln!(self.security, "{at} {} {}: {}", k.name(), e.source, e.text);
+            let seen = &mut self.security_seen[k as usize];
+            if !*seen {
+                *seen = true;
+                println!("eventd: security event: {} ({})", k.name(), e.source);
+            }
+        }
+        if e.severity < Severity::Notice {
             return;
         }
         self.counts[e.severity as usize] += 1;
@@ -183,6 +208,9 @@ impl State {
         if self.events.len > 0 && append(disk, EVENTS, self.events.bytes()).is_ok() {
             self.events.len = 0;
         }
+        if self.security.len > 0 && append(disk, SECURITY, self.security.bytes()).is_ok() {
+            self.security.len = 0;
+        }
     }
 
     /// The disk was reached: prepare the folder, tidy up old files and
@@ -214,6 +242,14 @@ impl State {
             }
         } else {
             println!("eventd: no earlier boot in the journal");
+        }
+        if let Ok(f) = disk.open(SECURITY) {
+            let size = f.size;
+            disk.close(f);
+            if size > SECURITY_MAX {
+                let _ = disk.remove(SECURITY_OLD);
+                let _ = disk.rename(SECURITY, SECURITY_OLD);
+            }
         }
         // The boot mark goes before this boot's events.
         let mut mark = Name::new();

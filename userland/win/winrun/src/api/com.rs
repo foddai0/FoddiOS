@@ -71,7 +71,7 @@ impl Guid {
     }
 
     /// One of the interfaces COM defines, {xxxxxxxx-0000-0000-C000-000000000046}.
-    const fn ole(d1: u32) -> Guid {
+    pub(crate) const fn ole(d1: u32) -> Guid {
         Guid::new(d1, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
     }
 
@@ -798,7 +798,7 @@ struct Builtin {
     make: fn(*const Guid, *mut u64) -> HRESULT,
 }
 
-static BUILTINS: [Builtin; 3] = [
+static BUILTINS: [Builtin; 4] = [
     Builtin { clsid: CLSID_STDGLOBALINTERFACETABLE, factory: &GIT_FACTORY, make: make_git },
     Builtin {
         clsid: super::filedialog::CLSID_FILEOPENDIALOG,
@@ -809,6 +809,11 @@ static BUILTINS: [Builtin; 3] = [
         clsid: super::filedialog::CLSID_FILESAVEDIALOG,
         factory: &SAVE_DIALOG_FACTORY,
         make: super::filedialog::make_save,
+    },
+    Builtin {
+        clsid: super::shelllink::CLSID_SHELLLINK,
+        factory: &SHELL_LINK_FACTORY,
+        make: super::shelllink::make,
     },
 ];
 
@@ -857,6 +862,8 @@ static GIT_FACTORY: Static = Static { vtable: &FACTORY_VTABLE as *const VTable<5
 static OPEN_DIALOG_FACTORY: Static =
     Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
 static SAVE_DIALOG_FACTORY: Static =
+    Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
+static SHELL_LINK_FACTORY: Static =
     Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
 
 fn builtin_factory(clsid: &Guid) -> Option<u64> {

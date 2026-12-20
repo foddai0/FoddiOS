@@ -25,6 +25,11 @@ pub enum T {
     TrustChanged,
     Refused,
     OtherVersion,
+    Left,
+    FullScreen,
+    Window,
+    Minimize,
+    Disconnect,
 }
 
 pub fn text(lang: Lang, t: T) -> &'static str {
@@ -70,6 +75,11 @@ pub fn text(lang: Lang, t: T) -> &'static str {
             "That computer speaks another version of the protocol. Update FoddiOS Remote or the computer.",
             "Quel computer usa un'altra versione del protocollo. Aggiorna FoddiOS Remote o il computer.",
         ),
+        T::Left => ("Disconnected.", "Disconnesso."),
+        T::FullScreen => ("Full screen\tCtrl+Alt+Enter", "Schermo intero\tCtrl+Alt+Invio"),
+        T::Window => ("Window", "Finestra"),
+        T::Minimize => ("Minimize", "Riduci a icona"),
+        T::Disconnect => ("Disconnect", "Disconnetti"),
     };
     match lang {
         Lang::En => en,
@@ -113,6 +123,11 @@ mod tests {
             T::TrustChanged,
             T::Refused,
             T::OtherVersion,
+            T::Left,
+            T::FullScreen,
+            T::Window,
+            T::Minimize,
+            T::Disconnect,
         ] {
             assert!(!text(Lang::En, t).is_empty() && !text(Lang::It, t).is_empty());
             assert_eq!(text(Lang::En, t).contains("{}"), text(Lang::It, t).contains("{}"));

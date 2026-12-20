@@ -8,27 +8,6 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
-### Changed
-- Settings: the user at the foot of the menu is on one line, so it no
-  longer sits on the last menu row (Backup), and Home's status line for
-  the AI section uses its new name, "AI agents".
-- A program can be started with up to 32 capabilities (was 16): the shell
-  now holds 18, with the backup, virtual machine and local model services.
-- init: with more than 62 services, the end of smbd (sharing off) read as
-  a power button press and shut the machine down; services now share
-  notification bits and init checks which one really ended.
-- Programs get a 128 KiB stack instead of 64 KiB: Settings, with the
-  wallpaper preview, the usage page and the repair history, ran out of the
-  old one and was killed when it opened.
-- The README no longer shows the Settings home page, which is being redesigned.
-
-## [1.0.0] — 2026-12-18
-
-The first public release, with a ready-to-boot ISO on GitHub Releases
-(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
-machine. Installed systems update themselves from the newest GitHub
-Release (`docs/RELEASING.md`).
-
 ### Added
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
@@ -40,6 +19,29 @@ Release (`docs/RELEASING.md`).
   the cards blur what is behind them. Programs ask the display server for
   it with `SURFACE_GLASS`; the blur (`foddi_gfx::frost`) reads and writes
   each pixel once, so its cost grows only with the area.
+- `make lint` runs `tools/check-respect.sh` (WF2, ADR-0066): it fails when a
+  string in `locale/` reads as advertising (reviewed phrases in English and
+  Italian in `tools/respect/promo-words.txt`) or when the system's code
+  names an internet host missing from `tools/respect/outbound-hosts.txt`,
+  which says for each host which service contacts it and when.
+- Encrypted key store (ADR-0064, step 3): the Claude key and the keys of
+  other agents are kept sealed with ChaCha20-Poly1305 under a device key in
+  `FoddiOS/agent-keys.bin`, no longer as text; a key saved as text by an
+  earlier version is moved into the store at the next start. The device
+  key is on the same disk (`FoddiOS/device-key`): this keeps keys out of a
+  copy of the store file, not from someone who has the whole disk (see
+  ADR-0064, Keys).
+- AI agents (ADR-0064, step 2, first part): a client for services with an
+  OpenAI-compatible API (`foddi-chatapi`), and the diagnosis of an incident
+  goes to the agents the user assigned to the analysis task, in order,
+  with Claude as one of them. No page to add such an agent yet.
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
+  keeps each virtual machine's settings in its own folder on the disk,
+  runs one monitor per running machine and starts the machines marked
+  "start with FoddiOS" at boot. The Virtual machines app (English and
+  Italian) lists the machines, creates new ones, changes their guest,
+  network switch, memory and start option, starts and stops them, and
+  shows a machine's screen in a window.
 - An animated first start (ADR-0075): the welcome screen sits on the
   moving wallpaper, its panel rises into place, and after the name a
   greeting ("Hello, <name>") rises over the wallpaper before the desktop
@@ -54,8 +56,22 @@ Release (`docs/RELEASING.md`).
   their colours from the theme and the mode. Settings > Appearance >
   Background picks one; the lock and sign-in screens show it too. A moving
   wallpaper never uses more than about an eighth of one processor.
-- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; written
-  and cross-built, not yet tried on a Windows computer): `clients/windows`
+- FoddiOS Remote for Windows, full screen (ADR-0063, days 10-11; tried
+  with one monitor under Wine, not yet on a Windows computer): Ctrl+Alt+Enter
+  or the window's menu gives the FoddiOS machine one screen for each
+  monitor of the Windows computer, each with the monitor's own pixels
+  whatever its scale; a bar at the top edge turns single monitors on
+  and off, goes back to a window, minimizes or disconnects; a FoddiOS
+  window is dragged from monitor to monitor; the system key, Alt+Tab,
+  Alt+Esc, Ctrl+Esc and Alt+F4 go to the FoddiOS machine while in full
+  screen; the form follows the monitor's scale. While in full screen
+  the program asks Windows to show it every key press so that it can
+  take these keys; it looks at them only while a FoddiOS Remote window
+  is in front, passes all others on untouched, and stores nothing.
+  Ctrl+Alt+Del always stays with Windows; Ctrl+Alt+Enter or the bar
+  leaves full screen.
+- FoddiOS Remote for Windows, first version (ADR-0063, days 8-9; tried
+  under Wine, not yet on a Windows computer): `clients/windows`
   builds `foddios-remote.exe` with MinGW-w64 (`make remote-client`): one
   resizable window with a form for the computer, the user and the
   password, a question about the server's fingerprint the first time
@@ -110,9 +126,6 @@ Release (`docs/RELEASING.md`).
   services (`timed`, `healthd`, `securityd`), FoddiOS applies it at once; init restarts the
   services from the new image and Settings > Updates says so. Other changes still wait for a
   restart. `tools/release.py --member` replaces one program in a release.
-- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
-  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
-  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
 - Backups to any storage, step 1 (S7, ADR-0058): the host-tested crate
   `libc/backup` (`foddi-backup`) with an encrypted, deduplicated, versioned
   repository format (content-defined chunks, ChaCha20-Poly1305, passphrase
@@ -137,22 +150,9 @@ Release (`docs/RELEASING.md`).
   another FoddiOS, over SMB 3 with signing and, when the server agrees,
   encryption; tested so far only against FoddiOS's own SMB server (network
   boot test).
-
-## [1.0.0] — 2026-12-18
-
-The first public release, with a ready-to-boot ISO on GitHub Releases
-(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
-machine. Installed systems update themselves from the newest GitHub
-Release (`docs/RELEASING.md`).
-
-### Added
-- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
-  keeps each virtual machine's settings in its own folder on the disk,
-  runs one monitor per running machine and starts the machines marked
-  "start with FoddiOS" at boot. The Virtual machines app (English and
-  Italian) lists the machines, creates new ones, changes their guest,
-  network switch, memory and start option, starts and stops them, and
-  shows a machine's screen in a window.
+- Claude can read the state of the backups (S7 step 6, tool `backup_status`,
+  read only: it cannot change, run or restore backups).
+- The desktop shows a notification when a backup fails (S7 step 6).
 - Games (ADR-0079), a new app in the Start menu: chess and Italian
   draughts against the computer at three levels (pick a side, take moves
   back), and Sunset Lap, a calm 3D drive against five other cars on a coast
@@ -173,10 +173,6 @@ Release (`docs/RELEASING.md`).
 - Local models app (`apps/models`, ADR-0055): catalog of three Apache-2.0
   models with pinned SHA-256, download with progress and resume, and a chat
   with the chosen model; a notice that downloads come from Hugging Face.
-- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
-  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
-  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
-- Automatic updates from GitHub Releases (ADR-0051): every image checks
 - AI agents, usage and budgets (ADR-0064, step 1): the Claude section of
   Settings is now "AI agents", with a "Usage and budget" page: tokens and
   estimated cost of each feature (diagnosis, storage optimization, the
@@ -187,9 +183,89 @@ Release (`docs/RELEASING.md`).
   cache where it pays, and does not ask again about an incident it
   diagnosed in the last week. Costs are estimates from the providers'
   public price lists.
+- Calculator app (standard and scientific, memory, history, degrees, radians
+  and grads) and Weather app with Open-Meteo data (place search, saved places,
+  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
+  cloud and pressure layers), on a new math library (ADR-0057, M34).
+- History of automatic repairs (ADR-0061): healthd writes each fix to
+  `FoddiOS/actions.log`; Settings > System > Health > History lists them.
+- Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
+  minutes while it holds 128 MiB or more is proposed for ending (or ended,
+  under the Automatic rule).
+- Disguised downloads moved to the quarantine under the new
+  `suspicious-file` rule (ADR-0061), with Undo in Settings > System > Health >
+  History; every quarantine is logged in the history.
+- Unused network services closed under the new `exposed-service` rule
+  (ADR-0061): the NFS ports while NFS allows no network, with Undo in the
+  History.
+- Task Manager Performance view (ADR-0072): live animated charts of the
+  processor (per core), memory, each disk, the network, graphics and the
+  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
+  system calls, transfer rates and up time; new `sys_perf` system call and
+  I/O counters in the block drivers, netd and the display server.
+- Terminal: a new app in the Start menu with `ls`, `cd`, `pwd`, `cat`,
+  `echo`, `ps`, `kill`, `ping`, `uptime` and `clear`, command history and
+  paste; `ask` or any sentence goes to Claude, which answers in the
+  terminal. Its messages are in English and Italian.
+- Notifications: new notices show as a card above the taskbar and stay in
+  a list behind the new bell icon (dot for unseen ones, "Clear all"); a
+  failed check for updates and an update ready to install are notified,
+  as disk alerts already were (ADR-0065).
+- Windows programs, day 15: fonts and more common dialogs. Font
+  enumeration over the bundled Geist faces, `GetTextExtentExPoint`,
+  `GetCharWidth32`, `GetCharABCWidths`, `GetGlyphIndices`, private fonts;
+  `ChooseColor`, `ChooseFont`, `PrintDlg` and `PageSetupDlg` (no printer);
+  the Common Item Dialog (`IFileOpenDialog`, `IFileSaveDialog`,
+  `IShellItem`). Text in Windows programs advances by whole pixels, so
+  character widths add up to text extents. xnote.exe has a Format menu.
+- Windows programs, day 16: the shell. `ShellExecute(Ex)` opens folders
+  and documents in Files and starts programs; `SHFileOperation` copies,
+  moves, renames and deletes with wildcards; shell links (`.lnk`) through
+  `IShellLink` and `IPersistFile`; item ID lists, `SHGetFileInfo`,
+  `SHBrowseForFolder` and `DragQueryFile`. Files can be started for a path
+  and then shows only the viewer. xnote.exe opens its file in Files (Ctrl+E).
+- A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
+  refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
+  Security > Security log.
+
+### Changed
+- Settings: the user at the foot of the menu is on one line, so it no
+  longer sits on the last menu row (Backup), and Home's status line for
+  the AI section uses its new name, "AI agents".
+- init: with more than 62 services, the end of smbd (sharing off) read as
+  a power button press and shut the machine down; services now share
+  notification bits and init checks which one really ended.
+- Programs get a 128 KiB stack instead of 64 KiB: Settings, with the
+  wallpaper preview, the usage page and the repair history, ran out of the
+  old one and was killed when it opened.
+- The README no longer shows the Settings home page, which is being redesigned.
+- A program can be started with up to 32 capabilities (was 16): the shell
+  now holds 18, with the backup, virtual machine and local model services.
+
+### Fixed
+- The kernel frees an ended thread's memory as soon as another thread has
+  waited for it, so the user tests no longer fail now and then with "out
+  of memory" right after `hog`.
+- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
+  when they are complete, so a failed initramfs build is redone by the next
+  `make` instead of leaving a guest that panics.
+- The Linux VM test no longer fails when a late kernel message lands in the guest's
+  prompt: the guest's init keeps kernel messages off the console.
+
+## [1.0.0] — 2026-12-18
+
+The first public release, with a ready-to-boot ISO on GitHub Releases
+(`foddios-1.0.0-x86_64.iso`, ADR-0050). Experimental: try it in a virtual
+machine. Installed systems update themselves from the newest GitHub
+Release (`docs/RELEASING.md`).
+
+### Added
 - Automatic updates from GitHub Releases (ADR-0077): every image checks
   `https://github.com/foddai0/foddios/releases/latest/download` by default,
   and the updater follows HTTPS redirects.
+- An updated vision (`VISION.md`: AI inside, not bolted on, and eight principles for AI in
+  the system) and a 30-day plan to the public 1.1 launch with twelve scheduled lanes and launch
+  drafts (`docs/PLAN-30-DAYS.md`, `docs/launch/`, ADR-0060).
 - Bundled apps that update on their own (ADR-0052): the browser lives in
   `apps/browser` with its own version (1.0.0) and package; installed
   systems install newer apps from the release without a system update, the
@@ -202,11 +278,6 @@ Release (`docs/RELEASING.md`).
   opens it from anywhere. Boot tests open apps with `app:<id>`.
 - Settings > Updates: "Restart by itself at night", for servers (off by
   default).
-- Calculator app (standard and scientific, memory, history, degrees, radians
-  and grads) and Weather app with Open-Meteo data (place search, saved places,
-  48-hour and 10-day forecasts, a world map with wind, temperature, rain,
-  cloud and pressure layers), on a new math library (ADR-0057, M34).
-
 - The power button (ADR-0071): pressing it, or an "ACPI shutdown" from a
   hypervisor, shuts FoddiOS down like Start > Shut down; machines with
   hardware-reduced ACPI can power off through the sleep control register
@@ -235,21 +306,7 @@ Release (`docs/RELEASING.md`).
   references, digests, image indexes, manifests and configurations, registry
   token challenges, and applies tar layers with whiteouts onto a file tree,
   refusing paths that would leave it.
-- History of automatic repairs (ADR-0061): healthd writes each fix to
-  `FoddiOS/actions.log`; Settings > System > Health > History lists them.
-- Idle-memory repair (ADR-0061): a desktop program kept out of sight for 15
-  minutes while it holds 128 MiB or more is proposed for ending (or ended,
-  under the Automatic rule).
 - Disk Manager app and automatic disk optimization with Claude (ADR-0031):
-- Task Manager Performance view (ADR-0072): live animated charts of the
-  processor (per core), memory, each disk, the network, graphics and the
-  sensors, with processor speed, temperatures (Intel and AMD), interrupts,
-  system calls, transfer rates and up time; new `sys_perf` system call and
-  I/O counters in the block drivers, netd and the display server.
-- Backups to WebDAV and S3-compatible storage (S7 step 3): Nextcloud and
-  NAS boxes, Amazon S3, MEGA S4, Backblaze B2, MinIO (S3-compatible), over
-  HTTPS; checked in the network boot test against stand-in servers, not yet
-  tried against the real services.
 - Users, groups and shared folders (S6, ADR-0067): `FoddiOS/accounts` with
   per-user and per-group read or read-write access; the web panel signs in
   by user name and manages users, groups and shared folders; every user can
@@ -298,10 +355,6 @@ Release (`docs/RELEASING.md`).
   a push is refused if a new commit uses any identity other than the GitHub
   noreply address, or the changes hold a key, a token or a personal e-mail
   address (ADR-0043).
-- Terminal: a new app in the Start menu with `ls`, `cd`, `pwd`, `cat`,
-  `echo`, `ps`, `kill`, `ping`, `uptime` and `clear`, command history and
-  paste; `ask` or any sentence goes to Claude, which answers in the
-  terminal. Its messages are in English and Italian.
 - A new roadmap for an AI-native FoddiOS, the A track (ADR-0031): system
   health and self-repair with Claude, a security center, a home network
   manager, activity memory and voice.
@@ -367,10 +420,6 @@ Release (`docs/RELEASING.md`).
 - Devices on the home network can be named by asking Claude ("call the
   camera Ingresso"); Settings > Devices shows the names, the open ports and
   the risk of each device.
-- Notifications: new notices show as a card above the taskbar and stay in
-  a list behind the new bell icon (dot for unseen ones, "Clear all"); a
-  failed check for updates and an update ready to install are notified,
-  as disk alerts already were (ADR-0065).
 - Tools: `tools/docker-gate.sh` runs the merge gate in the pinned container
   (Windows with Docker Desktop too), with the parts of `make test` side
   by side (about 20 min instead of 31 on a 12-core PC), and KVM on request
@@ -420,7 +469,6 @@ Release (`docs/RELEASING.md`).
   switches the layout with a click and the choice is kept on the disk
   (ADR-0041, backlog item D3). Keyboard drivers now report key positions
   and the display server applies the layout.
-
 - Desktop: windows that can be maximized can also be resized by dragging
   their edges and corners, with double-arrow pointers over them; programs
   keep their own minimum size (backlog item UI2).
@@ -428,7 +476,6 @@ Release (`docs/RELEASING.md`).
   in Settings > Network & internet > Connection, next to Automatic
   (DHCP). netd keeps it on the disk and uses it from the next start;
   Settings pings the gateway after saving (backlog item NET5).
-
 - Windows programs, day 4: environment variables (the variables of a
   Windows session, `GetEnvironmentVariable`, `SetEnvironmentVariable`,
   `GetEnvironmentStrings`, `ExpandEnvironmentStrings`, `getenv`, `_putenv`),
@@ -437,7 +484,6 @@ Release (`docs/RELEASING.md`).
   standard handles, `GetStartupInfo`, `CommandLineToArgvW`, temporary files
   (`GetTempPath`, `GetTempFileName`), `SearchPath`, `GetUserName` and
   `GetComputerName`.
-
 - Windows programs, day 5: sharing modes (`ERROR_SHARING_VIOLATION`, kept
   by the FAT server's new `FS_SHARE` request), byte-range locks
   (`LockFile(Ex)`, `UnlockFile(Ex)`, `FS_LOCK`), file mappings of files and
@@ -447,26 +493,22 @@ Release (`docs/RELEASING.md`).
   `SetFileInformationByHandle` (rename, delete, end of file),
   `GetFinalPathNameByHandle`, `GetFileAttributesEx`, `FindFirstFileEx`,
   `CopyFileEx`, `GetDiskFreeSpace(Ex)`, `GetVolumeInformation`, drive types.
-
 - Windows programs, day 6: named events, mutexes, semaphores and file
   mappings are shared by all Windows programs through the new `winobj`
   server (single-instance programs see `ERROR_ALREADY_EXISTS`), with
   `OpenEvent`, `OpenMutex`, `OpenSemaphore`, the `Create*Ex` functions and
   `WAIT_ABANDONED` for mutexes left by an ended thread or process.
-
 - Windows programs, day 7: FoddiOS reports Windows 10 22H2 (10.0.19045)
   through `RtlGetVersion`, `GetVersionEx`, `GetVersion`, `VerifyVersionInfo`
   and the registry, following the manifest rules of Windows; VERSION.dll
   reads version resources (`GetFileVersionInfo`, `VerQueryValue`); ntdll
   gains counted strings, heap and memory functions, `RtlNtStatusToDosError`
   and the process, system and object queries.
-
 - Windows programs, day 8: English and Italian locales following the
   FoddiOS language, with dates, times, numbers and currency formatted as on
   Windows (`GetDateFormatEx`, `GetNumberFormatEx`, ...), locale-aware
   string comparison and case mapping, the code pages 1252, 437 and 850,
   and `setlocale`/`localeconv` in the C runtimes.
-
 - Task Manager: letters typed in quick succession select the first
   process whose name starts with all of them, as in Windows lists.
 - Windows programs, day 9: local time and the Central European time zone
@@ -475,7 +517,6 @@ Release (`docs/RELEASING.md`).
   and `strftime`, the real processor count, caches and memory
   (`GetLogicalProcessorInformation`, `GlobalMemoryStatusEx`), and the user
   profile folders (`SHGetKnownFolderPath`, `SHGetFolderPath`).
-
 - Windows programs, day 10: the COM runtime (`CoInitializeEx`,
   `CoCreateInstance` with in-process servers registered under
   `HKCR\CLSID`, `CoRegisterClassObject`, IMalloc, the global interface
@@ -502,20 +543,8 @@ Release (`docs/RELEASING.md`).
   `WM_SETCURSOR` and shown by the display server, which has new pointer
   shapes (text, wait, cross, hand, move, not allowed) that programs pick
   per window (`SURFACE_CURSOR`).
-- Windows programs, day 15: fonts and more common dialogs. Font
-  enumeration over the bundled Geist faces, `GetTextExtentExPoint`,
-  `GetCharWidth32`, `GetCharABCWidths`, `GetGlyphIndices`, private fonts;
-  `ChooseColor`, `ChooseFont`, `PrintDlg` and `PageSetupDlg` (no printer);
-  the Common Item Dialog (`IFileOpenDialog`, `IFileSaveDialog`,
-  `IShellItem`). Text in Windows programs advances by whole pixels, so
-  character widths add up to text extents. xnote.exe has a Format menu.
 
 ### Fixed
-- The Linux VM test no longer fails when a late kernel message lands in the guest's
-  prompt: the guest's init keeps kernel messages off the console.
-- `tools/mklinux-guest.sh` moves the Linux test guest's files into place only
-  when they are complete, so a failed initramfs build is redone by the next
-  `make` instead of leaving a guest that panics.
 - The setup screen shows the real version (it said "0.1 preview"), and
   the welcome window says windows close with the X at the top right, not
   a red dot. Files names types the English way ("TXT File"; "File TXT"
@@ -561,9 +590,6 @@ Release (`docs/RELEASING.md`).
   user's API key today, local models in development).
 - Milestone M25 aims at Chromium and open-source Electron sample apps; the
   official Claude Desktop app is no longer the benchmark (ADR-0013 update).
-- FoddiOS no longer restarts into an update by itself at night: it waits
-  for the user to restart from Settings > Updates, unless the new switch
-  is on (ADR-0077).
 - The default time server is now `time.cloudflare.com`, with `time.google.com` when it does not answer, instead of `pool.ntp.org`, which the NTP Pool asks systems not to use as a default; a saved `pool.ntp.org` counts as the default (use `0.pool.ntp.org` to keep the pool) (ADR-0046).
 - The taskbar calendar works like the calendar flyouts of desktop systems: today's date as the header (a click comes back to today), up and down arrows and the mouse wheel to page, a click on the title zooms out to the year and the decade and a click on a month or year zooms back in, the day clicked is ringed and days of the months around are dimmed.
 - The Claude app's mark uses its own indigo instead of a colour close to
@@ -576,7 +602,9 @@ Release (`docs/RELEASING.md`).
   working preferences moved out of the repository.
 - `ROADMAP.md` marks S1 (disks) and S4 (NAS disks) as done; `CLAUDE.md`
   asks to keep the website's roadmap page in line with it.
-
+- FoddiOS no longer restarts into an update by itself at night: it waits
+  for the user to restart from Settings > Updates, unless the new switch
+  is on (ADR-0077).
 ## [0.2.1] — 2026-12-16
 
 ### Changed

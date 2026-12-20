@@ -1292,6 +1292,12 @@ impl<'a> Desktop<'a> {
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
+        self.start_app_for(d, index, None);
+    }
+
+    /// Starts app `index`; Files may get a path to open (a memory object
+    /// and the path's length, `SHELL_OPEN_PATH`).
+    fn start_app_for(&mut self, d: &Display, index: usize, open: Option<(Handle, u64)>) {
         let app = &APPS[index];
         if app.program.is_empty() {
             return;
@@ -1317,6 +1323,7 @@ impl<'a> Desktop<'a> {
         let terminal_grants;
         let terminal_plain;
         let settings_grants;
+        let files_grants;
         let grants = match app.service {
             Service::Installer if crate::live() => {
                 // Bit 16: running live, offer the installer.
@@ -1324,11 +1331,24 @@ impl<'a> Desktop<'a> {
                 &[Grant::all(cap), Grant::only(crate::SHELL_APPS, rights::SEND)][..]
             }
             Service::Installer | Service::Display => &[Grant::all(cap)],
-            Service::Files => &[
-                Grant::all(cap),
-                Grant::only(crate::VFS, rights::SEND),
-                Grant::only(crate::SHELL_APPS, rights::SEND),
-            ],
+            Service::Files => match open {
+                Some((path, len)) => {
+                    // Capability 3: the path to open, its length from bit 32.
+                    args[0] |= len << 32;
+                    files_grants = [
+                        Grant::all(cap),
+                        Grant::only(crate::VFS, rights::SEND),
+                        Grant::only(crate::SHELL_APPS, rights::SEND),
+                        Grant::all(path),
+                    ];
+                    &files_grants[..]
+                }
+                None => &[
+                    Grant::all(cap),
+                    Grant::only(crate::VFS, rights::SEND),
+                    Grant::only(crate::SHELL_APPS, rights::SEND),
+                ][..],
+            },
             Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
             Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
             Service::ClaudeSettings => {
@@ -1483,13 +1503,17 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        // GRANT: winrun passes the filesystem on to the programs it starts.
+        // GRANT: winrun passes the filesystem and the shell on to the
+        // programs it starts. Capability 3 lets ShellExecute open
+        // documents (`SHELL_OPEN_PATH`).
         let grants = [
             Grant::only(crate::VFS, rights::SEND | rights::GRANT),
             Grant::all(path),
             Grant::all(cap),
+            Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT),
         ];
-        let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 0]);
+        // Bit 63 of argument 3: the shell capability is there.
+        let result = process::spawn("winrun", &grants, [len, self.lang.index(), 1, 1 << 63]);
         let _ = ipc::cap_close(cap);
         match result {
             Ok(p) => {
@@ -1776,6 +1800,21 @@ impl<'a> Desktop<'a> {
                 result
             }
             SHELL_INSTALL if badge == BADGE_APPS => self.start_installer(d),
+            SHELL_OPEN_PATH if badge == BADGE_APPS && msg.cap != ipc::NO_CAP => {
+                let path = msg.cap as Handle;
+                let len = msg.data[0].min(4096);
+                let result = match APPS.iter().position(|a| a.program == "files") {
+                    Some(i) if len > 0 => {
+                        println!("shell: opening a path with files");
+                        self.set_menu(d, false);
+                        self.start_app_for(d, i, Some((path, len)));
+                        Ok(())
+                    }
+                    _ => Err(syscall::EINVAL),
+                };
+                let _ = ipc::cap_close(path);
+                result
+            }
             _ if badge != 0 => Err(syscall::EPERM),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];
@@ -1847,6 +1886,11 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
+                if let Some(n) = &mut self.notices
+                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
+                {
+                    self.draw_bar(d);
+                }
             }
             if bits & TIMER_WALL != 0 {
                 self.wall_frame(d);

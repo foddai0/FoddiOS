@@ -283,6 +283,10 @@ plainest form meanwhile.
 | The client names its keyboard layout; the server turns key positions into characters with its own layout tables | input | ordinary engineering (key positions with a separate keyboard mapping, as in the X Window System protocol of the 1980s); layout tables written for FoddiOS (`foddi_keymap`) |
 | Characters sent as text when they have no key position | input | ordinary engineering; RFB 1998 sends keys as character symbols |
 | Pointer drawn by the client from shapes sent once | pointer | RFB cursor pseudo-encodings (about 2000); X11 and others earlier |
+| One borderless window per client monitor, one screen each | Windows client | ordinary engineering; one screen per monitor is in the X11 protocol (1987) and Xinerama (XFree86 4.0, 2000); the multi-monitor API of Windows 98 (1998) |
+| A bar at the screen's top edge, shown when the pointer touches the edge | Windows client | ordinary engineering; the auto-hide taskbar and application desktop toolbars of Windows 95 (1995) |
+| Taking the system's key combinations while the session window is in front and sending them to the remote machine | Windows client | the documented purpose of the operating system's low-level keyboard hook; keyboard grabs in X11 (`XGrabKeyboard`, 1987); Synergy (2001) |
+| Per-monitor scale taken from the operating system and sent with the monitor list | Windows client, MONITORS | ordinary engineering; use of a platform API; X11 reports each screen's physical size (1987) |
 | Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988–1989) |
 | Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG7), for anything beyond the reduced form of ADR-0063 |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |

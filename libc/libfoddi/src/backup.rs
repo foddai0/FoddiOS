@@ -47,6 +47,10 @@ pub const OUT_FAILED: u64 = 3;
 /// The size of the text object.
 pub const PAGE: usize = 16 * 1024;
 
+/// The badge of claude-d's capability: it may only read ([`BK_STATUS`],
+/// [`BK_SNAPSHOTS`], [`BK_PLAN`]); everything else is refused.
+pub const BADGE_CLAUDE: u64 = 1;
+
 /// The outcome of destination `i` in a `data[5]` word.
 pub fn outcome(word: u64, i: usize) -> u64 {
     (word >> (2 * i)) & 3
