@@ -242,8 +242,8 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs, day 20: cryptography through bcrypt (hashes, HMAC, AES,
   PBKDF2, random numbers), the CryptoAPI and crypt32 (certificate stores,
   chain checks, Base64), and DPAPI (experimental and unaudited; its key is
-  kept unencrypted in the user's profile, so it is only as safe as the
-  disk's access rules).
+  kept unencrypted in the user's registry hive, so it is only as safe as
+  the disk's access rules).
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.

@@ -15,15 +15,14 @@
 //! a server name under `.test`, as winrun's HTTP client does (ADR-0040).
 //!
 //! DPAPI (`CryptProtectData`) encrypts with AES-256-GCM under a key
-//! derived from a random per-user secret in the user's profile (or a
-//! per-machine one), see ADR-0013. Not supported: revocation checks,
+//! derived from a random per-user secret in the user's registry hive (or
+//! a per-machine one), see ADR-0013. Not supported: revocation checks,
 //! certificate trust lists, `CertFindCertificateInStore`, and stores on
 //! disk or in the registry.
 
 #![allow(non_snake_case, clippy::too_many_arguments, clippy::upper_case_acronyms)]
 
 use super::{cstr, exports, utf16_to_string, wstr};
-use crate::files;
 use crate::process::set_last_error;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -1204,37 +1203,27 @@ extern "win64" fn CryptBinaryToStringW(
 const CRYPTPROTECT_LOCAL_MACHINE: u32 = 0x4;
 const MAGIC: &[u8; 4] = b"FDP1";
 
-/// The secret behind the keys: 32 random bytes in a file made on first
-/// use, in the user's profile or (for the machine) in ProgramData.
+/// The secret behind the keys: 32 random bytes made on first use and
+/// kept in the registry, under the user's hive (or the machine's), so a
+/// program's DPAPI use adds no folders to the disk.
 fn secret(machine: bool) -> Option<[u8; 32]> {
-    let dir = if machine {
-        String::from("C:\\ProgramData\\Microsoft\\Crypto")
-    } else {
-        alloc::format!("{}\\AppData\\Roaming\\Microsoft\\Protect", super::folders::profile())
-    };
-    let path = alloc::format!("{dir}\\FoddiOS-dpapi.key");
-    if let Ok(data) = files::read_all(&path)
-        && let Ok(s) = <[u8; 32]>::try_from(data.as_slice())
-    {
-        return Some(s);
-    }
-    // Make the folders, then the file.
-    let mut at = String::new();
-    for part in dir.split('\\') {
-        if !at.is_empty() {
-            at.push('\\');
+    use crate::registry::{self, Hive, REG_BINARY, Value};
+    let hive = if machine { Hive::LocalMachine } else { Hive::CurrentUser };
+    let path = registry::split("Software\\FoddiOS\\DPAPI");
+    // Read or made under the registry's lock, so two processes agree.
+    registry::change(hive, &path, true, |k| {
+        if let Some(v) = k.value("Secret")
+            && let Ok(s) = <[u8; 32]>::try_from(v.data.as_slice())
+        {
+            return Ok(s);
         }
-        at.push_str(part);
-        if at.len() > 2 {
-            let _ = files::create_dir(&at);
-        }
-    }
-    let mut s = [0u8; 32];
-    syscall::random(&mut s);
-    let (h, _) = files::open(&path, false, true, files::CREATE_ALWAYS).ok()?;
-    let written = files::file(h).map(|f| f.write(&s));
-    files::close(h);
-    matches!(written, Some(Ok(32))).then_some(s)
+        let mut s = [0u8; 32];
+        syscall::random(&mut s);
+        k.values.retain(|v| !v.name.eq_ignore_ascii_case("Secret"));
+        k.values.push(Value { name: "Secret".into(), kind: REG_BINARY, data: s.to_vec() });
+        Ok(s)
+    })
+    .ok()
 }
 
 /// The AES-256 key for one blob: the secret, bound to the entropy.
