@@ -18,6 +18,7 @@ use foddi_chatapi as chatapi;
 use foddi_claude::{Event, MODEL_SMALL, Request, Turn, build_request};
 use foddi_locale::time;
 use libfoddi::fs::Mount;
+use libfoddi::llm;
 use libfoddi::println;
 use libfoddi::syscall::{self, EEXIST, EIO, ENOENT};
 
@@ -206,11 +207,8 @@ fn diagnose(
         let r = match agent.kind {
             Provider::Anthropic if key.is_empty() => continue,
             Provider::Anthropic => ask_claude(disk, ep, key, question),
-            // Models on this computer join with llmd (ADR-0055).
-            Provider::Local => {
-                println!("claude-d: {name}: models on this computer cannot do the analysis yet");
-                continue;
-            }
+            // A model on this computer, through llmd (ADR-0055).
+            Provider::Local => ask_local(disk, &agent, question),
             Provider::OpenAi | Provider::Moonshot | Provider::Custom => {
                 ask_compatible(disk, ep, test, slot, &agent, question)
             }
@@ -403,6 +401,70 @@ fn ask_compatible(
     })();
     wipe(&mut auth);
     result
+}
+
+/// llmd, the local models service (ADR-0055), and claude-d's buffer
+/// shared with it.
+const LLMD: libfoddi::ipc::Handle = 7;
+const LLMD_BUF: u64 = 0x3300_0000;
+/// The longest answer asked of a local model: it writes far slower than
+/// a service does, and claude-d serves nobody else meanwhile.
+const LOCAL_MAX_TOKENS: u64 = 256;
+
+static mut LOCAL: Option<llm::LocalModels> = None;
+
+/// Asks a model on this computer. Nothing leaves the machine and it
+/// costs nothing; the tokens still go into the ledger.
+fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static str, i64> {
+    let name = agent.name.as_str();
+    let model = agent.model.as_str();
+    if model.is_empty() {
+        println!("claude-d: {name} has no model: choose one in Settings");
+        return Err(ENOENT);
+    }
+    // SAFETY: one thread; only the diagnosis uses LOCAL.
+    let local = unsafe { &mut *core::ptr::addr_of_mut!(LOCAL) };
+    if local.is_none() {
+        *local = llm::LocalModels::connect(LLMD, LLMD_BUF).ok();
+    }
+    let Some(m) = local.as_mut() else {
+        println!("claude-d: {name}: the local models service is not running");
+        return Err(ENOENT);
+    };
+    let info = m.load(model).map_err(|e| {
+        println!("claude-d: {name}: the model {model} cannot be loaded (error {e})");
+        e
+    })?;
+    let at = llm::put_record(m.buffer(), 0, llm::ROLE_SYSTEM, SYSTEM)
+        .and_then(|at| llm::put_record(m.buffer(), at, llm::ROLE_USER, question))
+        .ok_or(EIO)?;
+    // A low temperature: a diagnosis should not be inventive.
+    let (prompt, _) = m.chat(at, 200, LOCAL_MAX_TOKENS, 1)?;
+    println!(
+        "claude-d: asking {name} for a diagnosis on this computer ({} bytes of context, {prompt} tokens)",
+        question.len()
+    );
+    let mut text = Collected { len: 0 };
+    loop {
+        let p = m.next()?;
+        text.add(core::str::from_utf8(&m.buffer()[..p.text_len]).unwrap_or(""));
+        if !p.finished() {
+            continue;
+        }
+        let usage = Usage { input: prompt, cache_write: 0, cache_read: 0, output: p.tokens };
+        account::record_for(disk, Feature::Diagnosis, Provider::Local, model, &usage);
+        if p.state == llm::STATE_FULL && p.tokens == 0 {
+            println!(
+                "claude-d: {name}: the incident does not fit the model's context ({} tokens)",
+                info.ctx
+            );
+            return Err(EIO);
+        }
+        if p.state == llm::STATE_IDLE {
+            return Err(EIO);
+        }
+        return text.finish();
+    }
 }
 
 fn ensure(disk: &mut Mount, dir: &str) -> Result<(), i64> {
