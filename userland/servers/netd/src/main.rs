@@ -67,6 +67,9 @@ const DISK_BUF_ADDR: u64 = 0x2000_0000;
 /// the system's own servers, reachable from the local network only. A
 /// name starting with '@' is a key of Settings' catalogs
 /// (`settings.fw.rule.<name>`).
+/// The name Settings gives the rules the user makes: such a port was opened
+/// for programs, so a program may listen on it (see `port_reserved`).
+const USER_RULE_NAME: &str = "@custom";
 const DEFAULT_RULES: [(u16, &str); 5] =
     [(80, "@web"), (443, "@web_https"), (445, "@smb"), (111, "@nfs_map"), (2049, "@nfs")];
 const EV_FRAMES: u64 = 1;
@@ -864,10 +867,16 @@ impl Stack {
     }
 
     /// Whether an app (`proto::is_app`) is kept off `port`: ports below
-    /// 1024 and those with a firewall allow rule are the system services'.
+    /// 1024 and those with a firewall allow rule are the system services',
+    /// except the rules the user made in Settings, which open a port for
+    /// programs (like allowing an app through the firewall elsewhere).
     pub fn port_reserved(&self, badge: u64, kind: Proto, port: u16) -> bool {
         proto::is_app(badge)
-            && (port < 1024 || self.fw.rules().any(|r| r.proto == kind && r.port == port))
+            && (port < 1024
+                || self
+                    .fw
+                    .rules()
+                    .any(|r| r.proto == kind && r.port == port && r.name() != USER_RULE_NAME))
     }
 
     /// `NET_WAIT` bits of a client's TCP and UDP sockets.

@@ -64,9 +64,11 @@ waits, always writable.
 
 Apps (badges from `APP_BADGE_BASE`, 0x1000, up, without the
 administrator bit: what the shell starts, Windows programs included) may
-not listen on or open ports below 1024, nor ports the firewall has an
-allow rule for: those belong to the system services (`EACCES` from
-`TCP_LISTEN` and `UDP_OPEN`). A remembered peer is forgotten two minutes
+not listen on or open ports below 1024, nor ports the firewall has a
+system allow rule for: those belong to the system services (`EACCES` from
+`TCP_LISTEN` and `UDP_OPEN`). A rule the user made in Settings (named
+`@custom`) opens its port for programs instead, as allowing a program
+through the firewall does elsewhere. A remembered peer is forgotten two minutes
 after the socket last sent to it.
 
 Servers are single-threaded: they listen, then loop on `NET_WAIT`, accept

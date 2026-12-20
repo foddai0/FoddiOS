@@ -508,6 +508,12 @@ Release (`docs/RELEASING.md`).
   address helpers. netd has UDP sockets for programs (`UDP_OPEN` to
   `UDP_CLOSE`), and Windows programs started from the desktop or by other
   Windows programs reach the network.
+- Windows programs, day 18: Windows Sockets, part 2 and iphlpapi.
+  `WSAEventSelect` and `WSAWaitForMultipleEvents`, `WSAPoll`,
+  `WSASend`/`WSARecv` with buffer arrays, IPv6 listeners that take IPv4
+  peers; `GetAdaptersAddresses`, `GetAdaptersInfo`, `GetBestRoute`,
+  `GetIfTable2` and `GetNetworkParams` describe the network card. A port
+  opened in Settings > Firewall may now be used by programs.
 
 ### Fixed
 - The kernel frees an ended thread's memory as soon as another thread has

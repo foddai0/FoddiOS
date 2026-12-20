@@ -32,6 +32,9 @@ exports! {
     gethostbyname, gethostname, getnameinfo, getpeername, getsockname, getsockopt, htonl,
     htons, inet_addr, inet_ntoa, inet_ntop, inet_pton, InetNtopW, InetPtonW, ioctlsocket,
     listen, ntohl, ntohs, recv, recvfrom, select, send, sendto, setsockopt, shutdown, socket,
+    WSACloseEvent, WSACreateEvent, WSAEnumNetworkEvents, WSAEventSelect, WSAGetOverlappedResult,
+    WSAPoll, WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent, WSASocketA,
+    WSASocketW, WSAWaitForMultipleEvents,
 }
 
 type SOCKET = u64;
@@ -58,6 +61,8 @@ const SO_RCVTIMEO: i32 = 0x1006;
 const SO_ERROR: i32 = 0x1007;
 const SO_TYPE: i32 = 0x1008;
 const TCP_NODELAY: i32 = 1;
+const IPPROTO_IPV6: i32 = 41;
+const IPV6_V6ONLY: i32 = 27;
 
 const FIONBIO: i32 = 0x8004_667e_u32 as i32;
 const FIONREAD: i32 = 0x4004_667f;
@@ -153,6 +158,21 @@ struct Sock {
     sndtimeo: u32,
     /// TCP bytes read from netd and not yet given to the program.
     rx: Vec<u8>,
+    /// `IPV6_V6ONLY` (an IPv6 socket takes no IPv4 peers; the default).
+    v6only: bool,
+    /// `WSAEventSelect`: the event to set and the `FD_*` events wanted.
+    ev_handle: u64,
+    ev_mask: i32,
+    /// `FD_*` events recorded and not yet read by `WSAEnumNetworkEvents`.
+    ev_seen: i32,
+    /// `FD_WRITE` is due when the socket can be written: after it became
+    /// usable, and after a send that would have blocked.
+    write_armed: bool,
+    /// `FD_CLOSE` and `FD_CONNECT` were reported (each happens once).
+    close_told: bool,
+    connect_told: bool,
+    /// The connection was reset (reported with `FD_CLOSE`).
+    reset: bool,
 }
 
 struct State {
@@ -196,7 +216,7 @@ fn sock(s: SOCKET) -> Option<&'static mut Sock> {
 }
 
 /// The connection to netd, made on first use.
-fn net() -> Result<&'static mut Net, u32> {
+pub(super) fn net() -> Result<&'static mut Net, u32> {
     let st = state();
     if st.net.is_none() {
         let Some(cap) = crate::net_cap() else { return Err(wsa::ENETDOWN) };
@@ -462,6 +482,14 @@ extern "win64" fn socket(family: i32, kind: i32, protocol: i32) -> SOCKET {
         rcvtimeo: 0,
         sndtimeo: 0,
         rx: Vec::new(),
+        v6only: family == AF_INET6,
+        ev_handle: 0,
+        ev_mask: 0,
+        ev_seen: 0,
+        write_armed: true,
+        close_told: false,
+        connect_told: true,
+        reset: false,
     };
     let list = &mut state().sockets;
     let i = match list.iter().position(Option::is_none) {
@@ -577,6 +605,7 @@ extern "win64" fn connect(s: SOCKET, addr: u64, len: i32) -> i32 {
         Ok(id) => {
             k.id = Some(id);
             k.peer = Some((ip, port));
+            k.connect_told = false;
             // netd does not report the local port of a connection yet;
             // getsockname gives our address with port 0.
             k.local.get_or_insert((unspecified(k.family), 0));
@@ -615,10 +644,17 @@ extern "win64" fn accept(s: SOCKET, addr: u64, len: *mut i32) -> SOCKET {
         let (Some(id), true) = (k.id, k.listening) else {
             return fail(wsa::EINVAL, INVALID_SOCKET);
         };
-        let (family, local, nonblocking, timeout) = (k.family, k.local, k.nonblocking, k.rcvtimeo);
+        let (family, local, nonblocking, timeout, v6only) =
+            (k.family, k.local, k.nonblocking, k.rcvtimeo, k.v6only);
         let Ok(net) = net() else { return fail(wsa::ENETDOWN, INVALID_SOCKET) };
         match net.tcp_accept(id, false) {
             Ok((conn, ip, port)) => {
+                if family == AF_INET6 && v6only {
+                    // netd's listeners take both families; an IPv6-only
+                    // socket turns the IPv4 peer away.
+                    net.tcp_close(conn);
+                    continue;
+                }
                 let peer = (IpAddr::V4(ip), port);
                 let new = socket(family, SOCK_STREAM, IPPROTO_TCP);
                 let Some(n) = sock(new) else {
@@ -664,7 +700,10 @@ fn pull(k: &mut Sock) -> Result<bool, u32> {
             Ok(true)
         }
         Err(EAGAIN) => Ok(false),
-        Err(e) => Err(wsa_error(e)),
+        Err(e) => {
+            k.reset = true;
+            Err(wsa_error(e))
+        }
     }
 }
 
@@ -798,6 +837,9 @@ extern "win64" fn send(s: SOCKET, buf: u64, len: i32, _flags: i32) -> i32 {
         let Ok(net) = net() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
         match net.tcp_send_some(id, &data[done..]) {
             Ok(0) if nonblocking => {
+                if let Some(k) = sock(s) {
+                    k.write_armed = true;
+                }
                 return if done > 0 { done as i32 } else { fail(wsa::EWOULDBLOCK, SOCKET_ERROR) };
             }
             Ok(0) => {
@@ -906,6 +948,12 @@ extern "win64" fn setsockopt(s: SOCKET, level: i32, name: i32, value: u64, len: 
         (SOL_SOCKET, SO_BROADCAST) => k.broadcast = v != 0,
         (SOL_SOCKET, SO_RCVTIMEO) => k.rcvtimeo = v,
         (SOL_SOCKET, SO_SNDTIMEO) => k.sndtimeo = v,
+        (IPPROTO_IPV6, IPV6_V6ONLY) if k.family == AF_INET6 => {
+            if k.listening || k.peer.is_some() {
+                return fail(wsa::EINVAL, SOCKET_ERROR);
+            }
+            k.v6only = v != 0;
+        }
         // Accepted; netd decides these for itself.
         (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE | SO_LINGER)
         | (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF)
@@ -934,6 +982,7 @@ extern "win64" fn getsockopt(s: SOCKET, level: i32, name: i32, value: u64, len: 
         (SOL_SOCKET, SO_SNDTIMEO) => k.sndtimeo,
         (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF) => 16384,
         (SOL_SOCKET, SO_BROADCAST) => k.broadcast as u32,
+        (IPPROTO_IPV6, IPV6_V6ONLY) if k.family == AF_INET6 => k.v6only as u32,
         (SOL_SOCKET, SO_REUSEADDR | SO_KEEPALIVE) | (IPPROTO_TCP, TCP_NODELAY) => 0,
         _ => return fail(wsa::ENOPROTOOPT, SOCKET_ERROR),
     };
@@ -1038,6 +1087,469 @@ extern "win64" fn select(_n: i32, read: u64, write: u64, except: u64, timeout: u
 /// `__WSAFDIsSet`, behind the `FD_ISSET` macro.
 extern "win64" fn __WSAFDIsSet(s: SOCKET, set: u64) -> i32 {
     set_members(set).contains(&s) as i32
+}
+
+// ---- Windows Sockets 2: event selection, WSAPoll, buffer arrays -----------------------
+
+const FD_READ: i32 = 0x01;
+const FD_WRITE: i32 = 0x02;
+const FD_ACCEPT: i32 = 0x08;
+const FD_CONNECT: i32 = 0x10;
+const FD_CLOSE: i32 = 0x20;
+/// Bit numbers of `FD_CONNECT` and `FD_CLOSE` in `WSANETWORKEVENTS.iErrorCode`.
+const FD_CONNECT_BIT: u64 = 4;
+const FD_CLOSE_BIT: u64 = 5;
+
+const POLLERR: i16 = 0x0001;
+const POLLHUP: i16 = 0x0002;
+const POLLNVAL: i16 = 0x0004;
+const POLLWRNORM: i16 = 0x0010;
+const POLLRDNORM: i16 = 0x0100;
+
+/// Whether some socket has events selected: waits must then look at the
+/// network now and then.
+pub fn selecting() -> bool {
+    state().sockets.iter().flatten().any(|k| k.ev_mask != 0)
+}
+
+/// What a socket can do now, from netd's masks (`r`, `w`): the
+/// `FD_*` events, without the once-only bookkeeping.
+fn events_now(k: &mut Sock, r: u64, w: u64) -> i32 {
+    let Some(id) = k.id else { return 0 };
+    let bit = 1u64 << id;
+    let mut got = 0;
+    if k.listening {
+        if r & bit != 0 {
+            got |= FD_ACCEPT;
+        }
+        return got;
+    }
+    match k.kind {
+        Kind::Tcp => {
+            if r & bit != 0 && k.rx.is_empty() && !k.eof {
+                // Data or the end: find out which.
+                if pull(k).is_err() {
+                    k.eof = true;
+                }
+            }
+            if !k.rx.is_empty() {
+                got |= FD_READ;
+            }
+            if k.eof {
+                got |= FD_CLOSE;
+            }
+            if w & bit != 0 {
+                got |= FD_WRITE;
+            }
+        }
+        Kind::Udp => {
+            if r & bit != 0 {
+                got |= FD_READ;
+            }
+            got |= FD_WRITE;
+        }
+    }
+    got
+}
+
+/// Records the network events of the sockets with `WSAEventSelect` and
+/// sets their events. Called by `WSAEnumNetworkEvents` and by every wait.
+pub fn poll_events() {
+    if !selecting() {
+        return;
+    }
+    let want = state()
+        .sockets
+        .iter()
+        .flatten()
+        .filter(|k| k.ev_mask & FD_WRITE != 0 && k.write_armed)
+        .filter_map(|k| k.id)
+        .fold(0u64, |m, id| m | 1 << id);
+    let Ok(net) = net() else { return };
+    let (r, w) = net.wait(want, 0).unwrap_or((0, 0));
+    for i in 0..state().sockets.len() {
+        let Some(k) = state().sockets[i].as_mut() else { continue };
+        if k.ev_mask == 0 || k.ev_handle == 0 {
+            continue;
+        }
+        let now = events_now(k, r, w);
+        let mut got = now & (FD_READ | FD_ACCEPT);
+        if now & FD_WRITE != 0 && k.write_armed {
+            got |= FD_WRITE;
+        }
+        if now & FD_CLOSE != 0 && !k.close_told {
+            got |= FD_CLOSE;
+        }
+        if k.id.is_some() && !k.connect_told {
+            got |= FD_CONNECT;
+        }
+        got &= k.ev_mask;
+        if got == 0 {
+            continue;
+        }
+        if got & FD_WRITE != 0 {
+            k.write_armed = false;
+        }
+        if got & FD_CLOSE != 0 {
+            k.close_told = true;
+        }
+        if got & FD_CONNECT != 0 {
+            k.connect_told = true;
+        }
+        k.ev_seen |= got;
+        super::synch::SetEvent(k.ev_handle);
+    }
+}
+
+extern "win64" fn WSACreateEvent() -> u64 {
+    // A manual-reset event, not set: the same object as `CreateEvent` makes.
+    super::synch::CreateEventW(0, 1, 0, 0)
+}
+
+extern "win64" fn WSACloseEvent(event: u64) -> i32 {
+    super::fileapi::CloseHandle(event)
+}
+
+extern "win64" fn WSASetEvent(event: u64) -> i32 {
+    super::synch::SetEvent(event)
+}
+
+extern "win64" fn WSAResetEvent(event: u64) -> i32 {
+    super::synch::ResetEvent(event)
+}
+
+/// `WSAWaitForMultipleEvents`: the kernel32 wait, which looks at the
+/// sockets with selected events while it waits (`poll_events`).
+extern "win64" fn WSAWaitForMultipleEvents(
+    count: u32,
+    events: *const u64,
+    all: i32,
+    timeout: u32,
+    alertable: i32,
+) -> u32 {
+    super::synch::WaitForMultipleObjectsEx(count, events, all, timeout, alertable)
+}
+
+extern "win64" fn WSAEventSelect(s: SOCKET, event: u64, mask: i32) -> i32 {
+    let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
+    if mask != 0 && event == 0 {
+        return fail(wsa::EINVAL, SOCKET_ERROR);
+    }
+    k.ev_handle = if mask == 0 { 0 } else { event };
+    k.ev_mask = mask;
+    k.ev_seen = 0;
+    // The socket becomes non-blocking, and a write already possible is
+    // reported again.
+    k.nonblocking = true;
+    k.write_armed = true;
+    poll_events();
+    0
+}
+
+/// `WSAEnumNetworkEvents`: the events recorded since the last call
+/// (`WSANETWORKEVENTS`: long lNetworkEvents, int iErrorCode[10]); resets
+/// `event` when given.
+extern "win64" fn WSAEnumNetworkEvents(s: SOCKET, event: u64, out: u64) -> i32 {
+    if sock(s).is_none() {
+        return fail(wsa::ENOTSOCK, SOCKET_ERROR);
+    }
+    if out == 0 {
+        return fail(wsa::EFAULT, SOCKET_ERROR);
+    }
+    poll_events();
+    let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
+    let seen = core::mem::take(&mut k.ev_seen);
+    bytes_mut(out, 44).fill(0);
+    wr32(out, 0, seen as u32);
+    if seen & FD_CLOSE != 0 && k.reset {
+        wr32(out, 4 + 4 * FD_CLOSE_BIT, wsa::ECONNRESET);
+    }
+    if seen & FD_CONNECT != 0 && k.id.is_none() {
+        wr32(out, 4 + 4 * FD_CONNECT_BIT, wsa::ECONNREFUSED);
+    }
+    if event != 0 {
+        super::synch::ResetEvent(event);
+    }
+    0
+}
+
+/// `WSAPoll`: `WSAPOLLFD` entries of 16 bytes (SOCKET fd, short events,
+/// short revents); `timeout` in ms, negative for ever.
+extern "win64" fn WSAPoll(fds: u64, count: u32, timeout: i32) -> i32 {
+    if fds == 0 && count > 0 {
+        return fail(wsa::EFAULT, SOCKET_ERROR);
+    }
+    if !started() {
+        return fail(wsa::NOTINITIALISED, SOCKET_ERROR);
+    }
+    let entry = |i: u32| fds + 16 * i as u64;
+    let start = syscall::uptime_ms();
+    loop {
+        let mut want = 0u64;
+        for i in 0..count {
+            let p = entry(i);
+            if rd16(p, 8) as i16 & POLLWRNORM != 0
+                && let Some(id) = sock(rd64(p, 0)).and_then(|k| k.id)
+            {
+                want |= 1 << id;
+            }
+        }
+        let Ok(net) = net() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
+        let (r, w) = net.wait(want, 0).unwrap_or((0, 0));
+        let mut ready = 0;
+        for i in 0..count {
+            let p = entry(i);
+            let asked = rd16(p, 8) as i16;
+            let revents = match sock(rd64(p, 0)) {
+                None => POLLNVAL,
+                Some(k) => {
+                    let now = events_now(k, r, w);
+                    let mut e = 0;
+                    if now & (FD_READ | FD_ACCEPT) != 0 {
+                        e |= POLLRDNORM;
+                    }
+                    if now & FD_WRITE != 0 {
+                        e |= POLLWRNORM;
+                    }
+                    if now & FD_CLOSE != 0 {
+                        e |= if k.reset { POLLERR } else { POLLHUP };
+                    }
+                    e & (asked | POLLERR | POLLHUP)
+                }
+            };
+            wr16(p, 10, revents as u16);
+            if revents != 0 {
+                ready += 1;
+            }
+        }
+        let gone = syscall::uptime_ms().saturating_sub(start);
+        if ready > 0 || timeout == 0 || (timeout > 0 && gone >= timeout as u64) {
+            return ready;
+        }
+        let slice = if timeout > 0 { (timeout as u64 - gone).min(200) } else { 200 };
+        let Some(cap) = crate::net_cap() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
+        call_out(|| {
+            let mut msg = Message::new(net::NET_WAIT);
+            msg.data[0] = want;
+            msg.data[1] = slice;
+            if ipc::call(cap, &mut msg).is_err() {
+                syscall::sleep_ms(slice.min(20));
+            }
+        });
+    }
+}
+
+/// The bytes of a `WSABUF` array (16 bytes each: ULONG len, CHAR *buf).
+fn wsabufs(bufs: u64, count: u32) -> Option<Vec<(u64, usize)>> {
+    if bufs == 0 && count > 0 {
+        return None;
+    }
+    let list: Vec<(u64, usize)> = (0..count as u64)
+        .map(|i| (rd64(bufs + 16 * i, 8), rd32(bufs + 16 * i, 0) as usize))
+        .collect();
+    list.iter().all(|&(p, n)| p != 0 || n == 0).then_some(list)
+}
+
+fn gather(list: &[(u64, usize)]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(list.iter().map(|l| l.1).sum());
+    for &(p, n) in list {
+        if n > 0 {
+            v.extend_from_slice(bytes(p, n));
+        }
+    }
+    v
+}
+
+fn scatter(list: &[(u64, usize)], data: &[u8]) {
+    let mut at = 0;
+    for &(p, n) in list {
+        let take = n.min(data.len() - at);
+        if take > 0 {
+            bytes_mut(p, take).copy_from_slice(&data[at..at + take]);
+        }
+        at += take;
+    }
+}
+
+fn store_u32(p: *mut u32, v: u32) {
+    if !p.is_null() {
+        // SAFETY: the program passes a DWORD to fill.
+        unsafe { p.write_unaligned(v) };
+    }
+}
+
+/// Finishes an `OVERLAPPED` call at once: Internal = 0 (success),
+/// InternalHigh = bytes, and the event at offset 24 set.
+fn complete(overlapped: u64, n: u32) {
+    if overlapped == 0 {
+        return;
+    }
+    wr64(overlapped, 0, 0);
+    wr64(overlapped, 8, n as u64);
+    let event = rd64(overlapped, 24);
+    if event != 0 {
+        super::synch::SetEvent(event);
+    }
+}
+
+/// `WSASend` and `WSASendTo`: gathers the buffers and sends them. An
+/// overlapped call completes before it returns; completion routines are
+/// not supported yet.
+#[allow(clippy::too_many_arguments)]
+fn wsa_send(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    sent: *mut u32,
+    flags: u32,
+    to: u64,
+    to_len: i32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    if routine != 0 {
+        return fail(wsa::EOPNOTSUPP, SOCKET_ERROR);
+    }
+    let Some(list) = wsabufs(bufs, count) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
+    let data = gather(&list);
+    let n = sendto(s, data.as_ptr() as u64, data.len() as i32, flags as i32, to, to_len);
+    if n < 0 {
+        return SOCKET_ERROR;
+    }
+    store_u32(sent, n as u32);
+    complete(overlapped, n as u32);
+    0
+}
+
+extern "win64" fn WSASend(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    sent: *mut u32,
+    flags: u32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    wsa_send(s, bufs, count, sent, flags, 0, 0, overlapped, routine)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSASendTo(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    sent: *mut u32,
+    flags: u32,
+    to: u64,
+    to_len: i32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    wsa_send(s, bufs, count, sent, flags, to, to_len, overlapped, routine)
+}
+
+/// `WSARecv` and `WSARecvFrom`: reads once and fills the buffers in
+/// order. `flags` is in and out (`MSG_PEEK` in; 0 out).
+#[allow(clippy::too_many_arguments)]
+fn wsa_recv(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    got: *mut u32,
+    flags: *mut u32,
+    from: u64,
+    from_len: *mut i32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    if routine != 0 {
+        return fail(wsa::EOPNOTSUPP, SOCKET_ERROR);
+    }
+    let Some(list) = wsabufs(bufs, count) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
+    let total: usize = list.iter().map(|l| l.1).sum();
+    let mut data = alloc::vec![0u8; total];
+    let f = if flags.is_null() {
+        0
+    } else {
+        // SAFETY: the program passes its flags word.
+        unsafe { flags.read_unaligned() }
+    };
+    let n = recvfrom(s, data.as_mut_ptr() as u64, total as i32, f as i32, from, from_len);
+    if n < 0 {
+        return SOCKET_ERROR;
+    }
+    scatter(&list, &data[..n as usize]);
+    store_u32(got, n as u32);
+    store_u32(flags, 0);
+    complete(overlapped, n as u32);
+    0
+}
+
+extern "win64" fn WSARecv(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    got: *mut u32,
+    flags: *mut u32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    wsa_recv(s, bufs, count, got, flags, 0, core::ptr::null_mut(), overlapped, routine)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSARecvFrom(
+    s: SOCKET,
+    bufs: u64,
+    count: u32,
+    got: *mut u32,
+    flags: *mut u32,
+    from: u64,
+    from_len: *mut i32,
+    overlapped: u64,
+    routine: u64,
+) -> i32 {
+    wsa_recv(s, bufs, count, got, flags, from, from_len, overlapped, routine)
+}
+
+/// `WSAGetOverlappedResult`: every overlapped call has already finished.
+extern "win64" fn WSAGetOverlappedResult(
+    _s: SOCKET,
+    overlapped: u64,
+    bytes_done: *mut u32,
+    _wait: i32,
+    flags: *mut u32,
+) -> i32 {
+    if overlapped == 0 {
+        return fail(wsa::EFAULT, 0);
+    }
+    store_u32(bytes_done, rd64(overlapped, 8) as u32);
+    store_u32(flags, 0);
+    1
+}
+
+/// `WSASocketW` and `WSASocketA`: `socket` with Windows Sockets 2 extras.
+/// `WSA_FLAG_OVERLAPPED` needs nothing: overlapped calls finish at once.
+extern "win64" fn WSASocketW(
+    family: i32,
+    kind: i32,
+    protocol: i32,
+    _info: u64,
+    _group: u32,
+    _flags: u32,
+) -> SOCKET {
+    socket(family, kind, protocol)
+}
+
+extern "win64" fn WSASocketA(
+    family: i32,
+    kind: i32,
+    protocol: i32,
+    _info: u64,
+    _group: u32,
+    _flags: u32,
+) -> SOCKET {
+    socket(family, kind, protocol)
 }
 
 // ---- Byte order and address text -------------------------------------------------------

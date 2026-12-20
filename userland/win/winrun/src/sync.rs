@@ -227,6 +227,9 @@ pub const INFINITE: u32 = u32::MAX;
 /// Named objects are asked again after this many milliseconds at first,
 /// then less often, up to `NAMED_POLL_MAX_MS`.
 const NAMED_POLL_MS: u64 = 1;
+/// How often a wait looks at the network while sockets have events
+/// selected (`WSAEventSelect`).
+const SOCKET_POLL_MS: u64 = 20;
 const NAMED_POLL_MAX_MS: u64 = 16;
 
 /// The wait ended on object `index`; `abandoned` when that was a mutex
@@ -259,6 +262,8 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Wok
     let ids: Vec<u64> = named.iter().map(|n| n.1).collect();
     let mut poll = NAMED_POLL_MS;
     loop {
+        // Sockets with `WSAEventSelect` set their events from here.
+        crate::api::winsock::poll_events();
         if all {
             let local_ready =
                 objects.iter().all(|o| matches!(o.kind(), Kind::Named { .. }) || o.ready(me));
@@ -310,6 +315,7 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Wok
         } else {
             left
         };
+        let left = if crate::api::winsock::selecting() { left.min(SOCKET_POLL_MS) } else { left };
         let left = if ids.is_empty() {
             left
         } else {

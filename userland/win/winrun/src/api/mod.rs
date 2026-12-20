@@ -23,6 +23,7 @@ pub mod folders;
 pub mod fonts;
 pub mod gdi32;
 pub mod iconapi;
+pub mod iphlpapi;
 pub mod kernel32;
 pub mod msvcrt;
 pub mod nls;
@@ -89,6 +90,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
     Dll { name: "ws2_32.dll", lookup: winsock::lookup },
     Dll { name: "wsock32.dll", lookup: winsock::lookup },
+    Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
