@@ -7,7 +7,7 @@
  * ("abc"), RFC 1321, RFC 4231, FIPS 197, SP 800-38A, the GCM
  * specification's test cases and RFC 6070.
  *
- * The chain checks read the test server's chain (C:\CryptoTest\chain.pem,
+ * The chain checks read the test server's chain (C:\docs\test-chain.pem,
  * copied there by the desktop boot test; made at build time): it verifies
  * with the SSL policy for foddios.test, and not for another name, not
  * with the base policy (the test root is not a real root), and not
@@ -328,7 +328,7 @@ static void certificates(void)
     CertCloseStore(root, 0);
 
     static char pem[16384];
-    HANDLE f = CreateFileA("C:\\CryptoTest\\chain.pem", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE f = CreateFileA("C:\\docs\\test-chain.pem", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) {
         printf("crypto.exe: no test chain on this disk, chain checks skipped\n");
         return;
