@@ -463,7 +463,9 @@ def check_headless(log, port, program, password, fingerprint, prefix):
     """Runs the headless client (another implementation of the client side,
     built on the shared client core) with three monitors and compares its
     pictures with the server's record of what it sent."""
-    for attempt in range(3):
+    # The moving wallpaper keeps frames coming, so the client often
+    # leaves while one is on its way: try a few times.
+    for attempt in range(8):
         with open(log, "rb") as f:
             start = len(f.read())
         r = subprocess.run(
