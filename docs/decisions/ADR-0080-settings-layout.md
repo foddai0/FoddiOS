@@ -23,9 +23,14 @@ rows, of the cards and of the controls should not move without need.
   ("Section > page") in the same size; the section's name goes back.
 - **Rounder cards**: 12 pixels instead of 8.
 - **Same places.** Menu rows, cards and controls keep their coordinates.
-- Later steps, each on its own: controls as pills, switches before their
-  label, rows of label and description with the control on the right,
-  group labels in the menu.
+- **Pills (step 2).** Push buttons and segmented controls are pills in
+  the whole system (`foddi_gfx::ui::button`, `ui::segmented`): their ends
+  are half as round as they are tall. Text fields keep their corners, so
+  a field and the button next to it read as different things.
+- **Switches stay on the right.** A settings row is a label and a
+  description on the left with its control on the right, which is also
+  the model's list row; nothing moves.
+- A later step, on its own: group labels in the menu.
 
 ## Alternatives
 - **A menu that replaces itself with the sub-page's own menu**, as the

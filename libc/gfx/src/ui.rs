@@ -139,9 +139,10 @@ fn centered_label(c: &mut Canvas, font: &Font, r: Rect, label: &str, color: Colo
     font.draw_centered_v(c, x, r.y, r.h, label, color);
 }
 
-/// A push button.
+/// A push button: a pill, its ends half as round as it is tall
+/// (ADR-0080).
 pub fn button(c: &mut Canvas, font: &Font, r: Rect, label: &str, kind: ButtonKind, state: State) {
-    let rad = size::CONTROL_RADIUS;
+    let rad = r.h / 2;
     match kind {
         ButtonKind::Primary => {
             let fill = match state {
@@ -183,13 +184,15 @@ pub fn segmented<const N: usize>(
     selected: usize,
     hover: Option<usize>,
 ) {
-    c.fill_round_rect(r, size::CONTROL_RADIUS + 1, color::nav_fill());
+    // A pill holding pills, like the buttons.
+    c.fill_round_rect(r, r.h / 2, color::nav_fill());
     for (i, seg) in segments::<N>(r).into_iter().enumerate() {
+        let rad = seg.h / 2;
         if i == selected {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::control_border());
-            c.fill_round_rect(seg.inset(1), size::CONTROL_RADIUS - 2, color::surface());
+            c.fill_round_rect(seg, rad, color::control_border());
+            c.fill_round_rect(seg.inset(1), rad - 1, color::surface());
         } else if hover == Some(i) {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::nav_hover());
+            c.fill_round_rect(seg, rad, color::nav_hover());
         }
         let text = if i == selected { color::foreground() } else { color::muted() };
         centered_label(c, font, seg, labels[i], text);

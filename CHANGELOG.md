@@ -290,6 +290,8 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
+- Buttons and segmented controls are pills in the whole system
+  (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
   share one frame, the page is a rounded sheet set into it, each section
   has a quieter title with one line that says what the page is for, and
