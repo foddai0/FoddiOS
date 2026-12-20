@@ -97,7 +97,8 @@ ready does the work and the next ones stand in. Provider kinds:
   at no cost. Limits, all said on the page that adds the agent: `claude-d` serves nobody else
   while the model writes; loading the agent's model replaces the one open in the Models app;
   when the report does not fit the model's context its end (the oldest warnings) is cut by
-  halves until it does, and the log says so.
+  halves until it does, and the log says so; when the model cannot answer, the next agent of
+  the route is asked, which may be a service.
 - `openai`, `moonshot`, `custom`: services with an OpenAI-compatible chat completions API,
   reached at the host the user enters, with the user's own key for that service. Only official,
   documented APIs.

@@ -43,7 +43,8 @@ release moves it under its version when `develop` is merged into `main`.
   forgotten when the agent is removed or pointed at another service.
 - A model on this computer as an AI agent (ADR-0064, ADR-0055): Agents and
   tasks can add a local model by its file name, and an incident it is given
-  is diagnosed on the machine, with nothing sent and no cost. A report too
+  is diagnosed on the machine, with nothing sent and no charge
+  from any service. A report too
   long for the model's context is cut at its end.
 - Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
