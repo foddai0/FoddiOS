@@ -167,3 +167,4 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 - Free a crashed client's netd sockets when its process exits (today they stay until netd restarts or the 16/32 slots are reused by close).
 - Loopback in netd (127.0.0.1 and ::1), so programs can talk to themselves; bind to loopback is refused until then.
 - Report the real local port of a TCP connection in getsockname (today it is 0 after connect).
+- `_except_handler4` (and `_except_handler4_common`) for 32-bit programs built by Visual C++ with /GS: the scope table pointer is XORed with the security cookie and has a cookie header. Needs a test program from Visual C++, since clang emits `_except_handler3` (ADR-0081).

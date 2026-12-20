@@ -28,6 +28,7 @@ mod clipboard;
 mod comctl;
 mod console;
 mod controls;
+mod cxx32;
 mod env;
 mod files;
 mod gdi;

@@ -16,9 +16,9 @@ use crate::process;
 use crate::win32::{self, Context32, call32, call32_frame};
 
 const EXCEPTION_CONTINUE_EXECUTION: i32 = 0;
-const EXCEPTION_NONCONTINUABLE: u32 = 1;
-const EXCEPTION_UNWINDING: u32 = 2;
-const EXCEPTION_EXIT_UNWIND: u32 = 4;
+pub const EXCEPTION_NONCONTINUABLE: u32 = 1;
+pub const EXCEPTION_UNWINDING: u32 = 2;
+pub const EXCEPTION_EXIT_UNWIND: u32 = 4;
 const STATUS_UNWIND: u32 = 0xc000_0027;
 const STATUS_NONCONTINUABLE_EXCEPTION: u32 = 0xc000_0025;
 const END_OF_CHAIN: u32 = 0xffff_ffff;
@@ -107,7 +107,7 @@ fn unhandled(record: &Record32, context: &Context32) -> ! {
 
 /// The context of the 32-bit caller of the current API call, as it will
 /// be once the call returns: `pop` bytes of arguments popped.
-fn caller_context(args: *const u32, pop: u32) -> Context32 {
+pub fn caller_context(args: *const u32, pop: u32) -> Context32 {
     let c = win32::caller();
     let mut ctx = Context32::new();
     ctx.0[Context32::EBX] = c.ebx as u32;
@@ -139,7 +139,7 @@ pub fn raise_exception(a: *const u32) -> u64 {
 
 /// Calls the handlers of the chain, newest first, as unwinding, removing
 /// each from the chain, up to (not including) `target`; 0 unwinds it all.
-fn unwind_to(target: u32, record: &mut Record32, context: &mut Context32) {
+pub fn unwind_to(target: u32, record: &mut Record32, context: &mut Context32) {
     record.flags |= EXCEPTION_UNWINDING | if target == 0 { EXCEPTION_EXIT_UNWIND } else { 0 };
     let mut reg = win32::exception_list();
     while reg != END_OF_CHAIN && reg != target && on_stack(reg) {

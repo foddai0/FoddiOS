@@ -84,6 +84,26 @@ system calls take 64-bit registers.
   Handling" (Microsoft Systems Journal, January 1997) for the
   `_except_handler3` frame and scope table; and the code clang emits for
   `__try` on i686, read from its own disassembly.
+- **C++ exceptions** (day 23). vcruntime140's x86 `_CxxThrowException`
+  and `__CxxFrameHandler3` are winrun's (`cxx32.rs`). The exception data
+  is that of x64 programs with absolute pointers and without an
+  IP-to-state map: each function keeps its state in its registration
+  record `{ next, handler, state }`, with its stack pointer just below.
+  The handler thunk passes the `FuncInfo` in EAX; a native shim turns it
+  into a first argument. Funclets (cleanups and catch blocks) run with
+  EBP 12 bytes above the record, through a native shim that keeps EBX,
+  ESI and EDI, which funclets may change and `call32` needs; copy
+  constructors and destructors are called as `thiscall` through another
+  shim. A catch block runs on top of the abandoned frames, so `throw;`
+  still finds the object; the code after it continues with the stack
+  pointer that was in the record when the catch began (a catch funclet
+  stores its own there for the try blocks inside it). `longjmp` unwinds
+  the chain to the `setjmp` frame first, running destructors. The layouts
+  were read from clang's own output for i686 (`cxx32.exe`, the
+  disassembly and tables of `vcxx.cpp`), with the x64 descriptions
+  already used by `api::cxx`. `_except_handler4`, which only Visual C++
+  emits, is not done yet: clang uses `_except_handler3` even with stack
+  protection, so there is no program to test it with.
 - **Threads** (day 23). In a 32-bit program thread slots (stack and TEBs)
   live below 4 GiB, each with a 32-bit TEB after the 64-bit one; the
   64-bit TEB records it, and FS points at it. Functions that winrun runs

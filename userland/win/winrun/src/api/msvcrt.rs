@@ -327,7 +327,7 @@ extern "win64" fn _amsg_exit(code: i32) -> ! {
     process::exit(255)
 }
 
-pub(super) extern "win64" fn abort() -> ! {
+pub(crate) extern "win64" fn abort() -> ! {
     process::get()
         .console
         .write(b"\nThis application has requested the Runtime to terminate it.\n");

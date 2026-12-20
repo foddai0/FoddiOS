@@ -33,7 +33,7 @@ __declspec(dllimport) int __stdcall WriteConsoleA(HANDLE h, const void *text, DW
 
 /* No C++ library: the deleting destructors of classes with virtual
  * destructors still name operator delete. */
-void operator delete(void *, unsigned long long) noexcept {}
+void operator delete(void *, __SIZE_TYPE__) noexcept {}
 void operator delete(void *) noexcept {}
 
 /* The type_info vtable that RTTI type descriptors point at; the Visual C++

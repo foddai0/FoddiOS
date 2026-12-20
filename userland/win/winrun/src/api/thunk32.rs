@@ -36,6 +36,9 @@ pub enum Imp {
     DataAt(fn() -> u32),
     /// 32-bit machine code at an offset of the native code area.
     Native(u32),
+    /// A 32-bit adapter for a function that takes an argument in EAX,
+    /// which it gets as its first argument.
+    CustomEax(win32::Custom),
 }
 
 pub struct Fn32 {
@@ -242,10 +245,30 @@ const MSVCRT: &[Fn32] = &[
     f("wcslen", "p", b'u'),
 ];
 
+/// vcruntime140.dll (`cdecl`; `_CxxThrowException` is `stdcall` but
+/// never returns): the C++
+/// exception support of Visual C++ programs (`crate::cxx32`).
+const VCRUNTIME140: &[Fn32] = &[
+    custom("_CxxThrowException", "pp", crate::cxx32::cxx_throw),
+    Fn32 {
+        name: "__CxxFrameHandler3",
+        args: "ppppp",
+        ret: b'u',
+        imp: Imp::CustomEax(crate::cxx32::frame_handler),
+    },
+    custom("__current_exception", "", crate::cxx32::current_exception),
+    Fn32 { name: "__intrinsic_setjmp", args: "", ret: b'v', imp: Imp::Native(NATIVE_SETJMP) },
+    custom("__uncaught_exceptions", "", crate::cxx32::uncaught_exceptions),
+    custom("longjmp", "pi", crate::cxx32::longjmp),
+];
+
 /// The 32-bit DLLs: name, `stdcall` (the callee pops the arguments), and
 /// the functions.
-const DLLS: &[(&str, bool, &[Fn32])] =
-    &[("kernel32.dll", true, KERNEL32), ("msvcrt.dll", false, MSVCRT)];
+const DLLS: &[(&str, bool, &[Fn32])] = &[
+    ("kernel32.dll", true, KERNEL32),
+    ("msvcrt.dll", false, MSVCRT),
+    ("vcruntime140.dll", false, VCRUNTIME140),
+];
 
 /// A function a 32-bit program imports: the built-in DLL's index, whether
 /// it is `stdcall`, and the function.

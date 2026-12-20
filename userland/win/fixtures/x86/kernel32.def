@@ -7,3 +7,4 @@ EXPORTS
   GetStdHandle@4
   RaiseException@16
   WriteConsoleA@20
+  IsProcessorFeaturePresent@4

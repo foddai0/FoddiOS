@@ -81,6 +81,10 @@ mod teb {
     /// winrun's own: the `Caller` record of the thread's latest call
     /// through the gate (in a part of the TEB Windows leaves unused).
     pub const CALLER: u64 = 0xff8;
+    /// The exception record and context of the C++ exception being
+    /// handled (`__current_exception`, `__current_exception_context`).
+    pub const CURRENT_EXCEPTION: u64 = 0xff0;
+    pub const CURRENT_CONTEXT: u64 = 0xff4;
 }
 
 /// PEB fields (32-bit layout).
@@ -116,6 +120,8 @@ struct State {
     tls: Option<Vec<u8>>,
     tls_callbacks: Vec<u32>,
     stack_size: u64,
+    /// EAX shims written so far.
+    eax_shims: u64,
 }
 
 struct Shared(UnsafeCell<State>);
@@ -127,6 +133,7 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     tls: None,
     tls_callbacks: Vec::new(),
     stack_size: 0,
+    eax_shims: 0,
 }));
 
 fn state() -> &'static mut State {
@@ -408,15 +415,65 @@ const NATIVE_CODE: &[u8] = &[
     0x8b, 0x72, 0x0c, // mov esi, [edx + 12]
     0x8b, 0x62, 0x10, // mov esp, [edx + 16]
     0xff, 0x62, 0x14, // jmp [edx + 20]
+    // frame call (offset 80), `(function, ebp)`: calls a funclet with EBP
+    // set to its frame; funclets may change EBX, ESI and EDI, which this
+    // keeps for the caller.
+    0x53, 0x56, 0x57, 0x55, // push ebx, esi, edi, ebp
+    0x8b, 0x44, 0x24, 0x14, // mov eax, [esp + 20]: the function
+    0x8b, 0x6c, 0x24, 0x18, // mov ebp, [esp + 24]: its frame
+    0xff, 0xd0, // call eax
+    0x5d, 0x5f, 0x5e, 0x5b, // pop ebp, edi, esi, ebx
+    0xc3, // ret
+    // thiscall (offset 99), `(function, this, arguments...)`: calls a
+    // member function with `this` in ECX and the arguments on the stack.
+    0x58, // pop eax: the return address
+    0x5a, // pop edx: the function
+    0x59, // pop ecx: this
+    0x50, // push eax
+    0xff, 0xe2, // jmp edx
 ];
 
 /// Offsets of the functions in [`NATIVE_CODE`].
 pub const NATIVE_SETJMP: u32 = 0;
 pub const NATIVE_LONGJMP: u32 = 40;
+pub const NATIVE_FRAME_CALL: u32 = 80;
+pub const NATIVE_THISCALL: u32 = 99;
 const _: () = assert!(
     NATIVE_CODE[NATIVE_LONGJMP as usize - 1] == 0xc3
         && NATIVE_CODE[NATIVE_LONGJMP as usize] == 0x8b
+        && NATIVE_CODE[NATIVE_FRAME_CALL as usize - 3] == 0xff
+        && NATIVE_CODE[NATIVE_FRAME_CALL as usize] == 0x53
+        && NATIVE_CODE[NATIVE_THISCALL as usize - 1] == 0xc3
+        && NATIVE_CODE.len() == NATIVE_THISCALL as usize + 6
+        && NATIVE + NATIVE_CODE.len() as u64 <= EAX_SHIMS
 );
+
+/// The 32-bit address of the native function at `offset`.
+pub fn native(offset: u32) -> u32 {
+    (NATIVE + offset as u64) as u32
+}
+
+/// Shims for functions that take an argument in EAX (`__CxxFrameHandler3`):
+/// `pop ecx; push eax; push ecx; jmp stub`, so that the stub sees EAX as
+/// its first argument.
+const EAX_SHIMS: u64 = AREA + 0x800;
+const EAX_SHIM_SIZE: u64 = 16;
+
+fn eax_shim(stub: u32) -> Option<u32> {
+    let s = state();
+    let at = EAX_SHIMS + s.eax_shims * EAX_SHIM_SIZE;
+    if at + EAX_SHIM_SIZE > STUBS {
+        return None;
+    }
+    s.eax_shims += 1;
+    let mut code = [0xccu8; EAX_SHIM_SIZE as usize];
+    code[..3].copy_from_slice(&[0x59, 0x50, 0x51]);
+    code[3] = 0xe9;
+    let rel = (stub as i64 - (at as i64 + 8)) as i32;
+    code[4..8].copy_from_slice(&rel.to_le_bytes());
+    write(at, &code);
+    Some(at as u32)
+}
 
 /// A stub for one import: `mov eax, number | pop << 16; jmp far CODE64:gate`.
 fn stub(name: String, pop: u16, target: Target) -> Option<u32> {
@@ -457,6 +514,10 @@ pub fn import(dll: &str, function: &str) -> Option<(u32, bool)> {
             (Target::Win64 { address, args: f.args.as_bytes(), ret: f.ret, raw }, slots(f.args))
         }
         Imp::Custom(c) => (Target::Custom(c), slots(f.args)),
+        Imp::CustomEax(c) => {
+            let stub = stub(name, 0, Target::Custom(c))?;
+            return Some((eax_shim(stub)?, true));
+        }
         Imp::Data => return Some((raw(f.name)? as u32, true)),
         Imp::DataAt(at) => return Some((at(), true)),
         Imp::Native(offset) => return Some(((NATIVE + offset as u64) as u32, true)),
@@ -636,6 +697,22 @@ pub fn exception_list() -> u32 {
 
 pub fn set_exception_list(v: u32) {
     write32(teb32() + teb::EXCEPTION_LIST, v)
+}
+
+/// The record and context of the C++ exception the thread is handling.
+pub fn current_exception() -> (u32, u32) {
+    (read32(teb32() + teb::CURRENT_EXCEPTION), read32(teb32() + teb::CURRENT_CONTEXT))
+}
+
+pub fn set_current_exception(record: u32, context: u32) {
+    write32(teb32() + teb::CURRENT_EXCEPTION, record);
+    write32(teb32() + teb::CURRENT_CONTEXT, context);
+}
+
+/// Where [`current_exception`]'s record is (what `__current_exception`
+/// returns).
+pub fn current_exception_slot() -> u32 {
+    (teb32() + teb::CURRENT_EXCEPTION) as u32
 }
 
 /// The thread's stack bounds (base, limit).
