@@ -8,7 +8,7 @@
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
 //! the update test; 58 text mode; 54 the server console instead of the
 //! desktop; 53 the Linux VM test; 52 read-only disks, the hardware test
-//! session). Init creates the IPC endpoints that connect the
+//! session; 50 the sound test). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes. `updated` may ask it to
 //! restart a restartable service from a new image, so that an update needs
@@ -151,7 +151,9 @@ fn main() -> i32 {
     // every write and TRIM to the internal disks, whoever asks (files, the
     // installer, disk optimization).
     let readonly_disks = shifts >> 51 & 1 != 0;
-    let shifts = shifts & !(0x1fff << 51);
+    // `audiotest`: the sound test (ADR-0083) runs audio-check.
+    let audio_test = shifts >> 50 & 1 != 0;
+    let shifts = shifts & !(0x3fff << 50);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -202,6 +204,12 @@ fn main() -> i32 {
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
     // Named objects of Windows programs, found through vfs.
     let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
+
+    // Sound (ADR-0083): devmgr -> HD Audio driver <- audiod <- programs.
+    let audio_dev_ep = ipc::endpoint_create().expect("init: endpoint");
+    let audiod_ep = ipc::endpoint_create().expect("init: endpoint");
+    let audio_check =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -480,6 +488,8 @@ fn main() -> i32 {
                 // For the NVIDIA driver.
                 Grant::all(nvgpu_net),
                 Grant::all(nvgpu_ep),
+                // For the sound card driver.
+                Grant::all(audio_dev_ep),
             ],
             [0, u64::from(text_mode), u64::from(readonly_disks), u64::from(net_test)],
             false,
@@ -763,6 +773,16 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // The sound server (ADR-0083); without a card it answers "no
+        // device".
+        Service::new(
+            "audiod",
+            &[Grant::only(audio_dev_ep, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
+        // Plays two tones and captures (the sound test only).
+        Service::new("audio-check", &[Grant::only(audio_check, rights::SEND)], [0; 4], false),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Checks the local model engine on the tiny test models, when the
@@ -1214,6 +1234,14 @@ fn main() -> i32 {
                     | "net-check"
             )
         {
+            continue;
+        }
+        if s.name == "audio-check" && (!audio_test || RELEASE) {
+            continue;
+        }
+        // The sound test keeps the machine quiet for the tones: no Windows
+        // test programs.
+        if audio_test && s.name == "winrun" {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {

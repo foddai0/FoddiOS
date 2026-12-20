@@ -12,7 +12,8 @@
 //! 9 = the display server endpoint with the input badge (for USB keyboards
 //! and mice), 10 = the USB disk's block endpoint (for the USB driver),
 //! 11 = netd with the NVIDIA driver's badge and 12 = the NVIDIA driver's
-//! endpoint (RECV), both for the NVIDIA driver (ADR-0049).
+//! endpoint (RECV), both for the NVIDIA driver (ADR-0049), 13 = the sound
+//! card endpoint (for the HD Audio driver, ADR-0083).
 //!
 //! Start arguments: 1 = text mode (a short device list), 2 = the internal
 //! disks are read only (the hardware test session), 3 = 1 under the
@@ -53,6 +54,7 @@ const DISPLAY_INPUT: Handle = 9;
 const USB_BLOCK_ENDPOINT: Handle = 10;
 const NVGPU_NET: Handle = 11;
 const NVGPU_ENDPOINT: Handle = 12;
+const AUDIO_ENDPOINT: Handle = 13;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -320,6 +322,44 @@ fn start_e1000(bus: u8, dev: u8, func: u8, device: u32, family: u64) {
             println!("devmgr: started e1000 (pid {}) for 8086:{device:04x}", process::pid(p))
         }
         Err(e) => println!("devmgr: cannot start e1000: error {e}"),
+    }
+}
+
+/// Starts the Intel High Definition Audio driver for the controller at
+/// bus/dev/func; its registers are in memory BAR0.
+fn start_hda(bus: u8, dev: u8, func: u8, id: u32) -> bool {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    let size = memory_bar_size(bus, dev, func, 0).clamp(0x1000, 0x4000).div_ceil(4096) * 4096;
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: sound card without a register BAR, skipped");
+        return false;
+    };
+    // Memory decoding and bus mastering on (the streams are DMA); legacy
+    // interrupts off (the driver polls).
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the sound card's registers: error {e}");
+            return false;
+        }
+    };
+    let grants = [Grant::all(mem), Grant::only(AUDIO_ENDPOINT, rights::RECV)];
+    let ids = ((id & 0xffff) << 16 | id >> 16) as u64;
+    match process::spawn("hda", &grants, [size, ids, 0, 0]) {
+        Ok(p) => {
+            println!(
+                "devmgr: started hda (pid {}) for {:04x}:{:04x}",
+                process::pid(p),
+                id & 0xffff,
+                id >> 16
+            );
+            true
+        }
+        Err(e) => {
+            println!("devmgr: cannot start hda: error {e}");
+            false
+        }
     }
 }
 
@@ -731,6 +771,7 @@ fn class_name(class: u8, subclass: u8) -> &'static str {
         (0x02, 0x00) => "Ethernet controller",
         (0x02, _) => "network controller",
         (0x03, _) => "display controller",
+        (0x04, 0x03) => "audio device (HD Audio)",
         (0x04, _) => "multimedia controller",
         (0x06, 0x00) => "host bridge",
         (0x06, 0x01) => "ISA bridge",
@@ -805,6 +846,7 @@ fn main() -> i32 {
     };
     let mut intel_nic = None;
     let mut realtek_nic = None;
+    let mut hda = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -867,6 +909,10 @@ fn main() -> i32 {
                 if id & 0xffff == NVIDIA_VENDOR && c == 0x03 {
                     start_nvgpu(bus, dev, func, id >> 16);
                 }
+                // HD Audio: multimedia, audio device (subclass 3).
+                if (c, sc) == (0x04, 0x03) && hda.is_none() {
+                    hda = Some((bus, dev, func, id));
+                }
                 // xHCI: serial bus, USB, programming interface 0x30.
                 if (c, sc, (class >> 8) as u8) == (0x0c, 0x03, 0x30) {
                     start_xhci(bus, dev, func, id & 0xffff);
@@ -898,6 +944,10 @@ fn main() -> i32 {
         && let Some((bus, dev, func, device)) = realtek_nic
     {
         start_r8169(bus, dev, func, device);
+    }
+    // The first HD Audio controller serves the sound card endpoint.
+    if !hda.is_some_and(|(bus, dev, func, id)| start_hda(bus, dev, func, id)) {
+        answer_no_device(AUDIO_ENDPOINT, "sound card");
     }
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");

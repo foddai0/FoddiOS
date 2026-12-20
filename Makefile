@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -361,6 +361,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -869,6 +870,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
+	@$(MAKE) --no-print-directory test-audio
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1798,6 +1800,25 @@ test-readonly: $(DISK)
 	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
 	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
 	  fi; \
+	done
+
+# Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
+# and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
+# streams that audiod mixes; QEMU records the line out into a WAV file in
+# which tools/wavcheck.py must find both tones, clean. The capture comes
+# from a second codec's line in, which QEMU feeds with silence.
+test-audio:
+	@for fw in bios uefi; do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
+	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
+	    "audio device (HD Audio)" "hda: codec 0: output path pin 3 -> converter 2" \
+	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
+	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
+	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
+	    "audio-check: captured" "audio-check: done" "hda: playback stopped" || exit 1; \
+	  if grep -a "audio-check: FAILED" build/test/audiotest-$$fw.log; then exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440 1000 || exit 1; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's

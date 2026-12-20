@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiod"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "backupd"
 version = "0.1.0"
 dependencies = [
@@ -336,6 +343,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hda"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "healthd"
 version = "0.1.0"
 dependencies = [
@@ -600,6 +614,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-crypto",
  "foddi-llm",
+ "foddi-math",
  "foddi-smb",
  "foddi-tls",
  "libfoddi",

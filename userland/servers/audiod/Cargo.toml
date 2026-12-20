@@ -1,0 +1,9 @@
+[package]
+name = "audiod"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS sound server: mixes the playback streams of programs and shares the captured sound"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
