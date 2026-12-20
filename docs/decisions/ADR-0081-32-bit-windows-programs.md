@@ -78,6 +78,12 @@ system calls take 64-bit registers.
   caller's EBX, ESI, EDI and EBP so that `RaiseException` can capture and
   continue its caller's context. An exception no handler takes ends the
   program with its code, as an unhandled exception does on Windows.
+  Sources for the layouts: Microsoft's documentation of `EXCEPTION_RECORD`,
+  the x86 `CONTEXT`, `NT_TIB` and `RtlUnwind`; Matt Pietrek's public
+  article "A Crash Course on the Depths of Win32 Structured Exception
+  Handling" (Microsoft Systems Journal, January 1997) for the
+  `_except_handler3` frame and scope table; and the code clang emits for
+  `__try` on i686, read from its own disassembly.
 - **Threads** (day 23). In a 32-bit program thread slots (stack and TEBs)
   live below 4 GiB, each with a 32-bit TEB after the 64-bit one; the
   64-bit TEB records it, and FS points at it. Functions that winrun runs
