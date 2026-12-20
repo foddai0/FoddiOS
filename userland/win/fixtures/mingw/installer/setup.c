@@ -127,16 +127,16 @@ static void shortcut_path(wchar_t *out) {
 }
 
 static int install(const wchar_t *self) {
-    wchar_t temp[MAX_PATH], cab[MAX_PATH], program_files[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    swprintf(cab, MAX_PATH, L"%lsfnsetup.cab", temp);
-    take_payload(self, cab);
-
+    wchar_t cab[MAX_PATH], program_files[MAX_PATH];
     if (SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, 0, program_files) != S_OK)
         fail("no Program Files folder");
     swprintf(dir, MAX_PATH, L"%ls\\" APP, program_files);
     CreateDirectoryW(program_files, NULL);
     CreateDirectoryW(dir, NULL);
+    /* The cabinet is unpacked from the install folder (not %TEMP%, which
+     * would leave a user profile folder on the test disks). */
+    swprintf(cab, MAX_PATH, L"%ls\\fnsetup.cab", dir);
+    take_payload(self, cab);
 
     ERF erf = {0};
     HFDI fdi = FDICreate(fdi_alloc, fdi_free, fdi_open, fdi_read, fdi_write, fdi_close, fdi_seek,

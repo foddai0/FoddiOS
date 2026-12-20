@@ -66,6 +66,10 @@ static int list_programs(void) {
 
 int main(void) {
     wchar_t setup[] = L"Z:\\boot\\fnsetup.exe";
+    /* Folders the installer makes that were not there before are removed
+     * at the end (when empty), so the other tests see the disk as it was. */
+    int had_program_files = GetFileAttributesW(L"C:\\Program Files") != INVALID_FILE_ATTRIBUTES;
+    int had_program_data = GetFileAttributesW(L"C:\\ProgramData") != INVALID_FILE_ATTRIBUTES;
     long code = run(setup);
     printf("installcheck.exe: the installer returned %ld\n", code);
     check(code == 0, "installer");
@@ -111,8 +115,32 @@ int main(void) {
     check(GetFileAttributesW(link) == INVALID_FILE_ATTRIBUTES, "shortcut removed");
     check(RegOpenKeyExW(HKEY_LOCAL_MACHINE, KEY L"\\FoddiNotes", 0, KEY_READ, &k) != 0,
           "Uninstall key removed");
+    if (!had_program_files)
+        RemoveDirectoryW(L"C:\\Program Files");
+    if (!had_program_data) {
+        static const wchar_t *const chain[] = {
+            L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs",
+            L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu",
+            L"C:\\ProgramData\\Microsoft\\Windows",
+            L"C:\\ProgramData\\Microsoft",
+            L"C:\\ProgramData",
+        };
+        for (int i = 0; i < 5; i++)
+            RemoveDirectoryW(chain[i]);
+    }
+    check(had_program_files || GetFileAttributesW(L"C:\\Program Files") == INVALID_FILE_ATTRIBUTES,
+          "Program Files left behind");
+    check(had_program_data || GetFileAttributesW(L"C:\\ProgramData") == INVALID_FILE_ATTRIBUTES,
+          "ProgramData left behind");
     if (!failures)
         printf("installcheck.exe: installed, run and uninstalled cleanly\n");
+    /* The apps desktop test (with this file on its disk; C:\FoddiOS is
+     * closed to Windows programs) uses the program in
+     * the Start menu and uninstalls it from Settings. */
+    if (!failures && GetFileAttributesW(L"C:\\fnotes-keep.txt") != INVALID_FILE_ATTRIBUTES) {
+        code = run(setup);
+        printf("installcheck.exe: installed again for the desktop test (%ld)\n", code);
+    }
     fflush(stdout);
     return failures ? 1 : 72;
 }

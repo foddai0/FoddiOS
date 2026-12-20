@@ -14,7 +14,7 @@ programs on the FoddiOS desktop.
 - **cabinet.dll (FDI).** `FDICreate`, `FDIIsCabinet`, `FDICopy` and
   `FDIDestroy` (`winrun/src/api/cabinet.rs`), written from Microsoft's
   documentation of the functions and its published cabinet format
-  specification ([MS-CAB]). The cabinet is read whole through the
+  specification ([MS-CAB], Microsoft Open Specifications, https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-cab/; the FDI reference is the Windows SDK documentation of `fdi.h`). The cabinet is read whole through the
   program's own file functions, each folder is unpacked in memory (stored
   or MSZIP, with the DEFLATE decoder of `libc/image`) and each file is
   written through the program's functions after its notification. Quantum
@@ -30,10 +30,25 @@ programs on the FoddiOS desktop.
   the registry keeps `HKLM\...\Uninstall` in `machine.reg`, and shell links
   (`.lnk`, [MS-SHLLINK]) are saved in
   `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`.
+- **On the FoddiOS desktop.** `libc/winapps` reads shell links
+  ([MS-SHLLINK]: the header, the item ID list skipped, LinkInfo's local base
+  path, else the relative path) and walks the Uninstall key in winrun's
+  hive file, without winrun and without an allocator. The shell lists the
+  shortcuts of the common Start menu folder under its own apps (up to
+  four; the menu's surface is made again at the new height when the number
+  changes, so nothing moves while none is installed) and opens them in
+  winrun with their folder as the current directory. Settings > Apps lists
+  the Uninstall entries with their version and publisher, and runs a
+  program (its `DisplayIcon`) or its `UninstallString` through the shell;
+  after an uninstall it reads the list again until it changes. Labels in
+  English and Italian.
 - **Test.** `installcheck.exe` runs at every boot: it runs the installer,
   checks the Uninstall key, the listing of the keys and the Start menu
   shortcut, runs the installed program, runs the uninstaller the registry
   names, and checks that the folder, the key and the shortcut are gone.
+  On the apps desktop test's disk it installs the program again; the test
+  opens it from the Start menu's search and uninstalls it from
+  Settings > Apps.
 
 ## Alternatives
 - **NSIS or Inno Setup installers as fixtures.** Real-world, but they bring
@@ -46,3 +61,5 @@ programs on the FoddiOS desktop.
 - Installers that use cabinet.dll or carry their own unpacker work; LZX
   cabinets (used by some Microsoft redistributables) do not yet.
 - 32-bit installers need a 32-bit cabinet.dll table (later).
+- Per-user shortcuts (`%APPDATA%\Microsoft\Windows\Start Menu`) and
+  per-user Uninstall keys (HKCU) are not shown yet.

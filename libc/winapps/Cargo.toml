@@ -1,0 +1,8 @@
+[package]
+name = "foddi-winapps"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS: installed Windows programs (Start menu shortcuts and the registry's Uninstall keys) for the desktop"
+publish = false
+
+[dependencies]

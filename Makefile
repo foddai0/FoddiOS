@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -428,7 +428,7 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
-FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+FILES_SCRIPT = seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
@@ -614,10 +614,11 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
 # waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
-# during the boot) has ended; otherwise the System row moves down.
+# during the boot) and installcheck.exe (C:\Program Files, C:\ProgramData)
+# have ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
@@ -704,7 +705,7 @@ GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # repository it protects is a throwaway test image.
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
 USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
@@ -765,7 +766,12 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
   move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
   move:-2000,-2000 move:636,450 press release until:weather:_point_at wait:1 dump:build/screen-weather-point-$$fw.ppm \
-  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1
+  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1 \
+  seen:installed_again_for_the_desktop_test app:notes until:fnotes.exe:_running_from until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 app:settings until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,360 press release until:settings:_page_apps wait:1 dump:build/screen-winapps-$$fw.ppm \
+  move:-2000,-2000 move:914,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
@@ -1326,11 +1332,18 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
 	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
+	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
 	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
 	      "weather: page scrolled to" "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
-	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
+	      "weather: layer Temperature" "weather: point at" "weather: place 38." \
+	      "installcheck.exe: installcheck.exe: installed again for the desktop test (0)" "shell: start menu has 1 Windows program(s)" \
+	      "shell: start menu search 'notes' opens Foddi Notes" "shell: opening the Windows program 'Foddi Notes' (/disk/Program Files/Foddi Notes/fnotes.exe)" \
+	      "fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe" "settings: page apps" "settings: Windows programs: 1 installed 'Foddi Notes'" \
+	      "settings: uninstalling 'Foddi Notes' with \"C:\\Program Files\\Foddi Notes\\uninstall.exe\" /uninstall" \
+	      "uninstall.exe: Foddi Notes removed" "settings: Windows programs: 0 installed" || exit 1; \
+	  ! mdir -i build/disk-apps-$$fw.img "::/Program Files/Foddi Notes" >/dev/null 2>&1 || { echo "FAIL: Foddi Notes still installed"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \

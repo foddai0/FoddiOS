@@ -10,6 +10,7 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Added
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
+- Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Windows programs, day 24: 32-bit programs open windows, use the common controls,
   draw, use timers, dialogs, menus, resources and the colour, font and
   file dialogs; the test editor

@@ -322,6 +322,10 @@ name = "foddi-web"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-winapps"
+version = "0.1.0"
+
+[[package]]
 name = "games"
 version = "0.1.0"
 dependencies = [
@@ -507,6 +511,7 @@ dependencies = [
  "foddi-locale",
  "foddi-nvgpu",
  "foddi-scan",
+ "foddi-winapps",
  "libfoddi",
 ]
 
@@ -517,6 +522,7 @@ dependencies = [
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
+ "foddi-winapps",
  "libfoddi",
 ]
 
