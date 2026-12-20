@@ -81,7 +81,7 @@ pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
 pub fn load_appearance(disk: &mut Option<Mount>) -> Appearance {
     let Some(m) = disk.as_mut() else { return Appearance::DEFAULT };
     let Ok(f) = m.open(APPEARANCE) else { return Appearance::DEFAULT };
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 192];
     let n = m.read(&f, 0, &mut buf).unwrap_or(0);
     m.close(f);
     core::str::from_utf8(&buf[..n]).map_or(Appearance::DEFAULT, Appearance::parse)
@@ -93,7 +93,7 @@ pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
     if let Ok(f) = m.create(DIR, true) {
         m.close(f);
     }
-    let mut buf = [0u8; 96];
+    let mut buf = [0u8; 192];
     let len = a.write(&mut buf);
     match m.save(APPEARANCE, &buf[..len]) {
         Ok(()) => println!("shell: appearance saved ({} {})", a.theme.id(), a.mode.id()),
