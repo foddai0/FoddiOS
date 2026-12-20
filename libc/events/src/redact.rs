@@ -1,7 +1,9 @@
 //! What is removed from system text before it goes to Claude (ADR-0042):
 //! the last three bytes of MAC addresses (the maker's OUI stays), the
-//! user's name, and paths outside the `FoddiOS` folder quoted in log
-//! lines. Diagnoses and the system tools' results (`system_events`,
+//! user's name, paths outside the `FoddiOS` folder quoted in log lines
+//! (`'Downloads/x.pdf'`, `'C:\\x.txt'`), and unquoted paths on the user's
+//! volumes (`/disk/...`, `/usb/...`, `/vol2/...`) or Windows drives
+//! (`C:\\...`), up to the next space. Diagnoses and the system tools' results (`system_events`,
 //! `system_health`, `security_status`, `backup_status`, `network_devices`) pass through
 //! [`redact`] in claude-d.
 
@@ -27,10 +29,51 @@ fn mac_at(b: &[u8]) -> bool {
         && b.get(17).is_none_or(|c| !is_hex(*c) && *c != sep)
 }
 
+/// Roots of the user's volumes: an unquoted path under one is removed.
+const ROOTS: [&[u8]; 2] = [b"/disk/", b"/usb/"];
+
+/// Length of an unquoted path of the user's starting at `b` (0 if none):
+/// a volume path (`/disk/x`, `/usb/x`, `/vol2/x`; not the bare root and not
+/// `FoddiOS/` under it) or a Windows drive path (`C:\x`, `C:/x`), up to a
+/// space, a quote, a bracket or a separator; a final `.` or `:` stays.
+fn path_at(b: &[u8]) -> usize {
+    let root = if let Some(r) = ROOTS.iter().find(|r| b.starts_with(r)) {
+        r.len()
+    } else if b.starts_with(b"/vol") {
+        let digits = b[4..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || b.get(4 + digits) != Some(&b'/') {
+            return 0;
+        }
+        5 + digits
+    } else if b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+    {
+        3
+    } else {
+        return 0;
+    };
+    let rest = &b[root..];
+    if rest.starts_with(b"FoddiOS/") || rest.starts_with(b"FoddiOS\\") {
+        return 0;
+    }
+    let mut len = rest
+        .iter()
+        .position(|&c| {
+            c.is_ascii_whitespace() || matches!(c, b'\'' | b'"' | b')' | b']' | b',' | b';')
+        })
+        .unwrap_or(rest.len());
+    while len > 0 && matches!(rest[len - 1], b'.' | b':') {
+        len -= 1;
+    }
+    if len == 0 { 0 } else { root + len }
+}
+
 /// Writes `text` into `out` with MAC addresses masked, `user` (when two
 /// letters or longer; under four only as a whole word; any ASCII case)
-/// replaced and quoted paths outside `FoddiOS/`
-/// removed. Returns the length written; the text is cut when `out` is
+/// replaced, quoted paths outside `FoddiOS/` and unquoted paths on the
+/// user's volumes or drives removed. Returns the length written; the text is cut when `out` is
 /// full, never in the middle of a character.
 pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
     let b = text.as_bytes();
@@ -76,7 +119,8 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
             if let Some(len) = b[i + 1..].iter().position(|&c| c == b'\'' || c == b'\n') {
                 let inner = &b[i + 1..i + 1 + len];
                 let closed = b.get(i + 1 + len) == Some(&b'\'');
-                if closed && inner.contains(&b'/') && !inner.starts_with(b"FoddiOS/") {
+                let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
+                if closed && pathlike && !inner.starts_with(b"FoddiOS/") {
                     if !put(b"'", &mut n)
                         || !put(PATH_REMOVED.as_bytes(), &mut n)
                         || !put(b"'", &mut n)
@@ -86,6 +130,19 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
                     i += len + 2;
                     continue;
                 }
+            }
+        }
+        // An unquoted path, at the start of a word.
+        let starts_word =
+            i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'(' | b'[' | b'=' | b'"');
+        if starts_word {
+            let len = path_at(&b[i..]);
+            if len > 0 {
+                if !put(PATH_REMOVED.as_bytes(), &mut n) {
+                    break;
+                }
+                i += len;
+                continue;
             }
         }
         // One whole character.
@@ -146,6 +203,30 @@ mod tests {
         let (o, n) = run("a b", "a");
         assert_eq!(&o[..n], b"a b");
         assert_eq!(profile_name("lang=it\nname=Valerio\n"), "Valerio");
+    }
+
+    #[test]
+    fn unquoted_paths() {
+        let (o, n) = run(
+            "xnote.exe: saved 27 bytes to C:\\xnote.txt\nfs-check: /disk/Progetti (dir), /usb/a b. /vol2/x: ok",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "xnote.exe: saved 27 bytes to <path removed>\nfs-check: <path removed> (dir), <path removed> b. <path removed>: ok"
+        );
+        // Roots, system files and other text are left alone.
+        let (o, n) = run(
+            "terminal: ready in /disk; /disk/FoddiOS/journal x:y /volume/a http://h/disk/a",
+            "",
+        );
+        assert_eq!(
+            &o[..n],
+            b"terminal: ready in /disk; /disk/FoddiOS/journal x:y /volume/a http://h/disk/a"
+        );
+        // Quoted Windows paths too.
+        let (o, n) = run("winrun: opened 'C:\\xnote.txt' with Files", "");
+        assert_eq!(&o[..n], b"winrun: opened '<path removed>' with Files");
     }
 
     #[test]
