@@ -552,28 +552,10 @@ extern "win64" fn bind(s: SOCKET, addr: u64, len: i32) -> i32 {
     0
 }
 
-extern "win64" fn connect(s: SOCKET, addr: u64, len: i32) -> i32 {
-    let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
-    let Some((ip, port)) = read_addr(addr, len) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
-    if k.kind == Kind::Udp {
-        // A default peer for send and recv.
-        k.peer = Some((ip, port));
-        return 0;
-    }
-    if k.peer.is_some() || k.listening {
-        return fail(wsa::EISCONN, SOCKET_ERROR);
-    }
-    if port == 0 {
-        return fail(wsa::EINVAL, SOCKET_ERROR);
-    }
-    let Some(cap) = crate::net_cap() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
-    if net().is_err() {
-        return fail(wsa::ENETDOWN, SOCKET_ERROR);
-    }
-    let timeout = k.sndtimeo as u64;
-    // netd answers once the connection is made or refused; that wait
-    // happens outside the lock and uses no shared buffer.
-    let result = call_out(|| {
+/// Asks netd for a TCP connection to `ip`:`port` and waits for it outside
+/// the lock (the call uses no shared buffer): netd's socket id.
+fn tcp_connect_out(cap: ipc::Handle, ip: IpAddr, port: u16, timeout: u64) -> Result<u64, i64> {
+    call_out(|| {
         let mut msg = match ip {
             IpAddr::V4(v4) => {
                 let mut m = Message::new(net::TCP_CONNECT);
@@ -593,7 +575,29 @@ extern "win64" fn connect(s: SOCKET, addr: u64, len: i32) -> i32 {
         ipc::call(cap, &mut msg)?;
         libfoddi::fs::check(&msg)?;
         Ok::<u64, i64>(msg.data[0])
-    });
+    })
+}
+
+extern "win64" fn connect(s: SOCKET, addr: u64, len: i32) -> i32 {
+    let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
+    let Some((ip, port)) = read_addr(addr, len) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
+    if k.kind == Kind::Udp {
+        // A default peer for send and recv.
+        k.peer = Some((ip, port));
+        return 0;
+    }
+    if k.peer.is_some() || k.listening {
+        return fail(wsa::EISCONN, SOCKET_ERROR);
+    }
+    if port == 0 {
+        return fail(wsa::EINVAL, SOCKET_ERROR);
+    }
+    let Some(cap) = crate::net_cap() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
+    if net().is_err() {
+        return fail(wsa::ENETDOWN, SOCKET_ERROR);
+    }
+    let timeout = k.sndtimeo as u64;
+    let result = tcp_connect_out(cap, ip, port, timeout);
     // The socket may have been closed by another thread meanwhile.
     let Some(k) = sock(s) else {
         if let (Ok(id), Ok(net)) = (result, net()) {
@@ -1552,6 +1556,73 @@ extern "win64" fn WSASocketA(
     socket(family, kind, protocol)
 }
 
+// ---- Byte streams for winrun's HTTP client (WinHTTP, WinINet) --------------------
+
+/// Opens a TCP connection to `host` (a name or a literal address) at
+/// `port`, trying each address: netd's socket id, or a Windows Sockets
+/// error (`WSAHOST_NOT_FOUND`, `WSAECONNREFUSED`, ...).
+pub(super) fn stream_open(host: &str, port: u16, timeout_ms: u64) -> Result<u64, u32> {
+    let addrs = match IpAddr::parse(host) {
+        Some(a) => alloc::vec![a],
+        None => resolve_name(host)?,
+    };
+    let Some(cap) = crate::net_cap() else { return Err(wsa::ENETDOWN) };
+    net()?;
+    let mut last = wsa::ECONNREFUSED;
+    for ip in addrs {
+        match tcp_connect_out(cap, ip, port, timeout_ms) {
+            Ok(id) => return Ok(id),
+            Err(e) => last = wsa_error(e),
+        }
+    }
+    Err(last)
+}
+
+/// Sends all of `data`, waiting outside the lock while netd's buffer is
+/// full; `ETIMEDOUT` after `timeout_ms` without progress.
+pub(super) fn stream_send(id: u64, data: &[u8], timeout_ms: u64) -> Result<(), i64> {
+    let mut done = 0;
+    let mut since = syscall::uptime_ms();
+    while done < data.len() {
+        match net().map_err(|_| net::ENETDOWN)?.tcp_send_some(id, &data[done..])? {
+            0 => {
+                if syscall::uptime_ms() - since >= timeout_ms {
+                    return Err(net::ETIMEDOUT);
+                }
+                wait_for(id, true, 200);
+            }
+            n => {
+                done += n;
+                since = syscall::uptime_ms();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Receives what has come (waiting outside the lock until something
+/// does); 0 at the end of the stream.
+pub(super) fn stream_recv(id: u64, out: &mut [u8], timeout_ms: u64) -> Result<usize, i64> {
+    let start = syscall::uptime_ms();
+    loop {
+        match net().map_err(|_| net::ENETDOWN)?.tcp_recv_now(id, out) {
+            Err(EAGAIN) => {
+                if syscall::uptime_ms() - start >= timeout_ms {
+                    return Err(net::ETIMEDOUT);
+                }
+                wait_for(id, false, 200);
+            }
+            r => return r,
+        }
+    }
+}
+
+pub(super) fn stream_close(id: u64) {
+    if let Ok(n) = net() {
+        n.tcp_close(id);
+    }
+}
+
 // ---- Byte order and address text -------------------------------------------------------
 
 extern "win64" fn htons(v: u16) -> u16 {
@@ -1680,6 +1751,10 @@ fn resolve_name(name: &str) -> Result<Vec<IpAddr>, u32> {
     // one from DHCP. The resolver waits for DNS with the lock held: the
     // shared buffer carries the name and the answer.
     let lower = name.to_ascii_lowercase();
+    // Names under "invalid" never exist (RFC 6761, section 6.4).
+    if lower == "invalid" || lower.ends_with(".invalid") {
+        return Err(wsa::HOST_NOT_FOUND);
+    }
     let test = lower == "test" || lower.ends_with(".test");
     let dns = test.then_some((Ipv4::new(10, 0, 2, 2), 5353));
     match net.resolve_all(name, dns) {

@@ -276,6 +276,9 @@ release moves it under its version when `develop` is merged into `main`.
   peers; `GetAdaptersAddresses`, `GetAdaptersInfo`, `GetBestRoute`,
   `GetIfTable2` and `GetNetworkParams` describe the network card. A port
   opened in Settings > Firewall may now be used by programs.
+- Windows programs, day 19: HTTP and HTTPS for programs through WinHTTP,
+  WinINet and `URLDownloadToFile`, with certificates checked against the
+  bundled roots.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
@@ -300,6 +303,9 @@ release moves it under its version when `develop` is merged into `main`.
   and the NVIDIA driver (`libfoddi::process::MAX_GRANTS`).
 
 ### Fixed
+- The virtual machine network test no longer fails now and then on a busy
+  build machine: each test guest keeps answering pings for 20 s after its
+  own, so a guest that started late still reaches it.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.

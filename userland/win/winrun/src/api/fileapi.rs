@@ -144,7 +144,7 @@ extern "win64" fn CreateFileA(
     open(a(path), access, share, disp, flags)
 }
 
-extern "win64" fn CreateFileW(
+pub(super) extern "win64" fn CreateFileW(
     path: *const u16,
     access: u32,
     share: u32,

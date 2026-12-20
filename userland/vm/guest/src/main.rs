@@ -529,8 +529,10 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
         let ok = (0..5).any(|s| net.ping(mac, target, (i * 5 + s) as u16));
         println!("guest: ping {}: {}", Ip(target), if ok { "reply" } else { "no reply" });
     }
-    // Other machines may still be pinging this one.
-    net.wait(5 * SECOND, |_, _| None::<()>);
+    // Other machines may still be pinging this one: on a loaded build
+    // machine the last of them can start well after this one, and 5 s
+    // were sometimes not enough.
+    net.wait(20 * SECOND, |_, _| None::<()>);
     println!("guest: done");
     halt()
 }
