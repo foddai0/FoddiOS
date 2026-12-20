@@ -82,10 +82,18 @@ pub struct Converted {
 /// Per thread: the converted parameters of the messages being handled.
 pub struct State32 {
     converted: Vec<Converted>,
+    /// The last messages handed out by `GetMessage` and `PeekMessage`,
+    /// with their private word (see `msg64`).
+    fetched: [([u32; 7], u32); FETCHED],
+    next_fetched: usize,
 }
 
+/// How many fetched messages keep their private word.
+const FETCHED: usize = 8;
+
 impl State32 {
-    pub const NEW: State32 = State32 { converted: Vec::new() };
+    pub const NEW: State32 =
+        State32 { converted: Vec::new(), fetched: [([0; 7], 0); FETCHED], next_fetched: 0 };
 }
 
 fn converted() -> &'static mut Vec<Converted> {
@@ -351,11 +359,19 @@ fn set_window_long_w(a: *const u32) -> u64 {
 
 // ---- Messages ---------------------------------------------------------------
 
-/// `MSG`: hwnd, message, wparam, lparam, time, pt (and a private word);
-/// 48 bytes for x64 programs, 28 (32) for 32-bit ones.
+/// `MSG`: hwnd, message, wparam, lparam, time, pt and a private word;
+/// 48 bytes for x64 programs, 28 for 32-bit ones, which have no room for
+/// the private word. The key messages of winrun keep the character they
+/// type there, so the last fetched messages remember it, and a message the
+/// program passes back unchanged gets it again.
 fn msg64(p: u64) -> [u64; 6] {
     let mut m = [0u64; 6];
     let b = m.as_mut_ptr() as u64;
+    let words = msg_words(p);
+    let state = &threads::current().gui32;
+    if let Some((_, private)) = state.fetched.iter().find(|(w, _)| *w == words && w[1] != 0) {
+        wr(b + 44, *private);
+    }
     wr64(b, wide(rd(p)));
     wr(b + 8, rd(p + 4));
     wr64(b + 16, rd(p + 8) as u64);
@@ -375,6 +391,19 @@ fn msg32(m: &[u64; 6], p: u64) {
     wr(p + 16, rd(b + 32));
     wr(p + 20, rd(b + 36));
     wr(p + 24, rd(b + 40));
+    let state = &mut threads::current().gui32;
+    let slot = state.next_fetched;
+    state.fetched[slot] = (msg_words(p), rd(b + 44));
+    state.next_fetched = (slot + 1) % FETCHED;
+}
+
+/// The seven words of a 32-bit `MSG`.
+fn msg_words(p: u64) -> [u32; 7] {
+    let mut w = [0u32; 7];
+    for (i, word) in w.iter_mut().enumerate() {
+        *word = rd(p + 4 * i as u64);
+    }
+    w
 }
 
 fn get_message(a: *const u32, name: &str) -> u64 {
