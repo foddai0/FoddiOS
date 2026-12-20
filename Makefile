@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -199,6 +199,17 @@ build/win/xnote32.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fi
 	mkdir -p build/win
 	i686-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote32-res.o
 	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote32-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
+
+# The dialog and menu tests, built for x86.
+build/win/dialogs32.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/win/fixtures/mingw/dialogs/dialogs.rc userland/win/fixtures/mingw/dialogs/dialogs.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs32-res.o -o $@ -lgdi32 -luser32
+
+build/win/menus32.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/menus/menus.rc -O coff -o build/win/menus32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/menus/menus.c build/win/menus32-res.o -o $@ -lgdi32 -luser32
 
 # The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
 build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
@@ -1142,13 +1153,20 @@ test-boot: test-deps
 	      "gui32.exe: window created, client area 400x300" "gui32.exe: title: Finestra di prova" \
 	      "gui32.exe: painted and checked the pixels" "gui32.exe: three timer ticks" \
 	      "gui32.exe: the other thread got 42 from SendMessage" "gui32.exe: message loop ended with 43" \
-	      "gui32.exe: All window checks passed" "winrun: gui32.exe exited with code 43" || exit 1; \
+	      "gui32.exe: All window checks passed" "winrun: gui32.exe exited with code 43" \
+	      "dialogs32.exe: resources: FODDIOS-RCDATA, strings ok" "dialogs32.exe: edit control: Roma! (" \
+	      "dialogs32.exe: notes: 3 lines" "dialogs32.exe: form dialog closed" "dialogs32.exe: modal dialog returned 77" \
+	      "winrun: dialogs32.exe message box 'Domanda': Salvare le modifiche?" \
+	      "dialogs32.exe: All dialog checks passed" "winrun: dialogs32.exe exited with code 45" \
+	      "menus32.exe: menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus32.exe: menus.exe: menu bar height 22" \
+	      "menus32.exe: menus.exe: accelerators: 2 commands (1201, 1004)" "menus32.exe: menus.exe: All menu checks passed" \
+	      "winrun: menus32.exe exited with code 46" || exit 1; \
 	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \

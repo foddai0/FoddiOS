@@ -306,7 +306,8 @@ release moves it under its version when `develop` is merged into `main`.
   throw and catch C++ exceptions (`__CxxFrameHandler3` and
   `_CxxThrowException` for x86), with destructors run while unwinding.
 - Windows programs, day 24 (first part): 32-bit programs open windows,
-  draw, use timers and the colour, font and file dialogs; the test editor
+  draw, use timers, dialogs, menus, resources and the colour, font and
+  file dialogs; the test editor
   runs as a 32-bit program on the desktop.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >

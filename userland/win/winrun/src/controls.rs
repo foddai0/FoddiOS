@@ -1311,6 +1311,12 @@ fn extra(h: u64, at: usize) -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether `h` is a dialog with a dialog procedure (its extra bytes are
+/// laid out as `DLGWINDOWEXTRA`).
+pub fn is_dialog(h: u64) -> bool {
+    user::window(h).is_some_and(|w| w.extra.len() >= DIALOG_EXTRA) && extra(h, DWLP_DLGPROC) != 0
+}
+
 fn set_extra(h: u64, at: usize, v: u64) {
     if let Some(w) = user::window(h)
         && let Some(b) = w.extra.get_mut(at..at + 8)

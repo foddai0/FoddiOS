@@ -307,11 +307,24 @@ fn register_class_ex_w(a: *const u32) -> u64 {
 
 // ---- Window data ------------------------------------------------------------
 
+/// Offsets in a dialog's extra bytes for 32-bit programs, and where
+/// winrun keeps them.
+const DWLP_MSGRESULT: i32 = 0;
+const DWLP_DLGPROC: i32 = 4;
+const DWLP_USER: i32 = 8;
+
 fn window_long(a: *const u32, name: &str, set: bool) -> u64 {
-    let (h, i) = (wide(arg(a, 0)), arg(a, 1) as i32);
+    let (h, mut i) = (wide(arg(a, 0)), arg(a, 1) as i32);
     let mut v = if set { wide(arg(a, 2)) } else { 0 };
-    let pointer = i == GWLP_WNDPROC || i == GWLP_HINSTANCE;
-    if set && i == GWLP_WNDPROC {
+    let mut pointer = i == GWLP_WNDPROC || i == GWLP_HINSTANCE;
+    let dialog = (DWLP_MSGRESULT..=DWLP_USER).contains(&i) && crate::controls::is_dialog(h);
+    let dlgproc = dialog && i == DWLP_DLGPROC;
+    if dialog {
+        // The x64 layout: 8-byte slots.
+        i *= 2;
+        pointer = true;
+    }
+    if set && (i == GWLP_WNDPROC || dlgproc) {
         v = win32::proc64(arg(a, 2), KIND_WNDPROC);
     } else if set && i == GWLP_HINSTANCE {
         v = win32::module64(arg(a, 2));
@@ -319,6 +332,9 @@ fn window_long(a: *const u32, name: &str, set: bool) -> u64 {
     // The pointer-sized forms keep all 64 bits of a procedure.
     let name = if pointer { &name.replace("Long", "LongPtr") } else { name };
     let r = user32(name, &[h, i as i64 as u64, v]);
+    if dlgproc {
+        return win32::proc32(r) as u64;
+    }
     match i {
         GWLP_WNDPROC => win32::proc32(r) as u64,
         GWLP_HINSTANCE => win32::module32(r) as u64,
@@ -687,10 +703,196 @@ fn get_object_w(a: *const u32) -> u64 {
     get_object(a, "GetObjectW")
 }
 
+// ---- Dialogs and resources ---------------------------------------------------
+
+/// `CreateDialogParam` and `DialogBoxParam` (A and W, and the `Indirect`
+/// forms, whose templates are the same in both): `(instance, template,
+/// parent, procedure, parameter)`.
+fn dialog(a: *const u32, name: &str) -> u64 {
+    let p = win32::proc64(arg(a, 3), KIND_WNDPROC);
+    let r = user32(
+        name,
+        &[win32::module64(arg(a, 0)), arg(a, 1) as u64, wide(arg(a, 2)), p, wide(arg(a, 4))],
+    );
+    r as u32 as u64
+}
+
+fn create_dialog_param_a(a: *const u32) -> u64 {
+    dialog(a, "CreateDialogParamA")
+}
+
+fn create_dialog_param_w(a: *const u32) -> u64 {
+    dialog(a, "CreateDialogParamW")
+}
+
+fn create_dialog_indirect_param_a(a: *const u32) -> u64 {
+    dialog(a, "CreateDialogIndirectParamA")
+}
+
+fn create_dialog_indirect_param_w(a: *const u32) -> u64 {
+    dialog(a, "CreateDialogIndirectParamW")
+}
+
+fn dialog_box_param_a(a: *const u32) -> u64 {
+    dialog(a, "DialogBoxParamA")
+}
+
+fn dialog_box_param_w(a: *const u32) -> u64 {
+    dialog(a, "DialogBoxParamW")
+}
+
+fn dialog_box_indirect_param_a(a: *const u32) -> u64 {
+    dialog(a, "DialogBoxIndirectParamA")
+}
+
+fn dialog_box_indirect_param_w(a: *const u32) -> u64 {
+    dialog(a, "DialogBoxIndirectParamW")
+}
+
+/// `LoadString(instance, id, buffer, size)`: size 0 asks for a pointer to
+/// the string itself, written to the buffer (4 bytes here).
+fn load_string(a: *const u32, name: &str) -> u64 {
+    let (m, id, buf, cap) =
+        (win32::module64(arg(a, 0)), arg(a, 1) as u64, arg(a, 2) as u64, arg(a, 3));
+    if cap != 0 {
+        return user32(name, &[m, id, buf, cap as u64]);
+    }
+    let mut p = 0u64;
+    let r = user32(name, &[m, id, &mut p as *mut u64 as u64, 0]);
+    if buf != 0 {
+        wr(buf, p as u32);
+    }
+    r
+}
+
+fn load_string_a(a: *const u32) -> u64 {
+    load_string(a, "LoadStringA")
+}
+
+fn load_string_w(a: *const u32) -> u64 {
+    load_string(a, "LoadStringW")
+}
+
+/// `GetMenuItemInfo`/`SetMenuItemInfo(menu, item, by position, info)`:
+/// `MENUITEMINFO` is 48 bytes here, 80 for x64 programs.
+const MENUITEMINFO: &[Field] = &[
+    D(4, 4),
+    D(8, 8),
+    D(12, 12),
+    D(16, 16),
+    P(20, 24),
+    P(24, 32),
+    P(28, 40),
+    P(32, 48),
+    P(36, 56),
+    D(40, 64),
+    P(44, 72),
+];
+
+fn menu_item_info(a: *const u32, name: &str) -> u64 {
+    let p32 = arg(a, 3) as u64;
+    let mut buf = [0u64; 10];
+    let b = buf.as_mut_ptr() as u64;
+    wr(b, 80);
+    if p32 != 0 {
+        to64(MENUITEMINFO, p32, b);
+    }
+    let r = user32(
+        name,
+        &[wide(arg(a, 0)), arg(a, 1) as u64, arg(a, 2) as u64, if p32 != 0 { b } else { 0 }],
+    );
+    if p32 != 0 {
+        to32(MENUITEMINFO, b, p32);
+    }
+    r
+}
+
+fn get_menu_item_info_a(a: *const u32) -> u64 {
+    menu_item_info(a, "GetMenuItemInfoA")
+}
+
+fn get_menu_item_info_w(a: *const u32) -> u64 {
+    menu_item_info(a, "GetMenuItemInfoW")
+}
+
+fn set_menu_item_info_a(a: *const u32) -> u64 {
+    menu_item_info(a, "SetMenuItemInfoA")
+}
+
+fn set_menu_item_info_w(a: *const u32) -> u64 {
+    menu_item_info(a, "SetMenuItemInfoW")
+}
+
 // ---- The tables -------------------------------------------------------------
 
 /// USER32.dll (`stdcall`).
 pub const USER32: &[Fn32] = &[
+    f("AppendMenuA", "huup", b'u'),
+    f("AppendMenuW", "huup", b'u'),
+    f("CheckDlgButton", "hiu", b'u'),
+    f("CheckMenuItem", "huu", b'u'),
+    f("CheckMenuRadioItem", "huuuu", b'u'),
+    f("CheckRadioButton", "hiii", b'u'),
+    f("CloseClipboard", "", b'u'),
+    f("CreateAcceleratorTableA", "pi", b'h'),
+    f("CreateAcceleratorTableW", "pi", b'h'),
+    custom("CreateDialogIndirectParamA", "mphpi", create_dialog_indirect_param_a),
+    custom("CreateDialogIndirectParamW", "mphpi", create_dialog_indirect_param_w),
+    custom("CreateDialogParamA", "mphpi", create_dialog_param_a),
+    custom("CreateDialogParamW", "mphpi", create_dialog_param_w),
+    f("CreateMenu", "", b'h'),
+    f("CreatePopupMenu", "", b'h'),
+    f("DefDlgProcA", "huui", b'i'),
+    f("DefDlgProcW", "huui", b'i'),
+    f("DeleteMenu", "huu", b'u'),
+    f("DestroyAcceleratorTable", "h", b'u'),
+    f("DestroyMenu", "h", b'u'),
+    custom("DialogBoxIndirectParamA", "mphpi", dialog_box_indirect_param_a),
+    custom("DialogBoxIndirectParamW", "mphpi", dialog_box_indirect_param_w),
+    custom("DialogBoxParamA", "mphpi", dialog_box_param_a),
+    custom("DialogBoxParamW", "mphpi", dialog_box_param_w),
+    f("DrawMenuBar", "h", b'u'),
+    f("EmptyClipboard", "", b'u'),
+    f("EndDialog", "hi", b'u'),
+    f("GetClassNameA", "hpi", b'i'),
+    f("GetClassNameW", "hpi", b'i'),
+    f("GetClipboardData", "u", b'h'),
+    f("GetDlgCtrlID", "h", b'i'),
+    f("GetDlgItemInt", "hipu", b'u'),
+    f("GetDlgItemTextA", "hipi", b'u'),
+    f("GetDlgItemTextW", "hipi", b'u'),
+    f("GetMenu", "h", b'h'),
+    f("GetMenuItemCount", "h", b'i'),
+    f("GetMenuItemID", "hi", b'u'),
+    custom("GetMenuItemInfoA", "huup", get_menu_item_info_a),
+    custom("GetMenuItemInfoW", "huup", get_menu_item_info_w),
+    f("GetMenuState", "huu", b'u'),
+    f("GetMenuStringA", "hupiu", b'i'),
+    f("GetMenuStringW", "hupiu", b'i'),
+    f("GetSubMenu", "hi", b'h'),
+    f("InsertMenuA", "huuup", b'u'),
+    f("InsertMenuW", "huuup", b'u'),
+    f("IsClipboardFormatAvailable", "u", b'u'),
+    f("IsDlgButtonChecked", "hi", b'u'),
+    f("IsMenu", "h", b'u'),
+    custom("LoadStringA", "mupi", load_string_a),
+    custom("LoadStringW", "mupi", load_string_w),
+    f("ModifyMenuA", "huuup", b'u'),
+    f("ModifyMenuW", "huuup", b'u'),
+    f("OpenClipboard", "h", b'u'),
+    f("RemoveMenu", "huu", b'u'),
+    f("ScreenToClient", "hp", b'u'),
+    f("ClientToScreen", "hp", b'u'),
+    f("SendDlgItemMessageA", "hiuui", b'i'),
+    f("SendDlgItemMessageW", "hiuui", b'i'),
+    f("SetClipboardData", "uh", b'h'),
+    f("SetDlgItemInt", "hiuu", b'u'),
+    f("SetDlgItemTextA", "hip", b'u'),
+    f("SetDlgItemTextW", "hip", b'u'),
+    f("SetMenu", "hh", b'u'),
+    custom("SetMenuItemInfoA", "huup", set_menu_item_info_a),
+    custom("SetMenuItemInfoW", "huup", set_menu_item_info_w),
+    f("TrackPopupMenu", "huiiihp", b'i'),
     f("AdjustWindowRect", "puu", b'u'),
     f("AdjustWindowRectEx", "puuu", b'u'),
     custom("BeginPaint", "hp", begin_paint),

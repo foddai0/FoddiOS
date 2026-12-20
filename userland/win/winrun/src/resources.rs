@@ -60,11 +60,17 @@ fn directory(base: u64) -> Option<(u64, u32)> {
         return None;
     }
     let opt = pe + 24;
-    // PE32+ only (magic 0x20b): data directories at offset 112.
-    if rd16(opt) != 0x20b || rd32(opt + 108) < 3 {
+    // The data directories: at offset 112 in PE32+ (magic 0x20b), 96 in
+    // PE32 (0x10b, 32-bit programs); the count just before.
+    let dirs = match rd16(opt) {
+        0x20b => 112,
+        0x10b => 96,
+        _ => return None,
+    };
+    if rd32(opt + dirs - 4) < 3 {
         return None;
     }
-    let (rva, size) = (rd32(opt + 112 + 16), rd32(opt + 112 + 20));
+    let (rva, size) = (rd32(opt + dirs + 16), rd32(opt + dirs + 20));
     (rva != 0 && size != 0).then(|| (base + rva as u64, size))
 }
 
