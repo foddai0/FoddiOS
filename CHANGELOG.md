@@ -8,6 +8,22 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- Windows programs, day 24: 32-bit programs open windows, use the common controls,
+  draw, use timers, dialogs, menus, resources and the colour, font and
+  file dialogs; the test editor
+  runs as a 32-bit program on the desktop.
+
+### Changed
+- The taskbar floats by default, at the bottom, with soft icons
+  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
+  a taskbar style keeps it; one saved before the taskbar settings
+  existed gets the new default. Settings > Appearance > Taskbar brings
+  back the bar from corner to corner and the coloured tiles.
+- The floating taskbar has round corners instead of round ends, and no
+  light rim (ADR-0069); soft icons are a faint neutral tile with the glyph
+  in a shade of the app's colour.
+
 ## [1.1.0] — 2026-12-20
 
 Everything merged into `develop` since 1.0.0. Highlights: local language
@@ -22,8 +38,9 @@ Settings. Experimental: try it in a virtual machine.
 
 ### Added
 - Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
-  Taskbar > Icons has a third choice, "Soft", a faint neutral tile with
-  the glyph in a shade of the app's colour.
+  Taskbar > Icons has a third choice, "Soft", a light tint of each app's
+  colour with the glyph in a shade of that colour. Coloured tiles stay the
+  default.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
@@ -66,8 +83,7 @@ Settings. Experimental: try it in a virtual machine.
   whose layer would leave its tree.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
-  the right; "Floating" turns it into a bar with round corners that floats off the
-  edge; icons can be
+  the right; "Floating" turns it into a pill with round ends; icons can be
   coloured tiles or minimal one-colour icons, rounded squares or circles,
   on the bar only or in the whole system. Maximized windows, the Start
   menu, the calendar and the cards follow the bar.
@@ -327,22 +343,11 @@ Settings. Experimental: try it in a virtual machine.
 - Windows programs, day 23 (second part): 32-bit Visual C++ programs
   throw and catch C++ exceptions (`__CxxFrameHandler3` and
   `_CxxThrowException` for x86), with destructors run while unwinding.
-- Windows programs, day 24: 32-bit programs open windows, use the common controls,
-  draw, use timers, dialogs, menus, resources and the colour, font and
-  file dialogs; the test editor
-  runs as a 32-bit program on the desktop.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
 
 ### Changed
-- The taskbar floats by default, at the bottom, with soft icons
-  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
-  a taskbar style keeps it; one saved before the taskbar settings
-  existed gets the new default. Settings > Appearance > Taskbar brings
-  back the bar from corner to corner and the coloured tiles.
-- The floating taskbar has round corners instead of round ends, and no
-  light rim (ADR-0069).
 - Buttons and segmented controls drawn by the shared toolkit
   (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
