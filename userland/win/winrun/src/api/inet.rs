@@ -279,6 +279,7 @@ pub fn send(
     timeouts: &Timeouts,
 ) -> Result<Response, Failure> {
     let mut url = url.clone();
+    let mut headers = headers.to_vec();
     let mut method = String::from(method);
     let mut body = body;
     for _ in 0..=MAX_REDIRECTS {
@@ -309,6 +310,17 @@ pub fn send(
             // An https page may not send the request on to http.
             if url.secure && !next.secure {
                 return Err(Failure::Secure);
+            }
+            // Credentials are not sent on to another server.
+            if !next.host.eq_ignore_ascii_case(&url.host)
+                || next.port != url.port
+                || next.secure != url.secure
+            {
+                headers.retain(|(n, _)| {
+                    !["authorization", "proxy-authorization", "cookie"]
+                        .iter()
+                        .any(|k| n.eq_ignore_ascii_case(k))
+                });
             }
             if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
                 method = String::from("GET");
