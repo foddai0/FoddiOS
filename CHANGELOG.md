@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Containers, step 2 (ADR-0056, milestone V7): `containersd` pulls OCI
+  images over HTTPS (bearer tokens, image indexes, linux/amd64 manifests,
+  configurations and layers) into a content-addressed store in
+  `FoddiOS/containers`, checking every blob against its digest; the boot
+  test pulls from a stand-in registry and refuses a damaged image and one
+  whose layer would leave its tree.
 - A taskbar you can move and restyle (ADR-0069): Settings > Appearance >
   Taskbar puts it at the bottom, at the top (slimmer), on the left or on
   the right; "Floating" turns it into a pill with round ends; icons can be

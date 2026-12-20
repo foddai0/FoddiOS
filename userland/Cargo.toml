@@ -40,6 +40,7 @@ members = [
     "servers/backupd",
     "servers/vmmd",
     "servers/llmd",
+    "servers/containersd",
     "apps/claude",
     "../apps/models",
     "win/winrun",

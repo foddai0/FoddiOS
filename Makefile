@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd models \
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -770,6 +770,23 @@ test-host: $(LLM_FIXTURES)
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model
 # checks and the Models app's chat (ADR-0055) add about three minutes.
+# Container images pulled from the stand-in registry of tools/nethelper.py
+# during the desktop boot (ADR-0056): a good image twice (the second time
+# from the store), one with a damaged layer and one whose layer would
+# write outside its tree.
+CONTAINER_TEST_IMAGES := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
+	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1
+CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
+	"containersd: pulling registry.foddios.test:8456/test/hello:1" \
+	"containersd: the registry asks for a token from auth.foddios.test:8456" \
+	"containersd: index, picked linux/amd64 manifest sha256:" \
+	"containersd: layer 2 of 2: " \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 0 reused, " \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 8 files)" \
+	"containersd: registry.foddios.test:8456/test/hello:1 starts with: /app/hello --ciao" \
+	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
+	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
+
 test-boot: test-deps
 	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
 	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
@@ -783,11 +800,13 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
+	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
+	      $(CONTAINER_TEST_LINES) \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
@@ -1018,6 +1037,7 @@ test-boot: test-deps
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
+	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
 	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
