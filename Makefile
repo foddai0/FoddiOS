@@ -1166,7 +1166,7 @@ test-boot: test-deps
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
 	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	  QEMU_NET=1 QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: network access is look-only" "netd: refused request 2 from a look-only client" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \

@@ -116,7 +116,11 @@ fn clamp32(v: u64) -> u32 {
 impl Monitor {
     /// `net` and `storage` are the capabilities the shell gave, if any.
     pub fn new(d: &Display, net: Option<Handle>, storage: Option<Handle>) -> Monitor {
-        let mut net = net.and_then(|h| Net::connect(h, NET_BUF).ok());
+        let mut net = net.and_then(|h| {
+            Net::connect(h, NET_BUF)
+                .inspect_err(|e| libfoddi::println!("taskmgr: no network counters: error {e}"))
+                .ok()
+        });
         // The shell's capability is look-only (SEC8): say once whether netd
         // refuses what the Task Manager never needs (the configuration).
         if let Some(n) = net.as_mut() {
