@@ -538,9 +538,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
-  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  l s ret until:terminal:_ls_showed wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_pwd_showed \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:terminal:_ps_showed wait:1 \
   q u a n t i spc f i l e spc h o ret until:terminal:_>_Questo_non wait:0.5 s until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm \
   $(TIME_SCRIPT)
 
@@ -1077,15 +1077,16 @@ test-boot: test-deps
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
-	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
+	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
 	      "terminal: $$ (a sentence of 14 characters)" "terminal: sentences go to Claude in this session" "terminal: asking Claude" "terminal: answer done (" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  ! grep -a -E "terminal: > .*(Progetti|nota\.txt)" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \

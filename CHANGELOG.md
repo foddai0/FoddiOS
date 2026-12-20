@@ -241,6 +241,10 @@ release moves it under its version when `develop` is merged into `main`.
   Security > Security log.
 
 ### Changed
+- The terminal no longer copies file and folder names to the system log
+  (LEG10): the paths given to `cd`, `ls` and `cat`, and what `pwd`, `cd`,
+  `ls` and `ps` print, are logged only as counts, so they cannot reach a
+  Claude diagnosis of the journal.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
