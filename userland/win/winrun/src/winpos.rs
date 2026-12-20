@@ -107,11 +107,13 @@ pub fn normal_rect(h: u64) -> Rect {
     place(h).normal.unwrap_or_else(|| user::window(h).map_or(Rect::default(), |w| w.rect))
 }
 
-/// The work area of the screen (what a maximized window fills).
+/// The work area of the screen (what a maximized window fills): the
+/// screen without the space the taskbar keeps on its edge, which depends
+/// on the edge and on whether the bar floats (ADR-0069).
 pub fn work_area() -> Rect {
     let (w, h) = user::screen_size();
-    let top = libfoddi::display::MENU_BAR_SPACE;
-    Rect::new(0, top, w, h - top - libfoddi::display::TASKBAR_SPACE)
+    let (top, bottom, left, right) = foddi_gfx::theme::get().taskbar.insets();
+    Rect::new(left, top, w - left - right, h - top - bottom)
 }
 
 // ---- Z order -----------------------------------------------------------------

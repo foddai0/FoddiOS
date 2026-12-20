@@ -358,6 +358,7 @@ release moves it under its version when `develop` is merged into `main`.
   and the NVIDIA driver (`libfoddi::process::MAX_GRANTS`).
 
 ### Fixed
+- Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 - The virtual machine network test no longer fails now and then on a busy
   build machine, when one test machine starts late: the two NAT machines
   try each other longer, and each keeps answering pings until the other
