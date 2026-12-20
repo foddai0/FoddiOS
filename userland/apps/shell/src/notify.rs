@@ -198,7 +198,8 @@ pub struct Center {
 
 impl Center {
     /// Creates the (hidden) card and list at the bottom right of the screen
-    /// at `origin` sized `w` x `h`, `above` pixels over its bottom edge, and
+    /// at `origin` sized `w` x `h`, leaving `space` (bottom, right) free for
+    /// the taskbar, and
     /// asks `storaged` and `updated` to signal `disk_bit` and `update_bit`
     /// on the display notification.
     #[allow(clippy::too_many_arguments)]
@@ -209,16 +210,14 @@ impl Center {
         origin: (i32, i32),
         w: i32,
         h: i32,
-        above: i32,
+        space: (i32, i32),
         bits: (u64, u64),
     ) -> Result<Center, i64> {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
-        let right = origin.0 + w;
-        let bottom = origin.1 + h - above + MARGIN / 2;
-        let toast = d.create(sw, sh, right - sw, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
         let lh = LIST_H + 2 * MARGIN;
-        let list =
-            d.create(sw, lh, right - sw, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
+        let (x, bottom) = Self::corner(origin, w, h, space);
+        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
+        let list = d.create(sw, lh, x, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
         let storage = match storage.watch(d.notification, bits.0, WATCH_DESKTOP) {
             Ok(()) => Some(storage),
@@ -424,6 +423,21 @@ impl Center {
         Rect::new(MARGIN, MARGIN, CARD_W, CARD_H)
     }
 
+    /// The left edge and the bottom of the card's and the list's surfaces
+    /// on the screen at `origin` sized `w` x `h`, leaving `space` (bottom,
+    /// right) free for the taskbar.
+    fn corner(origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) -> (i32, i32) {
+        let sw = CARD_W + 2 * MARGIN;
+        (origin.0 + w - space.1 - sw, origin.1 + h - space.0 + MARGIN / 2)
+    }
+
+    /// Moves the card and the list after the taskbar or the screen changed.
+    pub fn place(&self, d: &Display, origin: (i32, i32), w: i32, h: i32, space: (i32, i32)) {
+        let (x, bottom) = Self::corner(origin, w, h, space);
+        let _ = d.move_to(&self.toast, x, bottom - self.toast.height);
+        let _ = d.move_to(&self.list, x, bottom - self.list.height);
+    }
+
     /// The list's panel: as tall as its rows (one for "No notifications"),
     /// at the bottom of its surface, just above the taskbar.
     fn panel_rect(&self) -> Rect {
@@ -504,8 +518,7 @@ impl Center {
         c.clear();
         let card = Self::card();
         c.drop_shadow(card, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        c.fill_round_rect(card, 10, color::control_border());
-        c.fill_round_rect(card.inset(1), 9, color::surface());
+        let (glass, round) = ui::glass_panel(&mut c, card, 10);
         let accent = kind.accent();
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, accent);
         icon::draw(&mut c, kind.glyph(), card.x + 18, card.y + 18, 24, accent);
@@ -517,6 +530,7 @@ impl Center {
         f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
+        let _ = d.set_glass(&self.toast, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.toast);
     }
 
@@ -529,7 +543,7 @@ impl Center {
         let mut c = Canvas::new_argb(self.list.pixels(), w, h, w as usize);
         c.clear();
         c.drop_shadow(panel, 12, 14, 4, color::shadow(), color::shadow_alpha() * 14 / 15);
-        ui::menu_background(&mut c, panel);
+        let (glass, round) = ui::glass_panel(&mut c, panel, 12);
         f.semibold16.draw(
             &mut c,
             panel.x + 18,
@@ -583,6 +597,7 @@ impl Center {
             let tw = f.regular14.width(hm);
             f.regular14.draw(&mut c, r.right() - 10 - tw, r.y + 24, hm, color::muted());
         }
+        let _ = d.set_glass(&self.list, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.list);
     }
 }
