@@ -101,11 +101,14 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
-If you assign a task to another AI service in `FoddiOS/agents.conf` (there is
-no Settings page for this yet), what that task sends, such as an incident with
-the health report and recent warnings, goes to the host you entered, with your
-own key for it and under that service's terms and privacy policy, not
-Anthropic's. FoddiOS shows no notice for such a service yet.
+If you add another AI service in Settings > AI agents > Agents and tasks and
+give it a task (today: the diagnosis of incidents), what that task sends, such
+as an incident with the health report and recent warnings, goes to that
+service, with your own key for it and under its terms and privacy policy, not
+Anthropic's. Before the agent is saved, Settings says where the requests go:
+for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
+on the date shown; for any other host, that FoddiOS does not know who runs it.
+An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
@@ -158,7 +161,8 @@ country's rules before redistributing it.
 ## Trademarks
 
 FoddiOS is an independent project. It is not affiliated with, endorsed or
-sponsored by Anthropic, PBC or Microsoft Corporation. Claude and Anthropic
+sponsored by Anthropic, PBC, Microsoft Corporation, OpenAI or Moonshot AI
+(the AI services Settings can add as agents). Claude and Anthropic
 are trademarks of Anthropic, PBC. Windows is a trademark of the Microsoft
 group of companies. Qwen is a trademark of Alibaba Cloud; Hugging Face and
 SmolLM are trademarks of Hugging Face, Inc. OpenAI is a trademark of OpenAI;

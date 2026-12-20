@@ -28,6 +28,7 @@ mod backup;
 mod datetime;
 mod devices;
 mod health;
+mod providers;
 mod security;
 mod storage;
 
@@ -318,6 +319,8 @@ enum Page {
     SecurityLog,
     /// Appearance > Taskbar: its place, style and icons (ADR-0069).
     Taskbar,
+    /// AI agents > Agents and tasks: other AI services and who does what.
+    Providers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -411,6 +414,10 @@ enum Target {
     Backup(backup::Action),
     /// The row of the AI agents page that opens the Usage page.
     UsageLink,
+    /// The row of the AI agents page that opens Agents and tasks, and
+    /// what that page offers.
+    ProvidersLink,
+    Agent(providers::Action),
     /// The Usage page: daily cap down (0) and up (1), monthly cap down
     /// (2) and up (3).
     BudgetStep(usize),
@@ -537,6 +544,7 @@ struct Settings<'a> {
     opt_waiting: Option<u64>,
     health: health::Page,
     usage: agents::Page,
+    providers: providers::Page,
     devices: devices::Page,
     security: security::Page,
     backup: backup::Page,
@@ -619,7 +627,7 @@ impl Settings<'_> {
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage => NAV_CLAUDE,
+            Page::Usage | Page::Providers => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
@@ -752,10 +760,16 @@ impl Settings<'_> {
                 if self.usage_link().contains(x, y) {
                     return Some(Target::UsageLink);
                 }
+                if self.providers_link().contains(x, y) {
+                    return Some(Target::ProvidersLink);
+                }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
             Page::Usage => self
                 .usage_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Providers => self
+                .providers_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Storage => self.storage_target(x, y),
             Page::Section(NAV_OPTIMIZE) => {
@@ -835,9 +849,17 @@ impl Settings<'_> {
         Rect::new(CONTENT_X, y, CONTENT_W, 92)
     }
 
-    /// The row of the AI agents page that opens the Usage page.
+    /// The right half of the last row of the AI agents page: opens the
+    /// Usage page.
     fn usage_link(&self) -> Rect {
-        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, CONTENT_W, ROW_H)
+        let half = (CONTENT_W - 12) / 2;
+        Rect::new(CONTENT_X + half + 12, self.full_control_row().bottom() + 76, half, ROW_H)
+    }
+
+    /// The left half of that row: opens Agents and tasks.
+    fn providers_link(&self) -> Rect {
+        let half = (CONTENT_W - 12) / 2;
+        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, half, ROW_H)
     }
 
     fn state(&self, t: Target) -> State {
@@ -880,6 +902,7 @@ impl Settings<'_> {
             Page::Storage => self.draw_storage(c),
             Page::Health => self.draw_health(c),
             Page::Usage => self.draw_usage(c),
+            Page::Providers => self.draw_providers(c),
             Page::History => self.draw_history(c),
             Page::SecurityLog => self.draw_security_log(c),
         }
@@ -921,7 +944,7 @@ impl Settings<'_> {
             Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage => NAV_CLAUDE,
+            Page::Usage | Page::Providers => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
@@ -2133,25 +2156,23 @@ impl Settings<'_> {
             note,
             color::muted(),
         );
-        // Usage and budget.
-        let r = self.usage_link();
-        Self::card(c, r, self.state(Target::UsageLink));
-        self.icon(c, r.x + 18, r.y + 16, icons::SLIDERS_HORIZONTAL, true);
-        f.medium14.draw(
-            c,
-            r.x + 66,
-            r.y + 28,
-            tr(self.lang, "settings.usage"),
-            color::foreground(),
-        );
-        f.regular14.draw(
-            c,
-            r.x + 66,
-            r.y + 48,
-            tr(self.lang, "settings.usage.desc"),
-            color::muted(),
-        );
-        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        // Agents and tasks, usage and budget.
+        for (r, target, glyph, title) in [
+            (self.providers_link(), Target::ProvidersLink, icons::SPARKLES, "settings.agents"),
+            (self.usage_link(), Target::UsageLink, icons::SLIDERS_HORIZONTAL, "settings.usage"),
+        ] {
+            Self::card(c, r, self.state(target));
+            self.icon(c, r.x + 18, r.y + 16, glyph, true);
+            f.medium14.draw_centered_v(
+                c,
+                r.x + 66,
+                r.y,
+                r.h,
+                tr(self.lang, title),
+                color::foreground(),
+            );
+            ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        }
     }
 
     fn draw_about(&self, c: &mut Canvas) {
@@ -2360,6 +2381,10 @@ impl Settings<'_> {
             Page::Usage => {
                 self.load_usage();
                 "usage"
+            }
+            Page::Providers => {
+                self.load_providers();
+                "providers"
             }
             Page::History => {
                 self.load_history();
@@ -2599,6 +2624,8 @@ impl Settings<'_> {
             Target::Row(_) => {}
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::UsageLink => self.open(Page::Usage),
+            Target::ProvidersLink => self.open(Page::Providers),
+            Target::Agent(a) => self.providers_click(a),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::SecurityLog => self.open(Page::SecurityLog),
@@ -2758,6 +2785,7 @@ impl Settings<'_> {
         }
         if e.is(EventKind::Key) {
             return self.key_event(e.code)
+                || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
                 || self.backup_key(e.code);
@@ -2885,6 +2913,7 @@ fn main() -> i32 {
         opt_waiting: None,
         health: health::Page::new(),
         usage: agents::Page::new(),
+        providers: providers::Page::new(),
         devices: devices::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),

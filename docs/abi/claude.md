@@ -28,6 +28,9 @@ success or a negative error code.
 
 | 11 | `CLAUDE_USAGE` | – | the usage ledger as text in the buffer (`data[0]` bytes, format of `foddi_agents::usage`); `data[1]`, `data[2]` the daily and monthly caps of the system's own AI work in nano-dollars (0: none); `data[3]` 0 while that work may go on, 1 stopped by the daily cap, 2 by the monthly one; `data[4]` today, `data[5]` the first day of the month (days since 1970, local time) |
 | 12 | `CLAUDE_SET_BUDGET` | `data[0]` daily cap, `data[1]` monthly cap, in nano-dollars | – (`EPERM` except from Settings' badge 2) |
+| 13 | `CLAUDE_AGENTS` | – | the providers and the task routes as text in the buffer (`data[0]` bytes, the form of `FoddiOS/agents.conf`); bit `n` of `data[1]` is set when the agent in slot `n` has a key saved (the keys themselves never leave `claude-d`) |
+| 14 | `CLAUDE_SET_AGENTS` | the new providers and routes as text in the buffer, `data[0]` bytes | – (`EPERM` except from Settings' badge 2; `EINVAL` unless slot 0, and only slot 0, is the Anthropic one). The caps stay. The key of a slot that is removed or now names another service (kind, host or path changed) is forgotten: a key never follows its slot to another host |
+| 15 | `CLAUDE_SET_AGENT_KEY` | `data[0]` the slot (1 or more), `data[1]` the key's length (0 removes the key), the key in the buffer | `data[0]` 1 when the key could not be saved (no disk) and lasts until the next start (`EPERM` except from Settings' badge 2). The buffer is wiped |
 
 `CLAUDE_STATUS` also replies `data[1]` = 1 when full control is on.
 `CLAUDE_OPTIMIZE` fails with `EDQUOT` when the budget of the system's own AI

@@ -105,6 +105,42 @@ pub fn set_caps(disk: &mut Mount, caps: Caps) -> Result<(), i64> {
     }
 }
 
+/// The providers and the routes as text, in the form of
+/// `FoddiOS/agents.conf`, for Settings.
+pub fn write_agents(out: &mut [u8]) -> usize {
+    config().write(out).unwrap_or(0)
+}
+
+/// Takes the providers and the routes Settings sent and saves them; the
+/// caps stay as they are. Slot 0 stays Claude through the Anthropic API,
+/// and only that slot may be of that kind (its key is the Claude key).
+/// Returns the slots whose key must be forgotten (bit `n` for slot `n`).
+pub fn set_agents(disk: &mut Mount, text: &str) -> Result<u8, i64> {
+    let mut new = Config::parse(text);
+    new.caps = config().caps;
+    for (slot, agent) in new.agents.iter().enumerate() {
+        let anthropic = agent.is_some_and(|a| a.kind == Provider::Anthropic);
+        if anthropic != (slot == 0) {
+            return Err(syscall::EINVAL);
+        }
+    }
+    let forget = config().keys_to_forget(&new);
+    let mut out = [0u8; 2048];
+    let n = new.write(&mut out).ok_or(syscall::EINVAL)?;
+    match ensure_dir(disk).and_then(|()| disk.save(CONFIG_PATH, &out[..n])) {
+        // Without a disk the agents hold until the next start.
+        Ok(()) | Err(ENODEV) => {}
+        Err(e) => return Err(e),
+    }
+    *config() = new;
+    Ok(forget)
+}
+
+/// The agent in a slot.
+pub fn agent(slot: usize) -> Option<Agent> {
+    config().agents.get(slot).copied().flatten()
+}
+
 /// Whether the system may start AI work of its own now.
 pub fn verdict() -> Verdict {
     let (day, first) = today();
