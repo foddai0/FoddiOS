@@ -217,13 +217,14 @@ impl BarEdge {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Taskbar {
     pub edge: BarEdge,
-    /// A pill that floats off the edge, as wide as its buttons, strongly
+    /// A round-cornered bar that floats off the edge, as wide as its buttons, strongly
     /// translucent; otherwise a bar from corner to corner.
     pub floating: bool,
     /// App icons are plain one-colour glyphs instead of coloured tiles.
     pub minimal_icons: bool,
-    /// App icons are soft tiles: a tint of the app's colour with the
-    /// glyph in that colour (ADR-0069). Never set with `minimal_icons`.
+    /// App icons are soft tiles: a faint neutral pane with the glyph in
+    /// a shade of the app's colour (ADR-0069). Never set with
+    /// `minimal_icons`.
     pub soft_icons: bool,
     /// App icons are circles instead of rounded squares.
     pub round_icons: bool,
@@ -233,14 +234,19 @@ pub struct Taskbar {
 }
 
 impl Taskbar {
+    /// A floating bar at the bottom with soft icons: the look Valerio
+    /// chose on 2026-12-20 (ADR-0069).
     pub const DEFAULT: Taskbar = Taskbar {
         edge: BarEdge::Bottom,
-        floating: false,
+        floating: true,
         minimal_icons: false,
-        soft_icons: false,
+        soft_icons: true,
         round_icons: false,
         shape_everywhere: false,
     };
+
+    /// Corner radius of a floating taskbar: round, but not a pill.
+    pub const FLOAT_RADIUS: i32 = 17;
 
     /// Gap between a floating taskbar and its screen edge.
     pub const FLOAT_MARGIN: i32 = 10;

@@ -500,22 +500,22 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
   $(TASKBAR_SCRIPT)
 
 # Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
-# to the top, make it a floating pill (which also picks one-colour icons)
-# with round icons, try the soft icons, then put everything back: bar, coloured rounded
+# to the top, make it floating (which also picks soft icons)
+# with round icons, try the one-colour icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
   move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
   move:-2000,-2000 move:725,280 press release until:shell:_taskbar_top_docked wait:1 \
   dump:build/screen-taskbar-top-$$fw.ppm \
   move:-2000,-2000 move:1023,383 press release until:shell:_taskbar_top_floating wait:0.5 \
-  move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
+  move:-2000,-2000 move:1023,559 press release until:soft_icons,_round_icons wait:1 \
   dump:build/screen-taskbar-floating-$$fw.ppm \
-  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
-  move:-2000,-2000 move:966,471 press release until:taskbar_top_floating,_soft_icons wait:1 \
-  dump:build/screen-taskbar-soft-$$fw.ppm \
+  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_soft_icons wait:0.5 \
+  move:-2000,-2000 move:1042,471 press release until:taskbar_top_floating,_one-colour_icons wait:1 \
+  dump:build/screen-taskbar-minimal-$$fw.ppm \
   move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
   move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
-  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_bottom_docked wait:1 \
   dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
@@ -628,7 +628,7 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
+  move:-2000,-2000 move:475,764 press release until:files:_ready wait:1 mon:system_powerdown
 
 # Games (ADR-0079): a chess move and the computer's reply, the same in
 # Italian draughts, then the drive: Enter starts it, the Up arrow held for
@@ -688,12 +688,12 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:387,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release until:shell:_start_menu_open wait:1 \
-  move:-2000,-2000 move:713,724 press release until:shell:_shutting_down_the_computer
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:387,764 press release until:shell:_start_menu_open wait:1 \
+  move:-2000,-2000 move:713,710 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
 # app to the stand-in service of tools/nethelper.py. The Calculator (window
@@ -761,13 +761,19 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:519,764 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
   move:-2000,-2000 move:918,542 press release until:primary_at_1280 wait:1 dump@1:build/screen-main.ppm
+
+# The boot tests written before the floating taskbar became the default
+# (ADR-0069) click the docked bar: their disks carry this appearance, so
+# the bar is where their coordinates expect it. The tests without it
+# (bare, power, screens, installer, updates) run with the default bar.
+classic-bar = mmd -i $(1) ::/FoddiOS 2>/dev/null; printf 'taskbar_style=docked\nicon_style=colour\n' | mcopy -o -i $(1) - ::/FoddiOS/appearance
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
@@ -851,7 +857,7 @@ test-boot: test-deps
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
-	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
+	  $(call classic-bar,build/disk-$$fw.img); \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
@@ -1233,7 +1239,7 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
-	  cp $(DISK) build/disk-apps-$$fw.img; \
+	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
@@ -1324,7 +1330,7 @@ test-boot: test-deps
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "secure=https://10.0.2.15" || exit 1; \
 	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
-	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
+	  cp $(DISK) build/disk-usb-$$fw.img; $(call classic-bar,build/disk-usb-$$fw.img); cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
@@ -1358,10 +1364,10 @@ test-boot: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1647,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 503,764=6383c6 || exit 1; \
-	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
+	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
+	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
 	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" \
@@ -1432,7 +1438,7 @@ test-boot: test-deps
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
-	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
 	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
@@ -1548,7 +1554,7 @@ test-boot: test-deps
 	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
-	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
+	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
@@ -1643,7 +1649,7 @@ test-boot: test-deps
 	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
-	  cp $(DISK) build/test/disk-vmmd-$$fw.img; \
+	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
@@ -1742,8 +1748,8 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
-  move:-2000,-2000 move:1066,776 press release until:shell:_notification_list_open wait:1 \
-  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,579 press release until:shell:_notifications_cleared wait:1 \
+  move:-2000,-2000 move:706,764 press release until:shell:_notification_list_open wait:1 \
+  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,598 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
@@ -1806,8 +1812,8 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=6383c6 || exit 1; \
-	python3 tools/check-screen.py build/screen-notices.ppm 1000,660!=000000 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 713,756=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,679!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1

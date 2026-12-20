@@ -56,7 +56,7 @@ const CLOCK_W_SLIM: i32 = 132;
 /// percent: docked, and floating (which shows more of the desktop).
 const DOCK_TINT: u32 = 80;
 const FLOAT_TINT: u32 = 58;
-/// A floating bar: space between its round ends and the first and last
+/// A floating bar: space between its round corners and the first and last
 /// button, and between the apps and the tray.
 const FLOAT_PAD: i32 = 10;
 const FLOAT_SPLIT: i32 = 17;
@@ -714,23 +714,18 @@ impl<'a> Desktop<'a> {
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
         let bar = g.bar;
-        // Highlights are round in a floating bar and with round icons.
+        // Highlights have rounder corners in a floating bar, and are round
+        // with round icons.
         let button_round = if cfg.round_icons { g.button / 2 } else { 6 };
-        let tray_round = if cfg.floating { clock.w.min(clock.h) / 2 } else { 6 };
+        let tray_round = if cfg.floating { 10 } else { 6 };
         if cfg.floating {
-            // A pill of glass: round ends, a soft shadow, a light rim, and
-            // more of the desktop showing through than a docked bar lets.
-            let round = bar.w.min(bar.h) / 2;
+            // A sheet of glass with round corners and a soft shadow, no
+            // rim, and more of the desktop showing through than a docked
+            // bar lets.
+            let round = Taskbar::FLOAT_RADIUS;
             c.drop_shadow(bar, round, 8, 2, color::shadow(), color::shadow_alpha() / 3);
-            c.fill_round_rect_alpha(
-                bar,
-                round,
-                color::taskbar_edge(),
-                3 * color::taskbar_edge_alpha(),
-            );
-            c.clear_round_rect(bar.inset(1), round - 1);
             let alpha = color::taskbar_alpha() * FLOAT_TINT / 100;
-            c.fill_round_rect_alpha(bar.inset(1), round - 1, color::taskbar(), alpha);
+            c.fill_round_rect_alpha(bar, round, color::taskbar(), alpha);
             // A hairline between the apps and the tray.
             let n = PINNED as i32 + 1;
             let at = g.first + n * g.button + (n - 1) * BUTTON_GAP + FLOAT_SPLIT / 2;
@@ -786,7 +781,7 @@ impl<'a> Desktop<'a> {
                 icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, ink);
             } else if cfg.soft_icons && ready {
                 let fill = tile_color(app.color);
-                ui::soft_tile(&mut c, t, cfg.tile_radius(g.tile), fill);
+                ui::soft_tile(&mut c, t, cfg.tile_radius(g.tile));
                 let s = g.glyph + 2;
                 let (ix, iy) = (t.x + (t.w - s) / 2, t.y + (t.h - s) / 2);
                 icon::draw_weight(&mut c, app.glyph, ix, iy, s, ui::soft_ink(fill), 3);
@@ -922,8 +917,7 @@ impl<'a> Desktop<'a> {
             );
         }
         // Glass: the server blurs the desktop below the bar itself.
-        let (glass, round) =
-            if cfg.floating { (bar.inset(1), bar.w.min(bar.h) / 2 - 1) } else { (bar, 0) };
+        let (glass, round) = if cfg.floating { (bar, Taskbar::FLOAT_RADIUS) } else { (bar, 0) };
         let _ = d.set_glass(&self.bar, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.bar);
     }
@@ -1289,12 +1283,8 @@ impl<'a> Desktop<'a> {
         let first = self.start_rect();
         let g = self.geom;
         let (x, y) = (self.origin.0 + g.strip.x + first.x, self.origin.1 + g.strip.y + first.y);
-        if g.cfg == Taskbar::DEFAULT {
-            println!("shell: taskbar buttons at {x},{y}, Start menu above");
-        } else {
-            let style = if g.cfg.floating { "floating" } else { "docked" };
-            println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
-        }
+        let style = if g.cfg.floating { "floating" } else { "docked" };
+        println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {

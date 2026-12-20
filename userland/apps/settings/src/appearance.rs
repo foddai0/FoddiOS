@@ -445,11 +445,12 @@ pub fn chosen(t: Target) -> Option<Appearance> {
         Target::Theme(i) => Some(Appearance { theme: Theme::ALL[i], ..look }),
         Target::Wallpaper(i) => Some(Appearance { wallpaper: Wallpaper::ALL[i], ..look }),
         Target::BarEdge(i) => Some(with_bar(Taskbar { edge: BarEdge::ALL[i], ..look.taskbar })),
-        // A floating bar starts with one-colour icons (they can be changed back).
+        // A floating bar starts with soft icons when the icons were
+        // coloured tiles (they can be changed back).
         Target::BarStyle(i) => Some(with_bar(Taskbar {
             floating: i == 1,
-            minimal_icons: look.taskbar.minimal_icons || (i == 1 && !look.taskbar.floating),
-            soft_icons: look.taskbar.soft_icons && !(i == 1 && !look.taskbar.floating),
+            soft_icons: look.taskbar.soft_icons
+                || (i == 1 && !look.taskbar.floating && !look.taskbar.minimal_icons),
             ..look.taskbar
         })),
         Target::IconStyle(i) => {
