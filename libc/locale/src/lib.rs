@@ -93,6 +93,13 @@ impl<const N: usize> Text<N> {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 
+    /// Removes the last character.
+    pub fn pop(&mut self) {
+        if let Some((i, _)) = self.as_str().char_indices().next_back() {
+            self.len = i;
+        }
+    }
+
     /// Overwrites the text with zeros and empties it (for passphrases);
     /// volatile writes, so the compiler keeps them.
     pub fn wipe(&mut self) {

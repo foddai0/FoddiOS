@@ -32,10 +32,13 @@ holds its **event ring**, then `DISPLAY_EVENTS` with a notification.
 Single producer (server), single consumer (client): `head: u32` (next slot
 the server writes), `tail: u32` (next slot the client reads), 8 reserved
 bytes, then 120 events of 32 bytes: `kind, code: u32; x, y: i32;
-surface, time: u32`, 8 reserved bytes. `time` is when the server queued
+surface, time, position: u32`, 4 reserved bytes. `time` is when the server queued
 the event, in milliseconds since boot (wrapping); programs use it for
 double clicks, since they may read events late. The server signals the
-notification after queueing.
+notification after queueing. `position` says which key a Key or KeyUp
+event was, whatever the layout: a usage of the HID keyboard page in bits
+0-7 and the modifiers of `INPUT_KEY` in bits 8-15 (0: not known, for keys
+that came as `INPUT_CODE`).
 
 | Kind | Meaning | `code` | `x`, `y` |
 |------|---------|--------|----------|
@@ -78,7 +81,10 @@ of `w` pixels) plus a layer and flags:
   through to the surface below.
 
 - `FLAG_RESIZABLE` (`1 << 11`, decorated windows): the program redraws
-  the window at another size when asked, so it can be maximized.
+  the window at another size when asked, so it can be maximized;
+- `FLAG_ALL_KEYS` (`1 << 12`): the surface also gets the keys that have no
+  key code (F1, F3 to F12, Insert...), with code 0 and their `position`.
+  The Virtual machines app uses it for a machine's screen.
 
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
 showing a surface does the same (except background surfaces and popups).

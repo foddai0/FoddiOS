@@ -422,14 +422,30 @@ run-uefi: iso $(DISK)
 # The Virtual machines app (V5), on the VM manager test's second boot
 # (vmmdtest, with hardware virtualization), opened through the Start
 # menu's search: a new machine, moved to the internal switch, given 128 MiB
-# and set to start with FoddiOS; then the screen of 'Test VM', which
-# started with FoddiOS and printed its progress on it.
+# and set to start with FoddiOS. Then the machine 'Linux': started, its
+# screen opened, a command typed there that writes to the serial port (so
+# to the log), `reboot -f` (the guest's restart, its screen window going
+# on), Shut down (the ACPI power button), renamed with F2 to 'Linux-2',
+# started again and stopped by force through the confirmation. At the end
+# the screen of 'Test VM', which started with FoddiOS and printed its
+# progress on it.
 VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
   move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
   move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
   move:-2000,-2000 move:604,452 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
-  move:-2000,-2000 move:300,290 press release wait:1 \
+  move:-2000,-2000 move:300,242 press release wait:1 \
+  move:-2000,-2000 move:478,559 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:1 \
+  e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
+  r e b o o t spc minus f ret until:guest_asked_for_a_restart until:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
+  move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
+  move:-2000,-2000 move:478,559 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
+  f2 minus 2 ret until:vms:_renamed_to wait:1 \
+  move:-2000,-2000 move:478,559 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:595,559 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
+  move:-2000,-2000 move:661,434 press release until:vms:_stopped wait:1 \
+  move:-2000,-2000 move:300,338 press release wait:1 \
   move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
@@ -891,7 +907,7 @@ disk: $(DISK)
 # (cached in ~/.cache/foddios), on the disk of the Linux VM test.
 LINUX_GUEST := build/linux-guest/bzImage
 LINUX_DISK := build/test/linux-disk.img
-$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/udhcpc.script
+$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/power-button tools/linux-guest/udhcpc.script
 	tools/mklinux-guest.sh build/linux-guest
 $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
 	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
@@ -1794,7 +1810,7 @@ test-boot: test-deps
 	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
 	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
 	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
-	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest halted" \
+	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest powered off" \
 	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
 	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
@@ -1807,15 +1823,20 @@ test-boot: test-deps
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
 	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
+	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 1 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
+	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
 	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
 	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
-	    "vms: ready, 1 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
+	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
 	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" \
-	    "vms: showing the screen of 'Test VM'" || exit 1; \
+	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
+	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
+	    "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
+	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
 	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \

@@ -112,6 +112,8 @@ struct Surface {
     z: u32,
     title: [u8; 32],
     title_len: usize,
+    /// Keys without a key code are sent too (`FLAG_ALL_KEYS`).
+    all_keys: bool,
     /// The program redraws at a new size when asked (`FLAG_RESIZABLE`).
     resizable: bool,
     /// Bytes of pixel memory mapped at `addr`.
@@ -1429,7 +1431,8 @@ impl Server {
         }
     }
 
-    fn key(&mut self, code: u32) {
+    /// A key press: its code, and which key it was (`Event::position`).
+    fn key(&mut self, code: u32, position: u32) {
         if code == key::ASK_CLAUDE || code == key::OPEN_START {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
@@ -1442,16 +1445,35 @@ impl Server {
             self.surfaces[i].is_some_and(|s| s.visible && s.popup && s.owner == BADGE_SHELL)
         });
         if let Some(i) = popup.or(self.focus) {
-            self.send_to(i, EventKind::Key, code, self.x, self.y);
+            self.send_key(i, EventKind::Key, code, position);
         }
     }
 
     /// A key was released: the focused window hears of it (games follow
     /// held keys). System shortcuts and the shell's popups only act on
     /// presses.
-    fn key_up(&mut self, code: u32) {
+    fn key_up(&mut self, code: u32, position: u32) {
         if let Some(i) = self.focus {
-            self.send_to(i, EventKind::KeyUp, code, self.x, self.y);
+            self.send_key(i, EventKind::KeyUp, code, position);
+        }
+    }
+
+    /// A key without a key code, for a focused window that asked for all
+    /// keys (`FLAG_ALL_KEYS`).
+    fn unnamed_key(&mut self, position: u32, released: bool) {
+        if let Some(i) = self.focus
+            && self.surfaces[i].is_some_and(|s| s.all_keys)
+        {
+            let kind = if released { EventKind::KeyUp } else { EventKind::Key };
+            self.send_key(i, kind, 0, position);
+        }
+    }
+
+    fn send_key(&mut self, i: usize, kind: EventKind, code: u32, position: u32) {
+        if let Some(s) = self.surfaces[i] {
+            let mut e = Event::new(kind, s.id, code, self.x, self.y);
+            e.position = position;
+            self.send(s.owner, e);
         }
     }
 
@@ -1505,6 +1527,7 @@ impl Server {
             title: [0; 32],
             title_len: 0,
             resizable: decorated && msg.data[2] & FLAG_RESIZABLE != 0,
+            all_keys: msg.data[2] & FLAG_ALL_KEYS != 0,
             capacity,
             restore: None,
             target: None,
@@ -1821,15 +1844,17 @@ impl Server {
             }
             INPUT_CODE if badge == BADGE_REMOTE => {
                 let code = u32::try_from(msg.data[0]).map_err(|_| EINVAL)?;
-                self.key(code);
+                self.key(code, 0);
             }
             INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
+                let position = (msg.data[0] & 0xff | (msg.data[1] & 0xff) << 8) as u32;
+                let released = msg.data[2] == 1;
                 match code {
-                    Some(code) if msg.data[2] == 1 => self.key_up(code),
-                    Some(code) => self.key(code),
-                    None => {}
+                    Some(code) if released => self.key_up(code, position),
+                    Some(code) => self.key(code, position),
+                    None => self.unnamed_key(position, released),
                 }
             }
             KEYBOARD_LAYOUT => {

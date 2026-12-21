@@ -62,7 +62,11 @@ impl Heap {
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        while self.lock.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while self
+            .lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             core::hint::spin_loop();
         }
         // SAFETY: the lock gives this thread the only access to the state.
@@ -189,7 +193,8 @@ unsafe impl GlobalAlloc for Heap {
         }
         if old.is_none()
             && new.is_none()
-            && (layout.size() as u64).next_multiple_of(OBJECT) == (new_size as u64).next_multiple_of(OBJECT)
+            && (layout.size() as u64).next_multiple_of(OBJECT)
+                == (new_size as u64).next_multiple_of(OBJECT)
         {
             return p;
         }

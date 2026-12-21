@@ -196,6 +196,11 @@ pub const FLAG_ALPHA: u64 = 1 << 10;
 /// size when asked with [`EventKind::Resize`], so the maximize button
 /// works.
 pub const FLAG_RESIZABLE: u64 = 1 << 11;
+/// The surface also gets the keys that have no key code (F1, F3 to F12,
+/// Insert...), as Key and KeyUp events with code 0 and their
+/// [`Event::position`]: for programs that pass the keyboard on, such as a
+/// virtual machine's screen.
+pub const FLAG_ALL_KEYS: u64 = 1 << 12;
 
 /// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
@@ -294,12 +299,17 @@ pub struct Event {
     /// When the display server queued the event: milliseconds since boot,
     /// wrapping (for double clicks).
     pub time: u32,
-    _reserved: [u32; 2],
+    /// Key and KeyUp: which key it was, whatever the layout: its position
+    /// (a usage of the HID keyboard page) in bits 0-7 and the modifiers
+    /// held ([`foddi_keymap::mods`]) in bits 8-15. 0 when the server does
+    /// not know it (keys from a remote desktop that sends key codes).
+    pub position: u32,
+    _reserved: u32,
 }
 
 impl Event {
     pub const fn new(kind: EventKind, surface: u32, code: u32, x: i32, y: i32) -> Event {
-        Event { kind: kind as u32, code, x, y, surface, time: 0, _reserved: [0; 2] }
+        Event { kind: kind as u32, code, x, y, surface, time: 0, position: 0, _reserved: 0 }
     }
 
     pub fn is(&self, kind: EventKind) -> bool {

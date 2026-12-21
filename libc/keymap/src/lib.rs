@@ -293,6 +293,35 @@ pub fn set1_usage(scancode: u8, extended: bool) -> Option<u8> {
     })
 }
 
+/// The scancode of set 1 of key position `u`, and whether it comes after
+/// an `0xE0` prefix: the reverse of [`set1_usage`], for an emulated PS/2
+/// keyboard. The keypad's digits give the digits above the letters: they
+/// always type digits here, whereas a guest's keypad types them only with
+/// its own Num Lock on.
+pub fn usage_set1(u: u8) -> Option<(bool, u8)> {
+    let u = match u {
+        86 => return Some((false, 0x4a)), // keypad -
+        87 => return Some((false, 0x4e)), // keypad +
+        89..=98 => u - 89 + usage::ONE,
+        usage::KEYPAD_PERIOD => usage::PERIOD,
+        usage::NON_US_HASH => usage::BACKSLASH, // the same key on ISO keyboards
+        _ => u,
+    };
+    [false, true]
+        .into_iter()
+        .flat_map(|extended| (1..0x80).map(move |code| (extended, code)))
+        .find(|&(extended, code)| set1_usage(code, extended) == Some(u))
+}
+
+/// The key position and modifiers that type key code `code` in the US
+/// layout, for a key known only by its code.
+pub fn us_position(code: u32) -> Option<(u8, u8)> {
+    [0, mods::SHIFT, mods::CTRL, mods::CTRL | mods::SHIFT]
+        .into_iter()
+        .flat_map(|m| (4..=100).map(move |u| (u, m)))
+        .find(|&(u, m)| translate(Layout::Us, u, m) == Some(code))
+}
+
 /// Modifier scancodes of set 1.
 pub mod set1 {
     pub const LEFT_SHIFT: u8 = 0x2a;
@@ -318,6 +347,33 @@ mod tests {
 
     fn ch(c: char) -> Option<u32> {
         Some(c as u32)
+    }
+
+    #[test]
+    fn positions_go_back_to_scancodes() {
+        for extended in [false, true] {
+            for code in 1..0x80 {
+                if let Some(u) = set1_usage(code, extended) {
+                    assert_eq!(usage_set1(u), Some((extended, code)), "usage {u}");
+                }
+            }
+        }
+        // The keypad: digits as the digits above the letters.
+        assert_eq!(usage_set1(89), Some((false, 0x02))); // 1
+        assert_eq!(usage_set1(98), Some((false, 0x0b))); // 0
+        assert_eq!(usage_set1(usage::NON_US_HASH), Some((false, 0x2b)));
+        assert_eq!(usage_set1(0), None);
+        assert_eq!(usage_set1(200), None);
+    }
+
+    #[test]
+    fn codes_go_back_to_us_positions() {
+        assert_eq!(us_position('a' as u32), Some((usage::A, 0)));
+        assert_eq!(us_position('A' as u32), Some((usage::A, mods::SHIFT)));
+        assert_eq!(us_position('@' as u32), Some((31, mods::SHIFT)));
+        assert_eq!(us_position('c' as u32 | code::CTRL), Some((usage::A + 2, mods::CTRL)));
+        assert_eq!(us_position(code::UP), Some((usage::UP, 0)));
+        assert_eq!(us_position('è' as u32), None);
     }
 
     #[test]
