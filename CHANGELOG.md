@@ -52,6 +52,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- Notification cards no longer take the keyboard: what is being typed keeps
+  going to the window it was in.
 - Backups: the passphrase and the destinations' passwords, keys and tokens are
   saved encrypted, with a key kept on the same disk; backups no longer hold
   the AI agents' saved keys or the remote desktop's key. Backups made before

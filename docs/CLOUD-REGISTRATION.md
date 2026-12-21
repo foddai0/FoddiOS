@@ -62,6 +62,9 @@ can join until it is granted
    The app's name and logo show on Google's page only after brand
    verification.
 
+This registration does not cover Google calendars and mail: Google's sign-in
+with a code does not offer their permissions.
+
 ## OneDrive
 
 1. Open <https://entra.microsoft.com/> > *App registrations* > *New
@@ -70,8 +73,14 @@ can join until it is granted
 2. *Authentication*: **Allow public client flows: Yes** (the sign-in with a
    code needs it).
 3. *API permissions*: Microsoft Graph, delegated, `Files.ReadWrite.AppFolder`
-   and `offline_access`. Remove the others.
-4. The *Application (client) ID* is `BACKUP_OAUTH_MICROSOFT_ID`. There is no
+   and `offline_access`. Remove the others, and do not add those of other
+   apps later: Microsoft's refresh tokens belong to
+   [the user and the client id](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens),
+   not to one permission, so with a shared id the token of the backup could
+   also reach the mail. The Calendar and Mail apps, which are being written,
+   need a registration apart from this one.
+4. The *Application (client) ID* is `BACKUP_OAUTH_MICROSOFT_ID`, for the
+   backup only. There is no
    secret to make.
 5. Publisher verification takes away the "unverified" note on Microsoft's
    page. Some organizations let their people use only verified apps

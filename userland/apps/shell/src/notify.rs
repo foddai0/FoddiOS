@@ -20,7 +20,7 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, time, tr, tr_fmt};
-use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
+use libfoddi::display::{Display, FLAG_ALPHA, FLAG_NO_FOCUS, FLAG_POPUP, LAYER_TOP, Surface};
 use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::println;
@@ -216,7 +216,7 @@ impl Center {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
         let lh = LIST_H + 2 * MARGIN;
         let (x, bottom) = Self::corner(origin, w, h, space);
-        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
+        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA | FLAG_NO_FOCUS, "")?;
         let list = d.create(sw, lh, x, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
         let storage = match storage.watch(d.notification, bits.0, WATCH_DESKTOP) {

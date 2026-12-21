@@ -1976,7 +1976,8 @@ test-nics:
 # wrong one, as if the user had taken the access back: the backup fails and
 # the page offers to sign in again, after which it works. That token is in
 # plain text, as builds before the sealed files kept it: backupd seals it.
-# Last, Forget closes the access at the stand-in and removes every secret.
+# The card about the failed backup is up when Enter is pressed: it must not
+# take the keyboard from Settings. Last, Forget closes the access at the stand-in and removes every secret.
 CLOUD_OPEN = app:settings until:settings:_ready wait:1 move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1
 CLOUD_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 $(CLOUD_OPEN) \
@@ -1990,7 +1991,7 @@ CLOUD_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 CLOUD_AGAIN_SCRIPT = until:shell:_locked v a l e r i o ret until:shell:_signed_in_as wait:2 $(CLOUD_OPEN) \
   ret until:settings:_backup:_run_failed wait:1 dump:build/screen-cloud-again-$$fw.ppm \
   move:-2000,-2000 move:863,325 press release until:settings:_backup:_signed_in_to_gdrive wait:1 \
-  ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-renewed-$$fw.ppm \
+  seen:shell:_notification:_the_last_backup_failed wait:1 ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-renewed-$$fw.ppm \
   move:-2000,-2000 move:762,211 press release until:settings:_backup:_forget_armed wait:0.5 dump:build/screen-cloud-forget-$$fw.ppm \
   press release until:settings:_backup:_forget_done wait:1 dump:build/screen-cloud-forgotten-$$fw.ppm
 

@@ -201,6 +201,10 @@ pub const FLAG_RESIZABLE: u64 = 1 << 11;
 /// [`Event::position`]: for programs that pass the keyboard on, such as a
 /// virtual machine's screen.
 pub const FLAG_ALL_KEYS: u64 = 1 << 12;
+/// Flag: showing the surface does not give it the keyboard: for cards that
+/// appear on their own, so what the user is typing keeps going where it
+/// was.
+pub const FLAG_NO_FOCUS: u64 = 1 << 13;
 
 /// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
