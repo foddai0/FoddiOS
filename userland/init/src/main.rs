@@ -1315,9 +1315,7 @@ fn main() -> i32 {
         // The same for the real programs test and its runner.
         let fixture = |exe| s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == exe);
         let (winaudio, winapps) = (fixture(winaudio_exe), fixture(winapps_exe));
-        if s.name == "winrun"
-            && (winaudio != audio_test || winapps != winapps_test || sound_test)
-        {
+        if s.name == "winrun" && (winaudio != audio_test || winapps != winapps_test || sound_test) {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {
