@@ -22,6 +22,7 @@ dependencies = [
 name = "audiod"
 version = "0.1.0"
 dependencies = [
+ "foddi-sound",
  "libfoddi",
 ]
 
@@ -310,6 +311,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-sound"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-tls"
 version = "0.1.0"
 dependencies = [
@@ -346,6 +351,7 @@ dependencies = [
 name = "hda"
 version = "0.1.0"
 dependencies = [
+ "foddi-sound",
  "libfoddi",
 ]
 
@@ -533,8 +539,10 @@ dependencies = [
  "foddi-health",
  "foddi-lan",
  "foddi-locale",
+ "foddi-math",
  "foddi-nvgpu",
  "foddi-scan",
+ "foddi-sound",
  "foddi-winapps",
  "libfoddi",
 ]
@@ -547,6 +555,7 @@ dependencies = [
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
+ "foddi-sound",
  "foddi-winapps",
  "libfoddi",
 ]

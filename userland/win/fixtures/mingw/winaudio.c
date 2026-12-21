@@ -13,6 +13,12 @@
  * The sound test starts it together with the native audio-check, so it
  * first waits until audio-check's tones are over. Exit code 70 when
  * every check passes.
+ *
+ * The sound controls test (ADR-0090) starts a copy of it named
+ * recorder.exe from the Start menu: that one has no permission to record,
+ * so waveInStart fails until the user allows it on the desktop's
+ * question. It records for six seconds, then once more until the user
+ * turns the microphone off in Settings, and ends with code 71.
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -330,13 +336,83 @@ static void wasapi_capture(IMMDeviceEnumerator *e)
     printf("winaudio.exe: WASAPI captured %s\n", frames ? "frames" : "nothing");
 }
 
-int main(void)
+/* recorder.exe: starts recording as soon as the user allows it. */
+static int recorder(void)
 {
+    enum { RATE = 16000, FRAMES = RATE / 2, BUFFERS = 12 };
+    static short buf[BUFFERS][FRAMES];
+    static WAVEHDR hdr[BUFFERS];
+    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0};
+    HWAVEIN in;
+    CHECK(waveInGetNumDevs() == 1, "waveInGetNumDevs before the permission");
+    if (waveInOpen(&in, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        printf("recorder.exe: FAILED: waveInOpen\n");
+        return 1;
+    }
+    for (int i = 0; i < BUFFERS; i++) {
+        hdr[i].lpData = (LPSTR)buf[i];
+        hdr[i].dwBufferLength = sizeof buf[i];
+        waveInPrepareHeader(in, &hdr[i], sizeof hdr[i]);
+        waveInAddBuffer(in, &hdr[i], sizeof hdr[i]);
+    }
+    MMRESULT r = waveInStart(in);
+    if (r != MMSYSERR_NOTENABLED) {
+        printf("recorder.exe: FAILED: recording without permission gave %u\n", (unsigned)r);
+        return 1;
+    }
+    printf("recorder.exe: recording is not allowed yet\n");
+    for (int i = 0; i < 480 && r != MMSYSERR_NOERROR; i++) {
+        Sleep(250);
+        r = waveInStart(in);
+    }
+    if (r != MMSYSERR_NOERROR) {
+        printf("recorder.exe: FAILED: nobody allowed it in two minutes\n");
+        return 1;
+    }
+    printf("recorder.exe: recording\n");
+    DWORD recorded = 0;
+    for (int i = 0; i < 80 && !(hdr[BUFFERS - 1].dwFlags & WHDR_DONE); i++)
+        Sleep(250);
+    for (int i = 0; i < BUFFERS; i++)
+        recorded += hdr[i].dwBytesRecorded;
+    waveInReset(in);
+    CHECK(recorded == sizeof buf, "the allowed recording filled its buffers");
+
+    for (int i = 0; i < BUFFERS; i++)
+        waveInAddBuffer(in, &hdr[i], sizeof hdr[i]);
+    CHECK(waveInStart(in) == MMSYSERR_NOERROR, "waveInStart again");
+    printf("recorder.exe: recorded %lu bytes after the permission\n", (unsigned long)recorded);
+    /* Buffers are done every half second; none for three means that the
+     * recording was stopped from outside. */
+    int done = 0, quiet = 0;
+    while (done < 60 && quiet < 12) {
+        WAVEHDR *next = &hdr[done % BUFFERS];
+        Sleep(250);
+        quiet++;
+        if (next->dwFlags & WHDR_DONE) {
+            waveInAddBuffer(in, next, sizeof *next);
+            done++;
+            quiet = 0;
+        }
+    }
+    CHECK(done < 60, "turning the microphone off stops the recording");
+    CHECK(waveInStart(in) == MMSYSERR_NOTENABLED, "waveInStart with the microphone off");
+    waveInReset(in);
+    waveInClose(in);
+    if (done < 60)
+        printf("recorder.exe: the user stopped the recording\n");
+    return failures ? 1 : 71;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 0 && strstr(argv[0], "recorder"))
+        return recorder();
     /* Wait for the sound card, then for audio-check's tones to end. */
     for (int i = 0; i < 300 && waveOutGetNumDevs() == 0; i++)
         Sleep(100);
     CHECK(timeBeginPeriod(1) == TIMERR_NOERROR, "timeBeginPeriod");
-    Sleep(8000);
+    Sleep(12000);
     printf("winaudio.exe: starting\n");
 
     wave_out();

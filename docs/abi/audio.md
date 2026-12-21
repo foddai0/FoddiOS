@@ -11,10 +11,20 @@ protocols, each client attaches one shared buffer (64 KiB) with `ATTACH`;
 a reply's label is 0 on success or a negative error code. On AUDIO,
 `ATTACH` starts a session (ADR-0084): its reply's `data[0]` is the session
 id, which every later call carries in `data[5]`. Several sessions may
-share a badge (a Windows program and its children). Only a badge with
-bit 48 (`MAY_CAPTURE`) may record: for others `AUDIO_INFO` clears the
-capture flag and `AUDIO_OPEN` of a capture stream answers `EACCES`. Without a sound card, every call to
-audiod answers `ENODEV`.
+share a badge (a Windows program and its children). Without a sound card,
+every call to audiod answers `ENODEV`. A session ends by itself when its
+program does: audiod keeps the capability to the buffer and notices when
+nobody else has it any more (`mem_refs`, ADR-0090).
+
+Recording needs the user's permission (ADR-0090). It belongs to a
+program's path, which the shell connects to a badge with `AUDIO_PROGRAM`.
+Without it `AUDIO_OPEN` of a capture stream answers `EACCES`; if the user
+was never asked about this program, the shell asks, and the program can
+try again later. `AUDIO_INFO` then has the flag 4 (`ASK_CAPTURE`) instead
+of 2. A badge with bit 48 (`MAY_CAPTURE`, only the sound test's programs)
+records without asking. Nobody records while the microphone switch is
+off. When a permission ends, audiod closes the capture stream and
+`AUDIO_READ` answers `EINVAL`.
 
 ## DEV (driver ← audiod)
 
@@ -26,6 +36,12 @@ audiod answers `ENODEV`.
 | 4 | `DEV_STATE` | – | `data[0]` bytes the ring can take, `data[1]` bytes queued, `data[2]` frames played |
 | 5 | `DEV_CAPTURE` | `data[0]` 1 start, 0 stop | – |
 | 6 | `DEV_RECORD` | – | `data[0]` bytes captured, copied into the buffer |
+| 7 | `DEV_WATCH` | `cap` = notification, `data[0]` bits for each part (about 11 ms) played or captured, `data[1]` bits for a change of ports | – |
+| 8 | `DEV_PORT` | `data[0]` number, `data[1]` 0 outputs, 1 inputs | `data[0]` how many there are, `data[1]` kind (0 past the last), `data[2]` flags (1 in use, 2 nothing plugged in), `data[3]` id |
+| 9 | `DEV_USE` | `data[0]` port id (0: choose by the plugs), `data[1]` 0 output, 1 input | – |
+
+Kinds: 1 line out, 2 speakers, 3 headphones, 4 HDMI or DisplayPort,
+5 line in, 6 microphone (`foddi_sound::codec::Kind`).
 
 The output stream starts with the first `DEV_PLAY` and stops by itself
 after 500 ms with nothing queued.
@@ -43,6 +59,29 @@ after 500 ms with nothing queued.
 | 7 | `AUDIO_GAIN` | `data[0]` stream, `data[1]` gain in 1/256 (at most 1024) | – |
 | 8 | `AUDIO_CLOSE` | `data[0]` stream, `data[1]` 1 to drop what is queued | – |
 | 9 | `AUDIO_DETACH` | – | – (the session's streams are closed) |
+| 10 | `AUDIO_SOUND` | – | `data[0]` volume (0–100), `data[1]` 1 muted; with control also `data[2]` 1 when the microphone is on, `data[3]` open capture streams, `data[4]`, `data[5]` the chosen output and input (0: by the plugs) |
+
+Calls 11 to 20 are **control** calls: only the unbadged capability (the
+shell) and badges with bit 49 (`MAY_CONTROL`, Settings) may make them;
+others get `EACCES`. Paths and the settings file travel in the shared
+buffer.
+
+| Label | Name | Request | Reply |
+|-------|------|---------|-------|
+| 11 | `AUDIO_SET` | `data[0]` 0 volume, 1 mute, 2 microphone switch, 3 output, 4 input; `data[1]` value | – |
+| 12 | `AUDIO_WATCH` | `cap` = notification, `data[0]` bits, signalled when anything here changes | – |
+| 13 | `AUDIO_PORT` | as `DEV_PORT` | as `DEV_PORT` |
+| 14 | `AUDIO_PROGRAM` | `data[0]` badge, `data[1]` length of the path in the buffer | – |
+| 15 | `AUDIO_ANSWER` | `data[0]` number | the path in the buffer, `data[0]` its length (0 past the last), `data[1]` 1 allowed |
+| 16 | `AUDIO_PERMIT` | `data[0]` 0 deny, 1 allow, 2 forget; `data[1]` length of the path | – |
+| 17 | `AUDIO_ASKING` | – | the path that waits for an answer, `data[0]` its length (0: none) |
+| 18 | `AUDIO_RECORDER` | `data[0]` number of an open capture stream | its program's path, `data[0]` its length (0: not known) |
+| 19 | `AUDIO_LOAD` | `data[0]` length of the settings file in the buffer | – |
+| 20 | `AUDIO_SAVE` | – | the settings file in the buffer, `data[0]` its length |
+
+The settings file (`FoddiOS/sound`) has one `name=value` a line: `volume`,
+`muted`, `microphone`, `output` and `input` (hexadecimal ids), and one
+`allow=PATH` or `deny=PATH` for each program the user answered for.
 
 A stream belongs to the session that opened it. When every session slot
 is taken, a new `ATTACH` drops the oldest session that has no open

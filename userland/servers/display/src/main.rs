@@ -148,6 +148,17 @@ enum Caption {
 const CAPTIONS: [Caption; 3] = [Caption::Minimize, Caption::Maximize, Caption::Close];
 
 impl Surface {
+    /// Whether a click at (x, y) is on the popup: on its frosted pane,
+    /// which can be much smaller than the surface it moves in, or anywhere
+    /// on a surface without one.
+    fn holds(&self, x: i32, y: i32) -> bool {
+        self.rect.contains(x, y)
+            && self.glass.is_none_or(|(g, _)| {
+                let edge = Rect::new(g.x - 1, g.y - 1, g.w + 2, g.h + 2);
+                edge.contains(x - self.rect.x, y - self.rect.y)
+            })
+    }
+
     /// The window including title bar (decorated) or just the content.
     fn frame(&self) -> Rect {
         if self.decorated {
@@ -1253,7 +1264,7 @@ impl Server {
                 if let Some(s) = self.surfaces[i]
                     && s.popup
                     && s.visible
-                    && !s.rect.contains(self.x, self.y)
+                    && !s.holds(self.x, self.y)
                 {
                     self.show(i, false);
                     self.send_to(i, EventKind::Dismissed, 0, 0, 0);

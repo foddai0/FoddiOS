@@ -10,10 +10,13 @@
 //! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
 //! time service `timed` (SEND), 9 = the Security Center, 10 = the backup
 //! service `backupd`, 11 = the NVIDIA driver (SEND and GRANT; see
-//! `graphics`).
+//! `graphics`), 12 = the shell's endpoint (see `winapps`), 13 = the sound
+//! server `audiod` (SEND, with the badge that may change its settings;
+//! see `sound`).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
-//! page to open on (1 = Date & time, from the taskbar calendar).
+//! page to open on (1 = Date & time, from the taskbar calendar; 2 = Sound,
+//! from the taskbar's volume and microphone).
 //!
 //! Pages: System (with Displays), Network (connection and
 //! firewall), Claude, Updates, About, and placeholders for sections
@@ -33,6 +36,7 @@ mod graphics;
 mod health;
 mod providers;
 mod security;
+mod sound;
 mod storage;
 mod winapps;
 
@@ -180,6 +184,9 @@ const STORAGE: libfoddi::ipc::Handle = 4;
 pub const DISK_BUF: u64 = 0x2000_0000;
 /// The display notification's bit that storaged signals when disks change.
 const DISKS_CHANGED: u64 = 1 << 4;
+/// The one audiod signals when the sound settings, the inputs and outputs
+/// or the recording programs change.
+const SOUND_CHANGED: u64 = 1 << 7;
 
 /// How to reach the web administration panel, as `webadmin` publishes it
 /// in `FoddiOS/server`.
@@ -283,8 +290,7 @@ const MANUAL_PLACEHOLDERS: [&str; 3] =
     ["settings.net.manual.address", "settings.net.gateway", "settings.net.manual.dns"];
 const V6_ROWS_MAX: usize = 8;
 
-/// Rows of the System page: title and description keys and icon. Only
-/// the first one (Displays) exists so far.
+/// Rows of the System page: title and description keys and icon.
 const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.displays", "settings.displays.desc", icons::MONITOR),
     ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
@@ -292,6 +298,8 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.health", "settings.health.desc", icons::CPU),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Sound row of the System page.
+const SYSTEM_SOUND: usize = 1;
 /// The Health row of the System page.
 const SYSTEM_HEALTH: usize = 3;
 /// The Storage row of the System page.
@@ -305,6 +313,9 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
+    /// System > Sound: volume, outputs and inputs, and the microphone
+    /// permissions (ADR-0090).
+    Sound,
     /// Network > Firewall: the allow rules.
     Firewall,
     /// Network > Connection: IPv4 and IPv6 in detail.
@@ -403,6 +414,8 @@ enum Target {
     Devices,
     /// The Devices page's switch that allows network discovery.
     Discovery,
+    /// The Sound page (see `sound`).
+    Sound(sound::Part),
     /// Apps: the Open and Uninstall buttons of a Windows program.
     WinAppOpen(usize),
     WinAppRemove(usize),
@@ -568,6 +581,7 @@ struct Settings<'a> {
     devices: devices::Page,
     /// Apps: the installed Windows programs.
     winapps: winapps::Page,
+    sound: sound::Page,
     security: security::Page,
     backup: backup::Page,
 }
@@ -795,6 +809,7 @@ impl Settings<'_> {
                 .providers_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Storage => self.storage_target(x, y),
+            Page::Sound => self.sound_target(x, y),
             Page::Section(NAV_OPTIMIZE) => {
                 let st = self.opt_status?;
                 if OPT_RUN.contains(x, y) && !st.running {
@@ -931,6 +946,7 @@ impl Settings<'_> {
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
+            Page::Sound => self.draw_sound(c),
             Page::Health => self.draw_health(c),
             Page::Graphics => self.draw_graphics(c),
             Page::Usage => self.draw_usage(c),
@@ -973,7 +989,9 @@ impl Settings<'_> {
         let current = match self.page {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
-            Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
+            Page::Displays | Page::Sound | Page::Storage | Page::Health | Page::History => {
+                NAV_SYSTEM
+            }
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -1141,7 +1159,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0 || i == SYSTEM_STORAGE || i == SYSTEM_HEALTH;
+            let ready = [0, SYSTEM_SOUND, SYSTEM_STORAGE, SYSTEM_HEALTH].contains(&i);
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -2401,6 +2419,10 @@ impl Settings<'_> {
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
+            Page::Sound => {
+                self.sound.open();
+                "sound"
+            }
             Page::Storage => {
                 self.storage.item = None;
                 self.storage.confirm = None;
@@ -2656,6 +2678,8 @@ impl Settings<'_> {
                 }
             }
             Target::Row(0) => self.open(Page::Displays),
+            Target::Row(SYSTEM_SOUND) => self.open(Page::Sound),
+            Target::Sound(part) => self.sound.click(part),
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
@@ -2851,6 +2875,7 @@ impl Settings<'_> {
             return match self.page {
                 Page::TimeZones => self.scroll_zones(e.code as i32),
                 Page::Graphics => self.gpu.scroll_by(e.code as i32),
+                Page::Sound => self.sound.wheel(e.x, e.y, e.code as i32),
                 _ => false,
             };
         }
@@ -2866,6 +2891,9 @@ impl Settings<'_> {
                 }
                 self.drag = Some(drag);
                 return drag.moved;
+            }
+            if self.sound.dragging && e.is(EventKind::MouseMove) {
+                return self.sound.drag_to(e.x);
             }
             if target != self.hover {
                 self.hover = target;
@@ -2887,9 +2915,16 @@ impl Settings<'_> {
                     view,
                 });
             }
+            if target == Some(Target::Sound(sound::Part::Volume)) {
+                self.sound.dragging = true;
+                self.sound.drag_to(e.x);
+            }
             return true;
         } else if e.is(EventKind::ButtonUp) && e.code == 0 {
             let pressed = self.pressed.take();
+            if self.sound.end_drag() {
+                return true;
+            }
             if let Some(drag) = self.drag.take()
                 && drag.moved
             {
@@ -2978,6 +3013,7 @@ fn main() -> i32 {
         providers: providers::Page::new(),
         devices: devices::Page::new(),
         winapps: winapps::Page::new(),
+        sound: sound::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),
         update_status: None,
@@ -3001,9 +3037,11 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
-    // Opened from the taskbar calendar: straight to Date & time.
-    if (args[0] >> 24) & 0xff == 1 {
-        s.open(Page::Section(NAV_TIME));
+    // Opened from the taskbar: straight to the page of what was clicked.
+    match (args[0] >> 24) & 0xff {
+        1 => s.open(Page::Section(NAV_TIME)),
+        2 => s.open(Page::Sound),
+        _ => {}
     }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
@@ -3016,6 +3054,7 @@ fn main() -> i32 {
     println!("settings: ready, {} display(s)", s.count());
     // storaged signals when a disk comes or goes, so the Storage page
     // stays current.
+    s.sound.follow(d.notification);
     let _ =
         s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
@@ -3025,6 +3064,10 @@ fn main() -> i32 {
         if bits & DISKS_CHANGED != 0 && s.page == Page::Storage {
             s.storage.reload();
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
+            dirty = true;
+        }
+        if bits & SOUND_CHANGED != 0 && s.page == Page::Sound {
+            s.sound.reload();
             dirty = true;
         }
         if bits & GPU_TICK != 0 && s.page == Page::Graphics {
@@ -3057,6 +3100,9 @@ fn main() -> i32 {
                 continue;
             }
             dirty |= s.event(&mut d, e);
+        }
+        if s.page == Page::Sound {
+            s.sound.follow(d.notification);
         }
         // While the NVIDIA driver downloads, look again twice a second.
         if s.page == Page::Graphics && s.gpu.busy() && (dirty || bits & GPU_TICK != 0) {

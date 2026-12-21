@@ -167,6 +167,12 @@ this computer ask the models (off by default): the address, 127.0.0.1:11435,
 cannot be reached from the network and FoddiOS keeps no record of what is asked,
 but any program running on the computer may use it while it is on.
 
+A Windows program can record from the microphone only after you allow it. The
+taskbar shows a red microphone while anything records, and Settings > System >
+Sound takes the permission back or turns the microphone off for every program.
+FoddiOS itself does not send recordings anywhere, but a program you allow can
+also use the network, and what it does with a recording is up to that program.
+
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,

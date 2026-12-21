@@ -1,6 +1,8 @@
 # ADR-0084: Windows audio (winmm and WASAPI)
 
 - Status: accepted (2026-12-21)
+- Extended by ADR-0090: system volume, per-program recording permission,
+  interrupts, jack sensing, and streams that end with their program.
 
 ## Context
 Day 27 of the Windows plan (ADR-0040) puts the two Windows sound APIs

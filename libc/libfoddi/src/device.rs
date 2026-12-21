@@ -153,6 +153,11 @@ impl DeviceIrq {
         }
     }
 
+    /// Whether an interrupt has proved that the line works.
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
     /// How long to wait before the next poll, in milliseconds.
     pub fn poll_ms(&self) -> u64 {
         if self.working { 250 } else { 10 }

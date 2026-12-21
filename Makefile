@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-agents
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-agents test-audio test-sound test-quick
 
 all: iso
 
@@ -390,6 +390,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/agentstest.iso agentstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/soundtest.iso soundtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
@@ -733,7 +734,7 @@ MISSING_SCRIPT = wait:1 move:-2000,-2000 move:596,776 press release wait:1 \
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:475,764 press release until:files:_ready wait:1 mon:system_powerdown
+  move:-2000,-2000 move:455,764 press release until:files:_ready wait:1 mon:system_powerdown
 
 # Games (ADR-0079): a chess move and the computer's reply, the same in
 # Italian draughts, then the drive: Enter starts it, the Up arrow held for
@@ -793,11 +794,11 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:387,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:367,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:387,764 press release until:shell:_start_menu_open wait:1 \
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:367,764 press release until:shell:_start_menu_open wait:1 \
   move:-2000,-2000 move:713,710 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
@@ -876,7 +877,7 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:519,764 press release until:settings:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:499,764 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
@@ -928,6 +929,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-audio
+	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
 	@echo "==> all boot tests passed"
 
@@ -1886,7 +1888,7 @@ test-readonly: $(DISK)
 # PlaySound and 880 Hz through WASAPI, each alone, and records through
 # waveIn and WASAPI capture.
 test-audio:
-	@for fw in bios uefi; do \
+	@for fw in $(or $(TEST_FW),bios uefi); do \
 	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
 	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
 	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
@@ -1894,7 +1896,9 @@ test-audio:
 	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
 	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
 	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
-	    "audio-check: captured" "audio-check: done" "hda: playback stopped" \
+	    "audio-check: captured" "audio-check: recording without permission: denied" "audiod: a program ended, 1 stream(s) freed" \
+	    "audio-check: a program ended while it played, all 8 streams are free again" "audio-check: done" \
+	    "devmgr: started hda" "hda: interrupts arrive" "hda: playback stopped" \
 	    "winaudio.exe: starting" "winaudio.exe: waveOut played 660 Hz" "winaudio.exe: PlaySound played 550 Hz" \
 	    "winaudio.exe: WASAPI played 880 Hz, 72000 frames" "winaudio.exe: waveIn recorded 9600 bytes" \
 	    "winaudio.exe: WASAPI captured frames" "winaudio.exe: All sound checks passed" \
@@ -1908,23 +1912,24 @@ test-audio:
 
 # The quick panel and the assistant's panel (ADR-0095), on the default
 # floating bar and with the stand-in Claude: the tiles switch Do not
-# disturb and the dark mode, a click on the field turns the panel into the
+# disturb and the dark mode, the slider moves the volume, a click on the field turns the panel into the
 # chat, which grows to almost the whole screen and goes back step by step
 # with Escape. Then the Claude icon brings the same conversation back, a
 # click outside puts it away, and typing in the quick panel opens it with
 # what was typed.
-QUICK_SCRIPT = until:shell:_ready ret until:shell:_desktop_ready wait:3 \
-  move:-2000,-2000 move:687,764 press release until:shell:_quick_panel_open wait:1 dump:build/screen-quick-$$fw.ppm \
-  move:-2000,-2000 move:842,510 press release until:shell:_quick_panel_Quiet wait:1 \
-  move:-2000,-2000 move:664,578 press release until:shell:_appearance_saved_(maestrale_light) wait:1 dump:build/screen-quick-light-$$fw.ppm \
-  move:-2000,-2000 move:664,578 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
+QUICK_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:3 \
+  move:-2000,-2000 move:667,764 press release until:shell:_quick_panel_open wait:1 dump:build/screen-quick-$$fw.ppm \
+  move:-2000,-2000 move:862,464 press release until:shell:_quick_panel_Quiet wait:1 \
+  move:-2000,-2000 move:684,532 press release until:shell:_appearance_saved_(maestrale_light) wait:1 dump:build/screen-quick-light-$$fw.ppm \
+  move:-2000,-2000 move:684,532 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
+  move:-2000,-2000 move:749,590 press release until:shell:_volume_40 wait:1 dump:build/screen-quick-volume-$$fw.ppm \
   move:-2000,-2000 move:700,692 press release until:claude:_ready wait:1 dump:build/screen-panel-empty-$$fw.ppm \
   c i a o ret until:claude:_answer_done wait:1 dump:build/screen-panel-chat-$$fw.ppm \
   ctrl-up until:claude:_panel_Full wait:2 dump:build/screen-panel-full-$$fw.ppm \
   esc until:claude:_panel_Chat wait:1 esc until:claude:_panel_hidden wait:1 \
-  move:-2000,-2000 move:767,764 press release until:claude:_panel_Chat wait:2 dump:build/screen-panel-again-$$fw.ppm \
+  move:-2000,-2000 move:786,764 press release until:claude:_panel_Chat wait:2 dump:build/screen-panel-again-$$fw.ppm \
   move:-2000,-2000 move:60,400 press release until:claude:_panel_hidden wait:1 \
-  move:-2000,-2000 move:687,764 press release until:shell:_quick_panel_open wait:1 \
+  move:-2000,-2000 move:667,764 press release until:shell:_quick_panel_open wait:1 \
   g until:claude:_panel_Chat wait:0.5 r a z i e ret until:claude:_answer_done wait:1 dump:build/screen-panel-typed-$$fw.ppm
 
 test-quick: $(DISK) $(TEST_KEYS)
@@ -1934,13 +1939,13 @@ test-quick: $(DISK) $(TEST_KEYS)
 	  printf 'lang=it\nname=Valerio\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
 	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
-	  QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
+	  QEMU_AUDIO=build/test/quick-$$fw.wav QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="$(QUICK_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: taskbar bottom floating, buttons at 347,744" \
-	    "shell: quick panel open, Look { online: Some(true), quiet: false, dark: true, motion: true }" \
-	    "shell: quick panel Ask" "shell: opening the assistant's panel" "claude: panel Chat 430x590 at 512,128" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: taskbar bottom floating, buttons at 327,744" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: false, dark: true, motion: true, volume: Some(Sound { volume: 70, muted: false, " \
+	    "shell: quick panel Ask" "shell: opening the assistant's panel" "claude: panel Chat 430x590 at 532,128" \
 	    "claude: ready, connected" "claude: asked (1 turns)" "claude: panel Full 1232x694 at 24,24" "claude: panel hidden" \
-	    "shell: quick panel open, Look { online: Some(true), quiet: true, dark: true, motion: true }" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: true, dark: true, motion: true, volume: Some(Sound { volume: 40, muted: false, " \
 	    "claude: asked (3 turns)" || exit 1; \
 	  grep -a -A999 "claude: asked (3 turns)" build/foddios-$$fw.log | grep -aq "claude: answer done" \
 	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
@@ -2007,6 +2012,52 @@ test-agents: $(DISK) $(TEST_KEYS) $(LLM_FIXTURES)
 	    "claude: ready, locale" "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " "claude-d: asking locale on this computer (1 turns, " \
 	    "claude-d: usage chat tiny-long.gguf: " "claude: answer done" || exit 1; \
 	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local chat is not in the ledger at no cost"; exit 1; }; \
+# The desktop's sound controls (ADR-0090): audio-check plays 770 Hz while
+# the script moves the volume in the taskbar's flyout, mutes, unmutes and
+# moves the slider in Settings; the levels are measured in the WAV file.
+# Then a Windows program from the Start menu asks for the microphone, is
+# allowed, and records while the taskbar shows the red sign, until the
+# script turns the microphone off in Settings. The settings must be on the
+# disk afterwards.
+SOUND_SCRIPT = wait:1 h i ret until:shell:_desktop_ready seen:audio-check:_playing_770_Hz wait:3 \
+  move:-2000,-2000 move:1026,776 press release until:shell:_volume_open,_70 wait:1 \
+  move:-2000,-2000 move:1092,662 press release until:shell:_volume_40 wait:3 dump:build/screen-volume-$(1).ppm \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_muted wait:3 \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_on wait:3 \
+  move:-2000,-2000 move:1112,711 press release until:shell:_opening_Sound_settings until:settings:_sound:_volume_40 until:settings:_ready wait:1 \
+  move:-2000,-2000 move:758,198 press release until:settings:_sound:_volume_100 wait:3 dump:build/screen-sound-page-$(1).ppm \
+  app:recorder until:microphone_question_shown wait:2 dump:build/screen-microphone-ask-$(1).ppm \
+  move:-2000,-2000 move:788,411 press release until:shell:_microphone_allowed_for_recorder.exe \
+  until:shell:_microphone_in_use wait:2 dump:build/screen-microphone-$(1).ppm \
+  until:recorder.exe:_recorded_192000_bytes wait:1 \
+  move:-2000,-2000 move:930,512 press release until:settings:_sound:_microphone_off \
+  until:audiod:_recording_stopped:_no_longer_allowed until:shell:_microphone_no_longer_in_use wait:2 dump:build/screen-microphone-after-$(1).ppm
+
+test-sound: test-deps
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  img=build/disk-sound-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  mmd -i $$img ::/recorder ::/ProgramData ::/ProgramData/Microsoft ::/ProgramData/Microsoft/Windows \
+	    "::/ProgramData/Microsoft/Windows/Start Menu" "::/ProgramData/Microsoft/Windows/Start Menu/Programs"; \
+	  mcopy -i $$img build/win/winaudio.exe ::/recorder/recorder.exe; \
+	  tools/mklnk.py build/recorder-$$fw.lnk 'C:\recorder\recorder.exe'; \
+	  mcopy -i $$img build/recorder-$$fw.lnk "::/ProgramData/Microsoft/Windows/Start Menu/Programs/Recorder.lnk"; \
+	  QEMU_AUDIO=build/test/sound-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=300 QEMU_SETTLE=8 \
+	    QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call SOUND_SCRIPT,$$fw)" \
+	    tools/qemu-test.sh build/test/soundtest.iso $$fw timeout \
+	    "shell: sound: volume 70, input yes" "shell: volume 40" "shell: sound muted" "shell: sound on" \
+	    "settings: sound: volume 100" "recorder.exe: recording is not allowed yet" \
+	    "shell: may recorder.exe use the microphone?" "shell: microphone allowed for recorder.exe" \
+	    "shell: microphone in use, shown on the taskbar" "recorder.exe: recorded 192000 bytes after the permission" \
+	    "audiod: recording stopped: no longer allowed" "recorder.exe: the user stopped the recording" \
+	    "shell: microphone no longer in use" "shell: sound settings saved" "exited with code 71" || exit 1; \
+	  if grep -a "audio-check: FAILED\|recorder.exe: FAILED\|winaudio.exe: FAILED" build/test/soundtest-$$fw.log; then exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-microphone-$$fw.ppm 977,776=f0656a 995,776=f0656a || exit 1; \
+	  python3 tools/check-screen.py build/screen-microphone-after-$$fw.ppm "977,776!=f0656a" || exit 1; \
+	  python3 tools/wavcheck.py build/test/sound-$$fw.wav --levels 770 3920 1280 0 1280 8000 || exit 1; \
+	  mtype -i $$img ::/FoddiOS/sound > build/sound-settings-$$fw.txt; \
+	  grep -q "^volume=100" build/sound-settings-$$fw.txt && grep -q "recorder.exe" build/sound-settings-$$fw.txt \
+	    || { echo "FAIL: the sound settings are not on the disk"; cat build/sound-settings-$$fw.txt; exit 1; }; \
 	done
 
 # Real open-source Windows programs (ADR-0086): Lua runs 19 of its own
@@ -2085,7 +2136,7 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
-  move:-2000,-2000 move:706,764 press release until:shell:_notification_list_open wait:1 \
+  move:-2000,-2000 move:726,764 press release until:shell:_notification_list_open wait:1 \
   dump:build/screen-notices.ppm move:-2000,-2000 move:1194,598 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
