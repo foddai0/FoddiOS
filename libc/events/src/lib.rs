@@ -196,6 +196,14 @@ pub fn journal_severity(line: &str) -> Option<Severity> {
     Severity::from_name(line.get(20..)?.split(' ').next()?)
 }
 
+/// Whether a line of the event journal is the mark `eventd` leaves when
+/// FoddiOS starts. The text of other sources (a program's output, a
+/// virtual machine's console) may quote it, so the fields are compared,
+/// not the line.
+pub fn is_boot_mark(line: &str) -> bool {
+    line.get(20..).is_some_and(|event| event.starts_with("notice eventd: boot"))
+}
+
 /// The day number of a date (days since 1970-01-01), for retention.
 pub fn day_number(year: u32, month: u32, day: u32) -> i64 {
     // Howard Hinnant's days_from_civil.
@@ -285,6 +293,10 @@ mod tests {
         assert_eq!(s, "2026-12-17 01:02:03 error init: ps2 (pid 3) exited with code -1\n");
         assert_eq!(journal_severity(&s), Some(Severity::Error));
         assert_eq!(journal_severity("short"), None);
+        assert!(is_boot_mark("2026-12-21 10:00:00 notice eventd: boot 5 of FoddiOS"));
+        assert!(!is_boot_mark("2026-12-21 10:00:00 info vm32: notice eventd: boot"));
+        assert!(!is_boot_mark("2026-12-21 10:00:00 info vm32: 2026 notice eventd: boot"));
+        assert!(!is_boot_mark("short"));
     }
 
     #[test]

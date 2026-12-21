@@ -414,7 +414,7 @@ pub fn system_events(
         let line = &out.buf[i..j];
         let text = core::str::from_utf8(line).unwrap_or("");
         let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
-            || text.contains(" notice eventd: boot");
+            || foddi_events::is_boot_mark(text);
         let matches = contains.is_empty()
             || line.windows(contains.len()).any(|w| w.eq_ignore_ascii_case(contains.as_bytes()));
         let len = line.len();
