@@ -39,7 +39,7 @@ const SLIDER: Rect = Rect::new(MARGIN + 60, MARGIN + 14, 196, 36);
 const LINK: Rect = Rect::new(MARGIN + 12, MARGIN + 64, PANEL_W - 24, 34);
 
 const CARD_W: i32 = 460;
-const CARD_H: i32 = 188;
+const CARD_H: i32 = 204;
 const DENY: Rect = Rect::new(MARGIN + CARD_W - 284, MARGIN + CARD_H - 52, 132, 36);
 const ALLOW: Rect = Rect::new(MARGIN + CARD_W - 144, MARGIN + CARD_H - 52, 124, 36);
 /// A click right after the question appeared was meant for something
@@ -432,7 +432,7 @@ impl SoundUi {
         };
         println!(
             "shell: microphone {} for {}",
-            if answer == audio::ALLOW { "allowed" } else { "refused" },
+            if answer == audio::ALLOW { "allowed" } else { "not allowed" },
             file_name(self.asking.as_str())
         );
         if let Err(e) = self.audio.permit(self.asking.as_str(), answer) {

@@ -97,7 +97,7 @@ sound.port.6 = Microfono
 sound.port.in_use = in uso
 sound.port.empty = non collegato
 sound.microphone = Microfono
-sound.microphone.desc = Possono usarlo solo i programmi che autorizzi.
+sound.microphone.desc = Possono usarlo solo i programmi che autorizzi e quelli che avviano.
 sound.microphone.off = Disattivato: nessun programma può usarlo.
 sound.programs.none = Nessun programma ha ancora chiesto il microfono. La prima volta che succede, decidi tu se consentirlo.
 settings.notifications = Notifiche
@@ -254,7 +254,7 @@ volume.tip.muted = Volume: disattivato
 microphone.in_use = Microfono in uso
 microphone.in_use_by = Microfono usato da {}
 microphone.ask = Consentire a {} di usare il microfono?
-microphone.ask.text = Potrà registrare finché non togli il permesso in Impostazioni > Sistema > Audio.
+microphone.ask.text = Il programma, e quelli che avvia, potranno registrare finché non togli il permesso in Impostazioni > Sistema > Audio.
 microphone.allow = Consenti
 microphone.deny = Non consentire
 

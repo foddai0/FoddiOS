@@ -1897,7 +1897,7 @@ SOUND_SCRIPT = wait:1 h i ret until:shell:_desktop_ready seen:audio-check:_playi
   move:-2000,-2000 move:1112,711 press release until:shell:_opening_Sound_settings until:settings:_sound:_volume_40 until:settings:_ready wait:1 \
   move:-2000,-2000 move:758,198 press release until:settings:_sound:_volume_100 wait:3 dump:build/screen-sound-page-$(1).ppm \
   app:recorder until:microphone_question_shown wait:2 dump:build/screen-microphone-ask-$(1).ppm \
-  move:-2000,-2000 move:788,402 press release until:shell:_microphone_allowed_for_recorder.exe \
+  move:-2000,-2000 move:788,411 press release until:shell:_microphone_allowed_for_recorder.exe \
   until:shell:_microphone_in_use wait:2 dump:build/screen-microphone-$(1).ppm \
   until:recorder.exe:_recorded_192000_bytes wait:1 \
   move:-2000,-2000 move:930,512 press release until:settings:_sound:_microphone_off \

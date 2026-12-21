@@ -101,7 +101,8 @@ every 10 ms and always took the first output it found.
   still have to be tried on real boards (backlog AUD6).
 - The permission belongs to a path: a program that can write to the disk
   can replace an allowed program's file and inherit its permission.
-  Windows programs can write to the whole disk today, so the permission
+  Windows programs can write to the whole disk today, except the
+  `FoddiOS` system folder, where the answers are kept, so the permission
   protects against programs that record without the user knowing, not
   against malware that attacks other programs. The sign shows in both
   cases.

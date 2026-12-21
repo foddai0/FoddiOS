@@ -97,7 +97,7 @@ sound.port.6 = Microphone
 sound.port.in_use = in use
 sound.port.empty = not plugged in
 sound.microphone = Microphone
-sound.microphone.desc = Only the programs you allow can use it.
+sound.microphone.desc = Only the programs you allow, and those they start, can use it.
 sound.microphone.off = Off: no program can use it.
 sound.programs.none = No program has asked for the microphone yet. The first time one does, you choose whether to allow it.
 settings.notifications = Notifications
@@ -254,7 +254,7 @@ volume.tip.muted = Volume: muted
 microphone.in_use = Microphone in use
 microphone.in_use_by = Microphone in use by {}
 microphone.ask = Let {} use the microphone?
-microphone.ask.text = It can record until you turn this off in Settings > System > Sound.
+microphone.ask.text = It, and programs it starts, can record until you turn this off in Settings > System > Sound.
 microphone.allow = Allow
 microphone.deny = Don't allow
 

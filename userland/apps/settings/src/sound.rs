@@ -270,7 +270,7 @@ impl Page {
                 let Some((path, allowed)) = self.programs[..self.count].get(i) else { return };
                 let (answer, what) = match (part, allowed) {
                     (Part::Forget(_), _) => (audio::FORGET, "forgotten"),
-                    (_, true) => (audio::DENY, "refused"),
+                    (_, true) => (audio::DENY, "not allowed"),
                     (_, false) => (audio::ALLOW, "allowed"),
                 };
                 println!("settings: sound: microphone {what} for {}", file_name(path.as_str()));

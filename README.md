@@ -149,6 +149,11 @@ address and which model files you download, under its
 [privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
 account, no key, only the request for the file. What you write to a local
 model never leaves your computer.
+A Windows program can record from the microphone only after you allow it. The
+taskbar shows a red microphone while anything records, and Settings > System >
+Sound takes the permission back or turns the microphone off for every program.
+FoddiOS itself does not send recordings anywhere, but a program you allow can
+also use the network, and what it does with a recording is up to that program.
 
 ## Security
 
