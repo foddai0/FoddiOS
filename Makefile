@@ -77,6 +77,10 @@ llm-fixtures: $(LLM_FIXTURES)
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
 
+# The id Calendar signs in to Microsoft accounts with; it is never committed
+# (docs/MICROSOFT-REGISTRATION.md). A build without it does not offer them.
+export CALENDAR_OAUTH_MICROSOFT_ID
+
 userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
 

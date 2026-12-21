@@ -116,8 +116,7 @@ pub fn now() -> i64 {
 }
 
 /// Whether this build can sign in to Microsoft accounts: it needs the
-/// app's registration (docs/CLOUD-REGISTRATION.md, which comes with the cloud
-/// backup, ADR-0058).
+/// app's own registration (docs/MICROSOFT-REGISTRATION.md).
 pub fn microsoft(test: bool) -> Option<Provider> {
     if test {
         return Some(Provider {
@@ -127,7 +126,7 @@ pub fn microsoft(test: bool) -> Option<Provider> {
             scope: String::from(graph::SCOPE),
         });
     }
-    let client = option_env!("BACKUP_OAUTH_MICROSOFT_ID")?.trim();
+    let client = option_env!("CALENDAR_OAUTH_MICROSOFT_ID")?.trim();
     (!client.is_empty()).then(|| Provider {
         device: String::from(graph::DEVICE),
         token: String::from(graph::TOKEN),

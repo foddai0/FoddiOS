@@ -12,7 +12,9 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
 - **Microsoft**: the OAuth device grant (RFC 8628, a code typed on another
   device) covers calendars for personal and work accounts, through Microsoft
   Graph. A company may block this kind of sign-in, and Microsoft advises
-  companies to.
+  companies to. Under the consent policy Microsoft recommends, people of a
+  company cannot approve `Calendars.ReadWrite` themselves: an administrator
+  approves the app for them.
 - **Google**: the device grant covers neither calendars nor mail. The grant
   for desktop programs needs a full browser on the same computer. Every
   Google calendar has a "secret address in iCal format", which can be read
@@ -54,10 +56,12 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
 - **Reminders while the app is closed**: the shell reads the reminders file
   once a minute and shows a notification; at the start of the desktop it
   shows those missed while the computer was off, for events still to start.
-- **The registration** with Microsoft is the one of the cloud backup
-  (`BACKUP_OAUTH_MICROSOFT_ID`, ADR-0058): one app, one id, with the
-  delegated permission `Calendars.ReadWrite`. Each FoddiOS app asks the
-  user only for its own permissions. A build without the id offers the
+- **The registration** with Microsoft is Calendar's own
+  (`CALENDAR_OAUTH_MICROSOFT_ID`, `docs/MICROSOFT-REGISTRATION.md`), with the
+  one delegated permission `Calendars.ReadWrite`. Microsoft ties a refresh
+  token to the user and the client id, not to one permission: with an id
+  shared between apps, the token of the backup could also open calendars,
+  and taking back the access of one app would cut off the others. A build without the id offers the
   published link instead. Before a build carries the id, the website's
   privacy notice covers Calendar too (FoddiOS receives no data; tokens stay
   on the device), and Valerio accepts Microsoft's API terms himself.
