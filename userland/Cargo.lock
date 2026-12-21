@@ -725,6 +725,7 @@ dependencies = [
  "foddi-gfx",
  "foddi-image",
  "foddi-locale",
+ "foddi-math",
  "foddi-pe",
  "foddi-tls",
  "libfoddi",

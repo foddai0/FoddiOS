@@ -46,6 +46,7 @@ mod modules;
 mod named;
 mod pipe;
 mod process;
+mod raster;
 mod registry;
 mod resources;
 mod screen;

@@ -265,3 +265,25 @@ fn any_format() {
     }
     assert_eq!(foddi_image::decode(b"RIFF....WEBP", 1 << 20), Err(foddi_image::Error::Unknown));
 }
+
+#[test]
+fn png_and_zlib_round_trip() {
+    let data: Vec<u8> =
+        (0..5000u32).map(|i| (i * 7 % 251) as u8).chain(core::iter::repeat_n(9, 3000)).collect();
+    let z = foddi_image::encode::zlib(&data);
+    assert!(z.len() < data.len());
+    assert_eq!(foddi_image::inflate::zlib(&z, 1 << 20).unwrap(), data);
+    let (w, h) = (37u32, 23u32);
+    let px: Vec<u32> =
+        (0..w * h).map(|i| 0x8000_0000 | (i * 2654435761) >> 8 | (i % 3) << 24).collect();
+    for alpha in [true, false] {
+        let file = foddi_image::encode::png(w, h, &px, alpha);
+        let img = foddi_image::png::decode(&file, 1 << 20).unwrap();
+        let want: Vec<u32> = px.iter().map(|&p| if alpha { p } else { p | 0xff00_0000 }).collect();
+        assert_eq!((img.width, img.height), (w, h));
+        assert_eq!(img.pixels, want);
+    }
+    let bmp = foddi_image::encode::bmp(w, h, &px, false);
+    assert_eq!(&bmp[..2], b"BM");
+    assert_eq!(bmp.len(), 54 + 112 * 23);
+}

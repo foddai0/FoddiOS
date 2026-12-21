@@ -441,6 +441,8 @@ fn main() -> i32 {
     let views32_exe = text_object(VIEWS32_EXE, 0x5003_0000);
     const INSTALLCHECK_EXE: &[u8] = b"/boot/installcheck.exe";
     let installcheck_exe = text_object(INSTALLCHECK_EXE, 0x5003_1000);
+    const GDIPLUS_EXE: &[u8] = b"/boot/gdiplus.exe";
+    let gdiplus_exe = text_object(GDIPLUS_EXE, 0x5003_3000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1173,6 +1175,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(installcheck_exe, rights::READ)],
             [INSTALLCHECK_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // GDI+: shapes, pictures and text, checked pixel by pixel.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gdiplus_exe, rights::READ)],
+            [GDIPLUS_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

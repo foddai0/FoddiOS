@@ -25,6 +25,7 @@ pub mod filemap;
 pub mod folders;
 pub mod fonts;
 pub mod gdi32;
+pub mod gdiplus;
 pub mod iconapi;
 pub mod inet;
 pub mod iphlpapi;
@@ -108,6 +109,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
     Dll { name: "winmm.dll", lookup: winmm::lookup },
+    Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.

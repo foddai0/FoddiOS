@@ -11,6 +11,9 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
+- GDI+ for Windows programs (ADR-0085): anti-aliased shapes, gradients,
+  paths, pictures (PNG, JPEG, GIF, BMP; saving PNG and BMP) and text
+  through `gdiplus.dll`.
 - Windows sound (ADR-0084): Windows programs play sound through winmm
   (`waveOut`, `PlaySound`) and WASAPI, mixed with native programs by
   audiod. `waveIn` and WASAPI capture are in place, but desktop programs

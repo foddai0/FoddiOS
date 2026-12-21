@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -223,10 +223,12 @@ build/win/views32.exe: userland/win/fixtures/mingw/views.c
 
 # The installer test (day 25): fnotes.exe and its readme packed into a
 # cabinet, appended to the setup.c stub by our own packer (tools/winpack.py).
+# fnotes.exe has no link time stamp, so the cabinet size checked below is
+# the same on every build.
 INSTALLER_DIR := userland/win/fixtures/mingw/installer
 build/win/fnotes.exe: $(INSTALLER_DIR)/fnotes.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Wl,--no-insert-timestamp $< -o $@
 build/win/fnsetup.exe: $(INSTALLER_DIR)/setup.c build/win/fnotes.exe $(INSTALLER_DIR)/leggimi.txt tools/winpack.py
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(INSTALLER_DIR)/setup.c -o build/win/fnsetup-stub.exe -lcabinet -ladvapi32 -lshell32 -lole32 -luuid
@@ -253,6 +255,13 @@ build/win/crt32.exe: userland/win/fixtures/mingw/crt.c
 build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lbcrypt -lcrypt32 -ladvapi32
+
+# GDI+: shapes, pictures (two from foddi-image's tests, as resources)
+# and text.
+build/win/gdiplus.exe: userland/win/fixtures/mingw/gdiplus/gdiplus.c userland/win/fixtures/mingw/gdiplus/gdiplus.rc libc/image/tests/data/jpeg-444.jpg libc/image/tests/data/gif-2colors.gif
+	mkdir -p build/win
+	x86_64-w64-mingw32-windres --include-dir libc/image/tests/data userland/win/fixtures/mingw/gdiplus/gdiplus.rc -O coff -o build/win/gdiplus-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/gdiplus/gdiplus.c build/win/gdiplus-res.o -o $@ -lgdiplus -lgdi32
 
 # winmm and WASAPI: tones and recording for the sound test.
 build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
@@ -1227,7 +1236,7 @@ test-boot: test-deps
 	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
 	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
 	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
-	      "installcheck.exe: setup.exe: cabinet of 20272 bytes, 1 folder(s), 2 file(s)" \
+	      "installcheck.exe: setup.exe: cabinet of 20267 bytes, 1 folder(s), 2 file(s)" \
 	      "installcheck.exe: setup.exe: extracted 2 file(s) to C:\\Program Files\\Foddi Notes" "installcheck.exe: setup.exe: Uninstall key written" \
 	      "installcheck.exe: installcheck.exe: installed program 'Foddi Notes' (FoddiNotes)" \
 	      "installcheck.exe: installcheck.exe: Start menu shortcut to C:\\Program Files\\Foddi Notes\\fnotes.exe" \
@@ -1236,8 +1245,12 @@ test-boot: test-deps
 	      "installcheck.exe: installcheck.exe: installed, run and uninstalled cleanly" "winrun: installcheck.exe exited with code 72" \
 	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
 	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
-	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" || exit 1; \
-	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" \
+	      "gdiplus.exe: shapes, gradient, hatch, clip and path checked" "gdiplus.exe: saved and loaded PNG and BMP" \
+	      "gdiplus.exe: loaded JPEG and GIF pictures" "gdiplus.exe: LockBits read and wrote pixels" \
+	      "gdiplus.exe: drew on a GDI device context" "gdiplus.exe: text measured and drawn (41 ink pixels)" \
+	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" || exit 1; \
+	  ! grep -aq "gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
