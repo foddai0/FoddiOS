@@ -11,9 +11,11 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
-- Windows sound (ADR-0084): Windows programs play and record sound through
-  winmm (`waveOut`, `waveIn`, `PlaySound`) and WASAPI, mixed with native
-  programs by audiod.
+- Windows sound (ADR-0084): Windows programs play sound through winmm
+  (`waveOut`, `PlaySound`) and WASAPI, mixed with native programs by
+  audiod. `waveIn` and WASAPI capture are in place, but desktop programs
+  may not record until the user can allow it per program, with a
+  recording indicator (backlog AUD3).
 - Sound (ADR-0083): a driver for Intel HD Audio controllers and their
   codecs, and the sound server `audiod`, which mixes the sound of several
   programs and shares what the card records.
