@@ -35,6 +35,11 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
+### Security
+- The HTTP request parser (`libc/http`, used by the web admin panel)
+  refuses a request with several Content-Length headers that differ
+  (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
+
 ## [1.1.0] — 2026-12-20
 
 Everything merged into `develop` since 1.0.0. Highlights: local language
