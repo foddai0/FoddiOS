@@ -15,6 +15,16 @@ release moves it under its version when `develop` is merged into `main`.
   approach chosen for later: Windows programs through winget's manifests.
 
 ### Added
+- System volume (ADR-0090): a speaker button in the taskbar with a slider
+  and mute, and Settings > System > Sound with the volume, the outputs and
+  inputs, and the microphone.
+- Microphone permission (ADR-0090): FoddiOS asks the first time a program
+  wants to record; Settings lists the answers and can turn the microphone
+  off for every program. A red sign in the taskbar shows while anything
+  records.
+- Sound devices (ADR-0090): the HD Audio driver works with interrupts,
+  follows what is plugged in and can use HDMI and DisplayPort outputs
+  (these two not tried on real boards yet).
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -58,9 +68,8 @@ release moves it under its version when `develop` is merged into `main`.
   through `gdiplus.dll`.
 - Windows sound (ADR-0084): Windows programs play sound through winmm
   (`waveOut`, `PlaySound`) and WASAPI, mixed with native programs by
-  audiod. `waveIn` and WASAPI capture are in place, but desktop programs
-  may not record until the user can allow it per program, with a
-  recording indicator (backlog AUD3).
+  audiod, and record with `waveIn` and WASAPI capture once the user
+  allows it.
 - Sound (ADR-0083): a driver for Intel HD Audio controllers and their
   codecs, and the sound server `audiod`, which mixes the sound of several
   programs and shares what the card records.
@@ -80,6 +89,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- A program that ends while it plays or records no longer keeps its sound
+  streams (ADR-0090).
 - A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
 - The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.

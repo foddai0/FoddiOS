@@ -99,6 +99,13 @@ pub fn mem_map_with(mem: Handle, addr: u64, flags: u64) -> Result<u64, i64> {
     result(syscall3(MEM_MAP, mem as u64, addr, flags))
 }
 
+/// How many references keep a memory object alive: the capabilities to it
+/// and the mappings of it, in every process. A server that holds one of
+/// each sees 2 once the client that shared the buffer has gone.
+pub fn mem_refs(mem: Handle) -> Result<u64, i64> {
+    result(syscall1(MEM_REFS, mem as u64))
+}
+
 /// Copies a capability with a subset of its rights.
 pub fn cap_dup(h: Handle, rights: u32) -> Result<Handle, i64> {
     result(syscall2(CAP_DUP, h as u64, rights as u64)).map(|h| h as Handle)
