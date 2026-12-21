@@ -84,6 +84,11 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
   - **PAUSE exits to the kernel when the VM has several processors**, which lets another thread run: the lock or answer the guest spins for comes from a processor that needs the same CPU.
   - A processor halted with interrupts off is stopped; the machine ends when all are.
   - **Tests.** Linux starts its other processors in real mode, which the gate's QEMU 8.2 cannot do in a nested guest (see below). FoddiOS's test guest therefore starts them in 64-bit mode with the first one's page tables, which the monitor does only for that guest. Linux with 2 and with 4 processors was checked by hand with QEMU 10.2.
+- V6, second part: snapshots.
+  - **Of machines that are off, one per machine**: a full copy of the disk image and of `vm.cfg` in the machine's folder. A snapshot of a running machine would also need the state of its memory, processors, devices and network connections; that waits until someone needs it.
+  - A full copy, not a chain of differences: FAT has no shared blocks, and a chain makes every read slower and one damaged file break them all. The price is space, so a copy starts only if the volume keeps at least 64 MiB (or a sixteenth of a small volume) free.
+  - `vmmd` copies 1 MiB at a time between other requests. The copy grows in a file of its own and replaces the old one when complete; at start `vmmd` finishes or drops what was interrupted. The machine cannot start or change meanwhile.
+  - The app asks before it replaces a snapshot, goes back to one (what the machine did since is lost) or deletes it.
 
 ## Consequences
 - The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.

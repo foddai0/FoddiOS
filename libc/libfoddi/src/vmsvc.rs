@@ -7,9 +7,11 @@
 //! A machine is known by its index in `vmmd`'s list (0 to
 //! `VM_COUNT` - 1, in name order). Settings and the machine's state travel
 //! as [`Info`]: `data[0]` guest (bits 0-7), switch (8-15), start with
-//! FoddiOS (bit 16), shutting down (bit 17), state (24-31) and the exit code of a monitor that
-//! stopped (32-63, signed); `data[1]` memory in MiB (bits 0-31) and
-//! processors (32-39); `data[2..6]` the
+//! FoddiOS (bit 16), shutting down (bit 17), has a snapshot (bit 18), what
+//! is being copied (bits 19-20: 1 a snapshot being taken, 2 the machine
+//! going back to one), state (24-31) and the exit code of a monitor that
+//! stopped (32-63, signed); `data[1]` memory in MiB (bits 0-31),
+//! processors (32-39) and percent copied (40-47); `data[2..6]` the
 //! name, 32 bytes, zero padded.
 
 use crate::ipc::{self, Handle, Message};
@@ -52,6 +54,16 @@ pub const VM_SHUTDOWN: u64 = 9;
 /// (see [`key_word`]). `EINVAL` if the machine does not run, `EBUSY` when
 /// it has not read its last [`KEYS_MAX`] keys.
 pub const VM_KEY: u64 = 10;
+/// Request `data[0]`: index, `data[1]`: [`SNAPSHOT_TAKE`] (replacing the
+/// one there is), [`SNAPSHOT_GO_BACK`] or [`SNAPSHOT_DELETE`]. The first two
+/// go on after the reply ([`Info::copying`]); until they end the machine
+/// cannot start or change. Errors: `EBUSY` while it runs or another copy is
+/// under way, `ENOENT` without a snapshot, `ENOSPC` when the disk has no
+/// room for the copy.
+pub const VM_SNAPSHOT: u64 = 11;
+pub const SNAPSHOT_TAKE: u64 = 0;
+pub const SNAPSHOT_GO_BACK: u64 = 1;
+pub const SNAPSHOT_DELETE: u64 = 2;
 
 /// Bits of a machine's notification, signalled by `vmmd` to its monitor:
 /// keys wait in the [`KeyRing`]; the power button was pressed.
@@ -197,6 +209,13 @@ impl State {
     }
 }
 
+/// What a machine's disk is being copied for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Copying {
+    Taking,
+    GoingBack,
+}
+
 /// A machine: its name, settings and state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Info {
@@ -211,6 +230,11 @@ pub struct Info {
     pub state: State,
     /// Running, and its guest was asked to shut down.
     pub stopping: bool,
+    /// It has a snapshot to go back to.
+    pub snapshot: bool,
+    /// Off, and its disk is being copied: which way, and how much is done.
+    pub copying: Option<Copying>,
+    pub percent: u8,
     pub exit_code: i32,
 }
 
@@ -255,6 +279,9 @@ impl Info {
             autostart: false,
             state: State::Off,
             stopping: false,
+            snapshot: false,
+            copying: None,
+            percent: 0,
             exit_code: 0,
         };
         i.set_name(name);
@@ -277,9 +304,12 @@ impl Info {
             | self.switch.code() << 8
             | (self.autostart as u64) << 16
             | (self.stopping as u64) << 17
+            | (self.snapshot as u64) << 18
+            | self.copying.map_or(0, |c| c as u64 + 1) << 19
             | self.state.code() << 24
             | (self.exit_code as u32 as u64) << 32;
-        msg.data[1] = self.memory_mib as u64 | (self.cpus as u64) << 32;
+        msg.data[1] =
+            self.memory_mib as u64 | (self.cpus as u64) << 32 | (self.percent as u64) << 40;
         encode_name(&self.name, msg);
     }
 
@@ -294,6 +324,13 @@ impl Info {
             switch: Switch::from_code(w >> 8 & 0xff)?,
             autostart: w >> 16 & 1 != 0,
             stopping: w >> 17 & 1 != 0,
+            snapshot: w >> 18 & 1 != 0,
+            copying: match w >> 19 & 3 {
+                1 => Some(Copying::Taking),
+                2 => Some(Copying::GoingBack),
+                _ => None,
+            },
+            percent: (msg.data[1] >> 40) as u8,
             state: State::from_code(w >> 24 & 0xff),
             exit_code: (w >> 32) as u32 as i32,
             memory_mib: msg.data[1] as u32,
@@ -359,6 +396,15 @@ impl Vms {
     pub fn shut_down(&self, index: usize) -> Result<(), i64> {
         let mut msg = Message::new(VM_SHUTDOWN);
         msg.data[0] = index as u64;
+        self.call(&mut msg)
+    }
+
+    /// Takes, goes back to or deletes the machine's snapshot (see
+    /// [`VM_SNAPSHOT`]).
+    pub fn snapshot(&self, index: usize, what: u64) -> Result<(), i64> {
+        let mut msg = Message::new(VM_SNAPSHOT);
+        msg.data[0] = index as u64;
+        msg.data[1] = what;
         self.call(&mut msg)
     }
 

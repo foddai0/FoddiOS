@@ -430,24 +430,25 @@ run-uefi: iso $(DISK)
 # the screen of 'Test VM', which started with FoddiOS and printed its
 # progress on it.
 VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,158 press release until:vms:_created wait:1 \
-  move:-2000,-2000 move:722,321 press release until:internal_switch,_64 wait:0.5 \
-  move:-2000,-2000 move:740,373 press release until:128_MiB,_1_processor wait:0.5 \
-  move:-2000,-2000 move:740,425 press release until:128_MiB,_2_processor wait:0.5 \
-  move:-2000,-2000 move:604,478 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
-  move:-2000,-2000 move:300,216 press release wait:1 \
-  move:-2000,-2000 move:478,585 press release until:Linux_6.8.1_is_up wait:1 \
-  move:-2000,-2000 move:791,585 press release until:vms:_showing_the_screen wait:1 \
+  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,132 press release until:vms:_created wait:1 \
+  move:-2000,-2000 move:722,295 press release until:internal_switch,_64 wait:0.5 \
+  move:-2000,-2000 move:726,347 press release until:128_MiB,_1_processor wait:0.5 \
+  move:-2000,-2000 move:726,399 press release until:128_MiB,_2_processor wait:0.5 \
+  move:-2000,-2000 move:590,452 press release until:autostart_on wait:0.5 \
+  move:-2000,-2000 move:610,504 press release until:took_a_snapshot wait:1 dump:build/screen-vms-$$fw.ppm \
+  move:-2000,-2000 move:300,190 press release wait:1 \
+  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:1 \
   e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
   r e b o o t spc minus f ret until:guest_asked_for_a_restart until:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
   move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
-  move:-2000,-2000 move:478,585 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
+  move:-2000,-2000 move:478,611 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
   f2 minus 2 ret until:vms:_renamed_to wait:1 \
-  move:-2000,-2000 move:478,585 press release until:Linux_6.8.1_is_up wait:1 \
-  move:-2000,-2000 move:595,585 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
+  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:595,611 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
   move:-2000,-2000 move:661,434 press release until:vms:_stopped wait:1 \
-  move:-2000,-2000 move:300,312 press release wait:1 \
-  move:-2000,-2000 move:791,585 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
+  move:-2000,-2000 move:300,286 press release wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -1825,11 +1826,17 @@ test-boot: test-deps
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
 	    "vm32: guest: ping 192.168.137.1: reply" "vm32: processor 1 started" \
 	    "vm32: guest: 2 processors, this one is number 0" "vm32: guest: counted to 40000 together: right" \
-	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
+	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vmmd: took a snapshot of 'Test VM'" "vmmd: 'Test VM' is back at its snapshot" \
+	    "vms-check: 'Test VM' went back to its snapshot, disk and settings" "vms-check: all checks passed" || exit 1; \
 	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
+	  : "Two snapshot copies FoddiOS did not finish: a partial one, and a complete one not in its place yet."; \
+	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
+	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
+	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
 	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS" \
 	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
 	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
@@ -1837,9 +1844,11 @@ test-boot: test-deps
 	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, 2 processor(s), autostart on" \
 	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
 	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
-	    "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
+	    "vmmd: took a snapshot of 'Macchina 1'" "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
 	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/disk.img" | grep -q "^copied$$" \
+	    || { echo "FAIL: an interrupted snapshot copy was not put in place"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
 	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
