@@ -47,8 +47,15 @@ pub const TCP_RECV: u64 = 7;
 /// netd: close socket `data[0]` (a connection or a listener).
 pub const TCP_CLOSE: u64 = 8;
 /// netd: listen for TCP connections on port `data[0]`. Reply: `data[0]`
-/// the listener's socket id.
+/// the listener's socket id. With [`LISTEN_LOCAL`] in `data[1]` only
+/// programs of this computer can connect (127.0.0.1 or ::1), also without
+/// a network.
 pub const TCP_LISTEN: u64 = 9;
+/// Flag for `TCP_LISTEN` (`data[1]`): loopback only.
+pub const LISTEN_LOCAL: u64 = 1;
+/// The loopback port of the local models' API (ADR-0055), kept from apps
+/// so that none can take its place.
+pub const MODELS_API_PORT: u16 = 11435;
 /// netd: take the next connection of listener `data[0]`; waits for one
 /// unless `data[1]` has `NOWAIT` (then `EAGAIN`). Reply: `data[0]` the new
 /// socket id, `data[1]` the peer's address, `data[2]` its port.
@@ -894,6 +901,15 @@ impl Net {
     pub fn tcp_listen(&mut self, port: u16) -> Result<u64, i64> {
         let mut msg = Message::new(TCP_LISTEN);
         msg.data[0] = port as u64;
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0])
+    }
+
+    /// Like [`Net::tcp_listen`], for programs of this computer only.
+    pub fn tcp_listen_local(&mut self, port: u16) -> Result<u64, i64> {
+        let mut msg = Message::new(TCP_LISTEN);
+        msg.data[0] = port as u64;
+        msg.data[1] = LISTEN_LOCAL;
         call(self.server, &mut msg)?;
         Ok(msg.data[0])
     }

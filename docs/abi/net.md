@@ -35,7 +35,7 @@ arrive, so `netd` never polls.
 | 6 | `TCP_SEND` | `data[0]` socket, `data[1]` length, bytes in the buffer | `data[0]` bytes accepted |
 | 7 | `TCP_RECV` | `data[0]` socket, `data[1]` maximum length, `data[2]` flags (`NOWAIT` = 1: answer `EAGAIN` instead of waiting) | `data[0]` bytes in the buffer, 0 when the peer closed |
 | 8 | `TCP_CLOSE` | `data[0]` socket (a connection or a listener) | – |
-| 9 | `TCP_LISTEN` | `data[0]` port | `data[0]` listener socket id (`EEXIST` if the port is taken) |
+| 9 | `TCP_LISTEN` | `data[0]` port, `data[1]` flags (`LISTEN_LOCAL` = 1: on the loopback address only) | `data[0]` listener socket id (`EEXIST` if the port is taken) |
 | 10 | `TCP_ACCEPT` | `data[0]` listener, `data[1]` flags (`NOWAIT`) | `data[0]` new socket id, `data[1]` peer address, `data[2]` peer port |
 | 11 | `NET_WAIT` | `data[0]` sockets to report when writable (bit n = socket n), `data[1]` timeout in ms (0 = just look) | `data[0]` sockets that are readable (data, end of stream, reset) or, for listeners, have a connection to accept; `data[1]` the requested sockets with room in their send buffer |
 | 12 | `NET_RESOLVE_ALL` | as `NET_RESOLVE` | `data[0]` addresses written to the buffer (16 bytes each, IPv4 mapped), `data[1]` how many of them are IPv6 |
@@ -54,6 +54,14 @@ arrive, so `netd` never polls.
 random local port; only a datagram from the server's address and port to
 that local port answers it, before the firewall looks at anything, and
 the port is forgotten once the call returns.
+
+TCP connections to 127.0.0.0/8 and ::1 stay inside `netd`
+(`loopback.rs`): they need no network card and no lease, and the firewall
+does not see them. A `LISTEN_LOCAL` listener takes only those. Of the
+listeners for the network, only an app's also takes connections from
+loopback, as programs expect; a system service's refuses them, so no
+program reaches it around the firewall. Frames from outside that claim a
+loopback address are dropped. UDP has no loopback yet.
 
 UDP sockets (`UDP_OPEN`..`UDP_CLOSE`, Windows Sockets) keep up to eight
 datagrams each. A datagram from an address and port the socket has sent

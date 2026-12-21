@@ -520,16 +520,19 @@ extern "win64" fn closesocket(s: SOCKET) -> i32 {
     0
 }
 
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.0 >> 24 == 127,
+        IpAddr::V6(v6) => v6.0 == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    }
+}
+
 extern "win64" fn bind(s: SOCKET, addr: u64, len: i32) -> i32 {
     let Some(k) = sock(s) else { return fail(wsa::ENOTSOCK, SOCKET_ERROR) };
     let Some((ip, port)) = read_addr(addr, len) else { return fail(wsa::EFAULT, SOCKET_ERROR) };
-    // netd has no loopback interface yet: a socket bound to it would be
+    // netd's loopback carries TCP only: a UDP socket bound to it would be
     // open on the network instead, so it is refused.
-    let loopback = match ip {
-        IpAddr::V4(v4) => v4.0 >> 24 == 127,
-        IpAddr::V6(v6) => v6.0 == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-    };
-    if loopback {
+    if is_loopback(ip) && k.kind == Kind::Udp {
         return fail(wsa::EADDRNOTAVAIL, SOCKET_ERROR);
     }
     if k.listening || k.peer.is_some() {
@@ -627,11 +630,13 @@ extern "win64" fn listen(s: SOCKET, _backlog: i32) -> i32 {
     if k.listening {
         return 0;
     }
-    let Some((_, port)) = k.local.filter(|l| l.1 != 0) else {
+    let Some((ip, port)) = k.local.filter(|l| l.1 != 0) else {
         return fail(wsa::EINVAL, SOCKET_ERROR);
     };
     let Ok(net) = net() else { return fail(wsa::ENETDOWN, SOCKET_ERROR) };
-    match net.tcp_listen(port) {
+    // On a loopback address only this computer's programs may connect.
+    let listener = if is_loopback(ip) { net.tcp_listen_local(port) } else { net.tcp_listen(port) };
+    match listener {
         Ok(id) => {
             k.id = Some(id);
             k.listening = true;

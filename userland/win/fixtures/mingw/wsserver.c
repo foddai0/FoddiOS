@@ -129,6 +129,50 @@ static void adapter_checks(void)
         printf("wsserver.exe: adapter checks passed\n");
 }
 
+/* Two sockets of this program talk over 127.0.0.1; the listener is bound to
+ * it, so nothing outside the computer could connect. A service that
+ * listens for the network (net-check's echo server on port 7) does not
+ * answer there. */
+static void loopback_checks(void)
+{
+    SOCKADDR_IN a = {0};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(7011);
+    SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(bind(l, (SOCKADDR *)&a, sizeof a) == 0 && listen(l, 5) == 0, "listen on 127.0.0.1");
+    SOCKET c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(connect(c, (SOCKADDR *)&a, sizeof a) == 0, "connect to 127.0.0.1");
+    SOCKADDR_IN from = {0};
+    int len = sizeof from;
+    SOCKET s = accept(l, (SOCKADDR *)&from, &len);
+    CHECK(s != INVALID_SOCKET && from.sin_addr.s_addr == a.sin_addr.s_addr, "accept from 127.0.0.1");
+    static char out[8000], in[8000];
+    for (int i = 0; i < (int)sizeof out; i++)
+        out[i] = (char)(i * 7);
+    int total = 0;
+    for (int round = 0; round < 5 && failures == 0; round++) {
+        SOCKET to = round % 2 ? c : s, at = round % 2 ? s : c;
+        CHECK(send(to, out, sizeof out, 0) == sizeof out, "send on loopback");
+        int have = 0, n;
+        while (have < (int)sizeof in && (n = recv(at, in + have, sizeof in - have, 0)) > 0)
+            have += n;
+        CHECK(have == sizeof in && memcmp(in, out, sizeof in) == 0, "bytes over loopback");
+        total += have;
+    }
+    closesocket(c);
+    CHECK(recv(s, in, sizeof in, 0) == 0, "end of the loopback connection");
+    closesocket(s);
+    closesocket(l);
+    a.sin_port = htons(7);
+    c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(connect(c, (SOCKADDR *)&a, sizeof a) == SOCKET_ERROR && WSAGetLastError() == WSAECONNREFUSED,
+          "a network service is not on loopback");
+    closesocket(c);
+    if (failures == 0)
+        printf("wsserver.exe: %d bytes over 127.0.0.1\n", total);
+}
+
 static void conn_close(struct conn *c)
 {
     shutdown(c->s, SD_SEND);
@@ -346,6 +390,7 @@ int main(void)
         Sleep(500);
     }
     adapter_checks();
+    loopback_checks();
     serve();
     poll_checks();
     WSACleanup();

@@ -20,9 +20,10 @@
 //! A single-threaded server serves many connections through `wait`, which
 //! reports which of its sockets can be read (or accepted) and written.
 
+use crate::loopback::is_loopback;
 use crate::wire::*;
 use crate::{PROTO_TCP, Pending, Stack, reply_err, reply_ok};
-use libfoddi::net::{ECONNREFUSED, ETIMEDOUT};
+use libfoddi::net::{ECONNREFUSED, ETIMEDOUT, is_app};
 use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EBADF, EEXIST, EINVAL, ENOMEM, EPIPE};
 
@@ -107,6 +108,8 @@ struct Socket {
     /// connection ends, until the client closes it (so it can read the
     /// last data and learn that the peer is gone).
     server_side: bool,
+    /// A listener for this computer only (`LISTEN_LOCAL`).
+    local_only: bool,
     /// Largest segment the peer accepts.
     mss: usize,
     iss: u32,
@@ -177,6 +180,7 @@ impl Socket {
             remote_port: 0,
             listener: None,
             server_side: false,
+            local_only: false,
             mss: DEFAULT_MSS,
             iss: 0,
             snd_una: 0,
@@ -228,6 +232,7 @@ impl Socket {
         self.remote_port = 0;
         self.listener = None;
         self.server_side = false;
+        self.local_only = false;
         self.mss = DEFAULT_MSS;
         self.iss = 0;
         self.snd_una = 0;
@@ -779,8 +784,12 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         if flags & RST != 0 {
             return;
         }
-        let listener =
-            st.tcp.list.iter().position(|s| s.state == State::Listen && s.local_port == dport);
+        let inside = is_loopback(src);
+        let listener = st.tcp.list.iter().position(|s| {
+            s.state == State::Listen
+                && s.local_port == dport
+                && if inside { s.local_only || is_app(s.owner) } else { !s.local_only }
+        });
         match listener {
             Some(l) if flags & (SYN | ACK) == SYN => passive_open(st, l, src, seg, off),
             // A SYN the backlog has no room for is dropped (above); anything
@@ -1058,11 +1067,11 @@ pub fn connect(st: &mut Stack, pending: Pending, ip: Addr, port: u16, timeout: u
     }
 }
 
-/// Writes the ports TCP listens on into `out` (two bytes each, little
+/// Writes the ports TCP listens on for the network into `out` (two bytes each, little
 /// endian, each port once); returns how many.
 pub fn listening(st: &Stack, out: &mut [u8]) -> usize {
     let mut n = 0;
-    for s in st.tcp.list.iter().filter(|s| s.state == State::Listen) {
+    for s in st.tcp.list.iter().filter(|s| s.state == State::Listen && !s.local_only) {
         let seen = out[..n * 2].chunks(2).any(|c| c == s.local_port.to_le_bytes());
         if seen || out.len() < (n + 1) * 2 {
             continue;
@@ -1073,8 +1082,20 @@ pub fn listening(st: &Stack, out: &mut [u8]) -> usize {
     n
 }
 
-/// Starts listening on `port`. Reply: the listener's socket id.
-pub fn listen(st: &mut Stack, pending: Pending, port: u16) {
+/// Whether socket `id` of `badge` (or any of its sockets) is a loopback
+/// connection or listener.
+pub fn on_loopback(st: &Stack, badge: u64, id: Option<u64>) -> bool {
+    st.tcp.list.iter().enumerate().any(|(i, s)| {
+        id.is_none_or(|id| id == i as u64)
+            && s.in_use()
+            && s.owner == badge
+            && (s.local_only || is_loopback(&s.remote_ip))
+    })
+}
+
+/// Starts listening on `port`, for this computer only if `local`. Reply:
+/// the listener's socket id.
+pub fn listen(st: &mut Stack, pending: Pending, port: u16, local: bool) {
     if port == 0 {
         return reply_err(pending, EINVAL);
     }
@@ -1090,6 +1111,7 @@ pub fn listen(st: &mut Stack, pending: Pending, port: u16) {
     let s = &mut st.tcp.list[i];
     s.reset();
     s.state = State::Listen;
+    s.local_only = local;
     s.owner = pending.badge;
     s.local_port = port;
     reply_ok(pending, &[i as u64]);
