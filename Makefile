@@ -1719,7 +1719,7 @@ test-boot: test-deps
 	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
 	      move:-2000,-2000 move:784,482 press release until:diagnosis_asks_1_0_2 wait:1 \
 	      move:-2000,-2000 move:920,612 press release until:security_review_on wait:1 dump:build/screen-agents-$$fw.ppm \
-	      move:-2000,-2000 move:694,207 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm" \
+	      move:-2000,-2000 move:797,247 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "2 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" "claude-d: the AI budget for this month is used up: the fix is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, security review off" "settings: agents: diagnosis asks 0" "settings: agents: optimization asks 0" "settings: agents: form for a new agent (custom)" \
