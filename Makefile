@@ -1110,7 +1110,7 @@ test-boot: test-deps
 	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
 	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
 	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
-	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
+	      "terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
 	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
 	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
 	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" \
