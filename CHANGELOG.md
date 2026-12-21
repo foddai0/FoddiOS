@@ -24,6 +24,11 @@ release moves it under its version when `develop` is merged into `main`.
   light rim (ADR-0069); soft icons are a faint neutral tile with the glyph
   in a shade of the app's colour.
 
+### Security
+- The HTTP request parser (`libc/http`, used by the web admin panel)
+  refuses a request with several Content-Length headers that differ
+  (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
+
 ## [1.1.0] — 2026-12-20
 
 Everything merged into `develop` since 1.0.0. Highlights: local language
