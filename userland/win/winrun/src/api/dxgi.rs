@@ -103,7 +103,6 @@ const SWAP_CHAIN_IIDS: [Guid; 5] = [
 pub const FORMAT_UNKNOWN: u32 = 0;
 pub const FORMAT_R8G8B8A8_UNORM_SRGB: u32 = 29;
 pub const FORMAT_B8G8R8A8_UNORM: u32 = 87;
-pub const FORMAT_B8G8R8X8_UNORM: u32 = 88;
 pub const FORMAT_B8G8R8A8_UNORM_SRGB: u32 = 91;
 
 /// The 32-bit formats FoddiOS stores and presents (four 8-bit channels).
@@ -1305,8 +1304,11 @@ fn present(s: &mut SwapChain) {
     let Some((pixels, width)) = d3d11::buffer_pixels(s.buffers[0]) else { return };
     let mut px: Vec<u32> = Vec::with_capacity((sw * sh) as usize);
     for y in 0..sh as usize {
-        let row = &pixels[y * width as usize..][..sw as usize];
-        px.extend(row.iter().map(|&p| to_display(d.format, p)));
+        let row = &pixels[4 * y * width as usize..][..4 * sw as usize];
+        px.extend(
+            row.chunks_exact(4)
+                .map(|p| to_display(d.format, u32::from_le_bytes([p[0], p[1], p[2], p[3]]))),
+        );
     }
     // Where the picture goes in the client area.
     let (dx, dy, dw, dh) = match d.scaling {

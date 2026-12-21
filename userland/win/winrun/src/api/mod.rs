@@ -18,6 +18,8 @@ pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
 pub mod d3d11;
+pub mod d3d11ctx;
+pub mod d3d11res;
 pub mod dwm;
 pub mod dxgi;
 pub mod envapi;
