@@ -1670,7 +1670,8 @@ test-boot: test-deps
 	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
 	  python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
+	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent until:AI_budget_used_up wait:1 dump:build/screen-budget-stop-$$fw.ppm \
+	      move:-2000,-2000 move:1241,604 press release wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
 	      move:-2000,-2000 move:760,363 press release until:form_for_a_new_agent_(custom) wait:1 \
@@ -1684,8 +1685,7 @@ test-boot: test-deps
 	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
 	      move:-2000,-2000 move:784,482 press release until:diagnosis_asks_1_0_2 wait:1 \
 	      move:-2000,-2000 move:920,612 press release until:security_review_on wait:1 dump:build/screen-agents-$$fw.ppm \
-	      move:-2000,-2000 move:694,207 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm \
-	      until:AI_budget_used_up wait:1 dump:build/screen-budget-stop-$$fw.ppm" \
+	      move:-2000,-2000 move:694,207 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, security review off" "settings: agents: diagnosis asks 0" "settings: agents: optimization asks 0" "settings: agents: form for a new agent (custom)" \
