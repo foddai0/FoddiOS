@@ -45,7 +45,7 @@ const DIR: &str = "FoddiOS";
 const SECRETS_DIR: &str = "FoddiOS/secrets";
 /// Read errors are tried again this often before a file counts as missing.
 const READ_TRIES: usize = 5;
-const MAX_WATCHERS: usize = 4;
+const MAX_WATCHERS: usize = 16;
 
 /// The `FoddiOS` folder of the disk.
 struct Disk {
@@ -201,7 +201,8 @@ impl Drop for Text {
 struct Authd {
     vault: Vault<Disk>,
     attempts: Attempts,
-    watchers: Vec<(Handle, u64)>,
+    /// Who asked to hear about the sign-in: badge, notification, bits.
+    watchers: Vec<(u64, Handle, u64)>,
 }
 
 impl Authd {
@@ -235,7 +236,7 @@ impl Authd {
 
     /// Tells the services that the device key can be had.
     fn opened(&mut self) {
-        for &(n, bits) in &self.watchers {
+        for &(_, n, bits) in &self.watchers {
             let _ = ipc::notify_signal(n, bits);
         }
     }
@@ -378,13 +379,17 @@ impl Authd {
                 wipe(&mut key);
                 Ok(())
             }
-            AUTH_WATCH if service && msg.cap != NO_CAP => {
-                if self.watchers.len() == MAX_WATCHERS {
-                    // A service that was restarted watches again.
-                    let (old, _) = self.watchers.remove(0);
-                    let _ = ipc::cap_close(old);
+            AUTH_WATCH if (service || badge & BADGE_APP != 0) && msg.cap != NO_CAP => {
+                // One for each program: a restarted one watches again, and
+                // none can push another out.
+                if let Some(i) = self.watchers.iter().position(|w| w.0 == badge) {
+                    let _ = ipc::cap_close(self.watchers.swap_remove(i).1);
                 }
-                self.watchers.push((msg.cap as Handle, msg.data[0]));
+                if self.watchers.len() == MAX_WATCHERS {
+                    let _ = ipc::cap_close(msg.cap as Handle);
+                    return Err(ENOSPC);
+                }
+                self.watchers.push((badge, msg.cap as Handle, msg.data[0]));
                 reply.data[0] = self.vault.is_open() as u64;
                 Ok(())
             }

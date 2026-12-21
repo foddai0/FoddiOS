@@ -142,13 +142,19 @@ impl Setup<'_> {
             Page::Welcome => {
                 ("setup.welcome.title", "setup.welcome.subtitle", "setup.continue", None)
             }
-            Page::Password => {
-                ("setup.password.title", "setup.password.text", "auth.recover.go", Some("setup.skip"))
-            }
+            Page::Password => (
+                "setup.password.title",
+                "setup.password.text",
+                "auth.recover.go",
+                Some("setup.skip"),
+            ),
             Page::Code => ("auth.code.title", "auth.code.text", "auth.code.done", None),
-            Page::Claude => {
-                ("setup.claude.title", "setup.claude.text", "setup.claude.connect", Some("setup.later"))
-            }
+            Page::Claude => (
+                "setup.claude.title",
+                "setup.claude.text",
+                "setup.claude.connect",
+                Some("setup.later"),
+            ),
         }
     }
 
@@ -580,8 +586,9 @@ impl Setup<'_> {
         let before = self.enabled();
         let changed = match self.page {
             Page::Welcome => {
-                let room = char::from_u32(k)
-                    .is_none_or(|c| c.is_control() || self.name.as_str().len() + c.len_utf8() <= 24);
+                let room = char::from_u32(k).is_none_or(|c| {
+                    c.is_control() || self.name.as_str().len() + c.len_utf8() <= 24
+                });
                 room && self.name.key(k)
             }
             Page::Password => self.passwords[self.focus].key(k),

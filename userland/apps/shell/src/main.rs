@@ -174,9 +174,11 @@ fn main() -> i32 {
             return 1;
         }
     };
-    desk.start_app(&display, 0);
+    // The welcome window, or what the user asked for in the setup.
     if connect_claude {
         desk.open_claude(&display);
+    } else {
+        desk.start_app(&display, 0);
     }
     desk.run(&mut display)
 }

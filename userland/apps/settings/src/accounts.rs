@@ -127,8 +127,9 @@ impl Page {
     }
 }
 
-fn field_rect(i: usize) -> Rect {
-    let x = CONTENT_X + 20 + i as i32 * (FIELD_W + FIELD_GAP);
+/// Field `i`, when `first` is the first one shown.
+fn field_rect(i: usize, first: usize) -> Rect {
+    let x = CONTENT_X + 20 + (i - first) as i32 * (FIELD_W + FIELD_GAP);
     Rect::new(x, PASS_CARD.y + 76, FIELD_W, 34)
 }
 
@@ -163,7 +164,7 @@ impl Settings<'_> {
         let [save, remove] = self.accounts_buttons();
         let action = if p.code.is_some() {
             save.contains(x, y).then_some(Action::CodeDone)
-        } else if let Some(i) = (p.first()..3).find(|&i| field_rect(i).contains(x, y)) {
+        } else if let Some(i) = (p.first()..3).find(|&i| field_rect(i, p.first()).contains(x, y)) {
             Some(Action::Field(i))
         } else if save.contains(x, y) {
             Some(Action::Save)
@@ -206,7 +207,7 @@ impl Settings<'_> {
             ui::button(c, &f.medium14, r, tr(l, key), kind, state);
         };
         if let Some(code) = &p.code {
-            c.fill_round_rect(CODE_BOX, 10, color::surface());
+            c.fill_round_rect(CODE_BOX, 10, color::canvas());
             let w = f.medium16.width(code.as_str());
             let x = CODE_BOX.x + (CODE_BOX.w - w) / 2;
             let ink = color::foreground();
@@ -218,15 +219,15 @@ impl Settings<'_> {
                 if p.status.has_password { "auth.new" } else { "auth.password" },
                 if p.status.has_password { "accounts.again" } else { "setup.password.again" },
             ];
-            for i in p.first()..3 {
+            for (i, hint) in hints.into_iter().enumerate().skip(p.first()) {
                 let mut dots = Text::<{ 3 * FIELD_MAX }>::new();
                 // What does not fit is not drawn: the field is a fixed size.
                 for _ in 0..p.fields[i].as_str().chars().count().min(22) {
                     let _ = dots.write_char('\u{2022}');
                 }
-                let (hint, focused) = (tr(l, hints[i]), i == p.focus);
-                let text = dots.as_str();
-                ui::text_field(c, &f.regular14, field_rect(i), text, hint, focused, focused);
+                let (hint, focused) = (tr(l, hint), i == p.focus);
+                let (r, text) = (field_rect(i, p.first()), dots.as_str());
+                ui::text_field(c, &f.regular14, r, text, hint, focused, focused);
             }
             let has = p.status.has_password;
             let key = if has { "accounts.change" } else { "auth.recover.go" };

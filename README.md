@@ -112,6 +112,10 @@ An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 An agent can also be a model on this computer (see Models): what that model is
 asked stays on the computer. If it cannot answer and the task has other agents
 after it, the task goes on to the next one, under that agent's notice.
+Your name and settings stay on your computer. If you set a password, the
+keys of Claude and other AI services are encrypted with it on the disk; your
+files and the passwords of backup destinations are not, so whoever has the disk
+can read them. Without a password the keys can be read from the disk too.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.

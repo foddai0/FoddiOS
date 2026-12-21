@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
 
 all: iso
 
@@ -414,6 +414,15 @@ run: iso $(DISK)
 run-uefi: iso $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
+# The first-boot setup (M28, ADR-0088), as most tests go through it: Italian,
+# which picks the Italian keyboard too, then the US one again (the scripts
+# type with it) and the name. With a disk the next page asks for a password:
+# Escape goes on without. Escape on the last page leaves Claude for later.
+SETUP_NAME = move:-2000,-2000 move:616,370 press release until:shell:_language_it wait:0.3 \
+  move:-2000,-2000 move:500,454 press release until:shell:_keyboard_layout_us shift-v a l e r i o ret
+SETUP_KEYS = $(SETUP_NAME) until:shell:_setup_page_Claude esc
+SETUP_DISK_KEYS = $(SETUP_NAME) until:shell:_setup_page_Password esc until:shell:_setup_page_Claude esc
+
 # The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
 # pick Italian, type a name, open About from the taskbar, drag it by its title
 # bar, close it with the X at the right of its title bar, minimize the
@@ -429,7 +438,7 @@ run-uefi: iso $(DISK)
 # started again and stopped by force through the confirmation. At the end
 # the screen of 'Test VM', which started with FoddiOS and printed its
 # progress on it.
-VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
   move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
   move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
@@ -449,7 +458,7 @@ VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_lan
   move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
-  move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
   move:-2000,-2000 move:415,117 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
@@ -730,7 +739,7 @@ MISSING_SCRIPT = wait:1 move:-2000,-2000 move:596,776 press release wait:1 \
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
 # still open; connecting Claude says there is no network card.
-BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+BARE_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
   move:-2000,-2000 move:475,764 press release until:files:_ready wait:1 mon:system_powerdown
 
@@ -740,7 +749,7 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 # down: the release is its own event), Escape pauses. Under BIOS the
 # keys come from the PS/2 keyboard, under UEFI from a USB one behind a
 # hub. The window's content starts at 140,44.
-GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+GAMES_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 app:games until:games:_ready wait:2 dump:build/screen-games-$$fw.ppm \
   move:-2000,-2000 move:328,598 press release until:games:_chess wait:1 move:-2000,-2000 move:494,534 press release wait:0.5 \
   move:-2000,-2000 move:494,398 press release until:games:_chess_reply wait:1 dump:build/screen-games-chess-$$fw.ppm esc until:games:_home \
@@ -759,7 +768,7 @@ GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # A passphrase made for each run (ten hex digits, typed key by key): the
 # repository it protects is a throwaway test image.
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
-USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+USB_SCRIPT = until:backup-check:_done wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
@@ -791,7 +800,7 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 # Performance tab with Tab (processor chart) and go down to the network page
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
-POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+POWER_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:387,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
@@ -812,7 +821,7 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # installed; the Start menu's search opens it (its console window closes
 # with Enter), Settings (at 173,44 after the windows before it) > Apps lists
 # it, and Uninstall, asked twice, removes it.
-APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+APPS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
   1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
   move:-2000,-2000 move:540,110 press release until:calculator:_mode_Scientific wait:0.5 \
@@ -837,7 +846,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
 # formats both, then opens Files and both new volumes from its sidebar.
-STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
+STORAGE_SCRIPT = wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready wait:2 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
@@ -874,7 +883,7 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
-SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+SCREENS_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:519,764 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
@@ -921,6 +930,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-boot
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-accounts
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
@@ -1956,11 +1966,67 @@ test-nics:
 	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
 	done
 
+# The user's account (M28, SEC5, ADR-0088), on a machine with two screens.
+# First boot: the setup sets a password made for this run and connects
+# Claude (with the test key, against the stand-in API); Settings moves the
+# second screen below the first and locks after a minute without input. The
+# screen then locks by itself (black on the second screen), refuses a wrong
+# password and a wrong recovery code, and lets the right password in.
+# Nothing on the disk may show the key or the password. Second boot: the
+# key stays closed until the password is typed, the screens are where they
+# were left, and Settings removes the password.
+ACCOUNT_KEYS := $(shell od -An -N6 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
+ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 dump@0:build/screen-account-password.ppm \
+  a b c ret a b c ret wait:1 backspace backspace backspace tab backspace backspace backspace \
+  $(ACCOUNT_KEYS) ret $(ACCOUNT_KEYS) ret until:shell:_setup_page_Code wait:0.5 ret until:shell:_setup_page_Claude wait:0.5 ret \
+  until:claude:_ready wait:1 f o d d i o s minus t e s t minus k e y minus n o t minus r e a l ret until:claude:_key_accepted wait:1 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:457,446 press release until:settings:_page_displays wait:1 \
+  move:-3000,-2000 move:732,286 press move:-157,98 release until:settings:_screen_arrangement_saved wait:1 \
+  move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
+  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
+  wait:1 dump@0:build/screen-account-lock.ppm dump@1:build/screen-account-lock-2.ppm a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password \
+  wait:1 dump@0:build/screen-account-wrong.ppm move:-3000,-2000 move:638,622 press release until:shell:_password_recovery \
+  a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
+  esc until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_signed_in_as wait:1 dump@0:build/screen-account-back.ppm
+ACCOUNT2_SCRIPT = wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
+  until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
+
+test-accounts: $(DISK)
+	mkdir -p build/test
+	cp $(ISO) build/test/account1.iso
+	cp $(ISO) build/test/account2.iso
+	cp $(DISK) build/disk-account.img
+	echo stand-in | mcopy -i build/disk-account.img - ::/claude-test-server
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account1.iso bios timeout "authd: ready, no password" "shell: keyboard layout it" \
+	    "shell: folders ready in Users/Valerio" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
+	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "shell: no input for " "display: screens locked" \
+	    "authd: wrong password" "eventd: security event: sign-in (authd)" "authd: wrong recovery code" "authd: password accepted" \
+	    "display: screens unlocked" "shell: signed in as 'Valerio'" || exit 1; \
+	python3 tools/check-screen.py build/screen-account-lock-2.ppm 100,100=000000 640,400=000000 1200,700=000000 || exit 1; \
+	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' '); do \
+	  if grep -aq "$$word" build/disk-account.img; then echo "a secret is readable on the disk"; exit 1; fi; \
+	done; \
+	mtype -i build/disk-account.img ::/FoddiOS/user-keys | head -c 4 | grep -q FUK1 || exit 1; \
+	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
+	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
+	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account2.iso bios timeout "authd: ready, waiting for the password" "shell: screens arranged as saved" \
+	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
+	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
+	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
+	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
+
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
 # the welcome window's "Install FoddiOS" button and the installer's two
 # pages (Enter on each); then the installed disk must boot without the
 # ISO under BIOS and UEFI, from slot A, with both partitions mounted.
-INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+INSTALL_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
 
@@ -1969,7 +2035,7 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # the update server fails the second check (HTTP 503), so the shell shows a
 # notification card; the bell opens the list, which is cleared. Last, the
 # browser runs its own update.
-UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+UPDATES_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
@@ -2049,7 +2115,7 @@ test-install: $(TEST_KEYS)
 # an EFI system partition, as Windows makes it) and must stay untouched;
 # FoddiOS is installed on the second, chosen in the installer, and finds
 # its partitions there when it boots with both disks attached.
-INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+INSTALL2_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
 

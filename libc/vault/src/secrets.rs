@@ -80,8 +80,7 @@ impl Secrets {
     pub fn seal(&self, key: &[u8; 32], random: &mut dyn FnMut(&mut [u8])) -> Vec<u8> {
         let size: usize = self.entries.iter().map(|e| e.name.len() + e.value.len()).sum();
         // In one piece: growing would leave opened values behind.
-        let mut out =
-            Vec::with_capacity(MAGIC.len() + size + self.entries.len() * (HEAD + TAG));
+        let mut out = Vec::with_capacity(MAGIC.len() + size + self.entries.len() * (HEAD + TAG));
         out.extend_from_slice(MAGIC);
         for e in &self.entries {
             let (n, v) = (e.name.len(), e.value.len());

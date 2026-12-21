@@ -338,10 +338,10 @@ impl<'a> Lock<'a> {
             Stage::Recover => ["auth.recover.code", "auth.new", "auth.again"],
             _ => ["auth.password", "", ""],
         };
-        for i in 0..self.field_count() {
+        for (i, hint) in hints.into_iter().enumerate().take(self.field_count()) {
             // The code is typed from paper: let the user read it.
             let secret = !(self.stage == Stage::Recover && i == 0);
-            let hint = tr(lang, hints[i]);
+            let hint = tr(lang, hint);
             let focused = i == self.focus;
             let (font, r) = (&f.regular16, self.field(i));
             self.fields[i].draw(c, font, r, hint, secret, focused, focused);

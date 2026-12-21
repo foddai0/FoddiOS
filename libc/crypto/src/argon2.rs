@@ -224,20 +224,14 @@ pub fn argon2id(
                     } else {
                         memory[prev].0[0]
                     };
-                    let ref_lane = if pass == 0 && slice == 0 {
-                        lane
-                    } else {
-                        (rand >> 32) as usize % lanes
-                    };
+                    let ref_lane =
+                        if pass == 0 && slice == 0 { lane } else { (rand >> 32) as usize % lanes };
                     // How many finished blocks may be used (section 3.4.1.2):
                     // the other slices, and this one's own blocks in the
                     // same lane; never the block just before.
                     let done = if pass == 0 { slice * slice_len } else { lane_len - slice_len };
-                    let area = if ref_lane == lane {
-                        done + i - 1
-                    } else {
-                        done - (i == 0) as usize
-                    };
+                    let area =
+                        if ref_lane == lane { done + i - 1 } else { done - (i == 0) as usize };
                     let x = (rand & 0xffff_ffff).pow(2) >> 32;
                     let back = (area as u64 * x) >> 32;
                     let rel = area - 1 - back as usize;

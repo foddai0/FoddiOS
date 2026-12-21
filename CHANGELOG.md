@@ -9,6 +9,22 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- User password (ADR-0088): asked for at the sign-in screen, set in the
+  setup or in Settings > Accounts, always optional. The screen locks by
+  itself after some minutes without input or from the padlock in the Start
+  menu; the display server shows nothing else on any screen meanwhile.
+  Wrong passwords bring growing pauses. A recovery code, shown once, sets a
+  new password when the old one is forgotten.
+- Secrets on the disk: with a password, the key that seals the Claude key
+  and those of other AI services is itself encrypted with it (Argon2id).
+  Files and the credentials of backup destinations are not encrypted with
+  it. New service `authd`, which can also keep the secrets of apps, each
+  apart from the others (`docs/abi/auth.md`).
+- Setup in steps: language, keyboard, name, password, Claude (now or
+  later). It needs no network and no account, and makes the user's Desktop
+  and Documents folders.
+- The arrangement of the screens and the pointer option are kept across
+  restarts.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
