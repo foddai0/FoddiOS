@@ -1872,7 +1872,7 @@ test-winapps: $(WIN_APPS) $(DISK)
 	@for fw in bios uefi; do \
 	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \
 	  mmd -i $$img ::/winapps ::/winapps/lua ::/winapps/zlib ::/winapps/bzip2; \
-	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc)) ::/winapps/lua/; \
+	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc all)) ::/winapps/lua/; \
 	  mcopy -i $$img build/win-apps/example.exe build/win-apps/minigzip.exe ::/winapps/zlib/; \
 	  mcopy -i $$img build/win-apps/bzip2.exe build/win-apps/src/bzip2/sample[123].ref build/win-apps/src/bzip2/sample[123].bz2 ::/winapps/bzip2/; \
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
@@ -1881,7 +1881,7 @@ test-winapps: $(WIN_APPS) $(DISK)
 	  QEMU_IDLE_TIMEOUT=300 QEMU_DISK=$$img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
-	    "Lua 5.4 passed 19 of its own 19 test files" \
+	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \
 	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
 	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \

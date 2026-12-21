@@ -41,6 +41,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
+- The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security

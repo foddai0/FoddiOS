@@ -116,7 +116,7 @@ static void lua_tests(void)
             fail("Lua test");
         }
     }
-    printf("Lua 5.4 passed %d of its own %d test files\n", passed,
+    printf("Lua 5.4 passed %d of %d selected test files from its own suite\n", passed,
            (int)(sizeof tests / sizeof tests[0]));
 }
 

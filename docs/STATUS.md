@@ -233,6 +233,7 @@ _Last updated: 2026-12-20 (FoddiOS 1.1.0 released: everything in CHANGELOG.md un
 - **Browser, next steps** (ADR-0023): `inline-block` widths, text flowing around floats, `rowspan`, grid; loading in a thread; later JavaScript.
 
 ## Open problems / notes
+- Reproducible builds (backlog, 2026-12-21): two builds of the same commit do not give the same image yet (PE time stamps were the first case, fixed with `--no-insert-timestamp`); make the whole ISO byte-identical, then check it in the gate.
 - Date and time (D9, ADR-0045/0046): the default time server is `time.cloudflare.com`, falling back to `time.google.com`; no registration needed (LEG4 done).
 - Legal review (ADR-0043, 2026-12-17): the `legal-reviewer` agent runs before every push. Open: the Windows test programs still ship in the release image, though it no longer runs them (LEG2), trademark clearance (LEG3), test trust in release images (LEG5); the heads of PRs 16-55 on GitHub still hold the old test keys (ADR-0030). The privacy findings of PRs 59 and 61 are resolved (diagnoses mask MAC addresses, names and paths; disk optimization sends nothing to Claude until "Plan with Claude" is on).
 - Browser: servers that offer only TLS 1.1 or older, or only CBC ciphers fail the handshake, and pages that need JavaScript look plain. Each browser start uses a netd client slot (32 in all, no detach yet). The UI is frozen while a page loads (one thread).
