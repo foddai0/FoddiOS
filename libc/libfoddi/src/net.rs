@@ -22,6 +22,9 @@ pub const NIC_SEND: u64 = 3;
 /// NIC: copy the next received frame into the buffer. Reply: `data[0]` its
 /// length, 0 when no frame is waiting.
 pub const NIC_RECV: u64 = 4;
+/// NIC: `data[0]` 1: also receive the frames for other addresses, which
+/// virtual machines on the external switch have; 0: only our own.
+pub const NIC_ALL_FRAMES: u64 = 5;
 
 /// netd: attach the shared buffer.
 pub const NET_ATTACH: u64 = 1;
