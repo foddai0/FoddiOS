@@ -23,6 +23,7 @@ pub mod heap;
 pub mod ipc;
 pub mod llm;
 pub mod net;
+pub mod openfiles;
 pub mod optimize;
 pub mod process;
 pub mod security;
