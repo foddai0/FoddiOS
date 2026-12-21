@@ -28,7 +28,7 @@
 //! writes (`HEALTH_LOG`).
 //!
 //! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (with
-//! the administrator bit, to close and open firewall rules),
+//! `BADGE_FIREWALL_CARE`, to close firewall rules and put them back),
 //! 3 = healthd (SEND, badge `BADGE_SECURITY`).
 
 #![no_std]

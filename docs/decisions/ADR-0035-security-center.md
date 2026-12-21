@@ -58,6 +58,15 @@ The Security Center is built in steps, each one useful and tested on its own:
    Only the maker or product name is sent, never an address. NVD's terms of use ask for the
    notice "This product uses the NVD API but is not endorsed or certified by the NVD.": it is
    in the security report, under the list in Settings > Devices and in the README (ADR-0042).
+   Third part done (2026-12-21): when a banner says the product's version (`OpenSSH_9.6`,
+   `Boa/0.94.14`), up to 200 records are read and each is checked against that version with the
+   ranges NVD publishes (`configurations`, `foddi_scan::nvd::affects`). The comparison is made on
+   this computer: the version is never sent. The log and the report say how many of the records
+   read cover it, and that the maker may have fixed them without changing the number (Linux
+   distributions do). Records longer than 16 KiB are skipped, so the count can be too low.
+   A personal NVD API key was considered and left out: it raises the limit from 5 to 50 requests in
+   30 seconds, but FoddiOS makes at most 8 a day, so it would save under a minute and leave one
+   more secret, tied to the user's e-mail address, to look after.
 5. **The Security app** with a score and the findings, and Claude's analysis with proposed fixes,
    under the agent permission model (ADR-0012): every change is confirmed by the user.
 

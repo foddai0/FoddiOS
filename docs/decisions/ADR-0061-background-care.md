@@ -1,6 +1,6 @@
 # ADR-0061: Background care: automatic fixes, notifications, undo
 
-- Status: proposed (2026-12-18, A track: A3 self-repair and A4 Security Center); plan in steps
+- Status: accepted (2026-12-18, A track: A3 self-repair and A4 Security Center); all steps done (2026-12-21)
 
 ## Context
 Valerio does not want to ask Claude about security or performance (2026-12-18): FoddiOS should
@@ -51,7 +51,12 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    cannot start a desktop app with the handles the shell gives it, so the line says "To undo
    this, open it again". The Undo button and healthd's undo call come with the first families
    whose fixes can be undone exactly (step 4: restore from quarantine, put a firewall rule back).
-2. Notifications from healthd through the notification centre (after D8 lands).
+2. Notifications from healthd through the notification centre. Done: healthd keeps its newest
+   automatic fix (`HEALTH_LAST_FIX`) and signals the desktop, whose notification centre shows
+   "FoddiOS fixed a security problem" or "FoddiOS improved performance" with what was done; a click
+   opens the History. Batching is done in the notification centre: within ten minutes further fixes
+   of the same family update the notification in the list instead of showing another card. The card
+   asks for nothing, so it goes away after 12 seconds; the list keeps it.
 3. `idle-memory` (healthd knows memory per process; the display knows which have visible windows).
    Done: the display's `WINDOW_LIST` names each window's owner; the shell tells healthd
    (`HEALTH_APP_WINDOW`) whenever one of its programs gets or loses its last window on the
@@ -76,12 +81,14 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    is room for more families.
    `exposed-service` done (step 4b), for NFS first: NFS serves nobody while `FoddiOS/nfs` has no
    `allow=` line, yet the default firewall opens its ports (111 and 2049) to the local network.
-   Under `exposed-service=auto` securityd closes them after each full scan (its netd capability
-   now carries the administrator bit) and logs one line whose undo (`allow:...`) puts back exactly
+   Under `exposed-service=auto` securityd closes them after each full scan (with a netd
+   capability made for this, below) and logs one line whose undo (`allow:...`) puts back exactly
    the rules it removed; Ask reports it once on the Security page. Once `FoddiOS/nfs` allows a
    network, securityd opens the ports again by itself (logged) unless the user already undid it.
-   Its netd capability can change any firewall rule; a capability limited to closing and opening
-   rules would be narrower (backlog). Settings' Undo sends the line's
+   Its netd capability (`BADGE_FIREWALL_CARE`) can only close rules and put back exactly the rules
+   it closed: netd keeps that list itself (`FoddiOS/firewall-closed`) and refuses any other rule,
+   so a flaw in securityd, which reads untrusted files and network answers, cannot open a port.
+   (Ports closed by an earlier version are opened again from Settings > Network > Firewall.) Settings' Undo sends the line's
    undo to securityd (`SECURITY_UNDO`, which replaces `SECURITY_RESTORE`). SMB is left alone: it
    always shares the disk with the administrators, so an open SMB port is not proof of waste.
 5. Claude's one-line explanations of notices, and the Security page's "Last fix" line.
@@ -89,8 +96,13 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    `suspicious-file`, `malicious-file` or `exposed-service` fix (not the user's own undos) with
    its time, or says that FoddiOS fixes what it can under the repair rules; a History button
    beside the score opens Settings > System > Health > History. The line that told the user to
-   ask Claude is gone. Claude's explanations (step 5b) come after the notices of step 2, since
-   they explain a notice.
+   ask Claude is gone. Step 5b done: while "An AI agent explains
+   problems and fixes" is on, claude-d asks the agent of the analysis task for one or two sentences
+   about each automatic fix (`explain.rs`, at most 12 a day, the same fix not again within 7 days,
+   counted in the usage ledger and under the budget). It sends the family, the action and a
+   program's name, never a file's name, a path or a pid. The sentence comes a few seconds after the
+   notice, so it is shown where the notice leads: under the fix in the History (an `explain` line
+   in `FoddiOS/actions.log`).
 
 Each step extends `make test` in the `healthtest` boots.
 

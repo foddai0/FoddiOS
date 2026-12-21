@@ -222,22 +222,17 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
         return Ok(());
     }
     let _ = writeln!(out, "home network map: {n} device(s)");
-    let mut names = [0u8; 2048];
-    let len = match disk.open(foddi_lan::names::PATH) {
-        Ok(f) => {
-            let len = disk.read(&f, 0, &mut names).unwrap_or(0);
-            disk.close(f);
-            len
-        }
-        Err(_) => 0,
-    };
-    let names = core::str::from_utf8(&names[..len]).unwrap_or("");
+    let (mut names, mut groups) = ([0u8; 4096], [0u8; 4096]);
+    let n = disk.read_file(foddi_lan::names::PATH, &mut names).unwrap_or(0);
+    let names = core::str::from_utf8(&names[..n]).unwrap_or("");
+    let n = disk.read_file(foddi_lan::names::GROUPS_PATH, &mut groups).unwrap_or(0);
+    let groups = core::str::from_utf8(&groups[..n]).unwrap_or("");
     for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
         let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
         let m = d.mac;
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}{}{}{} (seen {ago} s ago)",
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}",
             libfoddi::net::Ipv4(d.ip),
             m[0],
             m[1],
@@ -246,10 +241,14 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
             m[4],
             m[5],
             foddi_lan::vendor(m).unwrap_or("unknown maker"),
-            if foddi_lan::names::lookup(names, m).is_some() { ", named '" } else { "" },
-            foddi_lan::names::lookup(names, m).unwrap_or(""),
-            if foddi_lan::names::lookup(names, m).is_some() { "'" } else { "" },
         );
+        if let Some(name) = foddi_lan::names::lookup(names, m) {
+            let _ = write!(out, ", named '{name}'");
+        }
+        if let Some(group) = foddi_lan::names::lookup(groups, m) {
+            let _ = write!(out, ", in the group '{group}'");
+        }
+        let _ = writeln!(out, " (seen {ago} s ago)");
     }
     // The Security Center's port probes (A5 step 2): open ports, banners
     // and risks of each device, written after every pass.

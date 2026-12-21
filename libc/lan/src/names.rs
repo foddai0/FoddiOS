@@ -5,6 +5,9 @@
 
 /// Where the names are kept on the disk.
 pub const PATH: &str = "FoddiOS/device-names";
+/// Where the groups the user puts devices in are kept, in the same format
+/// (`aa:bb:cc:dd:ee:ff Group`).
+pub const GROUPS_PATH: &str = "FoddiOS/device-groups";
 /// The longest name, in bytes.
 pub const MAX_NAME: usize = 40;
 

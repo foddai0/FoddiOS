@@ -48,7 +48,10 @@ self-repair and the security center (A2–A4) all start from it.
 - **A structured event protocol (IPC) that every service calls.** Cleaner data, but every program
   would need a new capability and code, and nothing would be recorded from programs that crash
   before they report. Lines are already there; a structured `post` for programs that need it
-  (counters, health samples) comes with `healthd` in A2 and writes into the same journal.
+  (counters, health samples) was planned with `healthd` in A2. It
+  turned out not to be needed (2026-12-21): a line that starts with a severity (`warning:`,
+  `notice:`) already says everything the journal keeps, and the incidents, fixes and security
+  events of healthd, securityd and netd use it.
 - **Writing the journal from the kernel.** The kernel has no file system and should not get one;
   a user-space service fits the microkernel design (ADR-0003).
 - **Keeping only the events, not every line.** The full day file costs little (tens of KiB per
@@ -58,9 +61,9 @@ self-repair and the security center (A2–A4) all start from it.
 - A crash is now visible after a restart, and Claude can explain it when asked.
 - Times in the journal are when eventd read the line (up to a second late); lines from before the
   disk was reached carry the time they were read.
-- A kernel panic is printed into the ring, but nothing writes the ring to the disk after a panic.
-  Keeping a panic record for the next boot (in memory that survives a warm reset, or written by the
-  panic handler to a reserved area) is open.
+- A kernel panic is kept in memory for the next start, which records it (ADR-0088).
+- **Settings > System > Health > Events** shows the events newest first, and the daily reports
+  (ADR-0034) beside them. It reads the files; nothing leaves the computer.
 - The rules are heuristics: a program whose normal output contains "error" is recorded as an error.
   They are meant to be refined as A2 adds structured health data; the boot tests check the cases
   that matter (a crashed driver, a restart).

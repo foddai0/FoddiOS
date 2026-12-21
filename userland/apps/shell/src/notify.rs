@@ -23,7 +23,7 @@ use foddi_locale::{Lang, time, tr, tr_fmt};
 use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
 use libfoddi::fs::Mount;
 use libfoddi::health::{self, FAMILY_MALICIOUS, FIX_CLOSE, FIX_END, FIX_QUARANTINE, Fix};
-use libfoddi::ipc::Handle;
+use libfoddi::ipc::{Handle, notify_after};
 use libfoddi::println;
 use libfoddi::storage::{Alerts, Storage, WATCH_DESKTOP};
 use libfoddi::syscall;
@@ -46,6 +46,9 @@ const BACKUP_PLAN: &str = "FoddiOS/backup/plan";
 const BACKUP_STATE: &str = "FoddiOS/backup/state";
 /// Fixes of one family within this time share one notification.
 const FIX_BATCH_MS: u64 = 10 * 60_000;
+/// The card of a fix asks for nothing, so it goes away by itself after
+/// this long; the list keeps it.
+const FIX_SHOWN_MS: u64 = 12_000;
 
 /// What a notification is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,7 +177,7 @@ impl Kind {
     }
 
     /// The words for the log.
-    fn describe(self, out: &mut [u8; 32]) -> &str {
+    fn describe(self, out: &mut [u8; 48]) -> &str {
         let mut n = [0u8; 4];
         let fixed = match self {
             Kind::Fixed(f) => Some(f),
@@ -239,6 +242,8 @@ pub struct Center {
     updates: Option<Updates>,
     /// The notification on the card, while the card shows.
     showing: Option<Kind>,
+    /// When the card was shown (uptime).
+    shown_ms: u64,
     list_open: bool,
     /// Newest first.
     entries: [Option<Entry>; KEEP],
@@ -304,6 +309,7 @@ impl Center {
             storage,
             updates,
             showing: None,
+            shown_ms: 0,
             list_open: false,
             entries: [None; KEEP],
             unread: 0,
@@ -424,6 +430,7 @@ impl Center {
     /// Asks healthd for its newest automatic fix and tells it if it is new;
     /// returns true when the list changed.
     pub fn check_fixes(&mut self, d: &Display, f: &Fonts, lang: Lang, healthd: Handle) -> bool {
+        self.put_away(d);
         let Ok(Some(fix)) = health::last_fix(healthd) else { return false };
         if fix.seq == self.fix_seq {
             return false;
@@ -451,7 +458,7 @@ impl Center {
     /// Adds a notification and shows its card (unless the list is open, or
     /// a failing disk is on the card and this is less urgent).
     fn push(&mut self, d: &Display, f: &Fonts, lang: Lang, kind: Kind) {
-        let mut log = [0u8; 32];
+        let mut log = [0u8; 48];
         println!("shell: notification: {}", kind.describe(&mut log));
         self.entries.copy_within(0..KEEP - 1, 1);
         self.entries[0] = Some(Entry { kind, at_ms: syscall::time_now_ms() });
@@ -466,6 +473,22 @@ impl Center {
         self.showing = Some(kind);
         self.draw_toast(d, f, lang, kind);
         let _ = d.show(&self.toast, true);
+        self.shown_ms = syscall::uptime_ms();
+        if matches!(kind, Kind::Fixed(_)) {
+            // The signal that also announces fixes: see `check_fixes`.
+            let _ = notify_after(d.notification, crate::TIMER_HEALTH, FIX_SHOWN_MS);
+        }
+    }
+
+    /// Hides the card of a fix that was shown long enough.
+    fn put_away(&mut self, d: &Display) {
+        if let Some(kind @ Kind::Fixed(_)) = self.showing
+            && syscall::uptime_ms() >= self.shown_ms + FIX_SHOWN_MS
+        {
+            let mut log = [0u8; 48];
+            println!("shell: notification put away: {}", kind.describe(&mut log));
+            self.hide_toast(d);
+        }
     }
 
     fn hide_toast(&mut self, d: &Display) {

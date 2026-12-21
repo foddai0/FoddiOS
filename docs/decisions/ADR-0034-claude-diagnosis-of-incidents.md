@@ -30,7 +30,12 @@ user's choice and must have a ceiling.
 - **The day's report**: each diagnosis is appended to `FoddiOS/reports/YYYY-MM-DD.txt` (time,
   family, the incident, "Claude's diagnosis:" and the text). Claude's system prompt for questions
   points to the folder, so "what went wrong yesterday?" can be answered with the file tools.
-- The report is in English for now; the services do not know the user's language yet.
+- The answer is in the user's language (the language of the desktop, read by claude-d); the facts
+  above it stay in English, as in the journal.
+- **Settings > System > Health > Events > Reports** shows the reports, one entry at a time, newest
+  first: the answer, then the facts it is about (`foddi_health::report` reads the format).
+- **The storage optimizer writes there too**: after each run optimd appends an entry `storage` with
+  what it did and Claude's summary, if Claude was asked.
 
 ## Alternatives
 - *Diagnose in healthd*: it would need the network, TLS and the key, which only claude-d holds
@@ -45,5 +50,4 @@ user's choice and must have a ceiling.
 - The boot test `healthtest` turns the switch on with a stand-in key: the leak's incident is
   diagnosed by the stand-in API (`tools/nethelper.py` checks the request's shape) and the report is
   checked on the disk image; the second boot turns the switch on in Settings.
-- Later: the user's language for reports, a report viewer in Settings, the disk manager's daily
-  report in the same file, Claude-made repair proposals beyond "end the program".
+- Later: Claude-made repair proposals beyond "end the program".

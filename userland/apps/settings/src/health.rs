@@ -9,7 +9,7 @@ use core::fmt::Write;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_health::history;
-use foddi_locale::{Text, tr, tr_fmt};
+use foddi_locale::{Lang, Text, tr, tr_fmt};
 use libfoddi::health::{self, Status};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
@@ -29,8 +29,20 @@ pub const FAMILIES: [(&str, &str); 7] = [
     ("exposed-service", "settings.health.exposed_service"),
 ];
 
-/// Families that are only in the history (no rule of their own).
-const HISTORY_ONLY: [(&str, &str); 1] = [("malicious-file", "settings.history.malicious_file")];
+/// Families without a rule of their own: only in the history and in the
+/// reports.
+const NO_RULE: [(&str, &str); 4] = [
+    ("malicious-file", "settings.history.malicious_file"),
+    ("restart-loop", "settings.health.restart_loop"),
+    ("network-down", "settings.health.network_down"),
+    ("storage", "settings.nav.optimization"),
+];
+
+/// A family's name for the user (as it is written, if it is a new one).
+pub fn family_name(l: Lang, family: &str) -> &str {
+    let mut known = FAMILIES.iter().chain(&NO_RULE);
+    known.find(|(name, _)| *name == family).map_or(family, |(_, key)| tr(l, key))
+}
 
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
 const RULES_Y: i32 = 192;
@@ -71,10 +83,15 @@ impl Page {
     }
 }
 
-/// The History button at the right of the status card.
-pub fn history_rect(s: &Settings) -> Rect {
-    let w = ui::button_width(&s.f.medium14, tr(s.lang, "settings.history"));
-    Rect::new(STATUS_CARD.right() - 20 - w, STATUS_CARD.y + (STATUS_CARD.h - 34) / 2, w, 34)
+/// The status card's buttons.
+const STATUS_BUTTONS: [(Target, &str); 2] =
+    [(Target::HealthHistory, "settings.history"), (Target::HealthEvents, "settings.events")];
+
+/// The buttons at the right of the status card: History (0) and Events (1).
+fn status_button(s: &Settings, i: usize) -> Rect {
+    let w = |key| ui::button_width(&s.f.medium14, tr(s.lang, key));
+    let w = w("settings.history").max(w("settings.events"));
+    Rect::new(STATUS_CARD.right() - 20 - w, STATUS_CARD.y + 14 + i as i32 * 42, w, 34)
 }
 
 pub fn rule_rect(i: usize) -> Rect {
@@ -135,9 +152,11 @@ impl Settings<'_> {
                     tr(l, "settings.health.history_hint"),
                     color::muted(),
                 );
-                let state = self.state(Target::HealthHistory);
-                let label = tr(l, "settings.history");
-                ui::button(c, &f.medium14, history_rect(self), label, ButtonKind::Secondary, state);
+                for (i, (t, key)) in STATUS_BUTTONS.into_iter().enumerate() {
+                    let r = status_button(self, i);
+                    let state = self.state(t);
+                    ui::button(c, &f.medium14, r, tr(l, key), ButtonKind::Secondary, state);
+                }
             }
             None => {
                 f.regular14.draw(
@@ -197,8 +216,11 @@ impl Settings<'_> {
     }
 
     pub fn health_target(&self, x: i32, y: i32) -> Option<Target> {
-        if self.health.status.is_some() && history_rect(self).contains(x, y) {
-            return Some(Target::HealthHistory);
+        if self.health.status.is_some() {
+            let hit = |i: &usize| status_button(self, *i).contains(x, y);
+            if let Some(i) = (0..STATUS_BUTTONS.len()).find(hit) {
+                return Some(STATUS_BUTTONS[i].0);
+            }
         }
         self.health.modes?;
         for i in 0..FAMILIES.len() {
@@ -293,11 +315,7 @@ impl Settings<'_> {
         for (i, e) in history::newest_first(text).take(HISTORY_SHOWN).enumerate() {
             any = true;
             let y = r.y + 44 + i as i32 * HISTORY_ROW_H;
-            let family = FAMILIES
-                .iter()
-                .chain(&HISTORY_ONLY)
-                .find(|(name, _)| *name == e.family)
-                .map_or(e.family, |(_, key)| tr(l, key));
+            let family = family_name(l, e.family);
             let how = match e.how {
                 _ if matches!(e.action, "restore" | "allow") => tr(l, "settings.history.by_you"),
                 history::How::Auto => tr(l, "settings.history.auto"),

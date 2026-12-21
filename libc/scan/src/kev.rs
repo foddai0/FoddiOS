@@ -180,6 +180,19 @@ pub fn banner_product(banner: &str) -> &str {
     if word.len() < 3 || NOT.iter().any(|n| word.eq_ignore_ascii_case(n)) { "" } else { word }
 }
 
+/// The version that follows the product in a banner: `9.6p1` in
+/// `SSH-2.0-OpenSSH_9.6p1 Debian-1`, `0.94.14rc21` in `Boa/0.94.14rc21`.
+pub fn banner_version(banner: &str) -> &str {
+    let product = banner_product(banner);
+    let Some(at) = banner.find(product).filter(|_| !product.is_empty()) else { return "" };
+    let rest = &banner[at + product.len()..];
+    let Some(rest) = rest.strip_prefix(['/', '_', ' ']) else { return "" };
+    let rest = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
+    let v = rest[..end].trim_end_matches('.');
+    if v.starts_with(|c: char| c.is_ascii_digit()) { v } else { "" }
+}
+
 /// The maker of a device as a watch term: its first word, unless it names
 /// a virtual card or a randomised address.
 pub fn maker_term(vendor: &str) -> &str {
@@ -244,6 +257,11 @@ mod tests {
         assert_eq!(banner_product("FoddiCam login:"), "FoddiCam");
         assert_eq!(banner_product("HTTP/1.1 404 Not Found"), "");
         assert_eq!(banner_product("login:"), "");
+        assert_eq!(banner_version("SSH-2.0-OpenSSH_9.6p1 Debian-1"), "9.6p1");
+        assert_eq!(banner_version("Boa/0.94.14rc21"), "0.94.14rc21");
+        assert_eq!(banner_version("FoddiCam v1.4."), "1.4");
+        assert_eq!(banner_version("FoddiCam login:"), "");
+        assert_eq!(banner_version("HTTP/1.1 404 Not Found"), "");
         assert_eq!(maker_term("Hikvision"), "Hikvision");
         assert_eq!(maker_term("TP-Link"), "TP-Link");
         assert_eq!(maker_term("QEMU user network"), "");

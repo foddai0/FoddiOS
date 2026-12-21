@@ -245,10 +245,13 @@ fn main() -> i32 {
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
     // The Security Center probes the home network's devices (A5).
     // It may also close firewall rules nobody needs under the user's
-    // exposed-service rule, and open them again (ADR-0061).
-    let securityd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
-            .expect("init: mint");
+    // exposed-service rule, and put back the ones it closed (ADR-0061).
+    let securityd_net = ipc::cap_mint(
+        netd_ep,
+        rights::SEND | rights::GRANT,
+        7 | libfoddi::net::BADGE_FIREWALL_CARE,
+    )
+    .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
     // The NVIDIA driver downloads its firmware licence and, once the user
     // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to

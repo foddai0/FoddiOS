@@ -127,7 +127,10 @@ under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/priv
 The live system from the ISO does not check. A different update server can be
 set in `/system/foddios/server`, checks are turned off by writing `off` there,
 and an image built with `make UPDATE_URL=` never checks. If you turn on network
-discovery (Settings > Network > Devices), the Security Center
+discovery (Settings > Network > Devices), FoddiOS asks the devices of your own
+private network who they are and which common ports they open; the names they
+give and the ones you choose stay on this computer, unless you ask an AI agent
+about your network. The Security Center also
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
 names are sent, never your devices' addresses; like any web request,

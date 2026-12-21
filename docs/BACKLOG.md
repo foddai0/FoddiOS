@@ -19,18 +19,18 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 
 | ID | Item | Done when | Size | State |
 |----|------|-----------|------|-------|
-| A1 | **Event bus and system journal** (ADR-0032): kernel log ring, `eventd`, journal on the disk, Claude tool `system_events`; then structured posts, a panic record, an events page in Settings | A crashed driver is an event in the journal after a reboot and Claude reads it | M | doing (claude/project-thread-avo2pp: step 1 done) |
-| A2 | **Health monitor**: `healthd` samples CPU, memory, disks, network, services; incidents (restart loops, leaks, hung servers, full or failing disks); Settings > Health with "Ask Claude" | A leaking test program becomes an incident and Claude's diagnosis names it | M | doing (healthd, incidents and `system_health` done, ADR-0033; left: Settings page, network and restart-loop incidents) |
-| A3 | **Self-repair under rules**: action catalog with risk classes, Off / Ask / Automatic per family, automatic diagnosis, daily report (the disk manager's report plugs in) | The leaking program is ended automatically under "Automatic" and a card asks under "Ask" | M | doing (rules, automatic ending, the Ask card and Settings > Health done; left: Claude's diagnosis, daily report) |
-| A4 | **AI Security Center**: inventory, open ports, file scanner with quarantine, intrusion signs, NVD / CISA KEV / advisories, Claude's analysis | Test file quarantined, host port scan reported, stand-in feeds mark a component vulnerable | L | todo |
-| A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | todo |
+| A1 | **Event bus and system journal** (ADR-0032): kernel log ring, `eventd`, journal on the disk, Claude tool `system_events`; then structured posts, a panic record, an events page in Settings | A crashed driver is an event in the journal after a reboot and Claude reads it | M | done (ADR-0032, ADR-0088) |
+| A2 | **Health monitor**: `healthd` samples CPU, memory, disks, network, services; incidents (restart loops, leaks, hung servers, full or failing disks); Settings > Health with "Ask Claude" | A leaking test program becomes an incident and Claude's diagnosis names it | M | done (ADR-0033, ADR-0034); a hung server: A2b |
+| A3 | **Self-repair under rules**: action catalog with risk classes, Off / Ask / Automatic per family, automatic diagnosis, daily report (the disk manager's report plugs in) | The leaking program is ended automatically under "Automatic" and a card asks under "Ask" | M | done (ADR-0033, ADR-0034, ADR-0061); more repairs: A3b |
+| A4 | **AI Security Center**: inventory, open ports, file scanner with quarantine, intrusion signs, NVD / CISA KEV / advisories, Claude's analysis | Test file quarantined, host port scan reported, stand-in feeds mark a component vulnerable | L | done (ADR-0035, ADR-0044); makers' own advisories: A4b |
+| A5 | **Home network manager**: consented discovery of the user's private networks (ARP, mDNS, SSDP, NetBIOS), ports and banners, naming and groups, risk, map app | Host services found and named; an open Telnet port flagged | L | done (ADR-0036) |
+| A2b | **Hung servers**: healthd notices a system service that runs but no longer answers (a ping call with a time limit), and init restarts it | A service that stops answering on purpose becomes an incident and is restarted | M | todo |
+| A3b | **More repairs under the rules**: free space on a full disk (the quarantine, old journals and caches, never the user's files) | A nearly full disk is freed under "Automatic" and the History can say what went | M | todo |
+| A4b | **Makers' own advisories** beside NVD and CISA (CSAF feeds of the makers found on the network) | A stand-in feed marks a device of the test network | M | todo |
 | A6 | **Activity memory**: `memoryd` timeline (files, windows, pages, chats), user controls (opt-in, local and encrypted, no screenshots: see tier W), `recall_activity` / `restore_work` | "What was I working on yesterday?" lists and reopens the first boot's files | M | todo |
 | A7–A8 | **Audio, then voice** (engine chosen in an ADR) | A spoken command opens Files | L | todo |
 | A13 | **Local models** (ADR-0055): engine `libc/llm`, `llmd`, Models app with catalog, download and chat; then threads, local API, GPU | A tiny test model answers in the Models app as the Python reference predicts; a download with a wrong hash is refused | L | doing (steps 1-3 done: engine, llmd, downloads, Local models app) |
-- A4: an optional NVD API key typed by the user (stored like the Anthropic key), for higher NVD limits; recheck NVD's public rate limit before a release (legal review, 2026-12-17).
-- ADR-0061 (legal review): a netd capability limited to closing and reopening firewall rules, instead of securityd's administrator bit.
-- ADR-0061 step 5 (legal review): update the diagnosis switch's EN/IT description and the README
-  "Privacy" paragraph to cover Claude's explanations of notices.
+- A4: recheck NVD's public rate limit before a release (legal review, 2026-12-17).
 
 ## Tier 0 — asked by Valerio on 2026-12-12
 

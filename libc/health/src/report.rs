@@ -3,7 +3,7 @@
 //!
 //! An entry starts with `== HH:MM:SS family` and runs to the next one. The
 //! entry of a diagnosis holds the incident in English, then a line that
-//! ends in `'s diagnosis:` and the answer in the user's language.
+//! ends in `'s diagnosis:` or `'s summary:` and the answer in the user's language.
 
 pub const DIR: &str = "FoddiOS/reports";
 
@@ -30,10 +30,15 @@ fn header(line: &str) -> Option<(&str, &str)> {
         .then_some((time, family.trim()))
 }
 
+/// Who wrote the answer that follows this line.
+fn signed(line: &str) -> Option<&str> {
+    line.strip_suffix("'s diagnosis:").or_else(|| line.strip_suffix("'s summary:"))
+}
+
 fn entry<'a>(time: &'a str, family: &'a str, body: &'a str) -> Entry<'a> {
     let mut at = 0;
     for line in body.split_inclusive('\n') {
-        if let Some(by) = line.trim_end().strip_suffix("'s diagnosis:") {
+        if let Some(by) = signed(line.trim_end()) {
             let (facts, text) = (body[..at].trim(), body[at + line.len()..].trim());
             return Entry { time, family, by: Some(by), text, facts };
         }
@@ -70,17 +75,43 @@ pub fn entries(text: &str) -> impl Iterator<Item = Entry<'_>> {
     })
 }
 
-/// The date of a report's file name `YYYY-MM-DD.txt` (the short-name case of
-/// a FAT disk is accepted too).
-pub fn date(name: &str) -> Option<&str> {
+/// The date of a report's file name `YYYY-MM-DD.txt` as the number
+/// `YYYYMMDD` (the short-name case of a FAT disk is accepted too).
+pub fn date(name: &str) -> Option<u32> {
     let d = name.strip_suffix(".txt").or_else(|| name.strip_suffix(".TXT"))?;
-    let b = d.as_bytes();
-    let ok = b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            _ => c.is_ascii_digit(),
-        });
-    ok.then_some(d)
+    if d.len() != 10 {
+        return None;
+    }
+    let mut n = 0;
+    for (i, c) in d.bytes().enumerate() {
+        match (i, c) {
+            (4 | 7, b'-') => {}
+            (4 | 7, _) => return None,
+            (_, b'0'..=b'9') => n = n * 10 + u32::from(c - b'0'),
+            _ => return None,
+        }
+    }
+    (n > 0).then_some(n)
+}
+
+/// A day with a report, and the days with one before and after it (0 when
+/// there is none).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Days {
+    pub day: u32,
+    pub older: u32,
+    pub newer: u32,
+}
+
+impl Days {
+    /// Looks at one more report while searching the neighbours of `day`.
+    pub fn see(&mut self, date: u32) {
+        if date < self.day {
+            self.older = self.older.max(date);
+        } else if date > self.day && (self.newer == 0 || date < self.newer) {
+            self.newer = date;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -91,9 +122,10 @@ mod tests {
 
     #[test]
     fn reads_entries() {
-        let text = "cut line\n== 10:02:03 memory-growth\nwarning: x\nseen at 10:02\nClaude's diagnosis:\nÈ una perdita.\n\nSeconda riga.\n\n== 11:00:00 storage\nTrimmed volume 0.\n== not a header\n\n";
+        let text = "cut line\n== 10:02:03 memory-growth\nwarning: x\nseen at 10:02\nClaude's diagnosis:\nÈ una perdita.\n\nSeconda riga.\n\n== 11:00:00 storage\nTrimmed volume 0.\n== not a header\n\n== 12:00:00 storage\nTrimmed volume 1.\nClaude's summary:\nAll well.\n\n";
         let e: Vec<_> = entries(text).collect();
-        assert_eq!(e.len(), 2);
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[2].by, e[2].text), (Some("Claude"), "All well."));
         assert_eq!(
             (e[0].time, e[0].family, e[0].by),
             ("10:02:03", "memory-growth", Some("Claude"))
@@ -108,8 +140,18 @@ mod tests {
 
     #[test]
     fn file_names() {
-        assert_eq!(date("2026-12-21.txt"), Some("2026-12-21"));
+        assert_eq!(date("2026-12-21.txt"), Some(2026_12_21));
         assert_eq!(date("notes.txt"), None);
         assert_eq!(date("2026-12-21.log"), None);
+        assert_eq!(date("2026-12+21.txt"), None);
+    }
+
+    #[test]
+    fn neighbours() {
+        let mut d = Days { day: 20, ..Days::default() };
+        for n in [5, 20, 31, 18, 25, 11] {
+            d.see(n);
+        }
+        assert_eq!(d, Days { day: 20, older: 18, newer: 25 });
     }
 }

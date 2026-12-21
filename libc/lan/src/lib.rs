@@ -9,9 +9,11 @@
 //!   its MAC address (a short list of common makers, IEEE OUI assignments);
 //! - [`Devices`]: the devices seen, by IPv4 address and MAC.
 //! - [`probe`]: the ports tried on each device, banners and risks.
+//! - [`announce`]: the names devices give themselves (mDNS, UPnP, NetBIOS).
 
 #![no_std]
 
+pub mod announce;
 pub mod names;
 pub mod probe;
 
