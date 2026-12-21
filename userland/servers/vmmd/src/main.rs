@@ -328,14 +328,23 @@ impl Vmmd {
             return Err(ENOENT);
         }
         let disk = self.disk.as_mut().ok_or(EINVAL)?;
+        if what == SNAPSHOT_GO_BACK && !snapshot::exists(disk, info.name()) {
+            // Half deleted: it must not replace the machine's disk.
+            return Err(ENOENT);
+        }
         let way = match what {
             SNAPSHOT_TAKE => snapshot::Way::Take,
             SNAPSHOT_GO_BACK => snapshot::Way::GoBack,
             SNAPSHOT_DELETE => {
                 let result = snapshot::delete(disk, info.name());
-                let left = snapshot::exists(disk, info.name());
-                self.get(index)?.info.snapshot = left;
-                println!("vmmd: deleted the snapshot of '{}'", info.name());
+                // After an error something may be left: Delete stays there.
+                self.get(index)?.info.snapshot = result.is_err();
+                match result {
+                    Ok(()) => println!("vmmd: deleted the snapshot of '{}'", info.name()),
+                    Err(e) => {
+                        println!("vmmd: cannot delete the snapshot of '{}': error {e}", info.name())
+                    }
+                }
                 return result;
             }
             _ => return Err(EINVAL),
@@ -347,6 +356,7 @@ impl Vmmd {
                 self.copy = Some((copy, way));
                 let info = &mut self.get(index)?.info;
                 info.percent = 0;
+                info.copy_failed = false;
                 info.copying = Some(match way {
                     snapshot::Way::Take => Copying::Taking,
                     snapshot::Way::GoBack => Copying::GoingBack,
@@ -383,6 +393,9 @@ impl Vmmd {
             .and_then(|_| self.copied(i, way));
         if let Err(e) = result {
             println!("vmmd: the snapshot copy of '{}' failed: error {e}", name.name());
+            if let Some(m) = self.machines[i].as_mut() {
+                m.info.copy_failed = true;
+            }
         }
     }
 
@@ -474,6 +487,7 @@ impl Vmmd {
         m.control = Some(control);
         m.started = libfoddi::syscall::uptime_ms();
         m.info.state = State::Running;
+        m.info.copy_failed = false;
         m.info.exit_code = 0;
         println!(
             "vmmd: started '{}' as vm{id} ({} guest, {}, {} MiB, {} processor(s), pid {})",
@@ -590,6 +604,7 @@ impl Vmmd {
                 info.exit_code = 0;
                 info.snapshot = false;
                 info.copying = None;
+                info.copy_failed = false;
                 self.save(&info)?;
                 let at = self.insert(Machine::new(info))?;
                 println!(
@@ -620,6 +635,7 @@ impl Vmmd {
                 info.exit_code = m.info.exit_code;
                 info.snapshot = m.info.snapshot;
                 info.copying = None;
+                info.copy_failed = false;
                 m.info = info;
                 println!("vmmd: settings of '{}' saved", info.name());
                 Ok(())

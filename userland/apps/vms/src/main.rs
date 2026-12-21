@@ -234,7 +234,7 @@ impl App<'_> {
         ]
     }
 
-    /// Take, Go back and Delete, for the snapshot.
+    /// Take, Restore and Delete, for the snapshot.
     fn snapshot_buttons(&self) -> [Rect; 3] {
         let c = control(5);
         let mut x = c.x;
@@ -811,6 +811,7 @@ impl App<'_> {
         let mut buf = [0u8; 160];
         let note = match self.note {
             Some(key) => Some(tr(lang, key)),
+            None if m.copy_failed => Some(tr(lang, "vms.snapshot.failed")),
             None if m.guest == Guest::Linux && !running => {
                 Some(tr_fmt(lang, "vms.linux_files", m.name(), &mut buf))
             }

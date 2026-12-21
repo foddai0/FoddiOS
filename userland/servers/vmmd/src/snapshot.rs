@@ -74,6 +74,12 @@ pub fn exists(disk: &mut Mount, machine: &str) -> bool {
 
 /// Starts copying `machine`'s disk; `None` when there is none to copy.
 pub fn start(disk: &mut Mount, machine: &str, way: Way) -> Result<Option<Copy>, i64> {
+    // A finished copy that could not be put in place may be the machine's
+    // only disk: without this, it would look like a machine without one.
+    repair(disk, machine);
+    if size(disk, machine, NEW_DISK).is_some() || size(disk, machine, NEW_SAVED).is_some() {
+        return Err(EIO);
+    }
     let [from, to, _] = way.files();
     let from = match disk.open(path(machine, from).as_str()) {
         Ok(f) => f,
@@ -136,7 +142,7 @@ impl Copy {
     }
 }
 
-/// After a start of FoddiOS: ends what was interrupted. A finished copy is
+/// When FoddiOS starts, and before a copy: ends what was interrupted. A finished copy is
 /// as large as its source and its target is missing (`end` removes the
 /// target only then). Any other is dropped, and so is a first snapshot
 /// that has no settings yet.

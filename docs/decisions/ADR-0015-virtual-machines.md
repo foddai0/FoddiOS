@@ -88,6 +88,7 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
   - **Of machines that are off, one per machine**: a full copy of the disk image and of `vm.cfg` in the machine's folder. A snapshot of a running machine would also need the state of its memory, processors, devices and network connections; that waits until someone needs it.
   - A full copy, not a chain of differences: FAT has no shared blocks, and a chain makes every read slower and one damaged file break them all. The price is space, so a copy starts only if the volume keeps at least 64 MiB (or a sixteenth of a small volume) free.
   - `vmmd` copies 1 MiB at a time between other requests. The copy grows in a file of its own and replaces the old one when complete; at start `vmmd` finishes or drops what was interrupted. The machine cannot start or change meanwhile.
+  - A snapshot is not a backup: it is on the same disk as the machine. It is a full copy of the user's data, including files deleted in the machine since. Deleting it frees the space but does not overwrite it, and copies already in a backup (which covers `FoddiOS/vms`) stay there until the backup's retention removes them.
   - The app asks before it replaces a snapshot, goes back to one (what the machine did since is lost) or deletes it.
 
 ## Consequences
