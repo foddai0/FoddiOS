@@ -25,7 +25,7 @@ New capability types: `Hypervisor` (root right to create VMs, held by init and h
 
 ### Hardware backends
 - **AMD-V (SVM) first.** It is the backend QEMU can emulate without hardware support (TCG implements SVM with nested paging), so `make test` can check it in CI on every push, where no KVM is available. Requirements: SVM with nested paging (NPT), enabled by the firmware. Every port and MSR access is intercepted (all-ones permission maps); the monitor decides. One ASID for all guests with a TLB flush on each entry for now (correct and simple; per-VM ASIDs come with SMP).
-- **Intel VT-x (VMX) with EPT next (V2)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on an Intel PC emulated by Bochs (see Progress). Requirements: EPT with write-back 4-level tables and "unrestricted guest" (Intel processors since 2010), not turned off by the firmware.
+- **Intel VT-x (VMX) with EPT second (V2, done)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on an Intel PC emulated by Bochs (see Progress). Requirements: EPT with write-back 4-level tables and "unrestricted guest" (many Intel processors since Westmere, 2010), not turned off by the firmware.
 - Guest memory is made of ordinary memory objects mapped with `vm_map`: the monitor maps the same objects into its own address space to load the guest and to reach virtio queues. Guest RAM is limited to the first 512 GiB of guest-physical space.
 
 ### Virtual devices (V3)
@@ -33,7 +33,7 @@ virtio over PCI (modern interface) for disks (`virtio-blk`, backed by an image f
 
 ### Network: a virtual switch in `netd` (V4)
 Hyper-V's three switch types, implemented in `netd`:
-- **External**: VM ports are bridged to a physical network card. Each VM has its own MAC address (locally administered, `02:fd:...`), the card is put in promiscuous mode, and frames are switched by MAC (learning table, broadcast flooding). Each VM gets its own IP from the real network's DHCP server, like another computer on the LAN. FoddiOS's own IP stack becomes one more port on that switch.
+- **External**: VM ports are bridged to a physical network card. Each VM has its own MAC address (locally administered, `02:fd:...`), the card is put in promiscuous mode, and frames are switched by MAC (learning table, broadcast flooding). Each VM gets its own IP from the real network's DHCP server, like another computer on the LAN. FoddiOS's own IP stack becomes one more port on that switch. The card stays in promiscuous mode until FoddiOS restarts; frames for addresses that are neither FoddiOS's nor a machine's are dropped at once, never stored or logged.
 - **Internal**: VMs and FoddiOS only, no physical card.
 - **NAT** (the "Default switch"): a private subnet (192.168.137.0/24 by default) with a DHCP server and port translation in `netd`; VMs reach the network through FoddiOS's own address. Port forwarding rules make services in a VM reachable from outside.
 Several IP addresses on one card is therefore real bridging, not aliasing: each VM is a separate Ethernet station. This needs drivers that can receive in promiscuous mode (virtio-net `VIRTIO_NET_F_CTRL_RX`; the Intel cards of the NIC-drivers work set `RCTL.UPE`); Wi-Fi cards cannot bridge (802.11 allows one MAC per station), so on Wi-Fi the switch falls back to NAT, as Hyper-V does.

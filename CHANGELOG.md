@@ -75,7 +75,8 @@ release moves it under its version when `develop` is merged into `main`.
 ### Security
 - A virtual machine's guest can no longer hang the computer with debug or
   alignment check exceptions that raise each other without end
-  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others).
+  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are
+  affected on AMD processors: run only guests you trust there.
 - The HTTP request parser (`libc/http`, used by the web admin panel)
   refuses a request with several Content-Length headers that differ
   (RFC 9112 section 6.3), found by the security watch of 2026-12-21.

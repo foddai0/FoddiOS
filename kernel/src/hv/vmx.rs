@@ -18,7 +18,7 @@
 //!
 //! Needed from the processor: extended page tables (EPT) with write-back
 //! tables of 4 levels, and "unrestricted guest", so that real mode runs
-//! directly (Westmere, 2010, and later).
+//! directly (first in Westmere, 2010; not in every later model).
 
 use super::{Backend, Gprs, RUN_WORDS, VcpuInner, exit, run, state};
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};

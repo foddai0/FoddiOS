@@ -31,5 +31,5 @@ sed -i "s/^$ENTRY\$/&\n  handleInterruptMaskChange();/" cpu/vmx.cc
 make -j"$(nproc)" > make.log 2>&1 || { tail -30 make.log; exit 1; }
 
 mkdir -p "$OUT"
-cp bochs COPYING bios/BIOS-bochs-latest bios/VGABIOS-lgpl-latest.bin "$OUT/"
+cp bochs COPYING LICENSE bios/BIOS-bochs-latest bios/VGABIOS-lgpl-latest.bin "$OUT/"
 echo "==> Bochs $VERSION in $OUT"

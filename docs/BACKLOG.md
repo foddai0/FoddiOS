@@ -145,7 +145,7 @@ From the S6 legal review (2026-12-17): consider making the panel's "HTTPS only" 
 
 Hypervisor, after V2: try VT-x on a real Intel PC (so far only on one emulated by Bochs); switch DR0–DR3 and DR6 with the guest (guests share them now); flush the branch predictors between guests; 2 MiB pages in the nested page tables.
 
-Virtual machines, after V6: snapshots of a running machine and more than one per machine, delete a machine from the app (with its folder, after a confirmation), port forwarding into NAT machines (a setting per machine, rules in netd's `nat.rs`), a mouse for the guest's screen window, and, when FoddiOS shuts down or restarts, asking running Linux guests to shut down first (`VM_SHUTDOWN`, with a time limit) or warning that they will be stopped by force (V5 legal review of 2026-12-21).
+Virtual machines, after V6: close a machine's switch port when it stops, and send `NIC_ALL_FRAMES` 0 when the last external one closes; snapshots of a running machine and more than one per machine, delete a machine from the app (with its folder, after a confirmation), port forwarding into NAT machines (a setting per machine, rules in netd's `nat.rs`), a mouse for the guest's screen window, and, when FoddiOS shuts down or restarts, asking running Linux guests to shut down first (`VM_SHUTDOWN`, with a time limit) or warning that they will be stopped by force (V5 legal review of 2026-12-21).
 
 ## Legal review follow-ups for A14 step 2 (ADR-0064)
 
