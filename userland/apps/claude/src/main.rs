@@ -17,9 +17,10 @@
 #![no_main]
 
 mod chat;
+mod panel;
 mod text;
 
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
@@ -90,6 +91,9 @@ enum Target {
     Disconnect,
     Allow,
     Deny,
+    /// The assistant's panel only: larger or smaller, and closed.
+    Grow,
+    Hide,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +196,8 @@ struct App<'f> {
     /// The question of a pending confirmation, and the user's answer.
     confirm: Option<Text<600>>,
     decision: Option<bool>,
+    /// The assistant's panel, when this is it and not a window.
+    panel: Option<panel::Panel>,
 }
 
 /// `template` with its first `{}` replaced by `a` and the second by `b`.
@@ -257,6 +263,14 @@ mod connect_layout {
     }
 }
 
+/// True in the assistant's panel: the input row is one rounded field with
+/// its buttons inside, and the text keeps to a column (ADR-0095).
+static PANEL: AtomicBool = AtomicBool::new(false);
+
+fn in_panel() -> bool {
+    PANEL.load(Ordering::Relaxed)
+}
+
 /// The chat screen.
 mod chat_layout {
     use super::*;
@@ -266,7 +280,24 @@ mod chat_layout {
     pub fn list() -> Rect {
         Rect::new(0, TOP_H, win_w(), win_h() - TOP_H - BOTTOM_H)
     }
+    /// The widest column of text in the panel.
+    const COLUMN_W: i32 = 760;
+
+    /// Where the conversation starts and how wide it is.
+    pub fn column() -> (i32, i32) {
+        if !in_panel() {
+            return (PAD, win_w() - 2 * PAD);
+        }
+        let w = (win_w() - 32).min(COLUMN_W);
+        ((win_w() - w) / 2, w)
+    }
+
     pub fn field() -> Rect {
+        if in_panel() {
+            // Where the quick panel draws its own field.
+            let (x, w) = column();
+            return Rect::new(x - 4, win_h() - 12 - 48, w + 8, 48);
+        }
         Rect::new(
             PAD - 8,
             win_h() - BOTTOM_H + 21,
@@ -276,18 +307,28 @@ mod chat_layout {
     }
     /// The web search switch and its label.
     pub fn web() -> Rect {
+        if in_panel() {
+            let s = send();
+            return Rect::new(s.x - 6 - s.w, s.y, s.w, s.h);
+        }
         Rect::new(win_w() - PAD + 8 - 92 - 102, win_h() - BOTTOM_H + 21, 96, size::FIELD_HEIGHT)
     }
     pub fn send() -> Rect {
+        if in_panel() {
+            let f = field();
+            return Rect::new(f.right() - 7 - 34, f.y + 7, 34, 34);
+        }
         Rect::new(win_w() - PAD + 8 - 84, win_h() - BOTTOM_H + 22, 84, size::CONTROL_HEIGHT)
     }
     /// Room for text in the list.
-    pub const TEXT_X: i32 = PAD + 36;
+    pub fn text_x() -> i32 {
+        column().0 + 36
+    }
     pub fn text_w() -> i32 {
-        win_w() - TEXT_X - PAD
+        column().1 - 36
     }
     pub fn bubble_max_w() -> i32 {
-        win_w() * 2 / 3
+        if in_panel() { column().1 * 4 / 5 } else { win_w() * 2 / 3 }
     }
 
     /// The Allow and Don't allow buttons of a confirmation.
@@ -300,9 +341,23 @@ mod chat_layout {
         (allow, deny)
     }
 
-    pub fn top_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
+    /// The panel's size and close buttons, at the right of the top bar.
+    pub fn panel_buttons() -> (Rect, Rect) {
+        let s = 32;
+        let hide = Rect::new(win_w() - 12 - s, (TOP_H - s) / 2, s, s);
+        (Rect::new(hide.x - 4 - s, hide.y, s, s), hide)
+    }
+
+    pub fn top_buttons(f: &Fonts, lang: Lang, panel: bool) -> (Rect, Rect) {
         let h = 28;
         let y = (TOP_H - h) / 2;
+        if panel {
+            // The panel has no room for Disconnect: the window and
+            // Settings have it.
+            let nw = ui::button_width(&f.medium14, tr(lang, "claude.new"));
+            let new = Rect::new(panel_buttons().0.x - 8 - nw, y, nw, h);
+            return (new, Rect::default());
+        }
         let dw = ui::button_width(&f.medium14, tr(lang, "claude.disconnect"));
         let nw = ui::button_width(&f.medium14, tr(lang, "claude.new"));
         let disconnect = Rect::new(win_w() - PAD + 8 - dw, y, dw, h);
@@ -333,6 +388,12 @@ impl<'f> App<'f> {
 
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
         let hit = |r: Rect, t: Target| r.contains(x, y).then_some(t);
+        if self.panel.is_some() {
+            let (grow, hide) = chat_layout::panel_buttons();
+            if let Some(t) = hit(hide, Target::Hide).or_else(|| hit(grow, Target::Grow)) {
+                return Some(t);
+            }
+        }
         match self.screen {
             Screen::Connect => hit(connect_layout::field(), Target::Field)
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
@@ -341,11 +402,12 @@ impl<'f> App<'f> {
                 hit(allow, Target::Allow).or_else(|| hit(deny, Target::Deny))
             }
             Screen::Chat => {
-                let (new, disconnect) = chat_layout::top_buttons(self.f, self.lang);
-                hit(chat_layout::field(), Target::Field)
-                    .or_else(|| hit(chat_layout::send(), Target::Send))
+                let (new, disconnect) =
+                    chat_layout::top_buttons(self.f, self.lang, self.panel.is_some());
+                hit(chat_layout::send(), Target::Send)
                     .or_else(|| hit(chat_layout::web(), Target::WebSearch))
                     .filter(|&t| t != Target::WebSearch || self.is_claude())
+                    .or_else(|| hit(chat_layout::field(), Target::Field))
                     .or_else(|| hit(new, Target::NewChat))
                     .or_else(|| hit(disconnect, Target::Disconnect))
                     .filter(|&t| t != Target::Disconnect || self.is_claude())
@@ -381,6 +443,9 @@ impl<'f> App<'f> {
     }
 
     fn present(&mut self, d: &Display) {
+        if self.panel.is_some() {
+            return self.present_panel(d);
+        }
         self.draw();
         if let Some(win) = &self.win {
             let _ = d.present_all(win);
@@ -548,7 +613,10 @@ impl<'f> App<'f> {
                     self.present(d);
                     // Wait for the user's answer.
                     while self.decision.is_none() {
-                        let Ok(_) = d.wait() else { syscall::exit(1) };
+                        let Ok(bits) = d.wait() else { syscall::exit(1) };
+                        if bits & panel::TIMER_GROW != 0 {
+                            self.panel_tick(d);
+                        }
                         while let Some(e) = d.next_event() {
                             if self.event(d, e) {
                                 syscall::exit(0);
@@ -615,6 +683,8 @@ impl<'f> App<'f> {
                 }
             }
             Target::Disconnect => self.disconnect(d),
+            Target::Grow => self.panel_step(d, true),
+            Target::Hide => self.panel_hide(d),
             Target::Allow | Target::Deny => {
                 if self.confirm.is_some() {
                     self.decision = Some(t == Target::Allow);
@@ -626,6 +696,9 @@ impl<'f> App<'f> {
     fn key(&mut self, d: &mut Display, k: u32) {
         if k == key::CTRL | 'v' as u32 {
             return self.paste(d);
+        }
+        if self.panel.is_some() && self.panel_key(d, k) {
+            return;
         }
         let changed = match self.screen {
             Screen::Connect => {
@@ -714,6 +787,9 @@ impl<'f> App<'f> {
             println!("claude: closed");
             return true;
         }
+        if self.panel.is_some() && self.panel_event(d, &e) {
+            return false;
+        }
         if e.is(EventKind::Resize) {
             self.resize(d, e.x.max(W), e.y.max(360));
             return false;
@@ -727,6 +803,7 @@ impl<'f> App<'f> {
             self.present(d);
             return false;
         }
+        let e = self.panel_local(e);
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
             if target != self.hover {
@@ -893,7 +970,7 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
             title,
             color::foreground(),
         );
-        let hint = tr(lang, "claude.empty.hint");
+        let hint = tr(lang, if in_panel() { "claude.panel.empty" } else { "claude.empty.hint" });
         f.regular14.draw(c, (win_w() - f.regular14.width(hint)) / 2, cy + 56, hint, color::muted());
         if app.key_unsaved {
             let note = tr(lang, "claude.key.unsaved");
@@ -913,7 +990,9 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     c.set_clip(old);
 
     // Top bar.
-    c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::canvas());
+    if app.panel.is_none() {
+        c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::canvas());
+    }
     mark(c, f, app.who(), PAD - 8, (TOP_H - 28) / 2, 28);
     f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, app.who(), color::foreground());
     if app.agent.is_some_and(|a| a.kind == AGENT_LOCAL) {
@@ -921,23 +1000,34 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         let text = tr(lang, "claude.local");
         f.regular14.draw_centered_v(c, x, 0, TOP_H, text, color::muted());
     }
-    let (new, disconnect) = top_buttons(f, lang);
+    let (new, disconnect) = top_buttons(f, lang, app.panel.is_some());
     let idle = app.busy == Busy::Idle;
     let s = app.state(Target::NewChat, idle && !app.chat.is_empty());
     ui::button(c, &f.medium14, new, tr(lang, "claude.new"), ButtonKind::Secondary, s);
     // The key behind this button is Claude's; the others are in Settings.
-    if app.is_claude() {
+    if app.is_claude() && app.panel.is_none() {
         let s = app.state(Target::Disconnect, idle);
         let label = tr(lang, "claude.disconnect");
         ui::button(c, &f.medium14, disconnect, label, ButtonKind::Secondary, s);
     }
     c.fill_rect(Rect::new(0, TOP_H - 1, win_w(), 1), color::separator());
 
+    if app.panel.is_some() {
+        panel::draw_buttons(c, app);
+    }
+
     // Input row, or the confirmation question.
-    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::canvas());
-    c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::separator());
+    if app.panel.is_none() {
+        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::canvas());
+    }
+    if app.panel.is_none() {
+        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::separator());
+    }
     if let Some(q) = &app.confirm {
-        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1), color::surface());
+        if app.panel.is_none() {
+            let r = Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1);
+            c.fill_rect(r, color::surface());
+        }
         let (allow, deny) = confirm_buttons(f, lang);
         let text_w = deny.x - 16 - (PAD - 8);
         f.medium14.draw_wrapped(
@@ -954,6 +1044,9 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         let s = app.state(Target::Allow, true);
         ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), ButtonKind::Primary, s);
         return;
+    }
+    if app.panel.is_some() {
+        return panel::draw_field(c, f, app);
     }
     let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), field().w - 24);
     let placeholder = fill(tr(lang, "claude.input.placeholder"), app.who(), "");
@@ -998,11 +1091,17 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             let bw = widest + 28;
             let bh = lines * lh + 18;
             if let Some(c) = c.as_deref_mut() {
-                let r = Rect::new(win_w() - PAD - bw, y, bw, bh);
-                c.fill_round_rect(r, 14, color::nav_active());
+                let r = Rect::new(column().0 + column().1 - bw, y, bw, bh);
+                // On glass the bubble needs the accent colour to stand out.
+                let (fill, ink) = if in_panel() {
+                    (color::primary(), color::on_primary())
+                } else {
+                    (color::nav_active(), color::foreground())
+                };
+                c.fill_round_rect(r, 14, fill);
                 let mut by = y + 9 + 15;
                 text::wrap(body, m.text, max, |l: Line| {
-                    text::draw(body, c, r.x + 14, by, l.text, color::foreground());
+                    text::draw(body, c, r.x + 14, by, l.text, ink);
                     by += lh;
                 });
             }
@@ -1014,13 +1113,13 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                 if let Some(c) = c.as_deref_mut() {
                     if ly == y + 10 {
                         c.fill_circle(
-                            TEXT_X + 4,
+                            text_x() + 4,
                             ly - 5,
                             3,
                             if m.failed { color::danger() } else { CLAUDE },
                         );
                     }
-                    text::draw(&f.regular14, c, TEXT_X + 16, ly, l.text, color::muted());
+                    text::draw(&f.regular14, c, text_x() + 16, ly, l.text, color::muted());
                 }
                 ly += lh;
             });
@@ -1031,16 +1130,16 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             let col = if m.failed { color::danger() } else { color::foreground() };
             // An answer that goes on after an action keeps the mark above.
             if let Some(c) = c.as_deref_mut().filter(|_| !continued) {
-                mark(c, f, app.who(), PAD, y - 3, 24);
+                mark(c, f, app.who(), column().0, y - 3, 24);
             }
             let text = if m.text.is_empty() { "" } else { m.text };
             text::wrap(body, text, text_w(), |l: Line| {
                 if let Some(c) = c.as_deref_mut() {
                     let font = if l.heading { &f.medium14 } else { body };
                     if l.bullet {
-                        text::draw(body, c, TEXT_X + 4, ly, "\u{2022}", col);
+                        text::draw(body, c, text_x() + 4, ly, "\u{2022}", col);
                     }
-                    text::draw(font, c, TEXT_X + l.indent, ly, l.text, col);
+                    text::draw(font, c, text_x() + l.indent, ly, l.text, col);
                 }
                 ly += if l.text.is_empty() { lh / 2 } else { lh };
             });
@@ -1054,12 +1153,12 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                 let note = note.as_str();
                 if !note.is_empty() {
                     if let Some(c) = c.as_deref_mut() {
-                        text::draw(body, c, TEXT_X, ly, note, color::muted());
+                        text::draw(body, c, text_x(), ly, note, color::muted());
                     }
                     ly += lh;
                 } else if let Some(c) = c.as_deref_mut() {
                     // A small block where the text is growing.
-                    c.fill_rect(Rect::new(TEXT_X, ly - 12, 8, 14), CLAUDE);
+                    c.fill_rect(Rect::new(text_x(), ly - 12, 8, 14), CLAUDE);
                     ly += lh;
                 }
             }
@@ -1099,16 +1198,21 @@ fn main() -> i32 {
         }
     };
     let f = Fonts::load();
-    let Ok(win) = d.create(
-        W,
-        H,
-        PLACE_AUTO,
-        PLACE_AUTO,
-        LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE,
-        tr(lang, "app.claude"),
-    ) else {
-        return 1;
+    let args = libfoddi::start_args();
+    let mut panel = None;
+    let win = if args[0] & panel::START_BIT != 0 {
+        // The assistant's panel (ADR-0095).
+        let Ok((p, s)) = panel::Panel::new(&mut d, args) else { return 1 };
+        PANEL.store(true, Ordering::Relaxed);
+        panel = Some(p);
+        s
+    } else {
+        let flags = LAYER_NORMAL | FLAG_DECORATED | FLAG_RESIZABLE;
+        let title = tr(lang, "app.claude");
+        let Ok(win) = d.create(W, H, PLACE_AUTO, PLACE_AUTO, flags, title) else { return 1 };
+        win
     };
+    let typed = panel.as_ref().map_or(0, |p| p.typed);
     let mut app = App {
         f: &f,
         lang,
@@ -1131,9 +1235,14 @@ fn main() -> i32 {
         qr: QrCode::encode(KEYS_URL.as_bytes()),
         confirm: None,
         decision: None,
+        panel,
     };
     app.find_agent();
-    app.present(&d);
+    if app.panel.is_some() {
+        app.panel_open(&d, typed);
+    } else {
+        app.present(&d);
+    }
     if let Some(win) = &app.win {
         let _ = d.show(win, true);
     }
@@ -1150,6 +1259,7 @@ fn main() -> i32 {
         while let Some(e) = d.next_event() {
             if e.is(EventKind::AppearanceChanged) {
                 foddi_gfx::theme::apply(e.code);
+                app.panel_moved(&mut d);
                 app.present(&d);
                 continue;
             }
@@ -1157,9 +1267,14 @@ fn main() -> i32 {
                 return 0;
             }
         }
+        if bits & panel::TIMER_GROW != 0 {
+            app.panel_tick(&d);
+        }
         if bits & TIMER_CARET != 0 {
             app.caret = !app.caret;
-            app.present(&d);
+            if app.panel.as_ref().is_none_or(|p| p.shown()) {
+                app.present(&d);
+            }
             let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
         }
     }

@@ -194,6 +194,21 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Scales the opacity of the clip area of an alpha canvas to `keep`
+    /// (0..=255): what was drawn there so far fades as one sheet.
+    pub fn fade(&mut self, keep: u32) {
+        if keep >= 255 || !self.argb {
+            return;
+        }
+        let r = self.clip;
+        for y in r.y..r.bottom() {
+            let row = y as usize * self.stride;
+            for p in &mut self.pixels[row + r.x as usize..row + r.right() as usize] {
+                *p = (*p & 0xff_ffff) | ((*p >> 24) * keep / 255) << 24;
+            }
+        }
+    }
+
     /// `pixels` must hold at least `stride * height` values.
     pub fn new(pixels: &'a mut [u32], width: i32, height: i32, stride: usize) -> Canvas<'a> {
         assert!(pixels.len() >= stride * height as usize);

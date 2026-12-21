@@ -13,7 +13,7 @@ use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
-use foddi_gfx::theme::{BarEdge, Taskbar};
+use foddi_gfx::theme::{BarEdge, Mode, Taskbar};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, aurora, icons};
 use foddi_keymap::Layout;
@@ -31,10 +31,12 @@ use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
 use crate::notify::{Center, Click};
 use crate::profile;
+use crate::quick::{self, Quick};
 use crate::setup::Name;
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_QUICK,
+    TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -188,9 +190,9 @@ impl BarGeom {
             (false, false) => CLOCK_W,
         };
         let tray = if vertical {
-            36 + 4 + 36 + 4 + 32 + 4 + clock
+            36 + 4 + 36 + 4 + 36 + 4 + 32 + 4 + clock
         } else {
-            TRAY_W + 4 + TRAY_W + 4 + LANG_W + 4 + clock
+            TRAY_W + 4 + TRAY_W + 4 + TRAY_W + 4 + LANG_W + 4 + clock
         };
         // The screen's size along the bar and across it.
         let (along, across) = if vertical { (h, w) } else { (w, h) };
@@ -245,16 +247,18 @@ impl BarGeom {
         self.item(self.first + k as i32 * (self.button + BUTTON_GAP), self.button, self.button)
     }
 
-    /// The tray buttons: notifications, Claude, the keyboard layout, the
-    /// clock.
-    fn tray(&self) -> [Rect; 4] {
+    /// The tray buttons: the quick panel, notifications, Claude, the
+    /// keyboard layout, the clock.
+    fn tray(&self) -> [Rect; 5] {
         let cross = self.cfg.thickness() - 8;
         let (claude, lang) = if self.vertical() { (36, 32) } else { (TRAY_W, LANG_W) };
         let clock = self.tray_end - self.clock;
         let lang_at = clock - 4 - lang;
         let claude_at = lang_at - 4 - claude;
         let bell_at = claude_at - 4 - claude;
+        let quick_at = bell_at - 4 - claude;
         [
+            self.item(quick_at, claude, cross),
             self.item(bell_at, claude, cross),
             self.item(claude_at, claude, cross),
             self.item(lang_at, lang, cross),
@@ -305,9 +309,11 @@ enum Target {
     Start,
     /// An app button on the taskbar.
     App(usize),
+    /// The sliders among the system icons: opens the quick panel.
+    TrayQuick,
     /// The bell among the system icons: opens the notification list.
     TrayBell,
-    /// The Claude icon among the system icons.
+    /// The Claude icon among the system icons: opens its panel.
     TrayClaude,
     /// The keyboard layout among the system icons (a click switches it).
     TrayLayout,
@@ -385,6 +391,16 @@ pub struct Desktop<'a> {
     disk: Option<Mount>,
     /// The calendar flyout above the clock, if it could be made.
     calendar: Option<Calendar>,
+    /// The quick panel, if it could be made.
+    quick: Option<Quick>,
+    /// The display client of the assistant's panel, while it runs.
+    chat: Option<u64>,
+    /// Set while the assistant's panel is being started: the rectangle it
+    /// grows from and the character that opened it.
+    chat_from: Option<((i32, i32, i32, i32), u32)>,
+    /// netd for the quick panel's network tile (a badge of the shell's
+    /// own), connected when the panel first opens.
+    net: Option<libfoddi::net::Net>,
     /// The page the next start of Settings opens on (start argument 0,
     /// bits 24-31; 0 = Home).
     settings_page: u64,
@@ -455,6 +471,10 @@ impl<'a> Desktop<'a> {
             layout,
             disk,
             calendar: None,
+            quick: None,
+            chat: None,
+            chat_from: None,
+            net: None,
             settings_page: 0,
             win,
             win_count,
@@ -463,6 +483,11 @@ impl<'a> Desktop<'a> {
         let (cx, cy) = geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
         desk.calendar = Calendar::new(d, p.x + cx, p.y + cy)
             .map_err(|e| println!("shell: no calendar: error {e}"))
+            .ok();
+        let (qw, qh) = quick::size();
+        let (qx, qy) = geom.flyout(w, h, qw, qh, quick::MARGIN, true);
+        desk.quick = Quick::new(d, p.x + qx, p.y + qy)
+            .map_err(|e| println!("shell: no quick panel: error {e}"))
             .ok();
         desk.place_walls(d, &outputs);
         println!("shell: wallpaper {}", foddi_gfx::theme::get().wallpaper.id());
@@ -564,6 +589,11 @@ impl<'a> Desktop<'a> {
             let (cx, cy) = self.geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
             let _ = d.move_to(&cal.surface, ox + cx, oy + cy);
         }
+        if let Some(q) = &self.quick {
+            let (qw, qh) = quick::size();
+            let (qx, qy) = self.geom.flyout(w, h, qw, qh, quick::MARGIN, true);
+            let _ = d.move_to(&q.surface, ox + qx, oy + qy);
+        }
         let space = self.geom.card_space();
         if let Some(n) = &self.notices {
             n.place(d, self.origin, w, h, space);
@@ -586,6 +616,7 @@ impl<'a> Desktop<'a> {
         if now.taskbar != before.taskbar {
             self.set_menu(d, false);
             self.set_calendar(d, false);
+            self.set_quick(d, false);
             self.place_bar(d);
             self.log_bar();
         }
@@ -600,6 +631,7 @@ impl<'a> Desktop<'a> {
         if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
             cal.draw(d, self.fonts, self.lang);
         }
+        self.draw_quick(d);
         if let Some(n) = self.notices.as_mut() {
             n.restyle(d, self.fonts, self.lang);
         }
@@ -660,18 +692,22 @@ impl<'a> Desktop<'a> {
     }
 
     fn clock_rect(&self) -> Rect {
-        self.geom.tray()[3]
+        self.geom.tray()[4]
     }
 
     fn lang_rect(&self) -> Rect {
-        self.geom.tray()[2]
+        self.geom.tray()[3]
     }
 
     fn claude_rect(&self) -> Rect {
-        self.geom.tray()[1]
+        self.geom.tray()[2]
     }
 
     fn bell_rect(&self) -> Rect {
+        self.geom.tray()[1]
+    }
+
+    fn quick_rect(&self) -> Rect {
         self.geom.tray()[0]
     }
 
@@ -713,6 +749,9 @@ impl<'a> Desktop<'a> {
         let open: [bool; PINNED] = core::array::from_fn(|i| self.windows_of(i).next().is_some());
         let front: [bool; PINNED] =
             core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
+        let quick = self.quick_rect();
+        let quick_open = self.quick.as_ref().is_some_and(|q| q.open);
+        let quick_state = if quick_open { State::Hover } else { self.state(Target::TrayQuick) };
         let bell = self.bell_rect();
         let bell_state = self.state(Target::TrayBell);
         let (unread, list_open) =
@@ -730,6 +769,7 @@ impl<'a> Desktop<'a> {
             // Not over the open menu, which the tip would poke out of.
             Some(Target::Start) if !menu_open => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::TrayQuick) if !quick_open => Some((quick, tr(lang, "quick.title"))),
             Some(Target::TrayBell) => Some((bell, tr(lang, "notice.title"))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
@@ -833,9 +873,12 @@ impl<'a> Desktop<'a> {
             }
         }
 
-        // System icons: notifications (a dot while some are unseen),
+        // System icons: the quick panel, notifications (a dot while some are unseen),
         // Claude and the language, then the time and date.
         let s = 18;
+        hover_pill(&mut c, quick, quick_state, tray_round);
+        let (qx, qy) = (quick.x + (quick.w - s) / 2, quick.y + (quick.h - s) / 2);
+        icon::draw(&mut c, icons::SLIDERS_HORIZONTAL, qx, qy, s, color::foreground());
         hover_pill(&mut c, bell, if list_open { State::Hover } else { bell_state }, tray_round);
         let (bx, by) = (bell.x + (bell.w - s) / 2, bell.y + (bell.h - s) / 2);
         icon::draw(&mut c, icons::BELL, bx, by, s, color::foreground());
@@ -1140,6 +1183,7 @@ impl<'a> Desktop<'a> {
             Some(
                 Target::Start
                 | Target::App(_)
+                | Target::TrayQuick
                 | Target::TrayBell
                 | Target::TrayClaude
                 | Target::TrayLayout
@@ -1279,6 +1323,153 @@ impl<'a> Desktop<'a> {
         true
     }
 
+    // ---- quick panel and assistant ----------------------------------------
+
+    fn set_quick(&mut self, d: &Display, open: bool) {
+        if self.quick.as_ref().is_none_or(|q| q.open == open) {
+            return;
+        }
+        if open {
+            let look = self.quick_look();
+            println!("shell: quick panel open, {look:?}");
+            if let Some(q) = self.quick.as_mut() {
+                q.set_look(look);
+            }
+        }
+        let from_top = self.geom.cfg.edge == BarEdge::Top;
+        if let Some(q) = self.quick.as_mut() {
+            q.set_open(d, self.fonts, self.lang, self.name.as_str(), open, from_top);
+        }
+        self.draw_bar(d);
+    }
+
+    fn draw_quick(&mut self, d: &Display) {
+        let look = self.quick_look();
+        if let Some(q) = self.quick.as_mut().filter(|q| q.open) {
+            q.set_look(look);
+            q.draw(d, self.fonts, self.lang, self.name.as_str());
+        }
+    }
+
+    fn quick_look(&mut self) -> quick::Look {
+        if self.net.is_none() {
+            self.net_badge += 1;
+            self.net = ipc::cap_mint(crate::NET, rights::SEND, self.net_badge)
+                .and_then(|h| libfoddi::net::Net::connect(h, NET_BUF))
+                .map_err(|e| println!("shell: no network state: error {e}"))
+                .ok();
+        }
+        let online = self.net.as_mut().and_then(|n| n.status().ok()).map(|s| {
+            let v6 = s.ipv6.iter().flatten().next().is_some();
+            s.ipv4.is_some() || v6
+        });
+        let now = foddi_gfx::theme::get();
+        quick::Look {
+            online,
+            quiet: self.notices.as_ref().is_some_and(|n| n.quiet()),
+            dark: now.mode == Mode::Dark,
+            motion: now.motion,
+        }
+    }
+
+    /// Input on the quick panel. Returns true when it was for it.
+    fn quick_event(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(q) = self.quick.as_mut() else { return false };
+        if e.surface != q.surface.id {
+            return false;
+        }
+        if e.is(EventKind::Dismissed) {
+            q.dismissed();
+            self.draw_bar(d);
+            return true;
+        }
+        if e.is(EventKind::Key) {
+            // Typing asks the assistant; Escape closes.
+            if e.code == key::ESCAPE {
+                self.set_quick(d, false);
+            } else if let Some(ch) = typed(e.code) {
+                self.open_chat(d, ch);
+            }
+            return true;
+        }
+        let part = q.part_at(e.x, e.y);
+        if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
+            let part = if e.is(EventKind::Leave) { None } else { part };
+            if !q.hover(part) {
+                return true;
+            }
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            q.press(part);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            if let Some(p) = q.release(part) {
+                self.quick_click(d, p);
+            }
+        } else {
+            return true;
+        }
+        self.draw_quick(d);
+        true
+    }
+
+    fn quick_click(&mut self, d: &Display, p: quick::Part) {
+        println!("shell: quick panel {p:?}");
+        let mut look = foddi_gfx::theme::get();
+        match p {
+            quick::Part::Quiet => {
+                if let Some(n) = self.notices.as_mut() {
+                    n.set_quiet(d, !n.quiet());
+                }
+            }
+            quick::Part::Dark => {
+                look.mode = if look.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+            }
+            quick::Part::Motion => look.motion = !look.motion,
+            quick::Part::Network | quick::Part::Settings => {
+                self.set_quick(d, false);
+                if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
+                    self.open_app(d, i);
+                }
+            }
+            quick::Part::ShutDown => {
+                self.set_quick(d, false);
+                self.shut_down(d);
+            }
+            quick::Part::Ask => self.open_chat(d, 0),
+        }
+        // The new appearance comes back as an event, which redraws and
+        // saves it.
+        if look != foddi_gfx::theme::get()
+            && let Err(e) = d.set_appearance(look.code())
+        {
+            println!("shell: cannot set the appearance: error {e}");
+        }
+    }
+
+    /// Shows the assistant's panel (ADR-0095), growing from where the
+    /// quick panel is; `ch` is the character that opened it, or 0. The
+    /// quick panel stays until the other one is there.
+    fn open_chat(&mut self, d: &Display, ch: u32) {
+        let (qw, qh) = quick::size();
+        let m = quick::MARGIN;
+        let (x, y) = self.geom.flyout(self.width, self.height, qw, qh, m, true);
+        let from = (self.origin.0 + x + m, self.origin.1 + y + m, quick::PANEL_W, quick::PANEL_H);
+        if let Some(q) = self.quick.as_mut().filter(|q| q.open)
+            && core::mem::replace(&mut q.handing_over, true)
+        {
+            return;
+        }
+        if let Some(client) = self.chat {
+            if let Err(e) = d.summon(client, from, ch) {
+                println!("shell: cannot show the assistant's panel: error {e}");
+            }
+            return;
+        }
+        println!("shell: opening the assistant's panel");
+        self.chat_from = Some((from, ch));
+        self.start_app(d, CLAUDE_APP);
+        self.chat_from = None;
+    }
+
     // ---- clock ----------------------------------------------------------
 
     fn arm_clock(&mut self, d: &Display) {
@@ -1361,6 +1552,15 @@ impl<'a> Desktop<'a> {
         let mut args = [self.lang.index() | (self.name.len as u64) << 8, word(0), word(1), word(2)];
         if app.program == "settings" {
             args[0] |= core::mem::take(&mut self.settings_page) << 24;
+        }
+        let panel = self.chat_from.take();
+        if let Some(((x, y, w, h), ch)) = panel {
+            // Bit 40: the assistant's panel, with where it grows from and
+            // the character typed in place of the name.
+            args[0] |= 1 << 40;
+            args[1] = libfoddi::display::pack(x, y);
+            args[2] = libfoddi::display::pack(w, h);
+            args[3] = ch as u64;
         }
         let mut net_cap = None;
         let mut storage_cap = None;
@@ -1534,6 +1734,9 @@ impl<'a> Desktop<'a> {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
                 self.running[slot] = Some(Running { process: p, client, app: index, shown: None });
+                if panel.is_some() {
+                    self.chat = Some(client);
+                }
             }
             Err(e) => {
                 println!("shell: cannot start {}: error {e}", app.program);
@@ -1641,6 +1844,12 @@ impl<'a> Desktop<'a> {
 
     fn app_exited(&mut self, d: &Display, slot: usize) {
         let Some(r) = self.running[slot].take() else { return };
+        if self.chat == Some(r.client) {
+            self.chat = None;
+            if let Some(q) = self.quick.as_mut() {
+                q.handing_over = false;
+            }
+        }
         let code = process::exit_code(r.process).unwrap_or(0);
         let _ = ipc::cap_close(r.process);
         let _ = d.client_gone(r.client);
@@ -1673,6 +1882,8 @@ impl<'a> Desktop<'a> {
         if e.surface == self.bar.id {
             if self.start_rect().contains(e.x, e.y) {
                 Some(Target::Start)
+            } else if self.quick_rect().contains(e.x, e.y) {
+                Some(Target::TrayQuick)
             } else if self.bell_rect().contains(e.x, e.y) {
                 Some(Target::TrayBell)
             } else if self.claude_rect().contains(e.x, e.y) {
@@ -1782,9 +1993,14 @@ impl<'a> Desktop<'a> {
                     self.notices.as_ref().is_some_and(|n| !n.list_open() && !n.just_dismissed());
                 self.set_notice_list(d, open);
             }
+            Target::TrayQuick => {
+                self.set_menu(d, false);
+                let open = self.quick.as_ref().is_some_and(|q| !q.open && !q.just_dismissed());
+                self.set_quick(d, open);
+            }
             Target::TrayClaude => {
                 self.set_menu(d, false);
-                self.open_app(d, CLAUDE_APP);
+                self.open_chat(d, 0);
             }
             Target::TrayLayout => {
                 self.set_menu(d, false);
@@ -1825,6 +2041,11 @@ impl<'a> Desktop<'a> {
 
     fn event(&mut self, d: &mut Display, e: Event) {
         if e.is(EventKind::WindowsChanged) {
+            // The assistant's panel took the focus: it covers the quick
+            // panel, which can go.
+            if self.quick.as_ref().is_some_and(|q| q.handing_over) {
+                self.set_quick(d, false);
+            }
             return self.refresh_tasks(d);
         }
         if e.is(EventKind::OutputsChanged) {
@@ -1854,6 +2075,9 @@ impl<'a> Desktop<'a> {
             self.draw_bar(d);
             return;
         }
+        if self.quick_event(d, &e) {
+            return;
+        }
         if self.calendar_event(d, &e) {
             return;
         }
@@ -1875,6 +2099,7 @@ impl<'a> Desktop<'a> {
                         Some(
                             Target::Start
                                 | Target::App(_)
+                                | Target::TrayQuick
                                 | Target::TrayBell
                                 | Target::TrayClaude
                                 | Target::TrayLayout
@@ -2019,6 +2244,11 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
+            if bits & TIMER_QUICK != 0
+                && let Some(q) = self.quick.as_mut()
+            {
+                q.tick(d, self.fonts, self.lang, self.name.as_str());
+            }
             if bits & TIMER_WALL != 0 {
                 self.wall_frame(d);
             }
@@ -2040,6 +2270,14 @@ impl<'a> Desktop<'a> {
         }
     }
 }
+
+/// The character a key code types, if it does.
+fn typed(code: u32) -> Option<u32> {
+    char::from_u32(code).filter(|c| !c.is_control() && code < 0xe000).map(|c| c as u32)
+}
+
+/// Where the buffer shared with netd is mapped.
+const NET_BUF: u64 = 0x1600_0000;
 
 /// Settings' start page for Date & time (start argument 0, bits 24-31).
 const SETTINGS_PAGE_TIME: u64 = 1;

@@ -921,6 +921,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-host
 	@$(MAKE) --no-print-directory test-boot
 	@$(MAKE) --no-print-directory test-agents
+	@$(MAKE) --no-print-directory test-quick
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
@@ -1534,7 +1535,7 @@ test-boot: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1647,744" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1627,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
 	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \
@@ -1903,6 +1904,46 @@ test-audio:
 	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
 	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
 	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
+	done
+
+# The quick panel and the assistant's panel (ADR-0095), on the default
+# floating bar and with the stand-in Claude: the tiles switch Do not
+# disturb and the dark mode, a click on the field turns the panel into the
+# chat, which grows to almost the whole screen and goes back step by step
+# with Escape. Then the Claude icon brings the same conversation back, a
+# click outside puts it away, and typing in the quick panel opens it with
+# what was typed.
+QUICK_SCRIPT = until:shell:_ready ret until:shell:_desktop_ready wait:3 \
+  move:-2000,-2000 move:687,764 press release until:shell:_quick_panel_open wait:1 dump:build/screen-quick-$$fw.ppm \
+  move:-2000,-2000 move:842,510 press release until:shell:_quick_panel_Quiet wait:1 \
+  move:-2000,-2000 move:664,578 press release until:shell:_appearance_saved_(maestrale_light) wait:1 dump:build/screen-quick-light-$$fw.ppm \
+  move:-2000,-2000 move:664,578 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
+  move:-2000,-2000 move:700,692 press release until:claude:_ready wait:1 dump:build/screen-panel-empty-$$fw.ppm \
+  c i a o ret until:claude:_answer_done wait:1 dump:build/screen-panel-chat-$$fw.ppm \
+  ctrl-up until:claude:_panel_Full wait:2 dump:build/screen-panel-full-$$fw.ppm \
+  esc until:claude:_panel_Chat wait:1 esc until:claude:_panel_hidden wait:1 \
+  move:-2000,-2000 move:767,764 press release until:claude:_panel_Chat wait:2 dump:build/screen-panel-again-$$fw.ppm \
+  move:-2000,-2000 move:60,400 press release until:claude:_panel_hidden wait:1 \
+  move:-2000,-2000 move:687,764 press release until:shell:_quick_panel_open wait:1 \
+  g until:claude:_panel_Chat wait:0.5 r a z i e ret until:claude:_answer_done wait:1 dump:build/screen-panel-typed-$$fw.ppm
+
+test-quick: $(DISK) $(TEST_KEYS)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-quick-$$fw.img; cp $(DISK) $$img; mmd -i $$img ::/FoddiOS 2>/dev/null; \
+	  printf 'lang=it\nname=Valerio\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="$(QUICK_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: taskbar bottom floating, buttons at 347,744" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: false, dark: true, motion: true }" \
+	    "shell: quick panel Ask" "shell: opening the assistant's panel" "claude: panel Chat 430x590 at 512,128" \
+	    "claude: ready, connected" "claude: asked (1 turns)" "claude: panel Full 1232x694 at 24,24" "claude: panel hidden" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: true, dark: true, motion: true }" \
+	    "claude: asked (3 turns)" || exit 1; \
+	  grep -a -A999 "claude: asked (3 turns)" build/foddios-$$fw.log | grep -aq "claude: answer done" \
+	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
 	done
 
 # The AI agents (ADR-0064) besides Claude, with the stand-in services of

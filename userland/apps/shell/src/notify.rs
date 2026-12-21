@@ -211,6 +211,8 @@ pub struct Center {
     /// The AI spending stop already told: monthly or daily, and its day.
     budget_told: (bool, i64),
     hover_clear: bool,
+    /// Do not disturb: only alarms show their card.
+    quiet: bool,
     /// Uptime (ms) when a click outside closed the list: a click on the
     /// bell closes it this way, and must not open it again.
     dismissed_ms: u64,
@@ -268,6 +270,7 @@ impl Center {
             backup_told: 0,
             budget_told: (false, 0),
             hover_clear: false,
+            quiet: false,
             dismissed_ms: 0,
         })
     }
@@ -422,9 +425,26 @@ impl Center {
         if self.showing.is_some_and(|k| k.is_alarm()) && !kind.is_alarm() {
             return;
         }
+        if self.quiet && !kind.is_alarm() {
+            println!("shell: do not disturb, no card");
+            return;
+        }
         self.showing = Some(kind);
         self.draw_toast(d, f, lang, kind);
         let _ = d.show(&self.toast, true);
+    }
+
+    pub fn quiet(&self) -> bool {
+        self.quiet
+    }
+
+    /// Turns Do not disturb on or off, until the next restart: while it is
+    /// on, notifications only go to the list, except a failing disk.
+    pub fn set_quiet(&mut self, d: &Display, on: bool) {
+        self.quiet = on;
+        if on && self.showing.is_some_and(|k| !k.is_alarm()) {
+            self.hide_toast(d);
+        }
     }
 
     fn hide_toast(&mut self, d: &Display) {

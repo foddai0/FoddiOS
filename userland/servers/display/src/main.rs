@@ -103,6 +103,8 @@ struct Surface {
     layer: u64,
     decorated: bool,
     popup: bool,
+    /// A popup that takes the keyboard focus when shown.
+    takes_focus: bool,
     alpha: bool,
     /// Frosted glass (`SURFACE_GLASS`): the rounded rectangle, in surface
     /// coordinates, below which the desktop is blurred, and its radius.
@@ -882,14 +884,14 @@ impl Server {
     fn show(&mut self, i: usize, visible: bool) {
         let Some(s) = self.surfaces[i].as_mut() else { return };
         s.visible = visible;
-        let (layer, popup) = (s.layer, s.popup);
+        let (layer, passive) = (s.layer, s.popup && !s.takes_focus);
         if visible && s.decorated && s.z == 0 {
             let f = s.frame();
             println!("display: window '{}' at {},{} size {}x{}", s.title(), f.x, f.y, f.w, f.h);
         }
         if visible {
             self.raise(i);
-            if layer != LAYER_BACKGROUND && !popup {
+            if layer != LAYER_BACKGROUND && !passive {
                 self.set_focus(Some(i));
             }
             self.compose_surface(i);
@@ -1520,6 +1522,7 @@ impl Server {
             layer,
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
+            takes_focus: msg.data[2] & FLAG_FOCUS != 0,
             alpha: msg.data[2] & FLAG_ALPHA != 0,
             glass: None,
             visible: false,
@@ -1767,6 +1770,14 @@ impl Server {
                 let cap = ipc::cap_mint(ENDPOINT, rights::SEND | rights::GRANT, badge)?;
                 reply.cap = cap as u64;
                 reply.data[0] = badge;
+            }
+            CLIENT_SUMMON if shell => {
+                self.client(msg.data[0]).ok_or(EINVAL)?;
+                let ((x, y), (w, h)) = (unpack(msg.data[1]), unpack(msg.data[2]));
+                let size = (w.clamp(0, 0xffff) as u32) << 16 | h.clamp(0, 0xffff) as u32;
+                let mut e = Event::new(EventKind::Summon, 0, size, x, y);
+                e.position = msg.data[3] as u32;
+                self.send(msg.data[0], e);
             }
             CLIENT_GONE if shell => {
                 let gone = msg.data[0];
@@ -2018,8 +2029,8 @@ fn draw_frame(
 }
 
 /// Cells of working memory for frosted glass: enough for a pane of
-/// 1024 x 640 pixels, or a taskbar across an 8K screen.
-const FROST_WORDS: usize = 2 * 256 * 160;
+/// 1600 x 1100 pixels (the assistant's panel at its largest).
+const FROST_WORDS: usize = 2 * 400 * 275;
 
 /// The working memory of [`frost::frost`].
 fn frost_scratch() -> &'static mut [u32] {
