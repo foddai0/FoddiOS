@@ -50,7 +50,9 @@ def expand(action):
         return [action]
     app = action[4:]
     keys = [KEY_NAMES.get(c, c) for c in app]
-    return ["ctrl-esc", "wait:0.5", *keys, "ret", f"until:start_menu_search_'{app}'_opens_"]
+    # The menu first reads the installed programs from the disk: keys typed
+    # before it is there would go to the window below.
+    return ["ctrl-esc", "until:shell:_start_menu_open", "wait:0.3", *keys, "ret", f"until:start_menu_search_'{app}'_opens_"]
 
 
 actions = [a for action in actions for a in expand(action)]
