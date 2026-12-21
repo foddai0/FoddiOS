@@ -25,7 +25,7 @@ New capability types: `Hypervisor` (root right to create VMs, held by init and h
 
 ### Hardware backends
 - **AMD-V (SVM) first.** It is the backend QEMU can emulate without hardware support (TCG implements SVM with nested paging), so `make test` can check it in CI on every push, where no KVM is available. Requirements: SVM with nested paging (NPT), enabled by the firmware. Every port and MSR access is intercepted (all-ones permission maps); the monitor decides. One ASID for all guests with a TLB flush on each entry for now (correct and simple; per-VM ASIDs come with SMP).
-- **Intel VT-x (VMX) with EPT next (V2)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on real hardware or under KVM with nested virtualization (`kvm_intel nested=1`, e.g. a GitHub runner with `/dev/kvm`, or VirtualBox/Hyper-V with nested virtualization turned on).
+- **Intel VT-x (VMX) with EPT next (V2)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on an Intel PC emulated by Bochs (see Progress). Requirements: EPT with write-back 4-level tables and "unrestricted guest" (Intel processors since 2010), not turned off by the firmware.
 - Guest memory is made of ordinary memory objects mapped with `vm_map`: the monitor maps the same objects into its own address space to load the guest and to reach virtio queues. Guest RAM is limited to the first 512 GiB of guest-physical space.
 
 ### Virtual devices (V3)
@@ -41,11 +41,17 @@ Several IP addresses on one card is therefore real bridging, not aliasing: each 
 ### VM manager (V5)
 An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in the style of Hyper-V Manager: list of VMs with state, new VM wizard (name, memory, processors, disk size or image, switch), start/stop/pause, the guest's screen in a window, settings. A `vmmd` server owns the configurations (`/disk/FoddiOS/vms/<name>/vm.cfg`) and starts one monitor per running VM; on a server without a desktop it runs VMs at boot. Claude gets tools to list, start and stop VMs (ADR-0012 rules: stopping asks unless full control is on).
 
+### Guests must not harm the host
+- What a guest writes to a control register can never leave the host without what it relies on. With VT-x, CR0.CD and CR0.NW are shared with the host, so the guest only has its own copy of them (read shadows).
+- Debug and alignment check exceptions of a guest exit to the kernel, which gives them back to the guest. A guest can make their delivery raise them again without end inside the processor, which would keep the host's interrupts out for good (CVE-2015-5307, CVE-2015-8104). Both backends do this since V2.
+- On Intel processors that say they need it, the kernel flushes the L1 data cache and clears the processor's buffers before each entry (L1 terminal fault, microarchitectural data sampling).
+- Not done yet: DR0–DR3 and DR6 are not switched, so guests share them (the host uses no breakpoints), and branch predictors are not flushed between guests (`docs/BACKLOG.md`).
+
 ## Milestones (the "V" track, independent of M18–M30)
 | # | What | Done when |
 |---|------|-----------|
 | V1 | Hypervisor core on AMD-V: VM and vCPU objects, nested paging, world switch, exits to user space, guest FPU state, interrupt injection | `vmtest`: a 32-bit and a 64-bit guest run in QEMU (BIOS and UEFI), with port I/O, MMIO, CPUID, host interrupts during the guest, a stop notification and a refused invalid state |
-| V2 | Intel VT-x with EPT behind the same interface | the same `vm-check` passes on an Intel machine (KVM nested or real hardware) |
+| V2 | Intel VT-x with EPT behind the same interface | the same `vm-check` passes on an Intel machine (emulated by Bochs) |
 | V3 | User-space monitor `vmm`: serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | a small Linux guest boots to a shell on its serial console in QEMU |
 | V4 | Virtual switch in `netd`: external (bridge), internal, NAT with DHCP | two guests and FoddiOS each have their own IP (in QEMU, from slirp's DHCP on the external switch, from netd's on the NAT switch) and ping each other |
 | V5 | `vmmd` and the Virtual machines app | a VM is created from the app, started, shown in a window, and keeps its settings after a reboot |
@@ -54,6 +60,12 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
 ## Progress
 - V1 merged (PR 31).
 - First monitor and switch: `userland/vm/vmm` (ELF direct boot, serial port, PCI, legacy virtio-net), netd's external switch (`PORT_*` calls), and the `vmnettest` boot image in which two VMs get their own addresses. Legacy virtio was chosen first because it needs no PCI capability lists or MSI-X; Linux drives it too. The modern interface comes with guest interrupts.
+- V2 done: `kernel/src/hv/vmx.rs`, behind the interface of the AMD-V backend. The monitor and its programs did not change.
+  - **Tested in Bochs 3.0**, the one free emulator we found that has VT-x without hardware support: `make test-vmx` runs `vmtest` and `vmnettest` (five guests, three switches) on it. `tools/docker/build-bochs.sh` builds it, with a one-line correction: 3.0 keeps host interrupts out of a guest that runs with interrupts off. Bochs is only a test tool and is not part of FoddiOS. By hand on 2026-12-21: Linux with 2 processors (real-mode start of the second one, disk, network, power off), and `vm-check` on the Sandy Bridge, Haswell, Tiger Lake and Arrow Lake models; a Penryn (no EPT) is reported as unusable.
+  - Not tried on a real Intel PC yet: we have none.
+  - **The VMCS is reached with interrupts off.** VMREAD and VMWRITE work on the one VMCS that is current, and any thread switch may load another, so each use loads it first and keeps interrupts off.
+  - **Bits the guest only has a copy of** (CR0.NE, CD and NW, CR4.VMXE): a guest's move that changes one exits; the kernel changes the copy and runs the same instruction again, which then does not exit. No register write is emulated.
+  - One TLB tag per virtual CPU (VPID), handed out by the code that hands out ASIDs.
 - V3 done: the monitor boots Linux. Choices made on the way:
   - **Linux direct boot** with the 64-bit entry of the x86 boot protocol (2.12+): the monitor loads the bzImage's protected-mode part at its preferred address, the initramfs at the top of RAM, fills the zero page (setup header, command line, E820 map, a VESA framebuffer in `screen_info`) and a GDT with the boot selectors 0x10/0x18. No firmware is needed, which also avoids the real-mode limitation of QEMU 8.2 below.
   - **Interrupts through two emulated 8259 PICs, no local APIC** (CPUID hides it): one vCPU needs nothing more, the PIC is a small device, and Linux supports it fully ("XT-PIC"). An emulated LAPIC and I/O APIC come with multiprocessor guests (V6). The PIT runs from the TSC the guest shares with the host; the monitor arms a kernel timer (`notify_timer`) on the notification `vcpu_run` watches, so a guest that computes is interrupted on time, and sleeps in `notify_wait` while the guest halts. The guest is told the TSC frequency FoddiOS measured (`tsc_early_khz=`).

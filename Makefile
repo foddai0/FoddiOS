@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-vmx disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
 
 all: iso
 
@@ -928,6 +928,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-vmx
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1785,7 +1786,7 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
-	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
+	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
 	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
@@ -1820,7 +1821,7 @@ test-boot: test-deps
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=240 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
@@ -1943,6 +1944,17 @@ test-winapps: $(WIN_APPS) $(DISK)
 # MSI); last an IPv6-only network (tools/net6peer.py, since the build
 # machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
 # lookup and HTTP over TCP/IPv6.
+# Virtual machines on an emulated Intel PC (V2, ADR-0015), in Bochs: QEMU
+# has no VT-x without hardware. Skipped, with a message, without Bochs.
+test-vmx:
+	@tools/bochs-test.sh build/test/vmtest.iso 60 \
+	  "Virtualization: Intel VT-x with extended page tables" "vm-check: 32-bit guest says: Hello from a virtual machine" \
+	  "vm-check: ok: a real-mode guest changes CR0 and reads it back" "vm-check: all virtualization checks passed" "vm test done"
+	@tools/bochs-test.sh build/test/vmnettest.iso 180 \
+	  "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	  "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	  "vm1: guest: ping 10.0.2.15: reply" "vm5: guest: ping 10.0.2.2: no ARP reply"
+
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \

@@ -89,8 +89,15 @@ const I2_SKINIT: u32 = 1 << 6;
 const I2_XSETBV: u32 = 1 << 13;
 /// Machine checks in the guest exit to the host (vector 18).
 const EXCEPTION_MC: u32 = 1 << 18;
+/// Debug and alignment check exceptions exit too, and go back to the guest:
+/// their delivery can raise them again without end, which would keep the
+/// host's interrupts out (CVE-2015-5307, CVE-2015-8104).
+const EXCEPTION_DB: u32 = 1 << 1;
+const EXCEPTION_AC: u32 = 1 << 17;
 
 // Exit codes (appendix C).
+const VMEXIT_DB: u64 = 0x41;
+const VMEXIT_AC: u64 = 0x51;
 const VMEXIT_VINTR: u64 = 0x64;
 const VMEXIT_INTR: u64 = 0x60;
 const VMEXIT_NMI: u64 = 0x61;
@@ -127,8 +134,7 @@ pub fn detect() -> Backend {
     let max_ext = __cpuid(0x8000_0000).eax;
     let svm = max_ext >= 0x8000_0001 && __cpuid(0x8000_0001).ecx & (1 << 2) != 0;
     if !svm {
-        let vmx = __cpuid(1).ecx & (1 << 5) != 0;
-        return if vmx { Backend::VmxUnsupported } else { Backend::None };
+        return Backend::None;
     }
     // Leaf 0x8000000A exists on every CPU with SVM.
     let nested_paging = max_ext >= 0x8000_000a && __cpuid(0x8000_000a).edx & 1 != 0;
@@ -152,7 +158,7 @@ pub fn enable() {
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SVME);
     wrmsr(MSR_VM_HSAVE_PA, hsave);
     *HOST.lock() = (hsave, vmsave);
-    ASIDS.lock().2 = features().0;
+    set_ids(features().0);
 }
 
 fn at<T>(vmcb: u64, offset: usize) -> *mut T {
@@ -218,7 +224,7 @@ pub fn pass_msr(msrpm: u64, msr: u32) {
 /// Fills a new VMCB: intercepts, nested paging, and the processor state
 /// after reset (real mode, CS:IP = F000:FFF0 with base FFFF0000).
 pub fn init_vmcb(vmcb: u64, npt_root: u64, iopm: u64, msrpm: u64) {
-    w32(vmcb, INTERCEPT_EXCEPTIONS, EXCEPTION_MC);
+    w32(vmcb, INTERCEPT_EXCEPTIONS, EXCEPTION_MC | EXCEPTION_DB | EXCEPTION_AC);
     w32(
         vmcb,
         INTERCEPT_MISC1,
@@ -276,11 +282,8 @@ pub fn get_state(vmcb: u64) -> [u64; state::WORDS] {
     s
 }
 
-/// EFER bits a guest may set: SCE, LME, LMA, NXE.
-const EFER_GUEST_BITS: u64 = 1 | 1 << 8 | 1 << 10 | 1 << 11;
-
 pub fn set_state(vmcb: u64, s: &[u64; state::WORDS]) -> bool {
-    if s[state::EFER] & !EFER_GUEST_BITS != 0 {
+    if s[state::EFER] & !super::EFER_GUEST_BITS != 0 {
         return false;
     }
     // Anything else VMRUN checks itself (APM 15.5.1): an inconsistent state
@@ -321,6 +324,12 @@ pub struct Asid {
 /// not exist (0 until `enable` reads it).
 static ASIDS: SpinLock<(u64, u32, u32)> = SpinLock::new((1, 1, 0));
 
+/// Tells how many IDs the processor has. VT-x calls them virtual processor
+/// IDs and uses them the same way.
+pub fn set_ids(count: u32) {
+    ASIDS.lock().2 = count;
+}
+
 impl Asid {
     /// Makes the next entry start with no TLB entries: the page tables'
     /// address or the paging mode was changed behind the guest's back.
@@ -329,7 +338,7 @@ impl Asid {
     }
 
     /// The ID to enter with, and whether the whole TLB must be flushed.
-    fn take(&mut self) -> (u32, bool) {
+    pub fn take(&mut self) -> (u32, bool) {
         let mut a = ASIDS.lock();
         if self.generation == a.0 {
             return (self.id, false);
@@ -507,6 +516,11 @@ pub fn run(
                     }
                 }
             }
+            // DR6 and DR7 already have what the guest's handler looks at.
+            // An event whose delivery this interrupted is dropped: only a
+            // guest that does this to itself on purpose gets here.
+            VMEXIT_DB => w64(vmcb, EVENT_INJ, 1 << 31 | 3 << 8 | 1),
+            VMEXIT_AC => w64(vmcb, EVENT_INJ, 1 << 31 | 1 << 11 | 3 << 8 | 17),
             _ => break code,
         }
     };
