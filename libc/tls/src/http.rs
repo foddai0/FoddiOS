@@ -30,21 +30,34 @@ pub struct Response {
     pub truncated: bool,
 }
 
-struct Head<'a> {
-    buf: &'a mut [u8],
+/// Gathers a request head and sends it whenever the buffer is full (long
+/// addresses and access tokens can take several kilobytes).
+struct Head<'a, S: Stream> {
+    s: &'a mut S,
+    buf: [u8; 4096],
     len: usize,
 }
 
-impl Head<'_> {
+impl<S: Stream> Head<'_, S> {
     fn put(&mut self, parts: &[&str]) -> Result<(), Error> {
         for p in parts {
-            let b = p.as_bytes();
-            if self.len + b.len() > self.buf.len() {
-                return Err(Error::TooBig);
+            let mut b = p.as_bytes();
+            while !b.is_empty() {
+                if self.len == self.buf.len() {
+                    self.flush()?;
+                }
+                let n = b.len().min(self.buf.len() - self.len);
+                self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
+                self.len += n;
+                b = &b[n..];
             }
-            self.buf[self.len..self.len + b.len()].copy_from_slice(b);
-            self.len += b.len();
         }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        self.s.write_all(&self.buf[..self.len])?;
+        self.len = 0;
         Ok(())
     }
 }
@@ -68,8 +81,7 @@ fn send_request<S: Stream>(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<(), Error> {
-    let mut head_buf = [0u8; 4096];
-    let mut head = Head { buf: &mut head_buf, len: 0 };
+    let mut head = Head { s, buf: [0u8; 4096], len: 0 };
     head.put(&[
         method,
         " ",
@@ -97,8 +109,7 @@ fn send_request<S: Stream>(
         head.put(&["Content-Length: ", len, "\r\n"])?;
     }
     head.put(&["\r\n"])?;
-    let head_len = head.len;
-    s.write_all(&head_buf[..head_len])?;
+    head.flush()?;
     if !body.is_empty() {
         s.write_all(body)?;
     }
@@ -395,6 +406,12 @@ impl Streaming {
         Ok(())
     }
 
+    /// After the end of the body: whether all of it came. False when the
+    /// connection was cut before the announced length.
+    pub fn complete(&self) -> bool {
+        self.left == 0 || (self.left == usize::MAX && !self.chunked)
+    }
+
     /// Reads body bytes as they arrive; 0 at the end of the body.
     pub fn read<S: Stream>(&mut self, s: &mut S, out: &mut [u8]) -> Result<usize, Error> {
         if out.is_empty() {
@@ -506,6 +523,48 @@ mod tests {
         assert_eq!(header(&head[..hl], "Content-Type"), Some("text/html"));
         assert_eq!(header(&head[..hl], "HTTP/1.1 301 Moved"), None);
         assert_eq!(header(&head[..hl], "x-missing"), None);
+    }
+
+    /// A head longer than the buffer (a long access token) goes out whole.
+    #[test]
+    fn long_heads() {
+        struct Sent([u8; 16384], usize);
+        impl Stream for Sent {
+            fn write_all(&mut self, d: &[u8]) -> Result<(), Error> {
+                self.0[self.1..self.1 + d.len()].copy_from_slice(d);
+                self.1 += d.len();
+                Ok(())
+            }
+            fn read(&mut self, _: &mut [u8]) -> Result<usize, Error> {
+                Ok(0)
+            }
+        }
+        let mut s = Sent([0; 16384], 0);
+        let token = [b'~'; 9000];
+        let token = core::str::from_utf8(&token).unwrap();
+        send_request(&mut s, "PUT", "h", "/p", &[("Authorization", token)], b"body").unwrap();
+        let sent = core::str::from_utf8(&s.0[..s.1]).unwrap();
+        assert!(sent.starts_with("PUT /p HTTP/1.1\r\nHost: h\r\n"));
+        assert_eq!(sent.matches('~').count(), 9000);
+        assert!(sent.ends_with("~\r\nContent-Length: 4\r\n\r\nbody"));
+    }
+
+    #[test]
+    fn cut_bodies_are_noticed() {
+        let whole = |text: &'static [u8]| {
+            let mut s = Canned(text, 0);
+            let mut st = Streaming::start(&mut s, "GET", "h", "/", &[], &[]).unwrap();
+            let mut buf = [0u8; 64];
+            while st.read(&mut s, &mut buf).is_ok_and(|n| n > 0) {}
+            st.complete()
+        };
+        assert!(whole(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"));
+        assert!(!whole(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabcd"));
+        assert!(whole(b"HTTP/1.1 200 OK\r\n\r\nabcd"));
+        assert!(whole(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n"
+        ));
+        assert!(!whole(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab"));
     }
 
     #[test]

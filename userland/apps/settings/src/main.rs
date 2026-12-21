@@ -126,6 +126,8 @@ const OPT_TICK: u64 = 1 << 5;
 /// The display notification's bit for the timer that follows an NVIDIA
 /// driver download.
 const GPU_TICK: u64 = 1 << 6;
+/// While a sign-in to a cloud drive waits on the Backup page.
+const SIGN_IN_TICK: u64 = 1 << 7;
 /// The Optimization page: status card and its button, the switches, the
 /// schedule card and its two choices.
 const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
@@ -3031,6 +3033,10 @@ fn main() -> i32 {
             s.graphics_refresh();
             dirty = true;
         }
+        if bits & SIGN_IN_TICK != 0 {
+            // Without the page, the next question waits until it is back.
+            dirty |= s.backup_poll();
+        }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
             dirty = true;
@@ -3068,6 +3074,18 @@ fn main() -> i32 {
         if s.syncing {
             s.sync_now();
             redraw(&s, &mut win, &d);
+        }
+        if s.backup.signing_in {
+            s.backup_sign_in();
+            redraw(&s, &mut win, &d);
+        }
+        if let Some(w) = s.backup.sign_in.as_mut()
+            && s.page == Page::Section(NAV_BACKUP)
+            && w.polls()
+            && !w.armed
+        {
+            let wait = u64::from(w.interval) * 1000;
+            w.armed = libfoddi::ipc::notify_after(d.notification, SIGN_IN_TICK, wait).is_ok();
         }
         if s.backup.setting_up {
             s.backup_setup();

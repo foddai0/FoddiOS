@@ -4,3 +4,4 @@ target/
 libc/*/Cargo.lock
 clients/*/Cargo.lock
 __pycache__/
+/cloud-registrations.mk

@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-backup-cloud
 
 all: iso
 
@@ -76,6 +76,14 @@ llm-fixtures: $(LLM_FIXTURES)
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
+
+# The apps' registrations with the cloud drives of Settings > Backup
+# (ADR-0058): public client ids, and the client secret Google gives to
+# installed apps. Never in the repository: set them in the environment or in
+# cloud-registrations.mk (ignored by git). A cloud without one is not
+# offered; forks register their own (docs/CLOUD-REGISTRATION.md).
+-include cloud-registrations.mk
+export BACKUP_OAUTH_DROPBOX_ID BACKUP_OAUTH_GOOGLE_ID BACKUP_OAUTH_GOOGLE_SECRET BACKUP_OAUTH_MICROSOFT_ID
 
 userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
@@ -910,6 +918,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1579,7 +1588,11 @@ test-boot: test-deps
 	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
 	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" \
 	      "smbd: 'backup' signed in (SMB 3.1.1, encrypted with AES-GCM)" "backup-check: SMB set up, recovery code of 30 characters" \
-	      "backup-check: SMB run: 2 files, 300014 bytes, SMB 1" "backup-check: restored from SMB, files match" "backup-check: done" || exit 1; \
+	      "backup-check: SMB run: 2 files, 300014 bytes, SMB 1" "backup-check: restored from SMB, files match" \
+	      "backupd: destination 1: no account signed in" "backup-check: signed in to dropbox after 1 poll(s)" "backup-check: signed in to gdrive after 3 poll(s)" \
+	      "backup-check: signed in to onedrive after 3 poll(s)" "backup-check: cloud run: 2 files, Dropbox 1, Google Drive 2, OneDrive 2" \
+	      "backup-check: restored from OneDrive alone, files match" \
+	      "backupd: access to dropbox closed" "backupd: access to gdrive closed" "backupd: the access to onedrive is the user's to close" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
 	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
@@ -1933,6 +1946,52 @@ test-nics:
 	    "net-check: v6: HTTP/1.0 200 OK" "net-check: v6: body: Hello over IPv6!" \
 	    "net-check: v6-big: 100043 bytes received" "net-check: done" || exit 1; \
 	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
+	done
+
+# Settings > Backup with a cloud drive (ADR-0058), against the stand-ins of
+# tools/nethelper.py: the sign-in to Dropbox (a QR code, cancelled), then to
+# Google Drive (a code to type elsewhere; the stand-in "approves" it), a
+# plan and a backup. For the second boot the saved token is replaced by a
+# wrong one, as if the user had taken the access back: the backup fails and
+# the page offers to sign in again, after which it works. That token is in
+# plain text, as builds before the sealed files kept it: backupd seals it.
+# Last, Forget closes the access at the stand-in and removes every secret.
+CLOUD_OPEN = app:settings until:settings:_ready wait:1 move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1
+CLOUD_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:2 $(CLOUD_OPEN) \
+  move:-2000,-2000 move:915,241 press release until:settings:_backup:_kind_Cloud wait:1 dump:build/screen-cloud-form-$$fw.ppm \
+  move:-2000,-2000 move:894,321 press release until:settings:_backup:_signing_in_to_dropbox wait:1 a shift-b 3 wait:0.5 dump:build/screen-cloud-dropbox-$$fw.ppm \
+  move:-2000,-2000 move:919,445 press release until:settings:_backup:_sign-in_cancelled wait:0.5 \
+  move:-2000,-2000 move:579,321 press release until:settings:_backup:_cloud_gdrive wait:0.5 \
+  move:-2000,-2000 move:894,321 press release until:settings:_backup:_signing_in_to_gdrive wait:0.3 dump:build/screen-cloud-gdrive-$$fw.ppm \
+  until:settings:_backup:_signed_in_to_gdrive wait:1 dump:build/screen-cloud-signed-$$fw.ppm \
+  $(BACKUP_TEST_KEYS) ret until:settings:_backup:_set_up_to wait:1 ret wait:1 ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-done-$$fw.ppm
+CLOUD_AGAIN_SCRIPT = until:shell:_locked v a l e r i o ret until:shell:_signed_in_as wait:2 $(CLOUD_OPEN) \
+  ret until:settings:_backup:_run_failed wait:1 dump:build/screen-cloud-again-$$fw.ppm \
+  move:-2000,-2000 move:863,325 press release until:settings:_backup:_signed_in_to_gdrive wait:1 \
+  ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-renewed-$$fw.ppm \
+  move:-2000,-2000 move:762,211 press release until:settings:_backup:_forget_armed wait:0.5 dump:build/screen-cloud-forget-$$fw.ppm \
+  press release until:settings:_backup:_forget_done wait:1 dump:build/screen-cloud-forgotten-$$fw.ppm
+
+test-backup-cloud:
+	@cp $(ISO) build/test/cloudtest.iso; cp $(ISO) build/test/cloudagain.iso; \
+	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-cloud-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  echo stand-in | mcopy -i $$img - ::/backup-test-server; \
+	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_SCRIPT)" \
+	    tools/qemu-test.sh build/test/cloudtest.iso $$fw timeout "backupd: sign-in to dropbox started" "settings: backup: sign-in cancelled" \
+	      "backupd: signed in to gdrive" "settings: backup: signed in to gdrive" "backupd: new backup made in FoddiOS-Backup" \
+	      "settings: backup: set up to FoddiOS-Backup" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/backup/plan | grep -qx "destination gdrive FoddiOS-Backup" || exit 1; \
+	  for f in passphrase secrets; do mtype -i $$img ::/FoddiOS/backup/$$f | head -c 4 | grep -qx FBS1 || { echo "FAIL: $$f is not sealed"; exit 1; }; done; \
+	  printf '1 wrong\n' | mcopy -o -i $$img - ::/FoddiOS/backup/secrets; \
+	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_AGAIN_SCRIPT)" \
+	    tools/qemu-test.sh build/test/cloudagain.iso $$fw timeout "backupd: FoddiOS/backup/secrets was plain text and is now encrypted" "backupd: ready, plan 'System' with 1 destination(s)" \
+	      "backupd: destination 1 (gdrive) cannot be reached: SignIn" "settings: backup: run failed" "backupd: signed in to gdrive" \
+	      "settings: backup: done" "settings: backup: 1 destination(s), 2 snapshot(s)" "backupd: plan forgotten" "backupd: access to gdrive closed" "settings: backup: forget done" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/backup/state | grep -q "result=0 .*signin=0" || exit 1; \
+	  for f in plan passphrase secrets device-key; do ! mdir -i $$img ::/FoddiOS/backup/$$f >/dev/null 2>&1 || { echo "FAIL: $$f is still there after Forget"; exit 1; }; done; \
 	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through

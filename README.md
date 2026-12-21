@@ -101,6 +101,12 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+If you set up backups to a cloud account (Dropbox, Google Drive or OneDrive,
+in builds that offer them) or to another server, FoddiOS sends the encrypted
+backup files straight there. Whoever runs it sees your internet address, your
+account, the size of the backups and when they change, under their own privacy
+policy. None of it goes to the FoddiOS project; the provider may show whoever
+registered the app overall usage figures.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task (today: the diagnosis of incidents), what that task sends, such
 as an incident with the health report and recent warnings, goes to that
@@ -190,6 +196,8 @@ only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
 endorsed by them and uses them only to name the services it can connect to.
+Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
+LLC. OneDrive is a trademark of the Microsoft group of companies.
 
 ## Disclaimer
 

@@ -156,6 +156,7 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
+- Register FoddiOS with Dropbox, Google and Microsoft for the cloud backups of S7 (docs/CLOUD-REGISTRATION.md; he has to read and accept each provider's developer terms), after the privacy notice for the backup is on the website; then the first check against the real services.
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 
 ## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18; done in step 3c except where noted)
@@ -169,6 +170,9 @@ From the V5 legal review (2026-12-18): the Virtual machines app's Stop ends the 
 
 ## S7: Settings > Backup (from the legal review of step 2)
 - Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).
+- Tell the user when only a copy fails: today the desktop card appears only when the whole run fails; a copy that is behind (for example a cloud account that refuses FoddiOS) shows only in Settings.
+- A terms-of-use page on the website, which Google asks a published app to link to (docs/CLOUD-REGISTRATION.md).
+- healthd may report backupd's memory growth during a large backup; measure it with a big disk and give backupd a limit of its own if it does.
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
 
 ## Windows sockets (from the legal review of day 17)

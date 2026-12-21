@@ -167,6 +167,7 @@ name = "foddi-backup"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
  "foddi-smb",
 ]
 
@@ -524,6 +525,7 @@ dependencies = [
  "foddi-lan",
  "foddi-locale",
  "foddi-nvgpu",
+ "foddi-qr",
  "foddi-scan",
  "foddi-winapps",
  "libfoddi",

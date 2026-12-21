@@ -32,6 +32,12 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
 
+## Cloud drives in Settings > Backup
+
+Dropbox, Google Drive and OneDrive are offered only by a build that has the
+app's client ids, from `cloud-registrations.mk` or the environment:
+see [CLOUD-REGISTRATION.md](CLOUD-REGISTRATION.md). Never commit them.
+
 ## Running the ISO on Windows
 
 The CI uploads `foddios.iso` as an artifact on every push. You can also boot it directly on Windows:

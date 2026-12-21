@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Backups to Dropbox, Google Drive and OneDrive (ADR-0058): sign in from
+  Settings > Backup with a QR code or a short code on any device; FoddiOS
+  sees only the files it makes there. Only in builds registered with the
+  provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
+  not yet against the real services.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function
@@ -37,6 +42,11 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- Backups: the passphrase and the destinations' passwords, keys and tokens are
+  saved encrypted, with a key kept on the same disk; backups no longer hold
+  the AI agents' saved keys or the remote desktop's key. Backups made before
+  may still hold them until they are removed; whoever has the passphrase or
+  the recovery code can read them.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings
