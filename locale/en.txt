@@ -7,6 +7,17 @@ setup.name.label = What's your name?
 setup.name.placeholder = Your name
 setup.continue = Continue
 setup.greeting = Hello, {}
+setup.keyboard = Keyboard
+setup.keyboard.us = English (US)
+setup.keyboard.it = Italian
+setup.skip = Not now
+setup.later = Later
+setup.password.title = Choose a password
+setup.password.text = It locks the screen when you are away and encrypts your Claude key and saved accounts on this disk. Your files are not encrypted.
+setup.password.again = Password again
+setup.claude.title = Connect Claude
+setup.claude.text = Claude can answer questions and work on this computer with you. It needs the internet and an Anthropic API key, which Anthropic bills separately; what you ask is sent to Anthropic. Everything else works without it, and you can connect it whenever you like.
+setup.claude.connect = Connect Claude
 footer.version = FoddiOS {}
 
 app.terminal = Terminal

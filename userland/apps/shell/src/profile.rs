@@ -15,9 +15,11 @@
 //! time without input after which the screens lock (`FoddiOS/lock`,
 //! `after=<minutes>`, 0 for never), which Settings writes.
 
+use core::fmt::Write;
+
 use foddi_gfx::theme::Appearance;
 use foddi_keymap::Layout;
-use foddi_locale::Lang;
+use foddi_locale::{Lang, Text};
 use libfoddi::fs::Mount;
 use libfoddi::println;
 
@@ -48,18 +50,12 @@ pub fn load(disk: &mut Option<Mount>) -> Option<(Lang, Name)> {
     m.close(f);
     let text = core::str::from_utf8(&buf[..n]).ok()?;
     let mut lang = Lang::English;
-    let mut name = Name { bytes: [0; 24], len: 0 };
+    let mut name = Name::new("");
     for line in text.lines() {
         if let Some(code) = line.strip_prefix("lang=") {
             lang = *Lang::ALL.iter().find(|l| l.code() == code.trim()).unwrap_or(&Lang::English);
         } else if let Some(n) = line.strip_prefix("name=") {
-            // Cut at a character boundary within 24 bytes.
-            let mut end = n.len().min(24);
-            while !n.is_char_boundary(end) {
-                end -= 1;
-            }
-            name.bytes[..end].copy_from_slice(&n.as_bytes()[..end]);
-            name.len = end;
+            name = Name::new(n);
         }
     }
     (name.len > 0).then_some((lang, name))
@@ -81,6 +77,39 @@ pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
         Ok(()) => println!("shell: profile saved"),
         Err(e) => println!("shell: profile not saved: error {e}"),
     }
+}
+
+/// Makes the user's folders, `Users/<name>/Desktop` and `Documents`: the
+/// places Windows programs see as `C:\Users\<name>` too (winrun leaves
+/// out of the name the same characters a folder cannot have).
+pub fn make_folders(disk: &mut Option<Mount>, name: &Name) {
+    let Some(m) = disk.as_mut() else { return };
+    let mut path = Text::<128>::new();
+    let _ = path.write_str("Users/");
+    let mut folder = Text::<24>::new();
+    for c in name.as_str().chars() {
+        if !c.is_control() && !"\\/:*?\"<>|".contains(c) {
+            let _ = folder.write_char(c);
+        }
+    }
+    let folder = folder.as_str().trim().trim_end_matches('.');
+    let _ = path.write_str(if folder.is_empty() { "User" } else { folder });
+    let mut made = make_folder(m, "Users") && make_folder(m, path.as_str());
+    for sub in ["Desktop", "Documents"] {
+        let mut p = Text::<160>::new();
+        let _ = write!(p, "{}/{sub}", path.as_str());
+        made = made && make_folder(m, p.as_str());
+    }
+    if made {
+        println!("shell: folders ready in {}", path.as_str());
+    } else {
+        println!("shell: cannot make the folders in {}", path.as_str());
+    }
+}
+
+/// Makes a folder unless it is there; true when it is.
+fn make_folder(m: &mut Mount, path: &str) -> bool {
+    m.open(path).or_else(|_| m.create(path, true)).map(|f| m.close(f)).is_ok()
 }
 
 /// The saved appearance, or the default one.

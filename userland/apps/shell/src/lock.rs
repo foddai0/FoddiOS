@@ -342,7 +342,9 @@ impl<'a> Lock<'a> {
             // The code is typed from paper: let the user read it.
             let secret = !(self.stage == Stage::Recover && i == 0);
             let hint = tr(lang, hints[i]);
-            self.fields[i].draw(c, &f.regular16, self.field(i), hint, secret, i == self.focus);
+            let focused = i == self.focus;
+            let (font, r) = (&f.regular16, self.field(i));
+            self.fields[i].draw(c, font, r, hint, secret, focused, focused);
         }
         let state = match (self.hover, self.pressed) {
             (Some(Target::Go), Some(Target::Go)) => State::Pressed,

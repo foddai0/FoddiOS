@@ -1371,6 +1371,11 @@ impl<'a> Desktop<'a> {
         println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
     }
 
+    /// Opens the Claude app, for a user who asked for it in the setup.
+    pub fn open_claude(&mut self, d: &Display) {
+        self.start_app(d, CLAUDE_APP);
+    }
+
     pub fn start_app(&mut self, d: &Display, index: usize) {
         self.start_app_for(d, index, None);
     }

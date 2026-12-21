@@ -67,6 +67,7 @@ impl Input {
 
     /// Draws the text in a field, the end of it when it is too long;
     /// `secret` shows dots instead.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         c: &mut Canvas,
@@ -75,6 +76,7 @@ impl Input {
         placeholder: &str,
         secret: bool,
         focused: bool,
+        caret: bool,
     ) {
         let mut dots = [0u8; 3 * MAX];
         let mut text = self.as_str();
@@ -90,7 +92,7 @@ impl Input {
             chars.next();
             text = chars.as_str();
         }
-        ui::text_field(c, font, r, text, placeholder, focused, focused);
+        ui::text_field(c, font, r, text, placeholder, focused, caret);
     }
 }
 

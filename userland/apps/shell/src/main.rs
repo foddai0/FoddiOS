@@ -141,6 +141,7 @@ fn main() -> i32 {
         Ok(()) => println!("shell: keyboard layout {}", layout.code()),
         Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
     }
+    let mut connect_claude = false;
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
             println!("shell: ready");
@@ -150,9 +151,19 @@ fn main() -> i32 {
             (lang, name)
         }
         None => {
-            let Some((lang, name)) = setup::run(&mut display, &fonts) else { return 1 };
-            profile::save(&mut disk, lang, &name);
-            (lang, name)
+            // The profile is gone or damaged but the password is there: ask
+            // for it before anything else.
+            if disk.is_some() && input::status().has_password {
+                println!("shell: no profile, but a password");
+                let user = setup::Name::new("FoddiOS");
+                let lang = foddi_locale::Lang::English;
+                if lock::run(&mut display, &fonts, lang, user).is_none() {
+                    return 1;
+                }
+            }
+            let Some(c) = setup::run(&mut display, &fonts, layout, &mut disk) else { return 1 };
+            connect_claude = c.connect_claude;
+            (c.lang, c.name)
         }
     };
     let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name, disk) {
@@ -163,5 +174,8 @@ fn main() -> i32 {
         }
     };
     desk.start_app(&display, 0);
+    if connect_claude {
+        desk.open_claude(&display);
+    }
     desk.run(&mut display)
 }
