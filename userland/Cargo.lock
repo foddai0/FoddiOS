@@ -58,6 +58,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "calendar"
+version = "1.0.0"
+dependencies = [
+ "foddi-calendar",
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-online",
+ "foddi-qr",
+ "libfoddi",
+]
+
+[[package]]
 name = "claude"
 version = "0.1.0"
 dependencies = [
@@ -178,6 +190,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-calendar"
+version = "0.1.0"
+dependencies = [
+ "foddi-json",
+ "foddi-locale",
+ "foddi-online",
+]
+
+[[package]]
 name = "foddi-chatapi"
 version = "0.1.0"
 dependencies = [
@@ -277,6 +298,16 @@ dependencies = [
  "foddi-crypto",
  "foddi-image",
  "foddi-json",
+]
+
+[[package]]
+name = "foddi-online"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-json",
+ "foddi-tls",
+ "libfoddi",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -833,6 +833,32 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   move:-2000,-2000 move:986,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
+# Calendar (A10, ADR-0092), on a disk that sends it to the stand-in services
+# of tools/calendar_standin.py. A reminder that came due while the computer
+# was off shows at the start. Calendar (content at 16,80) imports the .ics
+# file of the disk, connects a CalDAV account, renames an event of it and
+# takes one day out of a weekly one (both saved on the server), connects a
+# Microsoft account with a code and renames an event there, adds a
+# published calendar by its private address and makes a new event. The host
+# then checks what the server got, and that no password or private address
+# is on the disk.
+CALENDAR_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:1 dump:build/screen-reminder-$$fw.ppm app:calendar until:calendar:_ready wait:1 \
+  move:-2000,-2000 move:110,491 press release until:calendar_files_found wait:1 \
+  move:-2000,-2000 move:536,437 press release until:calendar:_imported wait:1 \
+  move:-2000,-2000 move:110,489 press release wait:1 move:-2000,-2000 move:500,479 press release wait:1 \
+  type:foddios.test:8457 tab type:anna tab type:$$calpw ret until:calendar:_account_connected,_2 until:synced until:synced wait:1 \
+  move:-2000,-2000 move:580,370 press release wait:1 dump:build/screen-calendar-event-$$fw.ppm ret wait:1 \
+  type:_alle_dieci ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:687,275 press release wait:1 delete wait:1 ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:110,585 press release wait:1 move:-2000,-2000 move:500,305 press release until:calendar:_a_sign-in_code wait:1 \
+  dump:build/screen-calendar-code-$$fw.ppm until:calendar:_account_connected,_1 until:synced wait:1 \
+  move:-2000,-2000 move:475,395 press release wait:1 ret wait:1 type:_online ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:110,651 press release wait:1 move:-2000,-2000 move:500,363 press release wait:1 \
+  type:foddios.test:8457/feed/private/basic.ics wait:0.5 ret until:calendar:_account_connected,_1 until:synced wait:1 \
+  dump:build/screen-calendar-week-$$fw.ppm n wait:1 type:Cena_con_Anna ret until:calendar:_event_saved wait:1 \
+  m until:calendar:_view_Month wait:1 dump:build/screen-calendar-$$fw.ppm
+
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
@@ -1419,6 +1445,23 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-map-$$fw.ppm has=6383c6 || exit 1; \
 	  mtype -i build/disk-apps-$$fw.img ::/FoddiOS/weather.conf | grep -q '^place=Cagliari|Sardegna, Italia|39.23|9.12' || { echo "weather.conf: no saved place"; exit 1; }; \
+	  cp $(DISK) build/disk-calendar-$$fw.img; mmd -i build/disk-calendar-$$fw.img ::/FoddiOS ::/FoddiOS/calendar; \
+	  calpw="$$(python3 -c 'import secrets; print("".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(12)))')"; \
+	  printf '%s' "$$calpw" > build/calendar-test-password; \
+	  : > build/calendar-test-server.log; \
+	  python3 tools/calendar_standin.py build/orario.ics build/calendar-reminders || exit 1; \
+	  mcopy -i build/disk-calendar-$$fw.img build/orario.ics ::/orario.ics; \
+	  mcopy -i build/disk-calendar-$$fw.img build/calendar-reminders ::/FoddiOS/calendar/reminders; \
+	  printf 'auto=0\nzone=Europe/Rome\n' | mcopy -i build/disk-calendar-$$fw.img - ::/FoddiOS/time.conf; \
+	  echo stand-in | mcopy -i build/disk-calendar-$$fw.img - ::/calendar-test-server; \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_SETTLE=3 QEMU_NET=1 QEMU_DISK=build/disk-calendar-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CALENDAR_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: notification: a calendar reminder" "calendar: ready (1 calendars, 0 accounts, test servers)" \
+	      "calendar: imported 5 events, replaced 0, skipped 0" "calendar: account connected, 2 calendars" "calendar: calendar 4 synced, 2 events" \
+	      "calendar: calendar 5 synced, 1 events" "calendar: change saved online in calendar 4" "calendar: a sign-in code is shown" \
+	      "calendar: calendar 7 synced, 1 events" "calendar: change saved online in calendar 7" "calendar: calendar 9 synced, 1 events" \
+	      "calendar: event saved" "calendar: view Month" || exit 1; \
+	  tools/check-calendar.sh build/disk-calendar-$$fw.img build/calendar-test-server.log "$$calpw" || exit 1; \
+	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 has=16a34a has=0ea5e9 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; mmd -i build/disk-sata-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-sata-$$fw.img - ::/FoddiOS/sharing; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  : > build/remote-check.flag; mcopy -o -i build/disk-sata-$$fw.img build/remote-check.flag ::/FoddiOS/remote-check || exit 1; \

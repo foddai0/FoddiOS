@@ -6,10 +6,12 @@
 //! bit on the shell's display notification; the shell then asks them for
 //! their state and turns what changed into a notification. Once a minute
 //! the shell also reads how the last backup went (the state file `backupd`
-//! writes after each run, ADR-0058) and tells a failed run once.
+//! writes after each run, ADR-0058) and tells a failed run once, and shows
+//! the reminders of the Calendar app, which keeps those of the next year in
+//! a file so that they come while it is closed (`apps/calendar`).
 //!
 //! A new notification shows as a card (a toast) above the right end of the
-//! taskbar. A click on the card opens Settings; its × closes it. Every
+//! taskbar. A click on the card opens Settings (Calendar for a reminder); its × closes it. Every
 //! notification also goes into a list, newest first, that the bell among
 //! the system icons opens; the bell carries a dot while there are
 //! notifications the user has not seen. The list keeps the last
@@ -43,6 +45,9 @@ const LIST_H: i32 = HEADER_H + KEEP as i32 * ROW_H + 8;
 /// backupd's plan and the state of its last run (ADR-0058).
 const BACKUP_PLAN: &str = "FoddiOS/backup/plan";
 const BACKUP_STATE: &str = "FoddiOS/backup/state";
+/// The Calendar app's reminders, by time: `<remind at>\t<start>\t<title>`,
+/// times in UTC seconds.
+const REMINDERS: &str = "FoddiOS/calendar/reminders";
 
 /// What a notification is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +62,69 @@ pub enum Kind {
     UpdateReady(Short),
     /// The last backup run failed (or reached none of its destinations).
     BackupFailed,
+    /// Something in the calendar is about to start.
+    Reminder(Reminder),
+}
+
+/// An event of the calendar: when it starts and the beginning of its title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reminder {
+    start: i64,
+    title: [u8; 64],
+    len: u8,
+}
+
+impl Reminder {
+    /// What fits on the card.
+    const CHARS: usize = 30;
+
+    /// A line of the reminders file, with the time to remind at.
+    fn parse(line: &str) -> Option<(i64, Reminder)> {
+        let mut f = line.splitn(3, '\t');
+        let at = f.next()?.parse().ok()?;
+        let start = f.next()?.parse().ok()?;
+        let mut r = Reminder { start, title: [0; 64], len: 0 };
+        let text = f.next()?;
+        for (i, c) in text.chars().filter(|c| !c.is_control()).enumerate() {
+            let c = if i == Self::CHARS { '…' } else { c };
+            let (from, n) = (r.len as usize, c.len_utf8());
+            if i > Self::CHARS || from + n > r.title.len() {
+                break;
+            }
+            c.encode_utf8(&mut r.title[from..]);
+            r.len += n as u8;
+        }
+        Some((at, r))
+    }
+
+    /// "15:00 Title", with the day when it is not today, without the time
+    /// at midnight (whole days).
+    fn text<'a>(&self, buf: &'a mut [u8; 96]) -> &'a str {
+        let zone = libfoddi::syscall::time_zone();
+        let now = time::local(zone, syscall::time_now_ms());
+        let t = time::local(zone, self.start.max(0) as u64 * 1000);
+        let mut len = 0;
+        let mut put = |b: &[u8]| {
+            let n = b.len().min(buf.len() - len);
+            buf[len..len + n].copy_from_slice(&b[..n]);
+            len += n;
+        };
+        let two = |n: u32| [b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8];
+        if (t.day, t.month) != (now.day, now.month) {
+            put(&two(t.day));
+            put(b"/");
+            put(&two(t.month));
+            put(b" ");
+        }
+        if (t.hour, t.minute) != (0, 0) {
+            put(&two(t.hour));
+            put(b":");
+            put(&two(t.minute));
+            put(b" ");
+        }
+        put(&self.title[..self.len as usize]);
+        core::str::from_utf8(&buf[..len]).unwrap_or("")
+    }
 }
 
 /// A short name (a version) that fits in a notification.
@@ -95,7 +163,7 @@ impl Kind {
         match self {
             Kind::DiskFailing(_) => color::danger(),
             Kind::DiskAttention(_) | Kind::UpdateFailed | Kind::BackupFailed => color::warning(),
-            Kind::UpdateReady(_) => color::primary(),
+            Kind::UpdateReady(_) | Kind::Reminder(_) => color::primary(),
         }
     }
 
@@ -105,6 +173,7 @@ impl Kind {
                 icons::CIRCLE_ALERT
             }
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
+            Kind::Reminder(_) => icons::CALENDAR,
         }
     }
 
@@ -131,6 +200,15 @@ impl Kind {
             Kind::BackupFailed => {
                 (tr(lang, "notice.backup.failed"), tr(lang, "notice.backup.failed.text"))
             }
+            Kind::Reminder(r) => (r.text(buf), tr(lang, "notice.reminder.text")),
+        }
+    }
+
+    /// What a click on it does.
+    fn click(self) -> Click {
+        match self {
+            Kind::Reminder(_) => Click::OpenCalendar,
+            _ => Click::OpenSettings,
         }
     }
 
@@ -143,6 +221,7 @@ impl Kind {
             Kind::UpdateFailed => ("update check failed", "", ""),
             Kind::UpdateReady(_) => ("update ready", "", ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
+            Kind::Reminder(_) => ("a calendar reminder", "", ""),
         };
         let mut len = 0;
         for part in [head, arg, tail] {
@@ -168,6 +247,8 @@ pub enum Click {
     Done,
     /// Open Settings.
     OpenSettings,
+    /// Open the Calendar app.
+    OpenCalendar,
 }
 
 pub struct Center {
@@ -190,6 +271,8 @@ pub struct Center {
     update_state: Option<update::State>,
     /// The end time of the failed backup run already told.
     backup_told: u64,
+    /// The reminders up to here were shown (UTC seconds; 0 at the start).
+    reminded: i64,
     hover_clear: bool,
     /// Uptime (ms) when a click outside closed the list: a click on the
     /// bell closes it this way, and must not open it again.
@@ -246,6 +329,7 @@ impl Center {
             told: (0, 0),
             update_state: None,
             backup_told: 0,
+            reminded: 0,
             hover_clear: false,
             dismissed_ms: 0,
         })
@@ -354,6 +438,52 @@ impl Center {
         self.backup_told = last;
         self.push(d, f, lang, Kind::BackupFailed);
         true
+    }
+
+    /// Shows the calendar's reminders that are due since the last look;
+    /// returns true when the list changed. The first look also shows those
+    /// that came while the computer was off, of events still to start.
+    pub fn check_reminders(
+        &mut self,
+        disk: &mut Option<Mount>,
+        d: &Display,
+        f: &Fonts,
+        lang: Lang,
+    ) -> bool {
+        let Some(m) = disk.as_mut() else { return false };
+        let now = (syscall::time_now_ms() / 1000) as i64;
+        // After the clock was set back, only what comes from now on.
+        let last = core::mem::replace(&mut self.reminded, now).min(now);
+        let Ok(file) = m.open(REMINDERS) else { return false };
+        let mut buf = [0u8; 1024];
+        let (mut at, mut kept) = (0, 0);
+        let mut changed = false;
+        'file: while let Ok(n) = m.read(&file, at, &mut buf[kept..]) {
+            if n == 0 {
+                break;
+            }
+            at += n as u64;
+            let end = kept + n;
+            let mut from = 0;
+            while let Some(len) = buf[from..end].iter().position(|&b| b == b'\n') {
+                let line = core::str::from_utf8(&buf[from..from + len]).unwrap_or("");
+                from += len + 1;
+                let Some((due, r)) = Reminder::parse(line) else { continue };
+                if due > now {
+                    // The file is in order: the rest is for later.
+                    break 'file;
+                }
+                if (last != 0 && due > last) || (last == 0 && r.start > now) {
+                    self.push(d, f, lang, Kind::Reminder(r));
+                    changed = true;
+                }
+            }
+            buf.copy_within(from..end, 0);
+            // A line longer than the buffer is not one of ours.
+            kept = if from == 0 && end == buf.len() { 0 } else { end - from };
+        }
+        m.close(file);
+        changed
     }
 
     /// Adds a notification and shows its card (unless the list is open, or
@@ -481,7 +611,7 @@ impl Center {
         y: i32,
     ) -> Option<Click> {
         if surface == self.toast.id {
-            self.showing?;
+            let kind = self.showing?;
             if !Self::card().contains(x, y) {
                 return None;
             }
@@ -491,8 +621,7 @@ impl Center {
             if close.contains(x, y) {
                 return Some(Click::Done);
             }
-            println!("shell: notification opens Settings");
-            return Some(Click::OpenSettings);
+            return Some(kind.click());
         }
         if surface != self.list.id || !self.list_open {
             return None;
@@ -504,10 +633,9 @@ impl Center {
             return Some(Click::Done);
         }
         let row = (0..KEEP).find(|&i| self.row_rect(i).contains(x, y));
-        if row.is_some_and(|i| self.entries[i].is_some()) {
+        if let Some(e) = row.and_then(|i| self.entries[i]) {
             self.set_list(d, f, lang, false);
-            println!("shell: notification opens Settings");
-            return Some(Click::OpenSettings);
+            return Some(e.kind.click());
         }
         None
     }
@@ -527,7 +655,11 @@ impl Center {
         let x = card.x + 54;
         f.semibold16.draw(&mut c, x, card.y + 30, title, color::foreground());
         f.regular14.draw(&mut c, x, card.y + 54, text, color::foreground());
-        f.regular14.draw(&mut c, x, card.y + 76, tr(lang, "notice.open_settings"), color::muted());
+        let open = match kind {
+            Kind::Reminder(_) => tr(lang, "notice.open_calendar"),
+            _ => tr(lang, "notice.open_settings"),
+        };
+        f.regular14.draw(&mut c, x, card.y + 76, open, color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
         let _ = d.set_glass(&self.toast, (glass.x, glass.y, glass.w, glass.h), round);

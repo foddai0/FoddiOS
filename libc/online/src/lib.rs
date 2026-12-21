@@ -7,7 +7,11 @@
 
 extern crate alloc;
 
+#[cfg(feature = "system")]
+pub mod net;
 pub mod oauth;
+#[cfg(feature = "system")]
+pub mod worker;
 pub mod xml;
 
 use alloc::format;

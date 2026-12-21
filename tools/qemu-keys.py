@@ -6,6 +6,8 @@ Used by tools/qemu-test.sh (QEMU_KEYS).
 Usage: qemu-keys.py <monitor-socket> <serial-log> <marker> <action>...
 Actions:
   a, shift-a, ret, spc, backspace ...  a key (QEMU `sendkey` names)
+  type:TEXT       types TEXT on the US layout: letters, digits and . , : / -
+                  (_ is a space)
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
   dclick          double click with the left button
@@ -42,10 +44,14 @@ import time
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
 KEY_NAMES = {"-": "minus"}
+TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "/": "slash", "_": "spc"}
 
 
 def expand(action):
-    """`app:ID` becomes the keys that open it through the Start menu."""
+    """`app:ID` becomes the keys that open it through the Start menu,
+    `type:TEXT` the keys of its letters."""
+    if action.startswith("type:"):
+        return [TYPED.get(c, f"shift-{c.lower()}" if c.isupper() else c) for c in action[5:]]
     if not action.startswith("app:"):
         return [action]
     app = action[4:]

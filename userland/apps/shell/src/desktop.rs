@@ -478,6 +478,9 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no notification centre: error {e}"))
                 .ok();
         desk.check_notices(d, TIMER_DISKS | TIMER_UPDATES);
+        if let Some(n) = &mut desk.notices {
+            n.check_reminders(&mut desk.disk, d, desk.fonts, desk.lang);
+        }
         desk.health =
             HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, geom.card_space(), TIMER_HEALTH)
                 .map_err(|e| println!("shell: no health card: error {e}"))
@@ -1208,9 +1211,18 @@ impl<'a> Desktop<'a> {
             if click.is_some() {
                 self.draw_bar(d);
             }
-            if let Some(Click::OpenSettings) = click
-                && let Some(i) = APPS.iter().position(|a| a.program == "settings")
-            {
+            let app = match click {
+                Some(Click::OpenSettings) => {
+                    println!("shell: notification opens Settings");
+                    "settings"
+                }
+                Some(Click::OpenCalendar) => {
+                    println!("shell: notification opens Calendar");
+                    "calendar"
+                }
+                _ => return true,
+            };
+            if let Some(i) = APPS.iter().position(|a| a.program == app) {
                 self.set_menu(d, false);
                 self.open_app(d, i);
             }
@@ -2012,10 +2024,12 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
-                if let Some(n) = &mut self.notices
-                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
-                {
-                    self.draw_bar(d);
+                if let Some(n) = &mut self.notices {
+                    let backup = n.check_backup(&mut self.disk, d, self.fonts, self.lang);
+                    let events = n.check_reminders(&mut self.disk, d, self.fonts, self.lang);
+                    if backup || events {
+                        self.draw_bar(d);
+                    }
                 }
             }
             if bits & TIMER_WALL != 0 {

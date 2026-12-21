@@ -55,6 +55,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   digits that the Makefile makes for each run and also puts on the test
   disk; nothing is kept after the helper stops. Both refuse an upload that
   holds the test files' plain text.
+- HTTPS on TCP 127.0.0.1:8457: stand-in calendar services for the Calendar
+  app: CalDAV, a published calendar and Microsoft Graph
+  (tools/calendar_standin.py).
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -1320,6 +1323,8 @@ import io
 import secrets
 import tarfile
 
+from calendar_standin import CalendarHandler
+
 REGISTRY_TOKENS = {}
 
 
@@ -1465,6 +1470,7 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
 
 
 threading.Thread(target=https_server, args=(8456, "ec", RegistryHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8457, "ec", CalendarHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

@@ -1,7 +1,7 @@
 //! The iCalendar text format (RFC 5545): unfolding and folding, content
 //! lines with parameters, escaped text, dates.
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -191,7 +191,7 @@ pub fn duration(s: &str) -> Option<i64> {
 }
 
 /// Where the zones of a file are looked up.
-pub(crate) struct Zones(Vec<Rc<Custom>>);
+pub(crate) struct Zones(Vec<Arc<Custom>>);
 
 impl Zones {
     fn find(&self, id: &str) -> Tz {
@@ -440,7 +440,7 @@ pub fn parse(text: &str, private: bool) -> Result<File, Error> {
                     if n == "VTIMEZONE"
                         && let Some(z) = zone(b)
                     {
-                        zones.0.push(Rc::new(z));
+                        zones.0.push(Arc::new(z));
                     }
                 },
                 |_| {},

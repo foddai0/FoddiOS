@@ -5,6 +5,12 @@ edition = "2024"
 description = "FoddiOS online accounts: HTTPS requests to any host, OAuth 2.0 device sign-in (RFC 8628) and a small XML reader"
 publish = false
 
+[features]
+# The connection itself, for programs that run on FoddiOS.
+system = ["dep:libfoddi", "dep:foddi-tls"]
+
 [dependencies]
 foddi-json = { path = "../json" }
 foddi-crypto = { path = "../crypto" }
+foddi-tls = { path = "../tls", optional = true }
+libfoddi = { path = "../libfoddi", optional = true }

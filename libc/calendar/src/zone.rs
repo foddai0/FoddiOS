@@ -2,7 +2,7 @@
 //! wall-clock time everywhere), one of the zones FoddiOS knows, or one the
 //! file itself describes (`VTIMEZONE`).
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use foddi_locale::time::{Dst, Zone};
@@ -14,7 +14,7 @@ pub enum Tz {
     Floating,
     Utc,
     Zone(Zone),
-    Custom(Rc<Custom>),
+    Custom(Arc<Custom>),
 }
 
 impl PartialEq for Tz {
