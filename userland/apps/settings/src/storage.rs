@@ -42,6 +42,8 @@ pub enum Action {
     Repair,
     /// Second click of Format or Delete.
     Confirm,
+    /// The other second click of Format: with FoddiFS (ADR-0090).
+    ConfirmFoddifs,
     Cancel,
 }
 
@@ -125,6 +127,12 @@ impl Page {
         if self.confirm.is_some() {
             out[0] = Action::Confirm;
             out[1] = Action::Cancel;
+            // USB disks stay readable by other computers.
+            if self.confirm == Some(Action::Format) && disk.flags & stg::DISK_REMOVABLE == 0 {
+                out[1] = Action::ConfirmFoddifs;
+                out[2] = Action::Cancel;
+                return 3;
+            }
             return 2;
         }
         if disk.flags & stg::DISK_GPT == 0 {
@@ -178,6 +186,7 @@ fn label_key(a: Action, confirm: Option<Action>) -> &'static str {
         Action::Repair => "settings.storage.repair",
         Action::Confirm if confirm == Some(Action::Delete) => "settings.storage.confirm_delete",
         Action::Confirm => "settings.storage.confirm_format",
+        Action::ConfirmFoddifs => "settings.storage.confirm_foddifs",
         Action::Cancel => "settings.storage.cancel",
     }
 }
@@ -202,6 +211,7 @@ fn kind_key(kind: u64) -> &'static str {
     match kind {
         stg::KIND_FREE => "settings.storage.kind.free",
         stg::KIND_FAT32 => "settings.storage.kind.fat32",
+        stg::KIND_FODDIFS => "settings.storage.kind.foddifs",
         stg::KIND_EFI => "settings.storage.kind.efi",
         stg::KIND_MIRROR => "settings.storage.kind.mirror",
         _ => "settings.storage.kind.other",
@@ -211,7 +221,7 @@ fn kind_key(kind: u64) -> &'static str {
 fn kind_color(kind: u64) -> Color {
     match kind {
         stg::KIND_FREE => color::control_border(),
-        stg::KIND_FAT32 => color::primary(),
+        stg::KIND_FAT32 | stg::KIND_FODDIFS => color::primary(),
         stg::KIND_EFI => Color::hex(0x8b5cf6),
         stg::KIND_MIRROR => Color::hex(0x14b8a6),
         _ => Color::hex(0x5b8def),
@@ -532,7 +542,7 @@ impl Settings<'_> {
                 page.confirm = None;
                 return;
             }
-            (Action::Confirm, Some(i)) => match page.confirm.take() {
+            (Action::Confirm | Action::ConfirmFoddifs, Some(i)) => match page.confirm.take() {
                 Some(Action::Delete) => page.storage.delete(disk, i.entry).map(|()| {
                     println!(
                         "settings: storage: deleted partition {} on disk {}",
@@ -544,7 +554,12 @@ impl Settings<'_> {
                     // "DATA 1", "DATA 2": the label tells volumes apart.
                     let mut l = Text::<16>::new();
                     let _ = write!(l, "{label} {}", i.entry + 1);
-                    page.storage.format(disk, i.entry, l.as_str()).map(|v| {
+                    let fs = if a == Action::ConfirmFoddifs {
+                        stg::FORMAT_FODDIFS
+                    } else {
+                        stg::FORMAT_FAT32
+                    };
+                    page.storage.format_as(disk, i.entry, l.as_str(), fs).map(|v| {
                     println!(
                         "settings: storage: formatted partition {} on disk {}, mounted as /vol{v}",
                         i.entry + 1,

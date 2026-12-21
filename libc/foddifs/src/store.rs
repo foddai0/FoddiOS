@@ -204,6 +204,8 @@ pub struct Store<D: Device> {
     /// Writing failed: what is on the disk is still good, but nothing more
     /// is written.
     pub failed: bool,
+    /// Transactions taken from the journal when the volume was opened.
+    pub replayed: u64,
 }
 
 impl<D: Device> Store<D> {
@@ -261,6 +263,7 @@ impl<D: Device> Store<D> {
             node_hint: first,
             data_hint,
             failed: false,
+            replayed: 0,
         }
     }
 
@@ -341,6 +344,7 @@ impl<D: Device> Store<D> {
             }
             self.committed = State::get(&record[32..]);
             self.journal_at += count;
+            self.replayed += 1;
         }
         Ok(())
     }

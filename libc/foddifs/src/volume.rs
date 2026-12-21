@@ -390,6 +390,11 @@ impl<D: Device> Volume<D> {
         self.store.sb.label()
     }
 
+    /// Transactions that were taken from the journal at mount.
+    pub fn replayed(&self) -> u64 {
+        self.store.replayed
+    }
+
     /// The device, for the server's own needs.
     pub fn device(&mut self) -> &mut D {
         &mut self.store.dev
@@ -407,6 +412,12 @@ impl<D: Device> Volume<D> {
     pub fn sync(&mut self) -> Result<(), Error> {
         self.store.commit()?;
         if core::mem::take(&mut self.lost) { Err(Error::Io) } else { Ok(()) }
+    }
+
+    /// Commits what is open without telling: an error is kept for the next
+    /// [`Volume::sync`], whose caller can do something about it.
+    pub fn commit_quietly(&mut self) {
+        self.lost |= self.store.is_changed() && self.store.commit().is_err();
     }
 
     /// Whether changes wait for a [`Volume::sync`].

@@ -208,6 +208,10 @@ name = "foddi-fatfmt"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-foddifs"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-frd"
 version = "0.1.0"
 
@@ -337,6 +341,15 @@ version = "0.1.0"
 [[package]]
 name = "foddi-winapps"
 version = "0.1.0"
+
+[[package]]
+name = "foddifs"
+version = "0.1.0"
+dependencies = [
+ "foddi-foddifs",
+ "foddi-locale",
+ "libfoddi",
+]
 
 [[package]]
 name = "games"
@@ -577,6 +590,7 @@ name = "storaged"
 version = "0.1.0"
 dependencies = [
  "foddi-fatfmt",
+ "foddi-foddifs",
  "foddi-part",
  "libfoddi",
 ]

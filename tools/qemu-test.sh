@@ -13,6 +13,7 @@
 #   log path in $SERIAL_LOG) that must exit 0.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
 #   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
+#   QEMU_CUT=1 kills QEMU at once at the end of a "timeout" run, as a power cut would.
 #   QEMU_AUDIO=<file.wav> adds an Intel HD Audio controller (QEMU_AUDIO_CTRL=ich9-intel-hda for the ICH9
 #   one) with two codecs: a line-out one recorded into the WAV file, and a duplex one whose line in
 #   records silence (QEMU has no file input).
@@ -72,12 +73,12 @@ elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
 else
     QEMU_ARGS+=(-cdrom "$ISO" -boot d)
 fi
+# snapshot=on: writes (e.g. OVMF saving its variables) never reach the
+# disk images, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
+SNAPSHOT=on
+[[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
-    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
-    # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
-    SNAPSHOT=on
-    [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
     QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT,discard=unmap")
     if [[ -n "${QEMU_RAID:-}" ]]; then
         # Virtual disk 0 of a MegaRAID controller; QEMU_DISK2 becomes
@@ -93,7 +94,7 @@ fi
 if [[ -n "${QEMU_DISK2:-}" ]]; then
     # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
     # boots from it.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on},discard=unmap")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=$SNAPSHOT,discard=unmap")
     if [[ -n "${QEMU_RAID:-}" ]]; then
         DEV2=(-device scsi-hd,drive=disk1,bus=raid.0,scsi-id=1)
     elif [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
@@ -124,7 +125,7 @@ fi
 if [[ -n "${QEMU_DISK3:-}" ]]; then
     # A third SATA disk; QEMU_DISK3_MODEL sets its model name.
     # QEMU_DISK3_SSD=1 makes it report itself as an SSD (no rotation).
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on},discard=unmap")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=$SNAPSHOT,discard=unmap")
     QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}${QEMU_DISK3_SSD:+,rotation_rate=1}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
@@ -233,6 +234,8 @@ if [[ "$EXPECT" == "timeout" ]]; then
         if [[ $all -eq 1 ]]; then
             sleep "${QEMU_SETTLE:-1}"
             EARLY=1
+            # QEMU_CUT=1: a power cut, in the middle of whatever QEMU does.
+            [[ -n "${QEMU_CUT:-}" ]] && pkill -KILL -P "$QEMU_PID"
             kill "$QEMU_PID" 2>/dev/null
             break
         fi

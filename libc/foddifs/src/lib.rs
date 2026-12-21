@@ -85,8 +85,15 @@ pub trait Device {
     }
 }
 
-/// True if a partition that starts with `first` (512 bytes or more) holds
-/// a FoddiFS volume.
-pub fn is_foddifs(first: &[u8]) -> bool {
-    Super::decode(first).is_some()
+/// Sectors at the start of a volume that [`find`] looks at.
+pub const PROBE_SECTORS: usize = BLOCK / 512 + 1;
+
+/// The volume that begins with the [`PROBE_SECTORS`] sectors `start`, if it
+/// is a FoddiFS one: from its first superblock, or from the second when the
+/// first was lost and nothing else (a boot sector) took its place.
+pub fn find(start: &[u8]) -> Option<Super> {
+    Super::decode(start.get(..512)?).or_else(|| {
+        let taken = start[510..512] == [0x55, 0xaa];
+        if taken { None } else { Super::decode(start.get(BLOCK..BLOCK + 512)?) }
+    })
 }

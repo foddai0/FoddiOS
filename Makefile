@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
 
 all: iso
 
@@ -848,7 +848,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
-# formats both, then opens Files and both new volumes from its sidebar.
+# formats one as FAT32 and the other as FoddiFS, then opens Files and both new volumes from its sidebar.
 STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
@@ -862,8 +862,8 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
   move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/ui-3.ppm \
   move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_1 wait:0.5 \
-  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 \
-  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/screen-foddifs-$$fw.ppm \
+  move:-2000,-2000 move:590,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
   move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
   move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
   move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
@@ -939,6 +939,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
+	@$(MAKE) --no-print-directory test-foddifs
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
@@ -1576,7 +1577,7 @@ test-boot-devices: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "settings: page storage" "settings: storage: disk 2" \
 	        "storaged: new GPT on disk 2 (524288 sectors)" "storaged: created partition 1 'Dati' on disk 2: sectors 2048..264157" \
 	        "storaged: created partition 2 'Dati' on disk 2: sectors 264192..524254" \
-	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
+	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FoddiFS 'DATI 2'" \
 	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
 	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" \
 	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" \
@@ -1587,8 +1588,7 @@ test-boot-devices: test-deps
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
-	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
-	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
+	    fsck.fat -n build/scratch-ui-1.img || exit 1; \
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
@@ -1957,6 +1957,41 @@ test-readonly: $(DISK)
 	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
 	  fi; \
 	done
+
+# FoddiFS (ADR-0090): disk-check makes volumes on empty disks, checks them
+# and writes a file until QEMU is killed in the middle of it; the next
+# boot must find everything that was synced, whole. Two boots a firmware.
+FODDIFS_DISKS = QEMU_DISK_RW=1 QEMU_DISK2=build/journal-$$fw.img QEMU_DISK2_MODEL="FoddiOS journal" \
+	QEMU_DISK3=build/journal2-$$fw.img QEMU_DISK3_MODEL="FoddiOS second journal" QEMU_IDLE_TIMEOUT=180
+test-foddifs:
+	@cp $(ISO) build/test/foddifs.iso
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  : > build/journal-$$fw.img; truncate -s 256M build/journal-$$fw.img; \
+	  : > build/journal2-$$fw.img; truncate -s 160M build/journal2-$$fw.img; \
+	  $(FODDIFS_DISKS) QEMU_CUT=1 tools/qemu-test.sh build/test/foddifs.iso $$fw timeout \
+	    "storaged: formatted partition 1 on disk 1 as FoddiFS 'Archivio'" "foddifs: volume on disk 1 at sector 2048 mounted, " \
+	    "disk-check: journal: files and folders ok, 5 GiB file ok" "disk-check: journal: permissions ok" \
+	    "disk-check: journal: snapshots ok" "disk-check: journal: change of filesystem ok" "disk-check: journal: mirror ok" \
+	    "disk-check: journal: before the cut: 0 problem(s), 0 block(s) lost" "disk-check: journal: synced 64" || exit 1; \
+	  cut=$$(sed -n 's/.*journal: synced \([0-9]*\).*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
+	  $(FODDIFS_DISKS) tools/qemu-test.sh build/test/foddifs.iso $$fw timeout \
+	    "disk-check: journal: after the cut: 0 problem(s), 0 block(s) lost" "disk-check: journal: done" || exit 1; \
+	  found=$$(sed -n 's/.*journal: found \([0-9]*\) whole.*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
+	  [ "$$found" -ge "$$cut" ] || { echo "FAIL: $$cut chunks were synced, $$found found after the cut"; exit 1; }; \
+	  echo "    $$fw: power cut after $$cut synced chunks, $$found found whole"; \
+	done
+
+# The same with one file of 5 GiB, cut at about 3.2 GiB, finished on the
+# next boot and read back in full. Not part of `make test`: it takes some
+# minutes and leaves an image of 5 GB in build/.
+test-foddifs-5g:
+	@cp $(ISO) build/test/foddifs-5g.iso; : > build/journal-5g.img; truncate -s 7G build/journal-5g.img
+	QEMU_CUT=1 QEMU_DISK_RW=1 QEMU_DISK2=build/journal-5g.img QEMU_DISK2_MODEL="FoddiOS journal 5G" QEMU_IDLE_TIMEOUT=2400 \
+	  tools/qemu-test.sh build/test/foddifs-5g.iso bios timeout "disk-check: journal: synced 53248"
+	QEMU_DISK_RW=1 QEMU_DISK2=build/journal-5g.img QEMU_DISK2_MODEL="FoddiOS journal 5G" QEMU_IDLE_TIMEOUT=3000 \
+	  tools/qemu-test.sh build/test/foddifs-5g.iso bios timeout "disk-check: journal: after the cut: 0 problem(s), 0 block(s) lost" \
+	    "disk-check: journal: after the end of the file: 0 problem(s), 0 block(s) lost" \
+	    "disk-check: journal: 5 GiB file complete and intact" "disk-check: journal: done"
 
 # Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
 # and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
