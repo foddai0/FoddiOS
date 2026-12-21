@@ -5,8 +5,9 @@
 //!
 //! Changes are collected and made permanent together: at most a second
 //! after the first of them, when a file that was written is closed, when a
-//! client leaves and when one asks (`FS_SYNC`). A power cut loses at most
-//! what came after, and never part of a change.
+//! client leaves and when one asks (`FS_SYNC`). A power cut loses what
+//! came after; the volume stays consistent, though a file being written may
+//! be part new and part old.
 //!
 //! Capabilities: 0 = the endpoint to serve (receive), 1 = the block
 //! endpoint. Start arguments (from `storaged`): the disk (from 1), the

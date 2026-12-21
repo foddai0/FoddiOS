@@ -450,7 +450,9 @@ impl Settings<'_> {
         };
         if let Some((key, err)) = note {
             let tint = if err { color::warning() } else { color::muted() };
-            f.regular14.draw_wrapped(c, CONTENT_X, ACTIONS_Y - 22, CONTENT_W, 20, tr(l, key), tint);
+            // The note about formatting takes two lines.
+            let y = ACTIONS_Y - if key == "settings.storage.format_note" { 42 } else { 22 };
+            f.regular14.draw_wrapped(c, CONTENT_X, y, CONTENT_W, 20, tr(l, key), tint);
         }
         let mut acts = [(Action::Cancel, Rect::new(0, 0, 0, 0)); 3];
         let n = self.action_rects(&mut acts);
@@ -499,6 +501,7 @@ impl Settings<'_> {
         let page = &mut self.storage;
         let disk = page.disk;
         let item = page.selected();
+        let formatting = page.confirm == Some(Action::Format);
         let result = match (a, item) {
             (Action::NewTable, _) => page.storage.new_table(disk).map(|()| {
                 println!("settings: storage: new partition table on disk {}", disk + 1);
@@ -575,7 +578,14 @@ impl Settings<'_> {
             Ok(()) => None,
             Err(e) => {
                 println!("settings: storage: refused: error {e}");
-                Some(("settings.storage.failed", true))
+                Some((
+                    if formatting {
+                        "settings.storage.format_failed"
+                    } else {
+                        "settings.storage.failed"
+                    },
+                    true,
+                ))
             }
         };
         page.item = None;

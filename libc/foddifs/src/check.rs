@@ -185,7 +185,8 @@ impl<D: Device> Volume<D> {
                 seen.entry(key.ino).or_default().entries += names.len() as u64;
                 for (ino, name) in names {
                     if self.hash(&name) != key.off {
-                        report.problem(format!("'{name}' is filed under another name"));
+                        report
+                            .problem(format!("a name of inode {ino} is filed under another name"));
                     }
                     let s = seen.entry(ino).or_default();
                     s.names += 1;

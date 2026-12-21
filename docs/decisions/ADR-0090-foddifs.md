@@ -33,29 +33,40 @@ On the disk (little endian, blocks of 4 KiB, 4 MiB to 16 TiB):
   in one place), extents, snapshots and removed files still open. A pointer to
   a node carries its block, the transaction that wrote it and its CRC-32C;
   an extent carries a CRC-32C for each of its blocks. A block that is not
-  what was written is reported as an error, never handed out as data.
+  what was written is reported as an error instead of being handed out as
+  data. A CRC finds accidental damage, not tampering.
 - **Nothing in use is overwritten.** A change writes new nodes and new data
   to free blocks. A *commit* writes them, empties the disk's cache, writes
   one journal record (the new root, the blocks taken and let go) and
   empties the cache again. Blocks let go can be used only after that. The
   bitmap and a superblock are written in place only at a *checkpoint*, when
   the journal is full or the volume is unmounted; mounting replays the
-  journal. A power cut at any point leaves the last commit, whole.
+  journal. A power cut at any point leaves the last commit, whole, provided
+  that the disk honours its flush command and writes a 512-byte sector
+  whole. A damaged journal record ends the replay there: later commits are
+  lost, and this is not reported yet.
 - **When changes become permanent**: when a written file is closed, when a
   client leaves, when one asks (`FS_SYNC`), and at most a second after the
-  first change otherwise. A power cut loses at most what came after.
-- **Disk caches.** The block protocol gets `FLUSH` (10), in all drivers, the
-  mirror and the multiplexer. The virtio driver keeps flushing after each
-  write for clients that never send it (`fat`), as the host did for it before.
+  first change otherwise; also when a transaction grows large. A power cut
+  loses what came after. The volume is consistent, a file may not be: one
+  that was being overwritten can be part new and part old, and cutting or
+  removing a very long file takes several commits.
+- **Disk caches.** The block protocol gets `FLUSH` (10), in the drivers, the
+  mirror and the multiplexer. `megaraid` is the exception: it answers
+  success without flushing and relies on the controller's own cache policy,
+  which it does not check. The virtio driver keeps flushing after each
+  write for clients that never send it (`fat`), as the host did for it
+  before.
 - **Snapshots** are kept roots: making one takes no space and no time. They
   are read under `.snapshots/<name>`, can be deleted (blocks that only
   that snapshot used are found by walking the other trees) and the whole volume
   can go back to one.
 - **Permissions**: owner, group, nine mode bits and an access list of up to
-  32 users and groups for each file. The server stores and serves them; the
-  servers that know the user (`smbd`, `nfsd`) are to enforce them, which is
-  a later step (docs/BACKLOG.md). Until then FoddiFS volumes are shared
-  under the same rules as FAT32 ones (ADR-0067).
+  32 users and groups for each file. They are stored and served only: no
+  request is refused because of them today, for local programs or for
+  network shares. The servers that know the user (`smbd`, `nfsd`) are to
+  enforce them in a later step (docs/BACKLOG.md); until then FoddiFS
+  volumes are shared under the same rules as FAT32 ones (ADR-0067).
 - **Names** follow FAT's rules (any case finds a file, its case is kept), so
   programs see no difference between volumes.
 - **FAT32 stays the default** and is needed for `/boot`-like partitions, USB
@@ -93,14 +104,29 @@ On the disk (little endian, blocks of 4 KiB, 4 MiB to 16 TiB):
 
 ## Prior art and patents
 Copy-on-write trees, checksums in parent pointers, snapshots as kept
-roots and write-ahead logs are described in published papers from the
-1990s and 2000s. Early patents on snapshots by kept roots (filed in the
-1990s) are past their 20-year term. This is a reading of public
-information, not a legal opinion; the format is ours to change if a
-problem is ever pointed out.
+roots and write-ahead logs are described in published papers, for example
+O. Rodeh, "B-trees, Shadowing, and Clones" (2008). Some ideas are common to
+other copy-on-write filesystems: one tree ordered by inode, kind and offset
+and a list of removed files still open, as in Btrfs; birth transactions
+in pointers, as in ZFS. The layout and the code are our own; no code of
+theirs was used.
+
+Early patents on snapshots by kept roots (filed in the 1990s) are past
+their term. Later patents exist and have not been cleared: this needs a
+lawyer before any commercial step (docs/BACKLOG.md, LEG14). Until then the
+design keeps to these rules, and a change to any of them needs a new
+review:
+- no field that names the checksum function in pointers or extents;
+- no list, kept per snapshot, of the blocks freed since;
+- no writable clones.
 
 ## Consequences
 - A disk formatted as FoddiFS can be read only by FoddiOS; Settings says so.
+- It is new code: users are told to keep a backup.
+- A removed or changed file stays readable in the snapshots made before.
+  Deleting a snapshot, or formatting, does not erase the blocks, and the
+  volume is not encrypted. Any program that can open the volume can make,
+  delete and go back to snapshots; none of FoddiOS's own does yet.
 - The bitmap is in memory: 32 MiB for each TiB.
 - Each volume's server uses more memory than `fat`, and random overwrites
   fragment files; there is no defragmentation (`FRAGMENTATION` and `DEFRAG`

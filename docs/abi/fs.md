@@ -103,7 +103,7 @@ Requests 14 and 15 answer `EINVAL`. Requests 18–22 are its own.
 | 6 `HEALTH` | – | self-monitoring (`fs::Health`: SMART for SATA, the health log page for NVMe); `ENOSYS` without it |
 | 7 `IDENTIFY` | – | `data[0]` media (0 unknown, 1 hard disk, 2 SSD, 3 NVMe, 4 virtual, 5 USB, 6 mirror) \| features << 8 (1 TRIM, 2 self-monitoring) \| rpm << 32; `data[1..4]` serial (20 bytes); `data[4]` firmware (8 bytes) (`fs::Identity`) |
 | 8 `TRIM` | `data[0]` first sector, `data[1]` count | – (the sectors' contents are no longer needed: ATA DATA SET MANAGEMENT, NVMe Dataset Management, virtio discard; `ENOSYS` when the disk cannot) |
-| 10 `FLUSH` | – | – (every write answered before is on the disk itself, not in its cache; ATA FLUSH CACHE, NVMe Flush, SCSI SYNCHRONIZE CACHE, virtio flush) |
+| 10 `FLUSH` | – | – (every write answered before is on the disk itself, not in its cache; ATA FLUSH CACHE, NVMe Flush, SCSI SYNCHRONIZE CACHE, virtio flush; `megaraid` answers success without flushing) |
 
 `fat` defragments a file by copying it into a free run of clusters large
 enough for all of it, linking the run, pointing the directory entry at it
