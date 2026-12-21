@@ -288,6 +288,9 @@ struct Server {
     remote_pending: [Option<Output>; MAX_OUTPUTS],
     remote_pending_ring: u64,
     /// The machine's own screens while the desktop is on remote ones.
+    /// Places of screens kept by [`OUTPUT_CONFIGURE`] calls that said more
+    /// would follow.
+    staged: Option<[Option<Output>; MAX_OUTPUTS]>,
     local_outputs: Option<[Option<Output>; MAX_OUTPUTS]>,
     /// Eased pointer movement between screens.
     ease: bool,
@@ -503,10 +506,26 @@ impl Server {
 
     /// Moves the `n`-th output to (x, y) and optionally makes it primary.
     /// Screens may not overlap and must all be connected by touching edges.
-    fn configure(&mut self, n: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
+    /// With `more` the place is only kept, until the call without it.
+    fn configure(
+        &mut self,
+        n: usize,
+        x: i32,
+        y: i32,
+        primary: bool,
+        more: bool,
+    ) -> Result<(), i64> {
         let slot =
             self.outputs.iter().enumerate().filter(|(_, o)| o.is_some()).nth(n).ok_or(EINVAL)?.0;
+        // What was kept for later calls is for the screens there were then.
+        let sizes = |o: &[Option<Output>; MAX_OUTPUTS]| o.map(|o| o.map(|o| (o.rect.w, o.rect.h)));
+        let staged = self.staged.take().filter(|s| sizes(s) == sizes(&self.outputs));
         let mut new = self.outputs;
+        for (new, staged) in new.iter_mut().zip(staged.iter().flatten()) {
+            if let (Some(new), Some(staged)) = (new, staged) {
+                (new.rect, new.primary) = (staged.rect, staged.primary);
+            }
+        }
         let o = new[slot].as_mut().unwrap();
         o.rect = Rect::new(x, y, o.rect.w, o.rect.h);
         if primary {
@@ -514,6 +533,10 @@ impl Server {
                 o.primary = false;
             }
             new[slot].as_mut().unwrap().primary = true;
+        }
+        if more {
+            self.staged = Some(new);
+            return Ok(());
         }
         if !valid_layout(&new) {
             return Err(EINVAL);
@@ -1868,7 +1891,8 @@ impl Server {
             }
             OUTPUT_CONFIGURE if system => {
                 let (x, y) = unpack(msg.data[1]);
-                self.configure(msg.data[0] as usize, x, y, msg.data[2] & 1 != 0)?;
+                let (primary, more) = (msg.data[2] & 1 != 0, msg.data[2] & 2 != 0);
+                self.configure(msg.data[0] as usize, x, y, primary, more)?;
             }
             POINTER_EASE if system => {
                 self.ease = msg.data[0] & 1 != 0;
@@ -2162,6 +2186,7 @@ fn main() -> i32 {
         gpu: None,
         remote_pending: [None; MAX_OUTPUTS],
         remote_pending_ring: 0,
+        staged: None,
         local_outputs: None,
         ease: true,
         fonts: Fonts::load(),

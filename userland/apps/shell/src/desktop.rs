@@ -403,6 +403,8 @@ pub struct Desktop<'a> {
     win_count: usize,
     /// The lock screen, while the screens are locked.
     lock: Option<Lock<'a>>,
+    /// The sizes of the screens when their arrangement was last put back.
+    screen_sizes: [(i32, i32); MAX_OUTPUTS],
     /// The user asked to lock (done once the event is handled).
     lock_wanted: bool,
     /// The capability to `authd` that Settings gets.
@@ -472,6 +474,7 @@ impl<'a> Desktop<'a> {
             win,
             win_count,
             lock: None,
+            screen_sizes: libfoddi::screens::sizes(&outputs),
             lock_wanted: false,
             auth_settings: ipc::cap_mint(
                 crate::AUTHD,
@@ -629,6 +632,11 @@ impl<'a> Desktop<'a> {
 
     /// Screens were added or rearranged: follow the main one.
     fn outputs_changed(&mut self, d: &mut Display) {
+        // Other screens than before: they may have a saved arrangement.
+        let sizes = libfoddi::screens::sizes(&d.outputs());
+        if core::mem::replace(&mut self.screen_sizes, sizes) != sizes {
+            profile::restore_screens(&mut self.disk, d);
+        }
         let outputs = d.outputs();
         let Some(p) = outputs.iter().flatten().find(|o| o.primary).copied() else { return };
         self.set_menu(d, false);

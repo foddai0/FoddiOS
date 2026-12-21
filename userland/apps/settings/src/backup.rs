@@ -616,10 +616,20 @@ impl Settings<'_> {
             return;
         }
         // The whole data disk, but not the backups and restores kept on it.
-        let mut req = Text::<1024>::new();
+        let mut req = Text::<1536>::new();
         let _ = write!(req, "{pass}\nname System\nsource /disk\nexclude {RESTORE_DIR}\n");
         // Keys that only work on this computer stay out of the backups.
-        let _ = req.write_str("exclude /disk/FoddiOS/claude-key\nexclude /disk/FoddiOS/tls\n");
+        for file in [
+            "claude-key",
+            "agent-keys.bin",
+            "tls",
+            "device-key",
+            "user-keys",
+            "user-keys.new",
+            "secrets",
+        ] {
+            let _ = writeln!(req, "exclude /disk/FoddiOS/{file}");
+        }
         for d in [dest, copy] {
             if d.starts_with("/disk/") {
                 let _ = writeln!(req, "exclude {d}");

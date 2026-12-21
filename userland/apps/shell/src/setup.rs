@@ -481,7 +481,8 @@ impl Setup<'_> {
                 profile::save_layout(disk, self.keyboard);
                 profile::make_folders(disk, &name);
                 // Without a disk there is nothing to protect.
-                let ask = disk.is_some() && !input::status().has_password;
+                let status = input::status();
+                let ask = status.can_set && !status.has_password;
                 self.go_to(d, if ask { Page::Password } else { Page::Claude });
             }
             Page::Password => {

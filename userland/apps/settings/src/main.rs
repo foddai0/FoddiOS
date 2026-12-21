@@ -10,13 +10,13 @@
 //! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
 //! time service `timed` (SEND), 9 = the Security Center, 10 = the backup
 //! service `backupd`, 11 = the NVIDIA driver (SEND and GRANT; see
-//! `graphics`).
+//! `graphics`), 13 = `authd` (Settings badge, for the password).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar).
 //!
 //! Pages: System (with Displays), Network (connection and
-//! firewall), Claude, Updates, About, and placeholders for sections
+//! firewall), Accounts, Claude, Updates, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
 //! between them.
@@ -24,6 +24,7 @@
 #![no_std]
 #![no_main]
 
+mod accounts;
 mod agents;
 mod appearance;
 mod backup;
@@ -114,6 +115,7 @@ const NAV_APPS: usize = 4;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
+const NAV_ACCOUNTS: usize = 5;
 const NAV_TIME: usize = 6;
 const NAV_CLAUDE: usize = 7;
 const NAV_OPTIMIZE: usize = 8;
@@ -431,6 +433,7 @@ enum Target {
     Zone(usize),
     /// The Backup page.
     Backup(backup::Action),
+    Accounts(accounts::Action),
     /// The row of the AI agents page that opens the Usage page.
     UsageLink,
     /// The row of the AI agents page that opens Agents and tasks, and
@@ -570,6 +573,7 @@ struct Settings<'a> {
     winapps: winapps::Page,
     security: security::Page,
     backup: backup::Page,
+    accounts: accounts::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -832,6 +836,7 @@ impl Settings<'_> {
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::Section(NAV_BACKUP) => self.backup_target(x, y),
+            Page::Section(NAV_ACCOUNTS) => self.accounts_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Background => self.background_target(x, y),
             Page::Taskbar => self.taskbar_target(x, y),
@@ -927,6 +932,7 @@ impl Settings<'_> {
             Page::Taskbar => self.draw_taskbar(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(NAV_BACKUP) => self.draw_backup(c),
+            Page::Section(NAV_ACCOUNTS) => self.draw_accounts(c),
             Page::Section(NAV_APPS) => self.draw_winapps(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
@@ -2398,6 +2404,8 @@ impl Settings<'_> {
     // ---- actions --------------------------------------------------------
 
     fn open(&mut self, page: Page) {
+        // Nothing typed about a password stays behind on another page.
+        self.accounts.clear();
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
@@ -2537,6 +2545,10 @@ impl Settings<'_> {
                 self.reload_winapps();
                 "apps"
             }
+            Page::Section(NAV_ACCOUNTS) => {
+                self.accounts.reload();
+                "accounts"
+            }
             Page::Section(NAV_BACKUP) => {
                 self.backup.note = None;
                 self.backup.reload();
@@ -2629,6 +2641,7 @@ impl Settings<'_> {
             Target::HomeRow(i) => self.open(HOME_ROWS[i].2),
             Target::KeyField => {}
             Target::Backup(a) => self.backup_activate(a),
+            Target::Accounts(a) => self.accounts_activate(a),
             Target::Connect => self.connect(),
             Target::Disconnect => {
                 if let Some(cl) = self.claude.as_mut() {
@@ -2715,6 +2728,7 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the main display: error {e}"),
                     }
                     self.reload(d);
+                    self.save_screens();
                 }
             }
             Target::FullControl => {
@@ -2786,7 +2800,18 @@ impl Settings<'_> {
                     println!("settings: ease {}", if on { "on" } else { "off" });
                 }
                 self.reload(d);
+                self.save_screens();
             }
+        }
+    }
+
+    /// Keeps the arrangement for the next start (without a disk there is
+    /// nowhere to).
+    fn save_screens(&self) {
+        let Ok(mut m) = disk() else { return };
+        match libfoddi::screens::save(&mut m, &self.outputs) {
+            Ok(()) => println!("settings: screen arrangement saved"),
+            Err(e) => println!("settings: screen arrangement not saved: error {e}"),
         }
     }
 
@@ -2845,7 +2870,8 @@ impl Settings<'_> {
                 || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
-                || self.backup_key(e.code);
+                || self.backup_key(e.code)
+                || self.accounts_key(e.code);
         }
         if e.is(EventKind::Scroll) {
             return match self.page {
@@ -2905,6 +2931,7 @@ impl Settings<'_> {
                     ),
                 }
                 self.reload(d);
+                self.save_screens();
                 return true;
             }
             if let Some(t) = pressed.filter(|t| Some(*t) == target) {
@@ -2980,6 +3007,7 @@ fn main() -> i32 {
         winapps: winapps::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),
+        accounts: accounts::Page::new(),
         update_status: None,
         update_apps: [None; 8],
         checking: false,
@@ -3067,6 +3095,10 @@ fn main() -> i32 {
         }
         if s.syncing {
             s.sync_now();
+            redraw(&s, &mut win, &d);
+        }
+        if s.accounts.working.is_some() {
+            s.accounts_work();
             redraw(&s, &mut win, &d);
         }
         if s.backup.setting_up {

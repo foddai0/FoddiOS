@@ -20,6 +20,7 @@ use core::fmt::Write;
 use foddi_gfx::theme::Appearance;
 use foddi_keymap::Layout;
 use foddi_locale::{Lang, Text};
+use libfoddi::display::Display;
 use libfoddi::fs::Mount;
 use libfoddi::println;
 
@@ -133,6 +134,13 @@ pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
     match m.save(APPEARANCE, &buf[..len]) {
         Ok(()) => println!("shell: appearance saved ({} {})", a.theme.id(), a.mode.id()),
         Err(e) => println!("shell: appearance not saved: error {e}"),
+    }
+}
+
+/// Puts the saved arrangement of the screens back (`FoddiOS/screens`).
+pub fn restore_screens(disk: &mut Option<Mount>, d: &mut Display) {
+    if disk.as_mut().is_some_and(|m| libfoddi::screens::restore(d, m)) {
+        println!("shell: screens arranged as saved");
     }
 }
 

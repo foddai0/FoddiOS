@@ -84,7 +84,9 @@ pub const CLIENT_GONE: u64 = 19;
 pub const OUTPUT_LIST: u64 = 20;
 /// Shell and system clients: place output `data[0]` at `data[1]` (x,y
 /// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
-/// overlap and must all be connected through touching edges.
+/// overlap and must all be connected through touching edges. Bit 1: more
+/// screens follow; nothing changes until the call without it, which places
+/// them all at once.
 pub const OUTPUT_CONFIGURE: u64 = 21;
 /// Shell and system clients: bit 0 of `data[0]` eases pointer movement
 /// between screens (where edges only partly touch, the pointer jumps to
@@ -810,6 +812,16 @@ impl Display {
     /// primary one.
     pub fn configure_output(&self, index: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
         self.call(OUTPUT_CONFIGURE, &[index as u64, pack(x, y), primary as u64]).map(|_| ())
+    }
+
+    /// Shell and system clients: places all of `outputs` at once.
+    pub fn configure_outputs(&self, outputs: &[Option<Output>; MAX_OUTPUTS]) -> Result<(), i64> {
+        let n = outputs.iter().flatten().count();
+        for (i, o) in outputs.iter().flatten().enumerate() {
+            let flags = o.primary as u64 | ((i + 1 < n) as u64) << 1;
+            self.call(OUTPUT_CONFIGURE, &[o.index as u64, pack(o.x, o.y), flags])?;
+        }
+        Ok(())
     }
 
     /// Shell and system clients: turns eased pointer movement on or off.

@@ -141,6 +141,7 @@ fn main() -> i32 {
         Ok(()) => println!("shell: keyboard layout {}", layout.code()),
         Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
     }
+    profile::restore_screens(&mut disk, &mut display);
     let mut connect_claude = false;
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
