@@ -62,6 +62,7 @@ dependencies = [
 name = "claude"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
  "foddi-locale",
  "foddi-qr",
@@ -161,6 +162,7 @@ name = "foddi-agents"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
 ]
 
 [[package]]
@@ -605,6 +607,7 @@ dependencies = [
 name = "terminal"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
  "foddi-locale",
  "libfoddi",

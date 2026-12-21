@@ -13,7 +13,7 @@ use crate::syscall::EINVAL;
 /// Attach the shared buffer (`cap` = memory object).
 pub const CLAUDE_ATTACH: u64 = 1;
 /// Status. Reply: `data[0]` = 1 when a key is saved, `data[1]` = 1 when
-/// the assistant has full control (no confirmations), `data[2]` = 1 when
+/// the assistant has full control (fewer confirmations), `data[2]` = 1 when
 /// an agent is ready for the storage optimization, `data[3]` = length of
 /// the name, in the buffer, of the agent that would answer a question (0:
 /// none is ready), `data[4]` = its kind (`foddi_agents::Provider`).
@@ -82,8 +82,10 @@ pub const PIECE_ERROR: u64 = 4;
 /// Claude did something: `data[2]` = `ACTION_*`, `data[3]` = 1 if it
 /// worked; the buffer holds its paths ("a" or "a\0b", `data[1]` bytes).
 pub const PIECE_ACTION: u64 = 5;
-/// Claude wants to do something destructive and waits for `CONFIRM`;
-/// same layout as `PIECE_ACTION`.
+/// The agent wants to change something and waits for `CONFIRM`: something
+/// destructive, or anything once the conversation has read outside text
+/// (ADR-0100). `data[2]` = `ACTION_*`; the buffer holds "a\0b\0origins",
+/// the origins as `foddi_agents::origin::listed` reads them (empty: none).
 pub const PIECE_CONFIRM: u64 = 6;
 /// A tool call for the client to run (optimization sessions): the buffer
 /// holds the tool's name, a zero byte, then its input as JSON. The client
@@ -121,6 +123,22 @@ pub const ACTION_BACKUP_STATUS: u64 = 16;
 /// it worked on, if any).
 pub const ACTION_LOCAL_MODEL: u64 = 17;
 
+/// The text in the system's catalog that asks the user about an action:
+/// `{}` stands for its first path, a second `{}` for the other one.
+pub fn confirm_key(action: u64) -> &'static str {
+    match action {
+        ACTION_CREATE_FOLDER => "claude.confirm.create_folder",
+        ACTION_WRITE => "claude.confirm.write",
+        ACTION_OVERWRITE => "claude.confirm.overwrite",
+        ACTION_MOVE => "claude.confirm.move",
+        ACTION_DELETE => "claude.confirm.delete",
+        ACTION_OPEN_APP => "claude.confirm.open_app",
+        ACTION_FOCUS => "claude.confirm.focus",
+        ACTION_NAME_DEVICE => "claude.confirm.name_device",
+        _ => "claude.confirm.other",
+    }
+}
+
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;
 pub const STOP_MAX_TOKENS: u64 = 1;
@@ -149,8 +167,10 @@ pub enum Piece<'a> {
     Error(&'a str),
     /// An action the agent took: code, first path, second path, success.
     Action(u64, &'a str, &'a str, bool),
-    /// An action waiting for the user's answer (`confirm`).
-    Confirm(u64, &'a str, &'a str),
+    /// An action waiting for the user's answer (`confirm`): code, first
+    /// path, second path, and the outside text it may come from
+    /// (`foddi_agents::origin::listed`).
+    Confirm(u64, &'a str, &'a str, &'a str),
     /// A tool call to run: name and input (JSON).
     Tool(&'a str, &'a str),
 }
@@ -381,8 +401,9 @@ impl Claude {
                 Piece::Action(msg.data[2], a, b, msg.data[3] == 1)
             }
             PIECE_CONFIRM => {
-                let (a, b) = paths();
-                Piece::Confirm(msg.data[2], a, b)
+                let mut p = text().splitn(3, '\0');
+                let mut next = || p.next().unwrap_or("");
+                Piece::Confirm(msg.data[2], next(), next(), next())
             }
             PIECE_TOOL => {
                 let (a, b) = paths();

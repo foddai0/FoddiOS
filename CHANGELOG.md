@@ -8,6 +8,14 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Security
+- An AI agent that has read a file, a web page, the system's events or what
+  other devices say now asks before every change, even with full control on,
+  and the question names the file or the page (ADR-0100). Hidden
+  instructions in a document the agent reads cannot delete, move or write
+  anything without your answer; they can still influence what it says and
+  what else it reads. The activity log says where each action came from.
+
 ### Added
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
   with the network, Do not disturb, the dark mode, the animations, the
