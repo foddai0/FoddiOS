@@ -1,8 +1,9 @@
 //! The missing-function report (ADR-0087): when a program calls a function
 //! FoddiOS does not provide, winrun tells the user in a dialog, in their
 //! language, and appends a line to `C:\FoddiOS\winrun-missing.log`, so
-//! the user, Claude and FoddiOS's developers can see which functions real
-//! programs need. The program then ends, as it cannot go on.
+//! the user can see which functions real programs need (and share it with
+//! FoddiOS's developers, or let Claude read it, if they choose); it never
+//! leaves the machine by itself. The program then ends, as it cannot go on.
 //!
 //! The log holds the time, the program's file name and the functions; no
 //! paths, arguments or contents.
