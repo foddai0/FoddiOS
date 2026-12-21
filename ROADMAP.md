@@ -107,7 +107,7 @@
 
 ## Later (ideas)
 
-- SMP (multiple cores), our own filesystem, real hardware support (USB is done early, ADR-0019).
+- SMP (multiple cores), real hardware support (USB is done early, ADR-0019).
 - 3D on NVIDIA GPUs (shaders, Vulkan) after G3; Intel and AMD GPU drivers reusing G1–G3's display-server side and firmware fetch (ADR-0049).
 - App SDK for third parties, package manager.
 - More UI languages.
