@@ -103,7 +103,12 @@ pub fn run(disk: &mut Mount, ep: &Endpoint, test: bool, key: &str, budget: &mut 
         budget.sent += 1;
         let language = if tools::italian(disk) { "Italian" } else { "English" };
         let _ = write!(q, "Write the sentence in {language}.");
-        match ask(disk, ep, test, key, &EXPLANATION, q.as_str()) {
+        // The program's name may hold the user's (ADR-0042).
+        let user = tools::user_name(disk);
+        let mut clean = [0u8; 512];
+        let n = foddi_events::redact::redact_addresses(q.as_str(), user.as_str(), &mut clean);
+        let question = core::str::from_utf8(&clean[..n]).unwrap_or("");
+        match ask(disk, ep, test, key, &EXPLANATION, question) {
             Ok((answer, by)) => {
                 let sent = tools::health_buffer()
                     .and_then(|buf| libfoddi::health::explained(HEALTHD, buf, seq, answer));

@@ -30,17 +30,20 @@ data be reduced before it leaves the computer, and that the consent texts say wh
     quoted text becomes `'<name removed>'` (or `'<path removed>'`), an unclosed quote takes the
     rest of the line with it, and every IPv4 or IPv6 address becomes `<address>`, since file,
     share, account and machine names and client addresses there may belong to other people in
-    the household. Addresses in other lines (the Security Center's network map) stay, because
-    the analysis needs them. A quote closes only where no letter or digit follows it, so a name
+    the household. Addresses in other lines (the Security Center's network map) stay when the
+    user asks a question, because the answer needs them; a diagnosis, which is sent without
+    asking, loses every IPv4 and IPv6 address (2026-12-21, `redact_addresses`). A quote closes only where no letter or digit follows it, so a name
     with an apostrophe (`'Mario's notes.pdf'`) goes whole, and a quote right after a letter
     (`it's`) opens nothing. Not covered, since nothing logs them today: `//host/share`, `smb://`
     and `file://` addresses, and volume roots in capitals (`/DISK/`).
 - claude-d applies it to the results of the system tools above and to the whole diagnosis
-  question. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the
+  question. Every quoted name in the
+  Security Center's lines goes too (2026-12-21): it is a file, also when it has no folder. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the
   user chose to show them.
 - Consent texts: the diagnosis switch says the data goes to Anthropic with the user's key and that
   other devices' addresses are removed; the discovery switch says to scan only networks the user
-  owns or may scan, and that Claude sees the device list when asked about the network.
+  owns or may scan, what goes to CISA and the NVD, and that Claude sees the devices with their names,
+  groups and addresses when asked about the network or security.
 - The Security Center's probes check again that each device is on a private network
   (`foddi_lan::private`) before connecting, besides netd sweeping only its own /24.
 - When the NVD feed arrives (A4 step 4), the Security Center shows "This product uses the NVD API

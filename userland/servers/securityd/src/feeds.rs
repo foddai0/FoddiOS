@@ -232,6 +232,12 @@ impl Feeds {
     }
 
     pub fn tick(&mut self, now: u64, disk: Option<&mut Mount>, map: &Map) {
+        if !map.probed() && (self.nterms > 0 || self.last.is_some() || self.count > 0) {
+            // The user turned discovery off: nothing more is looked up,
+            // and what was found goes.
+            const EMPTY: Feeds = Feeds::new();
+            *self = EMPTY;
+        }
         if self.nvd_next < self.nterms.min(NVD_TERMS) {
             if now >= self.nvd_next_ms {
                 self.nvd_step();
@@ -397,7 +403,7 @@ impl Feeds {
             let (name, level) =
                 (term.as_str(), if covering > 0 { "warning" } else { "advisories" });
             println!(
-                "securityd: {level}: NVD lists {total} vulnerabilities for {name}, {covering} of those read cover version {version} ({ip})"
+                "securityd: {level}: NVD lists {total} vulnerabilities for {name}; by FoddiOS's own comparison, {covering} of those read cover version {version} ({ip})"
             );
             return;
         }
@@ -476,7 +482,7 @@ impl Feeds {
             if f.term.version_len > 0 {
                 let _ = write!(
                     out,
-                    ", {} of those read cover version {}, which it says it runs (its maker may have fixed them without changing the number)",
+                    "; by FoddiOS's own comparison, {} of those read cover version {}, which it says it runs (its maker may have fixed them without changing the number)",
                     f.covering,
                     f.term.version()
                 );

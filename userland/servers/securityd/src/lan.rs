@@ -20,7 +20,7 @@ use foddi_locale::time;
 use libfoddi::fs::Mount;
 use libfoddi::net::{IpAddr, Ipv4, Net};
 use libfoddi::println;
-use libfoddi::syscall::{self, EAGAIN};
+use libfoddi::syscall::{self, EAGAIN, ENOENT};
 
 use crate::Out;
 
@@ -38,6 +38,8 @@ const NAME_MS: u64 = 600;
 /// The ways a device is asked for its name, best answer first.
 const ASKS: [&str; 3] = ["UPnP", "mDNS", "NetBIOS"];
 pub const MAP: &str = "FoddiOS/network-map";
+/// The user's choice about network discovery, saved by netd.
+const CONSENT: &str = "FoddiOS/network-discovery";
 
 #[derive(Clone, Copy)]
 struct Host {
@@ -70,6 +72,19 @@ impl Says {
     }
 }
 
+/// Whether the user allows network discovery. Read from the choice netd
+/// saved, not asked of netd: that says no until it has an address.
+fn consent(d: &mut Mount) -> bool {
+    let f = match d.open(CONSENT) {
+        Ok(f) => f,
+        Err(e) => return e != ENOENT,
+    };
+    let mut b = [0u8; 16];
+    let n = d.read(&f, 0, &mut b);
+    d.close(f);
+    n.map_or(true, |n| b[..n].trim_ascii() == b"on")
+}
+
 pub struct Map {
     connected: bool,
     next_connect_ms: u64,
@@ -86,6 +101,10 @@ pub struct Map {
     names_len: usize,
     /// When the last pass ended (local hour, minute).
     last: Option<(u32, u32)>,
+    /// When it is next checked whether the user still allows discovery.
+    next_consent_ms: u64,
+    /// Nothing about the devices is kept, here or on the disk.
+    forgotten: bool,
 }
 
 impl Map {
@@ -102,10 +121,21 @@ impl Map {
             names: [0; 2048],
             names_len: 0,
             last: None,
+            next_consent_ms: 0,
+            forgotten: false,
         }
     }
 
-    pub fn tick(&mut self, now: u64, start: u64, disk: Option<&mut Mount>) {
+    pub fn tick(&mut self, now: u64, start: u64, mut disk: Option<&mut Mount>) {
+        if !self.forgotten && now >= self.next_consent_ms.max(start + FIRST_MS) {
+            self.next_consent_ms = now + RETRY_MS;
+            if let Some(d) = disk.as_deref_mut()
+                && !consent(d)
+            {
+                self.forget(d);
+                return;
+            }
+        }
         if !self.connected {
             if now < self.next_connect_ms {
                 return;
@@ -128,6 +158,25 @@ impl Map {
                 self.next_pass_ms = syscall::uptime_ms() + EVERY_MS;
                 return;
             }
+        }
+    }
+
+    /// The user turned discovery off: what it found goes, here and on the
+    /// disk. The names and groups the user gave stay.
+    fn forget(&mut self, d: &mut Mount) {
+        let known = self.last.is_some();
+        self.hosts = [None; MAX_DEVICES];
+        self.count = 0;
+        self.passing = false;
+        self.last = None;
+        let saved = d.open(MAP).map(|f| d.close(f)).is_ok();
+        if saved && let Err(e) = d.remove(MAP) {
+            println!("securityd: lan: cannot delete the network map: error {e}");
+            return;
+        }
+        self.forgotten = true;
+        if known || saved {
+            println!("securityd: lan: network discovery is off, the network map is deleted");
         }
     }
 
@@ -169,6 +218,7 @@ impl Map {
         self.host = 0;
         self.port = 0;
         self.passing = true;
+        self.forgotten = false;
         println!(
             "securityd: lan: probing {} device(s), {} common ports each",
             self.count,

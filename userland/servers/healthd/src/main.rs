@@ -177,7 +177,9 @@ fn rules_line(rules: &Rules, out: &mut Out) {
     for (f, m) in FAMILIES.iter().zip(rules.modes) {
         let _ = write!(out, " {f}={}", m.name());
     }
-    let _ = write!(out, " diagnose={}", if rules.diagnose { "on" } else { "off" });
+    let on = |s| if s { "on" } else { "off" };
+    let _ = write!(out, " diagnose={}", on(rules.diagnose));
+    let _ = write!(out, " explain-fixes={}", on(rules.explain));
 }
 
 fn mode_code(m: Mode) -> u64 {
@@ -327,7 +329,7 @@ impl State {
         };
         if rules != self.rules {
             self.rules = rules;
-            let mut text = [0u8; 160];
+            let mut text = [0u8; 200];
             let mut out = Out { buf: &mut text, len: 0 };
             rules_line(&rules, &mut out);
             let n = out.len;
@@ -492,9 +494,11 @@ impl State {
         let name = e.subject.rsplit('/').next().unwrap_or(e.subject);
         let seq = self.last_fix.map_or(1, |f| f.seq + 1);
         self.last_fix = Some(Fix::new(seq, family, action, name));
-        println!("healthd: notice: fix {seq}: {} {name}", e.action);
+        // A file's name stays out of the log, which Claude may read.
+        let shown = if action == FIX_QUARANTINE { "a file" } else { name };
+        println!("healthd: notice: fix {seq}: {} {shown}", e.action);
         self.signal();
-        if self.rules.diagnose {
+        if self.rules.explains() {
             self.want_explanation(Fix::new(seq, family, action, name), e.subject);
         }
     }
@@ -880,7 +884,7 @@ impl State {
                     return Err(EPERM);
                 }
                 let mut rules = self.rules;
-                rules.diagnose = msg.data[1] & 1 == 1;
+                rules.switch_diagnosis(msg.data[1] & 1 == 1);
                 let codes = (0..RULE_WORDS - 1).map(|i| msg.data[0] >> (2 * i) & 3);
                 for (m, w) in rules.modes.iter_mut().zip(codes) {
                     *m = match w {
@@ -891,7 +895,7 @@ impl State {
                 }
                 self.rules = rules;
                 self.save_rules()?;
-                let mut text = [0u8; 160];
+                let mut text = [0u8; 200];
                 let mut out = Out { buf: &mut text, len: 0 };
                 rules_line(&rules, &mut out);
                 let n = out.len;

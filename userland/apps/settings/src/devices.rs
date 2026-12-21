@@ -189,6 +189,15 @@ fn part_rect(s: &Settings) -> Rect {
     Rect::new(VIEW.x - 10 - w, VIEW.y, w, VIEW.h)
 }
 
+/// The files about the devices while they are read, kept off the stack.
+struct Files {
+    names: [u8; 4096],
+    groups: [u8; 4096],
+    map: [u8; 8192],
+}
+
+static mut FILES: Files = Files { names: [0; 4096], groups: [0; 4096], map: [0; 8192] };
+
 impl Settings<'_> {
     pub fn reload_devices(&mut self) {
         self.connect_net();
@@ -223,12 +232,13 @@ impl Settings<'_> {
     /// The names and groups the user gave and the Security Center's map,
     /// from the disk.
     pub fn load_device_files(&mut self) {
-        let (mut names, mut groups, mut map) = ([0u8; 4096], [0u8; 4096], [0u8; 8192]);
+        // SAFETY: Settings has one thread, and only this function uses FILES.
+        let Files { names, groups, map } = unsafe { &mut *core::ptr::addr_of_mut!(FILES) };
         let mut n = [0; 3];
         if let Ok(mut m) = crate::disk() {
-            n[0] = m.read_file(foddi_lan::names::PATH, &mut names).unwrap_or(0);
-            n[1] = m.read_file(foddi_lan::names::GROUPS_PATH, &mut groups).unwrap_or(0);
-            n[2] = m.read_file("FoddiOS/network-map", &mut map).unwrap_or(0);
+            n[0] = m.read_file(foddi_lan::names::PATH, names).unwrap_or(0);
+            n[1] = m.read_file(foddi_lan::names::GROUPS_PATH, groups).unwrap_or(0);
+            n[2] = m.read_file("FoddiOS/network-map", map).unwrap_or(0);
         }
         let names = core::str::from_utf8(&names[..n[0]]).unwrap_or("");
         let groups = core::str::from_utf8(&groups[..n[1]]).unwrap_or("");

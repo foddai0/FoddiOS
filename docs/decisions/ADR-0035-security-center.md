@@ -63,7 +63,9 @@ The Security Center is built in steps, each one useful and tested on its own:
    ranges NVD publishes (`configurations`, `foddi_scan::nvd::affects`). The comparison is made on
    this computer: the version is never sent. The log and the report say how many of the records
    read cover it, and that the maker may have fixed them without changing the number (Linux
-   distributions do). Records longer than 16 KiB are skipped, so the count can be too low.
+   distributions do); both call it FoddiOS's own comparison, since the NVD did not make it.
+   Without a version (or an SSH banner) the first word may be the name its owner gave the device
+   (`annas-nas login:`), so it is not searched; the maker still is. Records longer than 16 KiB are skipped, so the count can be too low.
    A personal NVD API key was considered and left out: it raises the limit from 5 to 50 requests in
    30 seconds, but FoddiOS makes at most 8 a day, so it would save under a minute and leave one
    more secret, tied to the user's e-mail address, to look after.

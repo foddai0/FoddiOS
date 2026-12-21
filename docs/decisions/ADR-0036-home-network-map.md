@@ -61,6 +61,9 @@ network discovery should be a conscious choice.
   open ports and risks. Groups are kept like names, by MAC, in `FoddiOS/device-groups`. The shown
   name is the user's, else the device's own, else its model, else its maker. The map is a view of
   this page rather than an app of its own: it needs the same data and the same capabilities.
+- **Turning discovery off forgets** (2026-12-21): within 15 s securityd drops the devices, their
+  ports and names, stops the lookups in the vulnerability lists and deletes `FoddiOS/network-map`.
+  The names and groups the user gave stay.
 - **Versions against advisories**: see ADR-0035, step 4.
 
 ## Alternatives

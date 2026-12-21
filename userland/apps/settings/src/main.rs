@@ -2596,10 +2596,8 @@ impl Settings<'_> {
                 self.security.reload();
                 self.load_history();
                 match self.last_security_fix() {
-                    Some(e) => println!(
-                        "settings: security: last fix {} {} {}",
-                        e.when, e.action, e.subject
-                    ),
+                    // The file's name stays out of the log.
+                    Some(e) => println!("settings: security: last fix {} {}", e.when, e.action),
                     None => println!("settings: security: no fix yet"),
                 }
                 match self.security.summary {

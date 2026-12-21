@@ -352,6 +352,8 @@ impl Settings<'_> {
             // What the AI agent said about it, when it was asked (ADR-0061).
             if let Some(why) = history::explanation(text, i) {
                 let w = r.w - 40;
+                let mut buf = [0u8; 512];
+                let why = tr_fmt(l, "settings.history.by_ai", why, &mut buf);
                 let end = fit(why, |t| f.regular14.width(t) <= w);
                 f.regular14.draw(c, r.x + 20, y + 58, end, color::muted());
             }
@@ -471,8 +473,9 @@ impl Settings<'_> {
             None => Err(ENOENT),
         };
         match r {
-            Ok(()) => println!("settings: history: undo {stored}: put back"),
-            Err(e) => println!("settings: history: cannot undo {stored}: error {e}"),
+            // The file's name stays out of the log.
+            Ok(()) => println!("settings: history: undo: put back"),
+            Err(e) => println!("settings: history: cannot undo: error {e}"),
         }
         self.load_history();
         println!("settings: history: {} action(s)", self.health.history_count());

@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn file_names() {
-        assert_eq!(date("2026-12-21.txt"), Some(2026_12_21));
+        assert_eq!(date("2026-12-21.txt"), Some(20_261_221));
         assert_eq!(date("notes.txt"), None);
         assert_eq!(date("2026-12-21.log"), None);
         assert_eq!(date("2026-12+21.txt"), None);

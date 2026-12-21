@@ -97,12 +97,13 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    its time, or says that FoddiOS fixes what it can under the repair rules; a History button
    beside the score opens Settings > System > Health > History. The line that told the user to
    ask Claude is gone. Step 5b done: while "An AI agent explains
-   problems and fixes" is on, claude-d asks the agent of the analysis task for one or two sentences
+   problems and fixes" is on, claude-d asks the agent of the analysis task for one sentence
    about each automatic fix (`explain.rs`, at most 12 a day, the same fix not again within 7 days,
    counted in the usage ledger and under the budget). It sends the family, the action and a
    program's name, never a file's name, a path or a pid. The sentence comes a few seconds after the
    notice, so it is shown where the notice leads: under the fix in the History (an `explain` line
-   in `FoddiOS/actions.log`).
+   in `FoddiOS/actions.log`), marked "AI:" because it is not a fact FoddiOS knows. The consent is
+   saved apart from the one for incidents (`explain-fixes=on`, ADR-0034).
 
 Each step extends `make test` in the `healthtest` boots.
 

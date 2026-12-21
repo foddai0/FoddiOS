@@ -648,18 +648,38 @@ pub const INCIDENTS: [&str; FAMILIES.len() + 2] = {
 
 /// The user's repair rules, one mode per family, and whether Claude is
 /// asked to explain incidents. Saved as lines `family=mode` and
-/// `diagnose=on|off` in `FoddiOS/repair-rules`.
+/// `diagnose=on|off` and `explain-fixes=on|off` in `FoddiOS/repair-rules`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rules {
     pub modes: [Mode; FAMILIES.len()],
     /// Send each incident to Claude for a diagnosis (ADR-0034). Off by
     /// default: it sends system data to the API and uses the user's key.
     pub diagnose: bool,
+    /// Also send each automatic fix for a one-sentence explanation
+    /// (ADR-0061). The same switch turns it on, but it is saved apart:
+    /// who turned the switch on when it spoke only of incidents did not
+    /// agree to this.
+    pub explain: bool,
 }
 
 impl Rules {
     /// Everything asks first; no diagnosis.
-    pub const DEFAULT: Rules = Rules { modes: [Mode::Ask; FAMILIES.len()], diagnose: false };
+    pub const DEFAULT: Rules =
+        Rules { modes: [Mode::Ask; FAMILIES.len()], diagnose: false, explain: false };
+
+    /// The switch in Settings, as it stands now. Turning it on agrees to
+    /// both; a switch that was on already says nothing new.
+    pub fn switch_diagnosis(&mut self, on: bool) {
+        if on != self.diagnose {
+            self.diagnose = on;
+            self.explain = on;
+        }
+    }
+
+    /// Whether automatic fixes are sent to be explained.
+    pub fn explains(&self) -> bool {
+        self.diagnose && self.explain
+    }
 
     /// Reads the saved rules; unknown lines are ignored, missing families
     /// keep the default.
@@ -667,10 +687,15 @@ impl Rules {
         let mut r = Rules::DEFAULT;
         for line in text.lines() {
             let Some((family, mode)) = line.split_once('=') else { continue };
-            if family.trim() == "diagnose" {
+            let switch = match family.trim() {
+                "diagnose" => Some(&mut r.diagnose),
+                "explain-fixes" => Some(&mut r.explain),
+                _ => None,
+            };
+            if let Some(s) = switch {
                 match mode.trim() {
-                    "on" => r.diagnose = true,
-                    "off" => r.diagnose = false,
+                    "on" => *s = true,
+                    "off" => *s = false,
                     _ => {}
                 }
                 continue;
@@ -693,7 +718,9 @@ impl Rules {
         for (f, m) in FAMILIES.iter().zip(self.modes) {
             writeln!(out, "{f}={}", m.name())?;
         }
-        writeln!(out, "diagnose={}", if self.diagnose { "on" } else { "off" })
+        let on = |s| if s { "on" } else { "off" };
+        writeln!(out, "diagnose={}", on(self.diagnose))?;
+        writeln!(out, "explain-fixes={}", on(self.explain))
     }
 }
 
@@ -782,12 +809,21 @@ mod rule_tests {
         r.write(&mut s).unwrap();
         assert_eq!(
             s,
-            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\nsuspicious-file=ask\nexposed-service=ask\ndiagnose=off\n"
+            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\nsuspicious-file=ask\nexposed-service=ask\ndiagnose=off\nexplain-fixes=off\n"
         );
         assert_eq!(Rules::parse(&s), r);
         assert!(!r.diagnose);
         assert!(Rules::parse("diagnose = on\n").diagnose);
         assert!(!Rules::parse("diagnose=maybe\n").diagnose);
+        // Consent given before fixes were sent does not cover them.
+        let mut old = Rules::parse("diagnose=on\n");
+        assert!(old.diagnose && !old.explains());
+        old.switch_diagnosis(true);
+        assert!(!old.explains());
+        old.switch_diagnosis(false);
+        old.switch_diagnosis(true);
+        assert!(old.explains());
+        assert!(!Rules::parse("explain-fixes=on\n").explains());
     }
 
     #[test]

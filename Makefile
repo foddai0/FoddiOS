@@ -1268,7 +1268,6 @@ test-boot: test-deps
 	      "comctl32.exe: comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
 	      "comctl32.exe: comctl.exe: status bar: 3 parts, 'Pronto' first" \
 	      "comctl32.exe: comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
-	      move:-2000,-2000 move:893,197 press release until:settings:_page_history wait:0.5 \
 	      "comctl32.exe: comctl.exe: subclasses called newest first (21), mouse leave seen" \
 	      "comctl32.exe: comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
 	      "comctl32.exe: comctl.exe: All common control checks passed" "winrun: comctl32.exe exited with code 62" \
@@ -1609,7 +1608,7 @@ test-boot: test-deps
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
-	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\nexplain-fixes=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
@@ -1631,7 +1630,7 @@ test-boot: test-deps
 	      move:-2000,-2000 move:890,233 press release until:settings:_page_events wait:1 dump:build/screen-events-$$fw.ppm \
 	      move:-2000,-2000 move:535,175 press release until:report_entries wait:1 dump:build/screen-reports-$$fw.ppm move:-2000,-2000 move:146,433 press release until:settings:_page_time" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
+	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on explain-fixes=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
@@ -1650,15 +1649,15 @@ test-boot: test-deps
 	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
-	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam, 1 of those read cover version 1.4 (10.0.2.2)" \
+	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam; by FoddiOS's own comparison, 1 of those read cover version 1.4 (10.0.2.2)" \
 	    "securityd: lan: 10.0.2.2 gave its name (UPnP)" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
-	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable"  "settings: security: last fix " " quarantine Downloads/eicar.com" "settings: page history" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable"  "settings: security: last fix " " quarantine" "settings: page history" \
 	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
 	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" \
 	    "claude-d: asking for an explanation (" "healthd: history: fix 2 explained" "claude-d: fix 2 explained by Claude" \
-	    "healthd: notice: fix 1: quarantine eicar.com" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
+	    "healthd: notice: fix 1: quarantine a file" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
 	    "shell: notification opens the History" "settings: history: 3 action(s)" \
 	    "settings: page events" " in the journal" " report entries on the last day" "settings: page time" || exit 1; \
 	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 907,630=6383c6 || exit 1; \
@@ -1741,6 +1740,7 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
+	  echo 'an old map' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-map; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=180 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
@@ -1765,11 +1765,12 @@ test-boot: test-deps
 	      "settings: health diagnosis on" "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe' (a program or script with a document's extension" "moved to the quarantine as '" \
 	      "securityd: history: suspicious-file action logged" "securityd: warning: NFS allows no network: closed its 2 firewall port(s)" "securityd: history: exposed-service action logged" "settings: history: 3 action(s)" \
 	      "securityd: opened the NFS ports again at the user's request" "settings: history: 4 action(s)" \
-	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on" \
+	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo: put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on explain-fixes=on" \
+	      "securityd: lan: network discovery is off, the network map is deleted" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
 	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" \
 	      "settings: devices as a map" "settings: page device" "settings: device 52:55:0a:00:02:02 saved" "settings: page time" \
-	      "shell: notification: fixed by FoddiOS: fattura.pdf.exe" "shell: notification: fixed by FoddiOS: NFS" || exit 1; \
+	      "shell: notification: fixed by FoddiOS: a file" "shell: notification: fixed by FoddiOS: NFS" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \

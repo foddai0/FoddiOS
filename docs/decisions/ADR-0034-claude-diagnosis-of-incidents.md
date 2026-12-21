@@ -11,7 +11,10 @@ user's choice and must have a ceiling.
 
 ## Decision
 - **A switch, off by default**: `diagnose=on|off` in `FoddiOS/repair-rules`, shown in Settings >
-  System > Health as "Claude explains incidents" (`HEALTH_RULES` word 4, `HEALTH_SET_RULES`).
+  System > Health as "An AI agent explains problems and fixes" (`HEALTH_RULES` word 4,
+  `HEALTH_SET_RULES`). The same switch covers the explanations of automatic fixes (ADR-0061), saved
+  apart as `explain-fixes=on|off`: a computer where it was turned on when it spoke only of incidents
+  goes on sending only incidents, until the user turns it off and on again.
 - **healthd keeps, claude-d pulls.** When an incident starts and the switch is on, healthd keeps
   its description (the incident line, the local time, the action taken under the rules) in a
   queue of 4 and signals a notification that claude-d registered with `HEALTH_WATCH_DIAGNOSIS`.

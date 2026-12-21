@@ -94,6 +94,11 @@ impl Short {
     }
 }
 
+/// What was fixed, for the log: Claude may read it, so a file is not named.
+fn logged(f: &Fix) -> &str {
+    if f.action == FIX_QUARANTINE { "a file" } else { f.name() }
+}
+
 impl Kind {
     fn is_alarm(self) -> bool {
         matches!(self, Kind::DiskFailing(_))
@@ -188,7 +193,7 @@ impl Kind {
             Kind::DiskAttention(d) => ("disk ", number(d as usize, &mut n), " needs attention"),
             Kind::UpdateFailed => ("update check failed", "", ""),
             Kind::UpdateReady(_) => ("update ready", "", ""),
-            Kind::Fixed(_) => ("fixed by FoddiOS: ", fixed.as_ref().map_or("", |f| f.name()), ""),
+            Kind::Fixed(_) => ("fixed by FoddiOS: ", fixed.as_ref().map_or("", logged), ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
         };
         let mut len = 0;
