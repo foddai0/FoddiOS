@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -283,6 +283,11 @@ $(WIN_APPS) &: tools/win-apps.sh
 	touch $(WIN_APPS)
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
+
+# DXGI and Direct3D 11: swap chains cleared and presented (ADR-0088).
+build/win/dxgi.exe: userland/win/fixtures/mingw/dxgi.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11 -ldxgi -lgdi32
 
 # winmm and WASAPI: tones and recording for the sound test.
 build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
@@ -1318,8 +1323,15 @@ test-boot-desktop: test-deps
 	      "gdiplus.exe: shapes, gradient, hatch, clip and path checked" "gdiplus.exe: saved and loaded PNG and BMP" \
 	      "gdiplus.exe: loaded JPEG and GIF pictures" "gdiplus.exe: LockBits read and wrote pixels" \
 	      "gdiplus.exe: drew on a GDI device context" "gdiplus.exe: text measured and drawn (41 ink pixels)" \
-	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" || exit 1; \
-	  ! grep -aq "gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" \
+	      "dxgi.exe: dxgi.exe: adapter 'FoddiOS Software Renderer', software 1" "dxgi.exe: dxgi.exe: output 1280x800, 1 mode(s) at 60 Hz" \
+	      "winrun: Direct3D 11 device, feature level b100" \
+	      "dxgi.exe: dxgi.exe: flip swap chain 358x221 with 2 buffers presented two frames" \
+	      "dxgi.exe: dxgi.exe: GDI drew on a swap chain buffer through IDXGISurface1::GetDC" \
+	      "dxgi.exe: dxgi.exe: resized to 160x120 and stretched over the window" \
+	      "dxgi.exe: dxgi.exe: D3D11CreateDeviceAndSwapChain: 358x221 RGBA, presented" \
+	      "dxgi.exe: dxgi.exe: All DXGI checks passed" "winrun: dxgi.exe exited with code 73" || exit 1; \
+	  ! grep -aq "dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

@@ -17,7 +17,9 @@ pub mod crtio;
 pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
+pub mod d3d11;
 pub mod dwm;
+pub mod dxgi;
 pub mod envapi;
 pub mod fileapi;
 pub mod filedialog;
@@ -111,6 +113,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
     Dll { name: "winmm.dll", lookup: winmm::lookup },
     Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
+    Dll { name: "dxgi.dll", lookup: dxgi::lookup },
+    Dll { name: "d3d11.dll", lookup: d3d11::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in

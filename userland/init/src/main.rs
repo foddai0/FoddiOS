@@ -457,6 +457,8 @@ fn main() -> i32 {
     let installcheck_exe = text_object(INSTALLCHECK_EXE, 0x5003_1000);
     const GDIPLUS_EXE: &[u8] = b"/boot/gdiplus.exe";
     let gdiplus_exe = text_object(GDIPLUS_EXE, 0x5003_3000);
+    const DXGI_EXE: &[u8] = b"/boot/dxgi.exe";
+    let dxgi_exe = text_object(DXGI_EXE, 0x5003_5000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1216,6 +1218,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gdiplus_exe, rights::READ)],
             [GDIPLUS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // DXGI and Direct3D 11: swap chains cleared and presented.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dxgi_exe, rights::READ)],
+            [DXGI_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

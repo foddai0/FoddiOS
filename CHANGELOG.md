@@ -60,6 +60,7 @@ release moves it under its version when `develop` is merged into `main`.
   network discovery off deletes the network map and stops the lookups. If
   "An AI agent explains problems and fixes" was already on, the fixes are
   sent only after you turn it off and on again.
+- DXGI and the start of Direct3D 11 for Windows programs (ADR-0088): a software adapter whose output is the screen, swap chains on windows that are cleared and presented, and a Direct3D 11 device; Direct3D methods FoddiOS does not provide yet are named in the missing-function dialog.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function
