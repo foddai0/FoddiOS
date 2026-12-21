@@ -1036,3 +1036,27 @@ fn s3_store_holds_a_repository() {
     assert_eq!(crate::s3::uri_encode("a b/c~", false), "a%20b/c~");
     assert_eq!(crate::s3::uri_encode("a/b", true), "a%2Fb");
 }
+
+#[test]
+fn the_keys_of_the_computer_are_never_in_a_backup() {
+    for root in ["/disk", "/disk/", "/disk/FoddiOS"] {
+        let mut store = MemStore::default();
+        let mut rng = TestRng(11);
+        new_repo(&mut store, &mut rng);
+        let mut fs = sample();
+        for k in crate::repo::KEYS {
+            // "secrets" and "tls" are folders.
+            let name =
+                if matches!(k, "secrets" | "tls") { format!("{k}/one.bin") } else { k.into() };
+            fs.add(&format!("/disk/FoddiOS/{name}"), b"key".to_vec(), 3000);
+        }
+        fs.add("/disk/FoddiOS/lock", b"after=10".to_vec(), 3000);
+        let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+        let (id, _) = repo.backup(&mut fs, &opts(&[root], &[], 100), &mut rng).unwrap();
+        let mut out = MemFs::default();
+        repo.restore(&id, "", &mut out, "/r").unwrap();
+        let system: Vec<&String> = out.files.keys().filter(|p| p.contains("FoddiOS/")).collect();
+        assert_eq!(system.len(), 1, "{root}: {system:?}");
+        assert!(system[0].ends_with("FoddiOS/lock"));
+    }
+}

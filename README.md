@@ -112,7 +112,9 @@ An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 An agent can also be a model on this computer (see Models): what that model is
 asked stays on the computer. If it cannot answer and the task has other agents
 after it, the task goes on to the next one, under that agent's notice.
-Your name and settings stay on your computer. If you set a password, the
+FoddiOS does not send your name or settings anywhere by itself. Your name is
+also the name of your folder in `Users`, so Claude sees it when it lists or
+opens files there, and backups include it, encrypted. If you set a password, the
 keys of Claude and other AI services are encrypted with it on the disk; your
 files and the passwords of backup destinations are not, so whoever has the disk
 can read them. Without a password the keys can be read from the disk too.
@@ -158,7 +160,8 @@ model never leaves your computer.
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
-its backups is experimental and unaudited too. The cryptography offered to
+its backups is experimental and unaudited too. So are the user password
+(Argon2id) and the store it protects. The cryptography offered to
 Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
 DPAPI's key is stored unencrypted in the user's registry hive and its data cannot
 be exchanged with Windows. Do not rely on them to

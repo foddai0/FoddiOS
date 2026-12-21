@@ -76,7 +76,8 @@ the arrangement of the screens in `FoddiOS/screens`; the shell puts it back
 at the start, and when screens of the same number and sizes come back.
 
 ## What this does not protect
-Said in the interface as well, before the password is set:
+The interface says the first point before the password is set; the README
+adds the backup credentials; the rest is documented here.
 
 - **Files are not encrypted.** Whoever holds the disk can read documents,
   the profile and the logs. Encrypting the disk is separate work.
@@ -87,6 +88,12 @@ Said in the interface as well, before the password is set:
   gone with the file. The same happens when the file is damaged beyond
   reading: an unreadable file is not a reason to lock the user out of files
   that are readable on the disk anyway.
+- **Backups made before this version** can contain the device key and the
+  sealed keys. After setting a password, replace the API keys at the
+  provider or delete those backups. From this version no backup contains
+  them, whatever its plan says (`foddi_backup::repo::KEYS`).
+- **Changing the password does not change the device key.** An old copy of
+  `user-keys` still opens with the old password or the old code.
 - **Overwriting is not erasing** on flash disks, which write new data
   elsewhere: a device key saved before there was a password may survive in
   the medium's spare blocks. A key that matters should be replaced at the
@@ -102,7 +109,9 @@ Said in the interface as well, before the password is set:
 - **A key for each service derived from the password**: a change would mean
   sealing everything again, with a power cut possible in the middle.
 - **scrypt or PBKDF2**: Argon2id is what RFC 9106 recommends and costs a
-  graphics card more. PBKDF2 needs no memory at all.
+  graphics card more. PBKDF2 needs no memory at all. The costs are below the
+  RFC's 64 MiB option, so that machines with 256 MiB of memory work, and
+  above OWASP's minimum.
 - **A TPM**: none of the machines FoddiOS is tested on can be counted on to
   have one. It can become a third way to wrap the key.
 - **A mandatory password**: rejected; the user decides.

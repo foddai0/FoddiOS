@@ -22,6 +22,18 @@ pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
 /// Where FoddiOS keeps the backup plans and credentials on a volume;
 /// always left out of backups.
 pub const STATE_DIR: &str = "FoddiOS/backup";
+/// The keys that open this computer's secrets, and the secrets themselves:
+/// in `FoddiOS/`, never in a backup, whatever the plan says (ADR-0088).
+pub const KEYS: [&str; 8] = [
+    "claude-key",
+    "agent-keys",
+    "agent-keys.bin",
+    "device-key",
+    "user-keys",
+    "user-keys.new",
+    "secrets",
+    "tls",
+];
 /// Paths of files that could not be read, kept per run for the report.
 const MAX_REPORTED: usize = 16;
 
@@ -684,10 +696,17 @@ impl<S: Store> Repository<S> {
             Some((_, tree)) => self.load_tree(&tree).ok(),
             None => None,
         };
-        // The backup's own state (credentials, tokens) never goes into a
-        // backup, whatever the plan says.
-        let state: Vec<String> =
-            opts.paths.iter().map(|p| join(p.trim_end_matches('/'), STATE_DIR)).collect();
+        // The backup's own state (credentials, tokens) and the computer's
+        // keys never go into a backup, whatever the plan says.
+        let mut state: Vec<String> = Vec::new();
+        for p in opts.paths {
+            let p = p.trim_end_matches('/');
+            // The source is a whole disk, or the system's folder itself.
+            let system =
+                if last_part(p) == "FoddiOS" { String::from(p) } else { join(p, "FoddiOS") };
+            state.push(join(&system, last_part(STATE_DIR)));
+            state.extend(KEYS.iter().map(|k| join(&system, k)));
+        }
         let mut exclude: Vec<&str> = opts.exclude.to_vec();
         exclude.extend(state.iter().map(String::as_str));
         let opts = &BackupOptions { exclude: &exclude, ..*opts };

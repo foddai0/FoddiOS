@@ -19,7 +19,9 @@ release moves it under its version when `develop` is merged into `main`.
   and those of other AI services is itself encrypted with it (Argon2id).
   Files and the credentials of backup destinations are not encrypted with
   it. New service `authd`, which can also keep the secrets of apps, each
-  apart from the others (`docs/abi/auth.md`).
+  apart from the others (`docs/abi/auth.md`). Backups no longer contain
+  these keys, but ones made before this version can: after setting a
+  password, replace the API keys at the provider or delete those backups.
 - Setup in steps: language, keyboard, name, password, Claude (now or
   later). It needs no network and no account, and makes the user's Desktop
   and Documents folders.

@@ -260,7 +260,11 @@ impl Settings<'_> {
             ui::button(c, &f.regular14, lock_button(i), label, kind, state);
         }
 
-        let note = if p.working.is_some() { Some(("auth.checking", false)) } else { p.note };
+        let note = if p.working.is_some() {
+            Some(("auth.checking", false))
+        } else {
+            p.note.or(Some(("accounts.unaudited", false)))
+        };
         if let Some((key, error)) = note {
             let ink = if error { color::danger() } else { color::muted() };
             let (x, w) = (CONTENT_X + 4, CONTENT_W - 8);
