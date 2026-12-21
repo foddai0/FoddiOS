@@ -196,9 +196,8 @@ impl Updates {
         let mut msg = Message::new(UPDATE_WATCH);
         msg.cap = send as u64;
         msg.data[0] = bits;
-        let result = ipc::call(self.ep, &mut msg).and_then(|_| {
-            if (msg.label as i64) < 0 { Err(msg.label as i64) } else { Ok(()) }
-        });
+        let result = ipc::call(self.ep, &mut msg)
+            .and_then(|_| if (msg.label as i64) < 0 { Err(msg.label as i64) } else { Ok(()) });
         let _ = ipc::cap_close(send);
         result
     }

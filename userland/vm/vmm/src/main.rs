@@ -6,6 +6,9 @@
 //!   the FoddiOS log, one line at a time, prefixed with the VM's name);
 //! - two cascaded 8259 interrupt controllers (`pic.rs`), an 8254 timer on
 //!   IRQ 0 (`pit.rs`) and the CMOS real-time clock (`rtc.rs`);
+//! - a PS/2 keyboard on IRQ 1 (`kbd.rs`), typed on in the machine's screen
+//!   window;
+//! - ACPI tables with a power button (IRQ 9) and soft off (`acpi.rs`);
 //! - a PCI bus (`pci.rs`) with a host bridge, a virtio network card
 //!   (`net.rs`, IRQ 11) connected to a port of netd's virtual switch, and
 //!   a virtio disk (`blk.rs`, IRQ 10) backed by an image file;
@@ -25,18 +28,25 @@
 //! Capabilities: 0 = hypervisor, 1 = vfs (send), 2 = netd (send, its own
 //! badge), 3 (optional) = a memory object holding the guest's folder on
 //! `/disk`, NUL-terminated (default `vms/linux`; `vmmd` passes
-//! `FoddiOS/vms/<name>`). Start arguments: 0 = VM number (1-255, gives the
+//! `FoddiOS/vms/<name>`), 4 (optional) = the screen's memory object, 5 and 6
+//! (optional, together) = the machine's notification and key ring
+//! (`libfoddi::vmsvc::KeyRing`), through which `vmmd` passes on keys and
+//! the power button. Start arguments: 0 = VM number (1-255, gives the
 //! MAC address 02:fd:00:00:00:NN and the name "vmNN"), 1 = mode (low
 //! byte) and memory in MiB (bits 8-23, 0: 16 MiB for the test guest, 128
 //! MiB for Linux), 2 = switch (0 external, 1 internal, 2 NAT), 3 = the
 //! test guest's ping targets (two IPv4 addresses, low half first; 0: FoddiOS's own).
+//! Exit code: 0 when the guest stopped or turned the machine off,
+//! `vmsvc::EXIT_RESTART` when it asked for a restart, 1 after an error.
 
 #![no_std]
 #![no_main]
 
+mod acpi;
 mod blk;
 mod cpu;
 mod guest;
+mod kbd;
 mod linux;
 mod net;
 mod pci;
@@ -51,6 +61,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
 use libfoddi::vm::{self, Run, Segment, exit, reg, seg};
+use libfoddi::vmsvc::{self, KeyRing, WAKE_KEYS, WAKE_POWER};
 
 libfoddi::entry!(main);
 
@@ -76,6 +87,46 @@ const MAX_MEMORY_MIB: u64 = 3072;
 /// Optional: the screen's memory object, from `vmmd`, which shows it in
 /// the Virtual machines app. Without it the monitor makes its own.
 const SCREEN: Handle = 4;
+/// Optional: the notification `vmmd` signals for keys and the power
+/// button, which is then the machine's wake-up notification, and the page
+/// with the keys.
+const CONTROL: Handle = 5;
+const KEYS: Handle = 6;
+const KEYS_AT: u64 = 0x5100_0000;
+
+/// What `vmmd` gives a machine besides its folder.
+#[derive(Clone, Copy, Default)]
+struct Given {
+    /// The screen object, mapped at `FB_AT`.
+    screen: Option<Handle>,
+    /// The wake-up notification; the key ring is then mapped at `KEYS_AT`.
+    control: Option<Handle>,
+}
+
+impl Given {
+    fn wake(&self) -> Result<Handle, &'static str> {
+        match self.control {
+            Some(h) => Ok(h),
+            None => ipc::notify_create().map_err(|_| "no notification"),
+        }
+    }
+
+    fn keys(&self) -> Option<&'static KeyRing> {
+        // SAFETY: with `control` the ring's page is mapped at KEYS_AT for
+        // the life of this process; KeyRing is made of atomics, valid for
+        // any bytes, and fits a page.
+        self.control.map(|_| unsafe { &*(KEYS_AT as *const KeyRing) })
+    }
+}
+
+/// How a guest ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Stopped with interrupts off, or turned the machine off.
+    Off,
+    /// Asked for a restart.
+    Restart,
+}
 
 /// The guest's folder on `/disk`: from capability 3, or `LINUX_DIR`.
 fn folder() -> &'static str {
@@ -118,6 +169,10 @@ fn memory_size(asked: u64, default: u64) -> u64 {
 /// 4, already mapped by `main`) or a new one.
 fn make_screen(given: Option<Handle>) -> Result<Handle, &'static str> {
     if let Some(h) = given {
+        // SAFETY: `main` mapped the object, FB_SIZE bytes (`vmsvc::
+        // SCREEN_BYTES`), writable at FB_AT; the guest does not run yet. It
+        // may show an earlier run's last picture.
+        unsafe { core::ptr::write_bytes(FB_AT as *mut u8, 0, FB_SIZE as usize) };
         return Ok(h);
     }
     let fb_obj = ipc::mem_create(FB_SIZE).map_err(|_| "no memory for the screen")?;
@@ -130,7 +185,7 @@ fn make_screen(given: Option<Handle>) -> Result<Handle, &'static str> {
 const FB_GPA: u64 = 0xe000_0000;
 const FB_WIDTH: u16 = 800;
 const FB_HEIGHT: u16 = 600;
-const FB_SIZE: u64 = 2 << 20;
+const FB_SIZE: u64 = vmsvc::SCREEN_BYTES;
 
 pub const NET_IO_BASE: u16 = 0xc000;
 const BLK_IO_BASE: u16 = 0xc040;
@@ -148,18 +203,22 @@ const PROMPT: &[u8] = b"linux# ";
 fn main() -> i32 {
     let args = libfoddi::start_args();
     let id = args[0].clamp(1, 255);
-    // The optional capabilities first, while handles 3 and 4 can only be
+    // The optional capabilities first, while handles 3 to 6 can only be
     // what the parent passed: the objects made below take free handles.
     let _ = folder();
-    let screen = ipc::mem_map(SCREEN, FB_AT).is_ok().then_some(SCREEN);
+    let given = Given {
+        screen: ipc::mem_map(SCREEN, FB_AT).is_ok().then_some(SCREEN),
+        control: ipc::mem_map(KEYS, KEYS_AT).is_ok().then_some(CONTROL),
+    };
     let result = match args[1] {
         m if m & 0xff == 1 => {
-            run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2], screen)
+            run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2], given)
         }
-        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3], screen),
+        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3], given),
     };
     match result {
-        Ok(()) => 0,
+        Ok(End::Off) => 0,
+        Ok(End::Restart) => vmsvc::EXIT_RESTART,
         Err(e) => {
             println!("vm{id}: stopped: {e}");
             1
@@ -175,6 +234,11 @@ struct Machine {
     pic: pic::Pic,
     pit: pit::Pit,
     rtc: rtc::Rtc,
+    keyboard: kbd::Keyboard,
+    keys: Option<&'static KeyRing>,
+    acpi: acpi::Acpi,
+    /// The guest wrote the reset register.
+    reset: bool,
     pci: pci::Pci,
     nic: net::Nic,
     disk: Option<blk::Disk>,
@@ -195,6 +259,10 @@ impl Machine {
             0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => self.pic.read(port) as u32,
             0x40..=0x43 | 0x61 => self.pit.read(port, now) as u32,
             0x70 | 0x71 => self.rtc.read(port) as u32,
+            kbd::DATA | kbd::COMMAND => self.keyboard.read(port) as u32,
+            p if (acpi::BASE..acpi::BASE + acpi::PORTS).contains(&p) => {
+                self.acpi.read(p - acpi::BASE, size, now)
+            }
             p if (serial::BASE..serial::BASE + 8).contains(&p) => {
                 self.serial.read(p - serial::BASE) as u32
             }
@@ -214,6 +282,11 @@ impl Machine {
             0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => self.pic.write(port, v as u8),
             0x40..=0x43 | 0x61 => self.pit.write(port, v as u8, now),
             0x70 | 0x71 => self.rtc.write(port, v as u8),
+            kbd::DATA | kbd::COMMAND => self.keyboard.write(port, v as u8),
+            p if (acpi::BASE..acpi::BASE + acpi::PORTS).contains(&p) => {
+                self.acpi.write(p - acpi::BASE, size, v)
+            }
+            acpi::RESET_PORT if size == 1 => self.reset |= v & 4 != 0,
             p if (serial::BASE..serial::BASE + 8).contains(&p) => {
                 self.serial.write(p - serial::BASE, v as u8)
             }
@@ -237,7 +310,11 @@ impl Machine {
         if self.pit.poll(cpu::rdtsc()) {
             self.pic.pulse(0);
         }
+        if self.keyboard.take_interrupt() {
+            self.pic.pulse(kbd::IRQ);
+        }
         self.pic.set_irq(serial::IRQ, self.serial.irq());
+        self.pic.set_irq(acpi::IRQ, self.acpi.irq());
         self.pic.set_irq(NET_IRQ, self.nic.irq());
         let disk = self.disk.as_ref().is_some_and(|d| d.irq());
         self.pic.set_irq(BLK_IRQ, disk);
@@ -284,13 +361,24 @@ impl Machine {
         if bits & WAKE_TIMER != 0 {
             self.timer_armed = None;
         }
+        if bits & WAKE_KEYS != 0
+            && let Some(ring) = self.keys
+        {
+            while let Some(k) = ring.pop() {
+                self.keyboard.key(k as u8, (k >> 8) as u8, k >> 16 & 1 != 0);
+            }
+        }
+        if bits & WAKE_POWER != 0 {
+            println!("vm{}: power button", self.id);
+            self.acpi.press_power_button();
+        }
         self.nic.deliver(&mut self.mem);
     }
 }
 
 /// Runs the virtual CPU of a machine with interrupts until the guest
 /// stops.
-fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<(), &'static str> {
+fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<End, &'static str> {
     let id = m.id;
     loop {
         m.feed_console();
@@ -325,6 +413,14 @@ fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<(), &'stat
                     *rax = if size == 4 { v as u64 } else { (*rax & !(mask as u64)) | v as u64 };
                 } else {
                     m.io_out(port, size, run.gprs[reg::RAX] as u32 & mask);
+                    if m.acpi.off {
+                        println!("vm{id}: guest powered off");
+                        return Ok(End::Off);
+                    }
+                    if m.reset || m.keyboard.reset {
+                        println!("vm{id}: guest asked for a restart");
+                        return Ok(End::Restart);
+                    }
                 }
                 run.rip = run.next_rip;
             }
@@ -337,7 +433,7 @@ fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<(), &'stat
                 if run.rflags & 0x200 == 0 {
                     // Halted with interrupts off: the guest has stopped.
                     println!("vm{id}: guest halted");
-                    return Ok(());
+                    return Ok(End::Off);
                 }
                 // Sleep until the timer or a device has something.
                 m.update_interrupts();
@@ -432,18 +528,18 @@ fn run_test_guest(
     ram_size: u64,
     switch: u64,
     targets: u64,
-    screen: Option<Handle>,
-) -> Result<(), &'static str> {
+    given: Given,
+) -> Result<End, &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, ram_size)?;
     let entry = load_test_kernel(&mut mem)?;
     guest::identity_map(&mut mem);
     // The test guest draws its progress on the screen (rdx: its address).
-    let fb_obj = make_screen(screen)?;
+    let fb_obj = make_screen(given.screen)?;
     vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
     guest::map_screen(&mut mem, FB_GPA);
 
-    let wake = ipc::notify_create().map_err(|_| "no notification")?;
+    let wake = given.wake()?;
     let mut nic = make_nic(id, wake, 16, switch);
     // The addresses the test guest pings besides its gateway: given in
     // `targets` (two IPv4 addresses, low half first), or else FoddiOS's
@@ -469,9 +565,13 @@ fn run_test_guest(
         id,
         mem,
         serial: serial::Serial::new(id),
-        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ),
+        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ | 1 << acpi::IRQ),
         pit: pit::Pit::new(libfoddi::system::info().tsc_hz),
         rtc: rtc::Rtc::new(),
+        keyboard: kbd::Keyboard::new(),
+        keys: given.keys(),
+        acpi: acpi::Acpi::new(libfoddi::system::info().tsc_hz),
+        reset: false,
         pci,
         nic,
         disk: None,
@@ -537,12 +637,7 @@ fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
     done
 }
 
-fn run_linux(
-    id: u64,
-    ram_size: u64,
-    switch: u64,
-    given_screen: Option<Handle>,
-) -> Result<(), &'static str> {
+fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, ram_size)?;
     let mut files = Mount::connect(VFS, "disk", FS_BUF_AT).map_err(|_| "no /disk")?;
@@ -575,6 +670,7 @@ fn run_linux(
     n += k;
     let screen = linux::Screen { base: FB_GPA, width: FB_WIDTH, height: FB_HEIGHT, size: FB_SIZE };
     linux::finish(&mut mem, &cmdline[..n], &screen);
+    acpi::write_tables(&mut mem, &[(NET_SLOT as u8, NET_IRQ), (BLK_SLOT as u8, BLK_IRQ)]);
     guest::identity_map(&mut mem);
     let mut script = [0u8; 1024];
     let script_len = read_small(&mut files, "console.txt", &mut script);
@@ -585,9 +681,9 @@ fn run_linux(
         Err(_) => None,
     };
 
-    let fb_obj = make_screen(given_screen)?;
+    let fb_obj = make_screen(given.screen)?;
 
-    let wake = ipc::notify_create().map_err(|_| "no notification")?;
+    let wake = given.wake()?;
     let nic = make_nic(id, wake, 256, switch);
     vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
     let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
@@ -627,9 +723,13 @@ fn run_linux(
         id,
         mem,
         serial: serial::Serial::new(id),
-        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ),
+        pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ | 1 << acpi::IRQ),
         pit: pit::Pit::new(tsc_hz),
         rtc: rtc::Rtc::new(),
+        keyboard: kbd::Keyboard::new(),
+        keys: given.keys(),
+        acpi: acpi::Acpi::new(libfoddi::system::info().tsc_hz),
+        reset: false,
         pci,
         nic,
         disk,

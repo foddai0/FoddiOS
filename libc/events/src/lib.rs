@@ -100,6 +100,15 @@ pub fn classify(line: &str) -> Event<'_> {
 }
 
 fn severity(line: &str, source: &str, text: &str) -> Severity {
+    // What the guest of a virtual machine prints on its console is the
+    // user's content, whatever it says: it never becomes an error of the
+    // system, which a diagnosis could send to an AI service.
+    if source
+        .strip_prefix("vm")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Severity::Info;
+    }
     // Explicit tags win.
     for s in Severity::ALL.into_iter().rev() {
         let tag = s.name();
@@ -261,6 +270,9 @@ mod tests {
         assert_eq!(sev("storaged: warning: disk 2 needs attention"), Severity::Warning);
         assert_eq!(sev("healthd: critical: disk full"), Severity::Critical);
         assert_eq!(sev("hello.exe: Missing DLL reported: error 126"), Severity::Info);
+        assert_eq!(sev("vm32: login error for mario"), Severity::Info);
+        assert_eq!(sev("vm32: error: disk full"), Severity::Info);
+        assert_eq!(sev("vmmd: cannot start machine 1: error -5"), Severity::Error);
         assert_eq!(sev("fs-check: no USB disk (error -19)"), Severity::Info);
         assert_eq!(sev("net-check: FAIL ping"), Severity::Error);
     }

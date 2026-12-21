@@ -148,8 +148,10 @@ pub fn finish(mem: &mut Memory, cmdline: &[u8], screen: &Screen) {
     put(mem, CMDLINE + n as u64, &[0]);
     put(mem, ZERO_PAGE + 0x228, &(CMDLINE as u32).to_le_bytes());
 
+    put(mem, ZERO_PAGE + 0x70, &crate::acpi::RSDP.to_le_bytes()); // acpi_rsdp_addr
+
     // E820 map: conventional memory below the EBDA, the BIOS area
-    // reserved, then everything from 1 MiB.
+    // (with the ACPI tables) reserved, then everything from 1 MiB.
     let ram = mem.len() as u64;
     let map: [(u64, u64, u32); 3] =
         [(0, 0x9_fc00, 1), (0x9_fc00, 0x10_0000 - 0x9_fc00, 2), (0x10_0000, ram - 0x10_0000, 1)];

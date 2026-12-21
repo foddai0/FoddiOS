@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run by acpid in the Linux test guest when the power button is pressed
+# (the Virtual machines app's Shut down).
+echo "FoddiOS test guest: power button, shutting down" > /dev/ttyS0
+sync
+poweroff -f

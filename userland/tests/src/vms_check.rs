@@ -35,16 +35,19 @@ fn describe(i: &Info) {
     );
 }
 
-/// Waits up to two minutes for machine `index` to stop running.
-fn wait_off(vms: &Vms, index: usize) -> Option<Info> {
+/// "Test VM", wherever it is in the list now: the app creates and renames
+/// other machines meanwhile.
+fn find(vms: &Vms) -> Option<Info> {
+    (0..vms.count().ok()?).filter_map(|i| vms.info(i).ok()).find(|i| i.name() == NAME)
+}
+
+/// Waits up to two minutes for "Test VM" to stop running.
+fn wait_off(vms: &Vms) -> Option<Info> {
     for _ in 0..240 {
-        match vms.info(index) {
-            Ok(i) if i.state != State::Running => return Some(i),
-            Ok(_) => sleep_ms(500),
-            Err(e) => {
-                println!("vms-check: FAIL: no info: error {e}");
-                return None;
-            }
+        // Not found: the list changed while it was read.
+        match find(vms) {
+            Some(i) if i.state != State::Running => return Some(i),
+            _ => sleep_ms(500),
         }
     }
     println!("vms-check: FAIL: the machine is still running");
@@ -74,13 +77,13 @@ fn first_boot(vms: &Vms) -> bool {
         println!("vms-check: FAIL: cannot start: error {e}");
         return false;
     }
-    let Some(i) = wait_off(vms, index) else { return false };
+    let Some(i) = wait_off(vms) else { return false };
     describe(&i);
     i.state == State::Off
 }
 
 fn second_boot(vms: &Vms) -> bool {
-    let Ok(i) = vms.info(0) else { return false };
+    let Some(i) = find(vms) else { return false };
     describe(&i);
     if i.name() != NAME
         || i.guest != Guest::Test
@@ -92,14 +95,14 @@ fn second_boot(vms: &Vms) -> bool {
         return false;
     }
     println!("vms-check: '{NAME}' survived the restart");
-    let Some(i) = wait_off(vms, 0) else { return false };
+    let Some(i) = wait_off(vms) else { return false };
     let mut changed = i;
     changed.memory_mib = 48;
     if let Err(e) = vms.set(&changed) {
         println!("vms-check: FAIL: cannot change the settings: error {e}");
         return false;
     }
-    vms.info(0).is_ok_and(|i| i.memory_mib == 48)
+    find(vms).is_some_and(|i| i.memory_mib == 48)
 }
 
 fn main() -> i32 {

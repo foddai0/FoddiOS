@@ -22,8 +22,10 @@
 //! it has MAC address `02:fd:00:00:00:<N>` and netd badge `0x100 + N`, so
 //! it never meets the boot tests' machines (1 to 31).
 //!
-//! Each start gets a new screen (a memory object, `vmsvc::VM_SCREEN`),
-//! which the app shows in a window.
+//! Each machine that has run has a screen (a memory object,
+//! `vmsvc::VM_SCREEN`), which the app shows in a window. Each start gets a
+//! new notification and key ring, through which `vmmd` passes on the keys typed in that window and the
+//! power button. A guest that asks for a restart gets a new monitor.
 //!
 //! Capabilities: 0 = vfs (SEND and GRANT, passed on to the monitors),
 //! 1 = hypervisor, 2 = netd's endpoint (SEND and GRANT, to mint a port
@@ -52,18 +54,53 @@ const DISK_BUF: u64 = 0x1000_0000;
 /// Where the folder object for a monitor is mapped while it is filled.
 const FOLDER_PAGES: u64 = 0x2000_0000;
 
+/// The key rings of running machines, one page each, by machine number.
+const KEYS_AT: u64 = 0x3000_0000;
+
 const TOP: &str = "FoddiOS";
 const DIR: &str = "FoddiOS/vms";
 const FIRST_VM: u64 = 32;
+/// A guest that asks for a restart sooner than this after its start is
+/// taken to be failing over and over, and stays off.
+const MIN_RUN_MS: u64 = 3000;
 
 struct Machine {
     info: Info,
     process: Option<Handle>,
     /// Its number while it runs.
     id: u64,
-    /// Its screen since it last started (kept after it ends, so the app
-    /// can still show the last picture).
+    /// Its screen, once it has run (kept after it ends, so the app can
+    /// still show the last picture).
     screen: Option<Handle>,
+    /// Its monitor's notification while it runs; its key ring is then
+    /// mapped at `keys_at(id)`.
+    control: Option<Handle>,
+    /// When it last started, in ms since boot.
+    started: u64,
+}
+
+impl Machine {
+    fn new(info: Info) -> Machine {
+        Machine { info, process: None, id: 0, screen: None, control: None, started: 0 }
+    }
+
+    /// Forgets a monitor that ended.
+    fn ended(&mut self, state: State, exit_code: i32) {
+        if let Some(p) = self.process.take() {
+            let _ = ipc::cap_close(p);
+        }
+        if let Some(n) = self.control.take() {
+            let _ = ipc::cap_close(n);
+            let _ = ipc::mem_unmap(keys_at(self.id));
+        }
+        self.info.state = state;
+        self.info.stopping = false;
+        self.info.exit_code = exit_code;
+    }
+}
+
+fn keys_at(id: u64) -> u64 {
+    KEYS_AT + (id - FIRST_VM) * 4096
 }
 
 struct Vmmd {
@@ -149,13 +186,18 @@ impl Vmmd {
         self.machines.get_mut(index as usize).and_then(Option::as_mut).ok_or(EINVAL)
     }
 
+    /// The machine called `name`; upper and lower case are the same, as in
+    /// the names of the folders.
     fn find(&self, name: &str) -> Option<usize> {
-        self.machines.iter().position(|m| m.as_ref().is_some_and(|m| m.info.name() == name))
+        self.machines
+            .iter()
+            .position(|m| m.as_ref().is_some_and(|m| m.info.name().eq_ignore_ascii_case(name)))
     }
 
     /// Puts a machine into the list, keeping it sorted by name (ASCII,
     /// ignoring case). Returns its index.
-    fn insert(&mut self, info: Info) -> Result<usize, i64> {
+    fn insert(&mut self, machine: Machine) -> Result<usize, i64> {
+        let info = machine.info;
         let n = self.count();
         if n == MAX_MACHINES {
             return Err(ENOSPC);
@@ -177,7 +219,7 @@ impl Vmmd {
         for i in (at..n).rev() {
             self.machines[i + 1] = self.machines[i].take();
         }
-        self.machines[at] = Some(Machine { info, process: None, id: 0, screen: None });
+        self.machines[at] = Some(machine);
         self.rewatch();
         Ok(at)
     }
@@ -214,7 +256,7 @@ impl Vmmd {
         }
         disk.close(dir);
         for info in found.into_iter().flatten() {
-            let _ = self.insert(info);
+            let _ = self.insert(Machine::new(info));
         }
     }
 
@@ -264,31 +306,42 @@ impl Vmmd {
         }
         let _ = ipc::mem_unmap(page);
         let port = ipc::cap_mint(NETD, rights::SEND | rights::GRANT, 0x100 + id)?;
-        let screen = ipc::mem_create(SCREEN_BYTES)?;
+        // The same screen each time (the monitor clears it), so a window
+        // that shows it goes on across a restart.
+        let screen = match m.screen {
+            Some(s) => s,
+            None => *m.screen.insert(ipc::mem_create(SCREEN_BYTES)?),
+        };
+        let control = ipc::notify_create()?;
+        let keys = ipc::mem_create(4096)?;
+        ipc::mem_map(keys, keys_at(id))?;
         let grants = [
             Grant::all(HYPERVISOR),
             Grant::only(VFS, rights::SEND),
             Grant::only(port, rights::SEND),
             Grant::all(obj),
             Grant::all(screen),
+            Grant::all(control),
+            Grant::all(keys),
         ];
         let mode = info.guest.code() | (info.memory_mib as u64) << 8;
         let r = process::spawn("vmm", &grants, [id, mode, info.switch.code(), 0]);
         let _ = ipc::cap_close(port);
         let _ = ipc::cap_close(obj);
+        let _ = ipc::cap_close(keys);
         let p = match r {
             Ok(p) => p,
             Err(e) => {
-                let _ = ipc::cap_close(screen);
+                let _ = ipc::cap_close(control);
+                let _ = ipc::mem_unmap(keys_at(id));
                 return Err(e);
             }
         };
-        if let Some(old) = m.screen.replace(screen) {
-            let _ = ipc::cap_close(old);
-        }
         let _ = process::watch(p, exits, 1 << index);
         m.process = Some(p);
         m.id = id;
+        m.control = Some(control);
+        m.started = libfoddi::syscall::uptime_ms();
         m.info.state = State::Running;
         m.info.exit_code = 0;
         println!(
@@ -304,24 +357,78 @@ impl Vmmd {
 
     fn stop(&mut self, index: usize) -> Result<(), i64> {
         let m = self.get(index as u64)?;
-        let Some(p) = m.process.take() else { return Ok(()) };
+        let Some(p) = m.process else { return Ok(()) };
         let _ = process::terminate(p, 0);
-        let _ = ipc::cap_close(p);
-        m.info.state = State::Off;
+        m.ended(State::Off, 0);
         println!("vmmd: stopped '{}'", m.info.name());
         Ok(())
     }
 
-    /// Notes the monitors that ended.
+    /// Presses the machine's power button.
+    fn shut_down(&mut self, index: u64) -> Result<(), i64> {
+        let m = self.get(index)?;
+        let control = m.control.ok_or(EINVAL)?;
+        if m.info.guest == Guest::Test {
+            return Err(EINVAL);
+        }
+        ipc::notify_signal(control, WAKE_POWER)?;
+        m.info.stopping = true;
+        println!("vmmd: asked '{}' to shut down", m.info.name());
+        Ok(())
+    }
+
+    fn key(&mut self, index: u64, key: u32) -> Result<(), i64> {
+        let m = self.get(index)?;
+        let control = m.control.ok_or(EINVAL)?;
+        // SAFETY: with `control` the machine's key ring is mapped at
+        // `keys_at(id)`; KeyRing is made of atomics, valid for any bytes.
+        let ring = unsafe { &*(keys_at(m.id) as *const KeyRing) };
+        if !ring.push(key) {
+            return Err(EBUSY);
+        }
+        ipc::notify_signal(control, WAKE_KEYS)
+    }
+
+    /// Renames a machine that is off, and its folder. Returns its new
+    /// index (the list is kept in name order).
+    fn rename(&mut self, index: u64, name: &str) -> Result<usize, i64> {
+        if !valid_name(name) {
+            return Err(EINVAL);
+        }
+        let m = self.get(index)?;
+        if m.process.is_some() {
+            return Err(EBUSY);
+        }
+        let old = m.info;
+        if old.name() == name {
+            return Ok(index as usize);
+        }
+        if self.find(name).is_some_and(|i| i != index as usize) {
+            return Err(EEXIST);
+        }
+        let disk = self.disk.as_mut().ok_or(EINVAL)?;
+        disk.rename(folder(old.name()).as_str(), folder(name).as_str())?;
+        let mut machine = self.machines[index as usize].take().ok_or(EINVAL)?;
+        self.machines[index as usize..].rotate_left(1);
+        machine.info.set_name(name);
+        println!("vmmd: '{}' is now '{name}'", old.name());
+        self.insert(machine)
+    }
+
+    /// Notes the monitors that ended, and starts again the machines whose
+    /// guest asked for a restart.
     fn reap(&mut self) {
-        for m in self.machines.iter_mut().flatten() {
-            let Some(p) = m.process else { continue };
-            let Some(code) = process::exit_code(p) else { continue };
-            let _ = ipc::cap_close(p);
-            m.process = None;
-            m.info.exit_code = code as i32;
-            m.info.state = if code == 0 { State::Off } else { State::Failed };
+        for i in 0..MAX_MACHINES {
+            let Some(m) = self.machines[i].as_mut() else { continue };
+            let Some(code) = m.process.and_then(process::exit_code) else { continue };
+            let code = code as i32;
+            let ran = libfoddi::syscall::uptime_ms().saturating_sub(m.started);
+            let restart = code == EXIT_RESTART && ran >= MIN_RUN_MS;
+            m.ended(if code == 0 || restart { State::Off } else { State::Failed }, code);
             println!("vmmd: '{}' ended (exit code {code})", m.info.name());
+            if restart && let Err(e) = self.start(i) {
+                println!("vmmd: cannot restart machine {i}: error {e}");
+            }
         }
     }
 
@@ -347,9 +454,10 @@ impl Vmmd {
                     return Err(ENOSPC);
                 }
                 info.state = State::Off;
+                info.stopping = false;
                 info.exit_code = 0;
                 self.save(&info)?;
-                let at = self.insert(info)?;
+                let at = self.insert(Machine::new(info))?;
                 println!(
                     "vmmd: created '{}' ({} guest, {}, {} MiB{})",
                     info.name(),
@@ -362,11 +470,12 @@ impl Vmmd {
                 Ok(())
             }
             VM_SET => {
-                let info = Info::decode(msg).ok_or(EINVAL)?;
+                let mut info = Info::decode(msg).ok_or(EINVAL)?;
                 if !valid(&info) {
                     return Err(EINVAL);
                 }
                 let at = self.find(info.name()).ok_or(EINVAL)?;
+                info.stopping = false;
                 if self.get(at as u64)?.process.is_some() {
                     return Err(EBUSY);
                 }
@@ -381,6 +490,14 @@ impl Vmmd {
             }
             VM_START => self.start(msg.data[0] as usize),
             VM_STOP => self.stop(msg.data[0] as usize),
+            VM_SHUTDOWN => self.shut_down(msg.data[0]),
+            VM_KEY => self.key(msg.data[0], msg.data[1] as u32),
+            VM_RENAME => {
+                let (name, n) = decode_name(msg);
+                let name = core::str::from_utf8(&name[..n]).map_err(|_| EINVAL)?;
+                reply.data[0] = self.rename(msg.data[0], name)? as u64;
+                Ok(())
+            }
             VM_SCREEN => {
                 let screen = self.get(msg.data[0])?.screen.ok_or(ENOENT)?;
                 // A copy the client can only read; the reply hands it over

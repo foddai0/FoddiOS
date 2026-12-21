@@ -658,6 +658,7 @@ version = "0.1.0"
 name = "vmm"
 version = "0.1.0"
 dependencies = [
+ "foddi-keymap",
  "libfoddi",
 ]
 
@@ -673,6 +674,7 @@ name = "vms"
 version = "0.1.0"
 dependencies = [
  "foddi-gfx",
+ "foddi-keymap",
  "foddi-locale",
  "libfoddi",
 ]
