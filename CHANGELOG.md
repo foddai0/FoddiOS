@@ -8,6 +8,12 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Changed
+- Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
+  installing next to another system, M37 disks from other computers, M38
+  Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
+  approach chosen for later: Windows programs through winget's manifests.
+
 ### Added
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
