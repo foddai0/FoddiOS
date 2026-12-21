@@ -238,6 +238,7 @@ Calls 64–69 drive the hypervisor (ADR-0015). All need hardware support
 | 67 | `vcpu_create` | VM | vCPU handle; the vCPU starts in the reset state (real mode, CS base FFFF0000, IP FFF0) |
 | 68 | `vcpu_run` | vCPU, run record pointer, notification or -1 | 0, with the record updated; `EBUSY` (-16) if the vCPU is already running |
 | 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE |
+| 70 | `set_fs_base` | `addr` (a user address) | 0; loads the user data selector into FS and sets the running thread's FS base, both kept across thread switches (the Windows subsystem points it at the TEB of a 32-bit program). `EINVAL` for kernel addresses |
 
 The **run record** is 32 words: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
 R8–R15 (0–15), RIP (16), RFLAGS (17), exit reason (18), three details

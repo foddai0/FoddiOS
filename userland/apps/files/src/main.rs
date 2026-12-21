@@ -349,6 +349,10 @@ struct Explorer<'a> {
     viewer: Viewer,
     /// Windows programs started so far (each used one page of RUN_PAGES).
     runs: u64,
+    /// The letters typed to jump to a name (type-ahead), lower case, and
+    /// when the last one came (milliseconds since boot).
+    typed: Text<32>,
+    typed_at: u64,
     /// Window size.
     w: i32,
     h: i32,
@@ -1580,9 +1584,39 @@ impl Explorer<'_> {
                     self.paste();
                 }
             }
-            _ => return,
+            _ => match char::from_u32(code) {
+                // Typing a name selects the first item that starts with
+                // it, as in desktop explorers (key codes from U+E000 are
+                // navigation keys).
+                Some(c) if !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c) => {
+                    self.type_ahead(c)
+                }
+                _ => return,
+            },
         }
         self.reveal();
+    }
+
+    /// Adds a typed letter to the name being looked for (a pause of a
+    /// second starts a new one) and selects the first item whose name
+    /// starts with it.
+    fn type_ahead(&mut self, c: char) {
+        let now = syscall::uptime_ms();
+        if now.saturating_sub(self.typed_at) > 1000 {
+            self.typed = Text::new();
+        }
+        self.typed_at = now;
+        for l in c.to_lowercase() {
+            let _ = self.typed.write_char(l);
+        }
+        let want = self.typed.as_str();
+        let found = entries()[..self.count].iter().position(|e| {
+            let mut name = e.name().chars().flat_map(char::to_lowercase);
+            want.chars().all(|w| name.next() == Some(w))
+        });
+        if found.is_some() {
+            self.selected = found;
+        }
     }
 
     /// Returns true if the window needs redrawing.
@@ -1702,6 +1736,8 @@ fn main() -> i32 {
         top_dirs: [Entry::EMPTY; MAX_TOP],
         top_count: 0,
         selected: None,
+        typed: Text::new(),
+        typed_at: 0,
         scroll: 0,
         hover: None,
         pressed: None,

@@ -75,12 +75,12 @@ const SFGAO_FILESYSTEM: u32 = 0x4000_0000;
 const SFGAO_STREAM: u32 = 0x0040_0000;
 
 /// Writes an interface pointer (or 0) for the program.
-fn put(out: *mut u64, v: u64) {
+pub(super) fn put(out: *mut u64, v: u64) {
     // SAFETY: the program passed a pointer to an interface pointer.
     unsafe { out.write_unaligned(v) };
 }
 
-fn put32(out: *mut u32, v: u32) -> HRESULT {
+pub(super) fn put32(out: *mut u32, v: u32) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
@@ -91,13 +91,13 @@ fn put32(out: *mut u32, v: u32) -> HRESULT {
 
 /// A COM object of this module: its vtable, its count and its data.
 #[repr(C)]
-struct Object<T> {
+pub(super) struct Object<T> {
     vtable: *const (),
-    refs: u32,
-    data: T,
+    pub(super) refs: u32,
+    pub(super) data: T,
 }
 
-fn new_object<T>(vtable: *const (), data: T) -> u64 {
+pub(super) fn new_object<T>(vtable: *const (), data: T) -> u64 {
     Box::into_raw(Box::new(Object { vtable, refs: 1, data })) as u64
 }
 
@@ -105,12 +105,12 @@ fn new_object<T>(vtable: *const (), data: T) -> u64 {
 ///
 /// # Safety
 /// `this` came from `new_object::<T>` and has not been freed.
-unsafe fn object<'a, T>(this: u64) -> &'a mut Object<T> {
+pub(super) unsafe fn object<'a, T>(this: u64) -> &'a mut Object<T> {
     // SAFETY: as the caller promises; the winrun lock is held.
     unsafe { &mut *(this as *mut Object<T>) }
 }
 
-fn add_ref_of<T>(this: u64) -> u32 {
+pub(super) fn add_ref_of<T>(this: u64) -> u32 {
     guarded(|| {
         // SAFETY: `this` is one of our objects of type T.
         let o = unsafe { object::<T>(this) };
@@ -119,7 +119,7 @@ fn add_ref_of<T>(this: u64) -> u32 {
     })
 }
 
-fn release_of<T>(this: u64) -> u32 {
+pub(super) fn release_of<T>(this: u64) -> u32 {
     guarded(|| {
         // SAFETY: `this` is one of our objects of type T.
         let o = unsafe { object::<T>(this) };
@@ -135,7 +135,7 @@ fn release_of<T>(this: u64) -> u32 {
 }
 
 /// QueryInterface over the IIDs an object answers to.
-fn query_of<T>(this: u64, own: &[Guid], iid: *const Guid, out: *mut u64) -> HRESULT {
+pub(super) fn query_of<T>(this: u64, own: &[Guid], iid: *const Guid, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }

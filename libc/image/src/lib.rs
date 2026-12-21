@@ -8,7 +8,8 @@
 //! - [`jpeg`]: baseline and progressive JPEG (ITU-T T.81) in grey,
 //!   YCbCr or RGB, with any chroma subsampling;
 //! - [`png`]: PNG (W3C PNG specification, second edition): every colour
-//!   type and bit depth, palettes with transparency, Adam7 interlacing.
+//!   type and bit depth, palettes with transparency, Adam7 interlacing;
+//! - [`encode`]: writing PNG and BMP files (and zlib streams).
 //!
 //! Input comes from the network: every length is checked, output sizes
 //! are capped by the caller, and malformed data gives an error, never a
@@ -18,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod encode;
 pub mod gif;
 pub mod inflate;
 pub mod jpeg;

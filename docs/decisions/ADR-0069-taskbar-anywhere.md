@@ -17,13 +17,12 @@ and the cards with coordinates that assumed the bottom edge.
 ## Decision
 - **The taskbar is part of the appearance.** `foddi_gfx::theme::Taskbar`
   holds the edge (`BarEdge`), the style (docked or floating), the icon
-  style (coloured tiles or one-colour line icons), the icon shape (rounded
+  style (coloured tiles, soft tiles or one-colour line icons), the icon shape (rounded
   square or circle) and whether the shape applies outside the bar. It
-  travels in bits 24–29 of the appearance code, so the display server and
+  travels in bits 24–30 of the appearance code, so the display server and
   every program learn of a change at once, and it is saved in
   `FoddiOS/appearance` as `taskbar=`, `taskbar_style=`, `icons=` and
-  `icon_style=` lines. Old files without these lines give the bar FoddiOS
-  always had.
+  `icon_style=` lines. A file without these lines gives the default bar.
 - **One geometry for every edge.** The shell computes a `BarGeom` from the
   setting and the screen size: the strip it asks the display server for,
   the visible bar inside it, the buttons, the tray and the clock, laid out
@@ -32,8 +31,10 @@ and the cards with coordinates that assumed the bottom edge.
   vertical bar stacks the clock and the date and writes the keyboard
   layout under the tray icons. The bar at the top is slimmer (36 pixels)
   than at the bottom (48); on the sides it is 56 wide.
-- **The floating style** is a pill with round ends, centred on its edge
-  with a 10 pixel margin, a soft shadow and a light rim, over frosted
+- **The floating style** is a sheet with round corners (17 pixels; it
+  was a pill with a light rim until Valerio chose this shape on
+  2026-12-20), centred on its edge with a 10 pixel margin and a soft
+  shadow, over frosted
   glass (ADR-0070) with a lighter tint than the docked bar. Choosing it in
   Settings also turns on the one-colour icons, which the user can turn
   back.
@@ -49,9 +50,22 @@ and the cards with coordinates that assumed the bottom edge.
   small preview, and segmented controls for style, icons and shape.
 
 ## Consequences
-- The default (bottom, docked, coloured rounded squares) puts every
-  button where it was: existing test coordinates still hold.
-- Six more bits of the appearance code are in use (24–29); 30–31 are free.
+- **The default (since 2026-12-20)** is the look Valerio chose: a
+  floating bar at the bottom with soft icons in rounded squares. Until
+  then it was the docked bar with coloured tiles, and most boot tests
+  click that bar: their disks carry a `FoddiOS/appearance` that asks for
+  it (`classic-bar` in the Makefile), so their coordinates hold. The
+  tests without such a disk (bare, power, screens, installer, updates)
+  run with the default bar and click it where it is. Choosing "Floating"
+  in Settings turns coloured tiles into soft icons.
+- Seven more bits of the appearance code are in use (24–30); 31 is free.
+- **Soft icons (added 2026-12-20).** A third icon style between the
+  coloured tiles and the one-colour icons: the tile is a faint neutral
+  pane with a hairline (`ui::soft_tile`), and the glyph is drawn in a
+  shade of the app's colour (lighter in dark mode, deeper in light
+  mode), a little larger and with a thinner stroke (`ui::soft_ink`).
+  Valerio chose it from a sheet of four styles and then on the real
+  screen, with the floating bar at the bottom. That pair is the default.
 - Programs that draw their own icon tiles keep rounded squares until they
   call `ui::icon_radius`.
 - The design is FoddiOS's own: no artwork, icon or measurement is taken

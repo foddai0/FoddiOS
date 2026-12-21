@@ -9,6 +9,70 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
+- Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
+- Missing functions (ADR-0087): when a Windows program calls a function
+  FoddiOS does not provide yet, a dialog says which one, and the report is
+  kept in `C:\FoddiOS\winrun-missing.log`.
+- Files: typing a name selects the first item that starts with it.
+- Faster file reads from the disk: the FAT server reads contiguous
+  clusters in one request (programs start up to twice as fast).
+- Real open-source Windows programs (ADR-0086): Lua, zlib's test programs
+  and bzip2, built unmodified with MinGW-w64, pass their own tests in
+  winrun (`make test-winapps`, `docs/WINDOWS-APPS.md`).
+- GDI+ for Windows programs (ADR-0085): anti-aliased shapes, gradients,
+  paths, pictures (PNG, JPEG, GIF, BMP; saving PNG and BMP) and text
+  through `gdiplus.dll`.
+- Windows sound (ADR-0084): Windows programs play sound through winmm
+  (`waveOut`, `PlaySound`) and WASAPI, mixed with native programs by
+  audiod. `waveIn` and WASAPI capture are in place, but desktop programs
+  may not record until the user can allow it per program, with a
+  recording indicator (backlog AUD3).
+- Sound (ADR-0083): a driver for Intel HD Audio controllers and their
+  codecs, and the sound server `audiod`, which mixes the sound of several
+  programs and shares what the card records.
+- Windows programs, day 24: 32-bit programs open windows, use the common controls,
+  draw, use timers, dialogs, menus, resources and the colour, font and
+  file dialogs; the test editor
+  runs as a 32-bit program on the desktop.
+
+### Changed
+- The taskbar floats by default, at the bottom, with soft icons
+  (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
+  a taskbar style keeps it; one saved before the taskbar settings
+  existed gets the new default. Settings > Appearance > Taskbar brings
+  back the bar from corner to corner and the coloured tiles.
+- The floating taskbar has round corners instead of round ends, and no
+  light rim (ADR-0069); soft icons are a faint neutral tile with the glyph
+  in a shade of the app's colour.
+
+### Fixed
+- A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
+- The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
+- Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
+
+### Security
+- The HTTP request parser (`libc/http`, used by the web admin panel)
+  refuses a request with several Content-Length headers that differ
+  (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
+
+## [1.1.0] — 2026-12-20
+
+Everything merged into `develop` since 1.0.0. Highlights: local language
+models and more AI agents with usage budgets, backups (folders, WebDAV,
+S3-compatible storage, SMB), remote desktop (FoddiOS Remote, our own
+protocol; a Windows client is in progress and not published yet), TCP with
+loss recovery and congestion control, first steps in running some Windows
+programs (sockets, WinHTTP, bcrypt, the first 32-bit programs; see
+`docs/WINDOWS_COMPAT_PLAN.md`), Games,
+Calculator, Terminal, notifications, a security log and a redesigned
+Settings. Experimental: try it in a virtual machine.
+
+### Added
+- Soft app icons on the taskbar (ADR-0069): Settings > Appearance >
+  Taskbar > Icons has a third choice, "Soft", a light tint of each app's
+  colour with the glyph in a shade of that colour. Coloured tiles stay the
+  default.
 - netd's TCP has congestion control (RFC 5681, NET2 step 2, ADR-0076): a
   congestion window with slow start and congestion avoidance limits the
   data in flight, and is cut after a loss, so a lossy link is not flooded
@@ -300,6 +364,17 @@ release moves it under its version when `develop` is merged into `main`.
   kernel offers 32-bit code a segment of its own, and winrun loads PE32
   images below 4 GiB and calls the system for them through thunks
   (ADR-0081).
+- Windows programs, day 22: ordinary 32-bit C programs built with
+  MinGW-w64 run, with the C runtime, `printf`, `qsort`, `setjmp` and
+  thread-local storage. The 32-bit thunks are generated from the
+  functions' signatures; the kernel gives each thread an FS base
+  (`set_fs_base`) for the 32-bit TEB.
+- Windows programs, day 23 (first part): 32-bit programs handle
+  exceptions with `__try`/`__except`/`__finally` (the x86 SEH chain and
+  `_except_handler3`), including processor exceptions, and run threads.
+- Windows programs, day 23 (second part): 32-bit Visual C++ programs
+  throw and catch C++ exceptions (`__CxxFrameHandler3` and
+  `_CxxThrowException` for x86), with destructors run while unwinding.
 - A security log (SEC6, ADR-0078): eventd copies refused connections, wrong passwords,
   refused requests and refused updates to `FoddiOS/security.log`, shown in Settings >
   Security > Security log.
@@ -319,6 +394,14 @@ release moves it under its version when `develop` is merged into `main`.
   unknown commands are left out of the log, and what `pwd`, `cd`, `ls`,
   `cat` and `ps` print, error messages included, is logged only as counts,
   so none of it can reach a Claude diagnosis of the journal.
+- What goes to Claude for a diagnosis or a system tool also loses unquoted
+  paths on the user's volumes (`/disk/...`, `/usb/...`, `/vol2/...`) and on
+  Windows drives (`C:\...`), spaces included, and paths in double quotes
+  (LEG11, ADR-0042), network paths (`\\host\share`), and in the lines of
+  the file-sharing and remote-access servers (smbd, nfsd, remoted, webadmin)
+  every quoted file, share, account or machine name and the clients'
+  addresses, which may be other people's (LEG12). nfsd now quotes the
+  folder a client mounts.
 - Settings: the user at the foot of the menu is on one line, so it no
   longer sits on the last menu row (Backup), and Home's status line for
   the AI section uses its new name, "AI agents".
@@ -335,8 +418,9 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Fixed
 - The virtual machine network test no longer fails now and then on a busy
-  build machine: each test guest keeps answering pings for 20 s after its
-  own, so a guest that started late still reaches it.
+  build machine, when one test machine starts late: the two NAT machines
+  try each other longer, and each keeps answering pings until the other
+  has pinged it (at most a minute), instead of for a fixed time.
 - The kernel frees an ended thread's memory as soon as another thread has
   waited for it, so the user tests no longer fail now and then with "out
   of memory" right after `hog`.

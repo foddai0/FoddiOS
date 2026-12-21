@@ -13,6 +13,7 @@ const IA32_STAR: u32 = 0xc000_0081;
 const IA32_LSTAR: u32 = 0xc000_0082;
 const IA32_CSTAR: u32 = 0xc000_0083;
 const IA32_FMASK: u32 = 0xc000_0084;
+const IA32_FS_BASE: u32 = 0xc000_0100;
 const IA32_GS_BASE: u32 = 0xc000_0101;
 
 /// Kernel stack top of the running thread (loaded on syscall entry).
@@ -155,6 +156,17 @@ pub fn set_kernel_stack(top: u64) {
 /// `base` must be canonical; callers only pass user addresses.
 pub fn set_user_gs_base(base: u64) {
     write_msr(IA32_GS_BASE, base);
+}
+
+/// Loads the FS selector and base for the thread about to run. 32-bit
+/// code reaches memory through FS only with a usable selector, so FS gets
+/// the user data selector (which also resets the base), then the base.
+/// The kernel never uses FS. `base` must be canonical.
+pub fn set_user_fs_base(base: u64) {
+    // SAFETY: USER_DATA is a valid ring-3 data descriptor, which ring 0
+    // may load; the kernel does not use FS.
+    unsafe { asm!("mov fs, {0:x}", in(reg) USER_DATA as u64, options(nostack, preserves_flags)) };
+    write_msr(IA32_FS_BASE, base);
 }
 
 /// Drops to ring 3 at `rip` with the stack pointer `rsp` and the four start

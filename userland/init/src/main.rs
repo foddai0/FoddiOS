@@ -8,7 +8,7 @@
 //! network test, 60-61 the system slot: 0 live from the ISO, 1 A, 2 B; 59
 //! the update test; 58 text mode; 54 the server console instead of the
 //! desktop; 53 the Linux VM test; 52 read-only disks, the hardware test
-//! session). Init creates the IPC endpoints that connect the
+//! session; 50 the sound test). Init creates the IPC endpoints that connect the
 //! services, starts every service with only the capabilities it needs, and
 //! restarts a service when it exits or crashes. `updated` may ask it to
 //! restart a restartable service from a new image, so that an update needs
@@ -17,6 +17,7 @@
 #![no_std]
 #![no_main]
 
+use libfoddi::audio;
 use libfoddi::display;
 use libfoddi::fs;
 use libfoddi::ipc::{self, Handle, rights};
@@ -151,7 +152,12 @@ fn main() -> i32 {
     // every write and TRIM to the internal disks, whoever asks (files, the
     // installer, disk optimization).
     let readonly_disks = shifts >> 51 & 1 != 0;
-    let shifts = shifts & !(0x1fff << 51);
+    // `audiotest`: the sound test (ADR-0083) runs audio-check.
+    let audio_test = shifts >> 50 & 1 != 0;
+    // `winappstest`: real open-source Windows programs from the test disk
+    // (ADR-0086).
+    let winapps_test = shifts >> 49 & 1 != 0;
+    let shifts = shifts & !(0x7fff << 49);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -202,6 +208,19 @@ fn main() -> i32 {
     let usb_fat_ep = ipc::endpoint_create().expect("init: endpoint");
     // Named objects of Windows programs, found through vfs.
     let winobj_ep = ipc::endpoint_create().expect("init: endpoint");
+
+    // Sound (ADR-0083): devmgr -> HD Audio driver <- audiod <- programs.
+    // init keeps no receive right on the card's endpoint (closed once
+    // devmgr has it), so that without a card audiod's calls fail at once.
+    let audio_dev_ep = ipc::endpoint_create().expect("init: endpoint");
+    let audio_dev_client =
+        ipc::cap_dup(audio_dev_ep, rights::SEND | rights::GRANT).expect("init: dup");
+    let audiod_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Only the sound test's programs may record (`MAY_CAPTURE`, ADR-0084);
+    // the shell's capability, and so desktop programs, may only play.
+    let audio_check =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1 | audio::MAY_CAPTURE)
+            .expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -403,6 +422,39 @@ fn main() -> i32 {
     let crypto_exe = text_object(CRYPTO_EXE, 0x5002_5000);
     const CALC32_EXE: &[u8] = b"/boot/calc32.exe";
     let calc32_exe = text_object(CALC32_EXE, 0x5002_6000);
+    const HELLO32_EXE: &[u8] = b"/boot/hello32.exe";
+    let hello32_exe = text_object(HELLO32_EXE, 0x5002_7000);
+    const CRT32_EXE: &[u8] = b"/boot/crt32.exe";
+    let crt32_exe = text_object(CRT32_EXE, 0x5002_8000);
+    const SEH32_EXE: &[u8] = b"/boot/seh32.exe";
+    let seh32_exe = text_object(SEH32_EXE, 0x5002_9000);
+    const THREADS32_EXE: &[u8] = b"/boot/threads32.exe";
+    let threads32_exe = text_object(THREADS32_EXE, 0x5002_a000);
+    const CXX32_EXE: &[u8] = b"/boot/cxx32.exe";
+    let cxx32_exe = text_object(CXX32_EXE, 0x5002_b000);
+    const GUI32_EXE: &[u8] = b"/boot/gui32.exe";
+    let gui32_exe = text_object(GUI32_EXE, 0x5002_c000);
+    const DIALOGS32_EXE: &[u8] = b"/boot/dialogs32.exe";
+    let dialogs32_exe = text_object(DIALOGS32_EXE, 0x5002_d000);
+    const MENUS32_EXE: &[u8] = b"/boot/menus32.exe";
+    let menus32_exe = text_object(MENUS32_EXE, 0x5002_e000);
+    const COMCTL32_EXE: &[u8] = b"/boot/comctl32.exe";
+    let comctl32_exe = text_object(COMCTL32_EXE, 0x5002_f000);
+    const VIEWS32_EXE: &[u8] = b"/boot/views32.exe";
+    let views32_exe = text_object(VIEWS32_EXE, 0x5003_0000);
+    const INSTALLCHECK_EXE: &[u8] = b"/boot/installcheck.exe";
+    let installcheck_exe = text_object(INSTALLCHECK_EXE, 0x5003_1000);
+    const GDIPLUS_EXE: &[u8] = b"/boot/gdiplus.exe";
+    let gdiplus_exe = text_object(GDIPLUS_EXE, 0x5003_3000);
+    // The Windows sound fixture of the sound test (its own audiod badge).
+    const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
+    let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
+    // The real-programs runner of the Windows programs test (ADR-0086).
+    const WINAPPS_EXE: &[u8] = b"/boot/winapps.exe";
+    let winapps_exe = text_object(WINAPPS_EXE, 0x5003_4000);
+    let winaudio_audio =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 2 | audio::MAY_CAPTURE)
+            .expect("init: mint");
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -458,6 +510,8 @@ fn main() -> i32 {
                 // For the NVIDIA driver.
                 Grant::all(nvgpu_net),
                 Grant::all(nvgpu_ep),
+                // For the sound card driver.
+                Grant::all(audio_dev_ep),
             ],
             [0, u64::from(text_mode), u64::from(readonly_disks), u64::from(net_test)],
             false,
@@ -706,6 +760,9 @@ fn main() -> i32 {
                 // The NVIDIA driver, passed on to Settings only: only the
                 // user accepts NVIDIA's licence there (ADR-0049).
                 Grant::only(nvgpu_client, rights::SEND | rights::GRANT),
+                // The sound server, unbadged: the shell mints a badge for
+                // each Windows program it starts (ADR-0083).
+                Grant::only(audiod_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -741,6 +798,16 @@ fn main() -> i32 {
             [0; 4],
             false,
         ),
+        // The sound server (ADR-0083); without a card it answers "no
+        // device".
+        Service::new(
+            "audiod",
+            &[Grant::only(audio_dev_client, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
+        // Plays two tones and captures (the sound test only).
+        Service::new("audio-check", &[Grant::only(audio_check, rights::SEND)], [0; 4], false),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Checks the local model engine on the tiny test models, when the
@@ -1041,6 +1108,109 @@ fn main() -> i32 {
             [CALC32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // hello.exe and crt.exe built for 32-bit x86: thunks generated from
+        // signatures, callbacks, the 32-bit TEB and TLS.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(hello32_exe, rights::READ)],
+            [HELLO32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(crt32_exe, rights::READ)],
+            [CRT32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Structured exception handling in 32-bit code: the x86 SEH chain.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(seh32_exe, rights::READ)],
+            [SEH32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Threads of a 32-bit program: their own TEB, stack and TLS.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(threads32_exe, rights::READ)],
+            [THREADS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // C++ exceptions of a 32-bit Visual C++ program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(cxx32_exe, rights::READ)],
+            [CXX32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Windows and drawing of a 32-bit program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gui32_exe, rights::READ)],
+            [GUI32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Dialogs, resources and menus of 32-bit programs.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dialogs32_exe, rights::READ)],
+            [DIALOGS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(menus32_exe, rights::READ)],
+            [MENUS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The common controls in a 32-bit program.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(comctl32_exe, rights::READ)],
+            [COMCTL32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(views32_exe, rights::READ)],
+            [VIEWS32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // An installer made with our packer: installed, run, uninstalled.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(installcheck_exe, rights::READ)],
+            [INSTALLCHECK_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Real open-source programs from the test disk, run by their own
+        // tests (the Windows programs test only, see below).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winapps_exe, rights::READ)],
+            [WINAPPS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // GDI+: shapes, pictures and text, checked pixel by pixel.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(gdiplus_exe, rights::READ)],
+            [GDIPLUS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // winmm and WASAPI: a tone through each API, then recording (the
+        // sound test only, see below).
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winaudio_exe, rights::READ),
+                Grant::only(winaudio_audio, rights::SEND | rights::GRANT),
+            ],
+            // Bit 61 of argument 3: the next capability is audiod.
+            [WINAUDIO_EXE.len() as u64, 0, 0, 1 << 61],
+            false,
+        ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's
         // checker talks to (network test only, see below).
         Service::new(
@@ -1119,6 +1289,17 @@ fn main() -> i32 {
         {
             continue;
         }
+        if s.name == "audio-check" && (!audio_test || RELEASE) {
+            continue;
+        }
+        // The sound test keeps the machine quiet for the tones: of the
+        // Windows test programs only the sound one runs, and only there.
+        // The same for the real programs test and its runner.
+        let fixture = |exe| s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == exe);
+        let (winaudio, winapps) = (fixture(winaudio_exe), fixture(winapps_exe));
+        if s.name == "winrun" && (winaudio != audio_test || winapps != winapps_test) {
+            continue;
+        }
         if s.name == "gpu-check" && (!net_test || RELEASE) {
             continue;
         }
@@ -1161,6 +1342,7 @@ fn main() -> i32 {
     }
     // devmgr has the NVIDIA driver's endpoint now (and is not restarted).
     let _ = ipc::cap_close(nvgpu_ep);
+    let _ = ipc::cap_close(audio_dev_ep);
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");

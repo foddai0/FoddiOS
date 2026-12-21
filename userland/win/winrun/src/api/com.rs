@@ -798,7 +798,7 @@ struct Builtin {
     make: fn(*const Guid, *mut u64) -> HRESULT,
 }
 
-static BUILTINS: [Builtin; 4] = [
+static BUILTINS: [Builtin; 5] = [
     Builtin { clsid: CLSID_STDGLOBALINTERFACETABLE, factory: &GIT_FACTORY, make: make_git },
     Builtin {
         clsid: super::filedialog::CLSID_FILEOPENDIALOG,
@@ -814,6 +814,11 @@ static BUILTINS: [Builtin; 4] = [
         clsid: super::shelllink::CLSID_SHELLLINK,
         factory: &SHELL_LINK_FACTORY,
         make: super::shelllink::make,
+    },
+    Builtin {
+        clsid: super::mmdevapi::CLSID_MMDEVICEENUMERATOR,
+        factory: &MMDEVICE_FACTORY,
+        make: super::mmdevapi::make_enumerator,
     },
 ];
 
@@ -864,6 +869,8 @@ static OPEN_DIALOG_FACTORY: Static =
 static SAVE_DIALOG_FACTORY: Static =
     Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
 static SHELL_LINK_FACTORY: Static =
+    Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
+static MMDEVICE_FACTORY: Static =
     Static { vtable: &FACTORY_VTABLE as *const VTable<5> as *const () };
 
 fn builtin_factory(clsid: &Guid) -> Option<u64> {

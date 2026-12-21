@@ -93,7 +93,7 @@ impl View {
         }
     }
 
-    fn blend(&self, x: i32, y: i32, colour: u32, alpha: u32) {
+    pub(crate) fn blend(&self, x: i32, y: i32, colour: u32, alpha: u32) {
         if alpha == 0 || !self.clip.contains(x, y) {
             return;
         }
@@ -681,7 +681,7 @@ impl Dc {
         Rect::new(l + v.org.0, t + v.org.1, r - l, b - t)
     }
 
-    fn point_px(&self, v: &View, x: i32, y: i32) -> (i32, i32) {
+    pub(crate) fn point_px(&self, v: &View, x: i32, y: i32) -> (i32, i32) {
         let (x, y) = self.to_device(x, y);
         (x + v.org.0, y + v.org.1)
     }
@@ -719,7 +719,7 @@ impl Dc {
         }
     }
 
-    fn damage(&self, v: &View, r: Rect) {
+    pub(crate) fn damage(&self, v: &View, r: Rect) {
         if let Target::Window { hwnd, .. } = self.target {
             crate::user::damage(hwnd, r.intersect(&v.clip));
         }

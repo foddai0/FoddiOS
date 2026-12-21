@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git make \
         clang lld llvm nasm mtools dosfstools gdisk xorriso \
-        gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 \
+        gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32 \
         qemu-system-x86 ovmf openssl \
         python3 python3-pip zbar-tools smbclient libnfs-utils \
         flex bison bc libelf-dev libssl-dev cpio \

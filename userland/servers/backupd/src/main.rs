@@ -79,6 +79,10 @@ const SECRETS: &str = "FoddiOS/backup/secrets";
 
 /// The schedule is looked at once a minute.
 const TICK_MS: u64 = 60_000;
+/// A plan that has never run waits this long after it is set up before the
+/// schedule runs it, so the first run is the one the person (or the program
+/// that set the plan up) asks for, not a second one started by the timer.
+const FIRST_RUN_GRACE_S: u64 = 300;
 /// Chunk and pack sizes of new repositories: smaller than the format's
 /// defaults, so a run fits in the memory of small machines.
 const CHUNKS: Params = Params { min: 256 << 10, avg: 1 << 20, max: 4 << 20 };
@@ -110,6 +114,8 @@ struct Backupd {
     /// once, not on every request.
     keys: KeyCache,
     state: State,
+    /// When the plan was set up in this session, in seconds.
+    set_up_at: Option<u64>,
 }
 
 /// A destination of any kind.
@@ -401,6 +407,7 @@ impl Backupd {
         self.secrets = secrets;
         self.state = State::default();
         self.save_state();
+        self.set_up_at = Some(syscall::time_now_ms() / 1000);
         Ok(())
     }
 
@@ -563,6 +570,9 @@ impl Backupd {
         let zone = foddi_locale::time::Zone::from_id(syscall::time_zone());
         let offset = zone.offset_at(now as i64);
         let last = (self.state.last_ms != 0).then_some(self.state.last_ms / 1000);
+        if last.is_none() && self.set_up_at.is_some_and(|t| now < t + FIRST_RUN_GRACE_S) {
+            return false;
+        }
         plan.schedule.due(last, now, offset)
     }
 
@@ -616,6 +626,7 @@ fn main() -> i32 {
         secrets: Vec::new(),
         keys: KeyCache::default(),
         state: State::default(),
+        set_up_at: None,
     };
     b.load();
     match &b.plan {

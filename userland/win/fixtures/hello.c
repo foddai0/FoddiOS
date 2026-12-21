@@ -5,16 +5,17 @@
  * directly and runs unmodified on Windows too. The boot test runs it with
  * winrun and checks its output and exit code (42).
  *
- * Built by the Makefile with clang and lld-link (see WIN_FIXTURES).
+ * Built by the Makefile with clang and lld-link (see WIN_FIXTURES), and
+ * for 32-bit x86 with MinGW-w64's i686 compiler as hello32.exe.
  */
 
 typedef unsigned long DWORD;
 typedef int BOOL;
 typedef void *HANDLE;
 typedef unsigned short WCHAR;
-typedef unsigned long long SIZE_T;
+typedef __SIZE_TYPE__ SIZE_T;
 typedef void *HMODULE;
-typedef long long (*FARPROC)(void);
+typedef __INTPTR_TYPE__ (__stdcall *FARPROC)(void);
 
 #define WINAPI __stdcall
 #define IMPORT __declspec(dllimport)

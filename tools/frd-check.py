@@ -204,6 +204,8 @@ class Screen:
         # Bytes of the other parts that lie inside the copied rectangle.
         self.copied = None
         self.inside = []
+        # How far each copy moved its rectangle, in pixels (|dx| + |dy|).
+        self.moved = []
 
     def tiles(self):
         return {(tx, ty) for ty in range(0, self.h, TILE) for tx in range(0, self.w, TILE)}
@@ -252,6 +254,7 @@ class Screen:
                 src = ((fy + r) * self.w + fx) * 4
                 self.pixels[at : at + w * 4] = self.before[src : src + w * 4]
             self.copy_frames.append(0)
+            self.moved.append(abs(x - fx) + abs(y - fy))
             self.copied = (x + 8, y + 8, x + w - 8, y + h - 8)
             self.inside.append(0)
         else:
@@ -659,8 +662,19 @@ def run(log, port, switch, prefix, first):
     inside = sorted(b for x in s.screens for b in x.inside)
     typical, within = sorted(copies)[len(copies) // 2], inside[len(inside) // 2]
     check(within < 2000, f"{within} bytes of tiles inside a copied window in a typical frame")
-    check(typical < 40000, f"a frame with a copy typically takes {typical} bytes")
-    print(f"frd-check: {len(copies)} moves arrived as copies, typically {typical} bytes a frame, {within} inside the window")
+    # What a copy frame still sends is the strip the window uncovered and its
+    # shadow's edges, so it grows with how far the frame moved the window. A
+    # machine that joins two pointer steps into one frame sends one frame of
+    # twice the distance, so the bound is per pixel moved: one 6+8 pixel step
+    # used to be held under 40000 bytes, about 2860 bytes a pixel.
+    moved = [m for x in s.screens for m in x.moved]
+    per_pixel = sorted(b / max(m, 1) for b, m in zip(copies, moved))[len(copies) // 2]
+    check(per_pixel < 2860, f"a frame with a copy typically takes {per_pixel:.0f} bytes a pixel moved ({typical} bytes a frame)")
+    check(typical < 120000, f"a frame with a copy typically takes {typical} bytes")
+    print(
+        f"frd-check: {len(copies)} moves arrived as copies, typically {typical} bytes a frame, "
+        f"{per_pixel:.0f} a pixel moved, {within} inside the window"
+    )
 
     for n, x in enumerate(s.screens):
         x.save(f"{prefix}-{n}.ppm")

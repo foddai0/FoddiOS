@@ -727,15 +727,25 @@ pub fn read(vol: &mut Volume, node: Node, offset: u64, out: &mut [u8]) -> Result
     }
     let mut done = 0;
     let mut skip = (offset % csize) as usize;
+    let csize = csize as usize;
     while done < want {
+        // Clusters that follow each other on the disk are read with one
+        // request (files are mostly written in one run).
         let c = cluster.ok_or(EIO)?;
-        let buf = cluster_buf();
-        vol.read_cluster(c, buf)?;
-        let n = (csize as usize - skip).min(want - done);
-        out[done..done + n].copy_from_slice(&buf[skip..skip + n]);
+        let needed = (skip + want - done).div_ceil(csize).min(vol.max_run());
+        let (mut count, mut last) = (1, c);
+        let mut after = vol.next(c)?;
+        while count < needed && after == Some(last + 1) {
+            last += 1;
+            count += 1;
+            after = vol.next(last)?;
+        }
+        let data = vol.read_run(c, count)?;
+        let n = (count * csize - skip).min(want - done);
+        out[done..done + n].copy_from_slice(&data[skip..skip + n]);
         done += n;
         skip = 0;
-        cluster = vol.next(c)?;
+        cluster = after;
     }
     Ok(done)
 }

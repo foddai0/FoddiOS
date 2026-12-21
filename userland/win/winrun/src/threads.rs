@@ -61,6 +61,10 @@ pub struct Thread {
     pub seh: seh::State,
     /// C++ catch blocks being run.
     pub catches: cxx::Catches,
+    /// C++ catch blocks of 32-bit code being run.
+    pub catches32: crate::cxx32::Catches32,
+    /// Message parameters converted for 32-bit window procedures.
+    pub gui32: crate::gui32::State32,
     /// The object behind the thread's handles.
     pub object: Option<Arc<Waitable>>,
     /// The thread's slot ([`SLOT_NONE`] for the first thread).
@@ -68,6 +72,8 @@ pub struct Thread {
     in_use: bool,
     start: u64,
     param: u64,
+    /// The start function is 32-bit code (`win32`).
+    start32: bool,
     /// 0 until the thread may run (it starts suspended or its creator is
     /// still setting it up).
     gate: AtomicU32,
@@ -358,11 +364,14 @@ fn new_record(id: u32, teb: u64, slot: usize) -> Thread {
         teb,
         seh: seh::State::NEW,
         catches: cxx::Catches::NEW,
+        catches32: crate::cxx32::Catches32::NEW,
+        gui32: crate::gui32::State32::NEW,
         object: None,
         slot,
         in_use: true,
         start: 0,
         param: 0,
+        start32: false,
         gate: AtomicU32::new(0),
         tls_blocks: Vec::new(),
         tls_array: alloc::vec![0; TLS_MODULES],
@@ -410,6 +419,11 @@ pub fn add_tls_module(template: Vec<u8>) -> Option<u32> {
     Some(index as u32)
 }
 
+fn read64(at: u64) -> u64 {
+    // SAFETY: callers pass addresses inside a mapped TEB.
+    unsafe { (at as *const u64).read() }
+}
+
 fn write64(addr: u64, value: u64) {
     // SAFETY: only used on mapped TEB pages.
     unsafe { (addr as *mut u64).write(value) };
@@ -455,11 +469,28 @@ const MAX_STACK: u64 = 16 << 20;
 
 /// Starts a thread of the program at `start(param)`. Returns its record
 /// (for the id) and the object for its handle. Called with the lock held.
+/// Where thread slot `i` starts, the offset of its TEB in it, and the
+/// largest stack it holds. A 32-bit program's threads live below 4 GiB,
+/// in smaller slots, with a 32-bit TEB after the 64-bit one.
+fn slot_layout(i: usize) -> (u64, u64, u64) {
+    if crate::win32::active() {
+        (THREADS32 + i as u64 * THREAD_SLOT32, THREAD_TEB32, THREAD_TEB32 - PAGE)
+    } else {
+        (THREADS + i as u64 * THREAD_SLOT, THREAD_TEB, MAX_STACK)
+    }
+}
+
+/// The 32-bit layout: 256 slots of 4 MiB from 0xa000_0000.
+const THREADS32: u64 = 0xa000_0000;
+const THREAD_SLOT32: u64 = 0x40_0000;
+const THREAD_TEB32: u64 = 0x3f_0000;
+
 pub fn create(
     start: u64,
     param: u64,
     stack_size: u64,
     suspended: bool,
+    start32: bool,
 ) -> Option<(u32, Arc<Waitable>)> {
     let t = table();
     let slot = match t.slots.iter().position(|&r| {
@@ -472,20 +503,22 @@ pub fn create(
                 return None;
             }
             let i = t.slots.len();
-            let base = THREADS + i as u64 * THREAD_SLOT;
-            map_fresh(base + THREAD_TEB, TEB_SIZE, 0, None).ok()?;
-            let record = Box::into_raw(Box::new(new_record(0, base + THREAD_TEB, i)));
+            let (base, teb_offset, _) = slot_layout(i);
+            // A 32-bit program's threads also get a page for the 32-bit TEB.
+            let extra = if crate::win32::active() { PAGE } else { 0 };
+            map_fresh(base + teb_offset, TEB_SIZE + extra, 0, None).ok()?;
+            let record = Box::into_raw(Box::new(new_record(0, base + teb_offset, i)));
             // SAFETY: just allocated.
             unsafe { (*record).in_use = false };
             t.slots.push(record);
             i
         }
     };
-    let base = THREADS + slot as u64 * THREAD_SLOT;
-    let teb_at = base + THREAD_TEB;
+    let (base, teb_offset, max_stack) = slot_layout(slot);
+    let teb_at = base + teb_offset;
     let default = process::get().stack_size;
     let size =
-        page_up(if stack_size == 0 { default } else { stack_size }).clamp(GRANULE, MAX_STACK);
+        page_up(if stack_size == 0 { default } else { stack_size }).clamp(GRANULE, max_stack);
     // The stack: one object. A thread that just ended in this slot may
     // not have unmapped its stack yet; give it a moment.
     let mem = ipc::mem_create(size).ok()?;
@@ -516,6 +549,7 @@ pub fn create(
         r.object = Some(object.clone());
         r.start = start;
         r.param = param;
+        r.start32 = start32;
         r.gate.store(if suspended { 0 } else { 1 }, Ordering::Relaxed);
         fill_teb(teb_at, record, id, base + size, size - PAGE);
         r.fill_tls();
@@ -573,6 +607,13 @@ extern "C" fn thread_start(record: *mut Thread) -> ! {
     }
     lock();
     crate::modules::thread_event(2);
+    if t.start32 {
+        let (top, limit) = (read64(t.teb + teb::STACK_BASE), read64(t.teb + teb::STACK_LIMIT));
+        crate::win32::thread_started(t.teb, t.id, top, top - limit);
+        // On its own stack, below 4 GiB.
+        let code = crate::win32::call32(t.start as u32, &[t.param as u32]) as u32;
+        exit_thread(code)
+    }
     tls_callbacks(2);
     // SAFETY: the thread's start function, as the program gave it.
     let start: extern "win64" fn(u64) -> u32 = unsafe { core::mem::transmute(t.start) };
@@ -585,6 +626,9 @@ extern "C" fn thread_start(record: *mut Thread) -> ! {
 /// Called with the lock held. The last thread ends the program.
 pub fn exit_thread(code: u32) -> ! {
     tls_callbacks(3);
+    if current().start32 {
+        crate::win32::thread_callbacks(3);
+    }
     crate::modules::thread_event(3);
     let t = current();
     crate::sync::thread_exited(current_id());
@@ -596,7 +640,7 @@ pub fn exit_thread(code: u32) -> ! {
     if table.live == 0 {
         process::exit(code);
     }
-    let unmap = if t.slot == SLOT_NONE { 0 } else { THREADS + t.slot as u64 * THREAD_SLOT };
+    let unmap = if t.slot == SLOT_NONE { 0 } else { slot_layout(t.slot).0 };
     t.depth = 0;
     t.in_use = false;
     unlock();

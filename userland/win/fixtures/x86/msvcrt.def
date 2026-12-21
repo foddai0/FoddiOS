@@ -1,0 +1,5 @@
+; msvcrt.dll functions the 32-bit clang test programs import (the language
+; handler of x86 __try blocks).
+LIBRARY msvcrt.dll
+EXPORTS
+  _except_handler3

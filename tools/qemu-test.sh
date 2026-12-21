@@ -13,6 +13,9 @@
 #   log path in $SERIAL_LOG) that must exit 0.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
 #   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
+#   QEMU_AUDIO=<file.wav> adds an Intel HD Audio controller (QEMU_AUDIO_CTRL=ich9-intel-hda for the ICH9
+#   one) with two codecs: a line-out one recorded into the WAV file, and a duplex one whose line in
+#   records silence (QEMU has no file input).
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -156,6 +159,13 @@ if [[ -n "${QEMU_USB:-}" ]]; then
         QEMU_ARGS+=(-blockdev "driver=raw,node-name=stick,file.driver=file,file.filename=$QEMU_USB_DISK"
             -device usb-storage,bus=xhci.0,drive=stick,id=usbstick)
     fi
+fi
+if [[ -n "${QEMU_AUDIO:-}" ]]; then
+    rm -f "$QEMU_AUDIO"
+    QEMU_ARGS+=(-device "${QEMU_AUDIO_CTRL:-intel-hda},id=hda0"
+        -audiodev "wav,id=snd0,path=$QEMU_AUDIO,out.frequency=48000,out.channels=2"
+        -device hda-output,audiodev=snd0,bus=hda0.0,cad=0
+        -audiodev none,id=snd1 -device hda-duplex,audiodev=snd1,bus=hda0.0,cad=1)
 fi
 SCREEN_PIDS=()
 if [[ -n "${QEMU_GPU:-}" ]]; then

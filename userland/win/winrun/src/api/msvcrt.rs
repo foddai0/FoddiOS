@@ -70,9 +70,16 @@ pub struct IoBuf([u64; 6]);
 pub(super) static _iob: Global<[IoBuf; 3]> =
     Global::new([IoBuf([0; 6]), IoBuf([0; 6]), IoBuf([0; 6])]);
 
+/// `_iob` of 32-bit programs: three 32-byte `FILE`s.
+pub(super) static _iob32: Global<[u32; 24]> = Global::new([0; 24]);
+
 pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
-    let base = _iob.ptr() as u64;
     let f = file as u64;
+    let base32 = _iob32.ptr() as u64;
+    if f >= base32 && f < base32 + 3 * 32 && (f - base32).is_multiple_of(32) {
+        return Some(((f - base32) / 32) as usize);
+    }
+    let base = _iob.ptr() as u64;
     (f >= base && f < base + 3 * 48 && (f - base).is_multiple_of(48))
         .then(|| ((f - base) / 48) as usize)
 }
@@ -80,20 +87,24 @@ pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
 /// A `FILE` opened with `fopen`: lives in the heap, 48 bytes like the
 /// runtime's own and followed by its lock, marked so it can be told from other pointers.
 #[repr(C)]
-struct FileStream {
-    magic: u64,
-    handle: u64,
+pub(super) struct FileStream {
+    pub(super) magic: u64,
+    pub(super) handle: u64,
     /// Bit 0: end of file seen; bit 1: error.
-    flags: u64,
-    rest: [u64; 3],
+    pub(super) flags: u64,
+    /// Its descriptor plus one once `_fileno` gave it one (`crtio`), else 0.
+    pub(super) fd: u64,
+    /// A byte given back with `ungetc`, plus one, else 0.
+    pub(super) pushback: u64,
+    rest: u64,
 }
 
 /// A `FileStream` and the 40-byte critical section after it.
-const STREAM_SIZE: usize = 48 + 40;
+pub(super) const STREAM_SIZE: usize = 48 + 40;
 
-const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
+pub(super) const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
 
-fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
+pub(super) fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
     let p = file as *mut u8;
     if HEAP.size(p) != Some(STREAM_SIZE as u64) {
         return None;
@@ -126,7 +137,7 @@ pub(super) fn set_errno(e: i32) {
     unsafe { *ERRNO.ptr() = e };
 }
 
-const EOF: i32 = -1;
+pub(super) const EOF: i32 = -1;
 
 // ---- Start-up and exit ----------------------------------------------------
 
@@ -283,10 +294,17 @@ pub(super) extern "win64" fn atexit(f: u64) -> i32 {
     0
 }
 
+/// Marks an `atexit` function of a 32-bit program in `EXIT_FUNCTIONS`.
+pub(super) const EXIT32: u64 = 1 << 63;
+
 /// Runs the functions registered with `atexit`, newest first.
 pub(super) fn run_exit_functions() {
     // SAFETY: single-threaded; the borrow ends before the call.
     while let Some(f) = unsafe { (*EXIT_FUNCTIONS.ptr()).pop() } {
+        if f & EXIT32 != 0 {
+            crate::win32::call32(f as u32, &[]);
+            continue;
+        }
         // SAFETY: registered by the program.
         let f: Callback = unsafe { core::mem::transmute(f) };
         call_out(|| f());
@@ -313,7 +331,7 @@ extern "win64" fn _amsg_exit(code: i32) -> ! {
     process::exit(255)
 }
 
-pub(super) extern "win64" fn abort() -> ! {
+pub(crate) extern "win64" fn abort() -> ! {
     process::get()
         .console
         .write(b"\nThis application has requested the Runtime to terminate it.\n");
@@ -336,6 +354,10 @@ extern "win64" fn signal(_sig: i32, _handler: u64) -> u64 {
     0
 }
 
+pub(super) fn errno_ptr() -> *mut i32 {
+    ERRNO.ptr()
+}
+
 extern "win64" fn _errno() -> *mut i32 {
     ERRNO.ptr()
 }
@@ -343,6 +365,10 @@ extern "win64" fn _errno() -> *mut i32 {
 // ---- Locale ---------------------------------------------------------------
 
 /// The code page of LC_CTYPE: 0 in the "C" locale, UTF-8 otherwise.
+pub(super) fn codepage() -> u32 {
+    ___lc_codepage_func()
+}
+
 extern "win64" fn ___lc_codepage_func() -> u32 {
     if category_locale(2).is_some() { 65001 } else { 0 }
 }
@@ -459,10 +485,10 @@ extern "win64" fn _wsetlocale(cat: i32, locale: *const u16) -> *const u16 {
 /// wide-character copies of the first, second, fourth to seventh, ninth and
 /// tenth strings.
 #[repr(C)]
-struct Lconv {
-    strings: [*const u8; 10],
-    chars: [u8; 8],
-    wide: [*const u16; 8],
+pub(super) struct Lconv {
+    pub(super) strings: [*const u8; 10],
+    pub(super) chars: [u8; 8],
+    pub(super) wide: [*const u16; 8],
 }
 
 /// Strings of one locale, NUL-terminated: decimal point, thousands
@@ -510,7 +536,7 @@ static LCONV: Global<Option<Lconv>> = Global::new(None);
 /// Wide copies of the lconv strings, rebuilt by each `localeconv`.
 static LCONV_WIDE: Global<[[u16; 8]; 8]> = Global::new([[0; 8]; 8]);
 
-extern "win64" fn localeconv() -> *const u8 {
+pub(super) extern "win64" fn localeconv() -> *const u8 {
     let numeric = lconv_strings(category_locale(LC_NUMERIC as usize));
     let monetary_locale = category_locale(3);
     let monetary = lconv_strings(monetary_locale);
@@ -600,13 +626,23 @@ pub fn init() {
     }
 }
 
+/// `__p__acmdln` for 32-bit programs: the address of `_acmdln`, which
+/// then points at the command line below 4 GiB (whose low half they read).
+pub(crate) fn acmdln32() -> u32 {
+    // SAFETY: winrun's own static, under the winrun lock.
+    unsafe {
+        *_acmdln.ptr() = crate::process::get().command_line.as_ptr() as u64;
+        _acmdln.ptr() as u32
+    }
+}
+
 /// `_ismbblead`: the multibyte code page is UTF-8, which has no lead bytes
 /// in the DBCS sense.
 extern "win64" fn _ismbblead(_c: u32) -> i32 {
     0
 }
 
-fn ctype(c: i32, mask: u16) -> i32 {
+pub(super) fn ctype(c: i32, mask: u16) -> i32 {
     if (-1..=255).contains(&c) { (CTYPE[(c + 1) as usize] & mask) as i32 } else { 0 }
 }
 
@@ -1058,6 +1094,11 @@ static ERROR_TEXTS: &[(i32, &[u8])] = &[
 ];
 
 extern "win64" fn strerror(e: i32) -> *const u8 {
+    strerror_text(e)
+}
+
+/// The message of an errno value, NUL-terminated.
+pub(super) fn strerror_text(e: i32) -> *const u8 {
     ERROR_TEXTS
         .iter()
         .find(|(n, _)| *n == e)
@@ -1072,6 +1113,18 @@ extern "win64" fn qsort(
     size: usize,
     cmp: extern "win64" fn(*const u8, *const u8) -> i32,
 ) {
+    // The program's comparison, called without the winrun lock.
+    sort(base, n, size, &mut |a, b| call_out(|| cmp(a, b)));
+}
+
+/// Sorts `n` elements of `size` bytes at `base` (insertion sort: stable,
+/// and the arrays programs sort this way are small).
+pub(super) fn sort(
+    base: *mut u8,
+    n: usize,
+    size: usize,
+    cmp: &mut dyn FnMut(*const u8, *const u8) -> i32,
+) {
     if n < 2 || size == 0 {
         return;
     }
@@ -1081,7 +1134,7 @@ extern "win64" fn qsort(
         unsafe {
             core::ptr::copy_nonoverlapping(base.add(i * size), tmp.as_mut_ptr(), size);
             let mut j = i;
-            while j > 0 && call_out(|| cmp(base.add((j - 1) * size), tmp.as_ptr())) > 0 {
+            while j > 0 && cmp(base.add((j - 1) * size), tmp.as_ptr()) > 0 {
                 core::ptr::copy_nonoverlapping(base.add((j - 1) * size), base.add(j * size), size);
                 j -= 1;
             }
@@ -1420,15 +1473,15 @@ pub(super) extern "win64" fn __p__wenviron() -> *mut u64 {
     _wenviron.ptr()
 }
 
-/// Low-level read: only descriptor 0 (standard input) exists.
+/// Low-level read (`crtio.rs` has the descriptors).
 extern "win64" fn _read(fd: i32, buf: *mut u8, n: u32) -> i32 {
-    if fd != 0 || buf.is_null() {
+    if buf.is_null() {
         set_errno(9);
         return -1;
     }
     // SAFETY: the program passed room for `n` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n as usize) };
-    process::std_read(out) as i32
+    super::crtio::read_fd(fd, out)
 }
 
 /// Reads a byte of standard input (typed into the console window).
@@ -1457,6 +1510,10 @@ pub(super) extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: 
 /// Opens a file: modes "r", "w", "a", with "+" and "b"/"t" (text and binary
 /// are the same: no line-ending translation).
 extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
+    fopen_stream(path, mode)
+}
+
+pub(super) fn fopen_stream(path: *const u8, mode: *const u8) -> *mut IoBuf {
     // SAFETY: NUL-terminated strings.
     let (path, mode) = unsafe { (cstr(path), cstr(mode)) };
     let path = alloc::string::String::from_utf8_lossy(path);
@@ -1496,7 +1553,7 @@ extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
     // critical section.
     unsafe {
         core::ptr::write_bytes(p as *mut u8, 0, STREAM_SIZE);
-        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] });
+        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, fd: 0, pushback: 0, rest: 0 });
     }
     p as *mut IoBuf
 }
@@ -1505,6 +1562,7 @@ extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
     match file_stream(file) {
         Some(s) => {
             crate::files::close(s.handle);
+            super::crtio::forget(s.fd);
             s.magic = 0;
             HEAP.free(file as *mut u8);
             0
@@ -1514,7 +1572,14 @@ extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
     }
 }
 
-fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
+pub(super) fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
+    // A byte given back with `ungetc` comes first.
+    if let Some(c) = super::crtio::take_pushback(file)
+        && let Some((first, rest)) = out.split_first_mut()
+    {
+        *first = c;
+        return 1 + if rest.is_empty() { 0 } else { read_stream(file, rest) };
+    }
     let Some(s) = file_stream(file) else {
         if stream(file) == Some(0) {
             return read_stdin(out);
@@ -1537,11 +1602,14 @@ fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
 }
 
 /// End of standard input seen (feof(stdin)).
-static STDIN_END: Global<bool> = Global::new(false);
+pub(super) static STDIN_END: Global<bool> = Global::new(false);
 
 /// Reads standard input. Fills `out` unless the input ends, like a
 /// stream read; a line typed into the window comes in as it is.
 fn read_stdin(out: &mut [u8]) -> usize {
+    if super::crtio::binary(0) {
+        return super::crtio::read_binary_stdin(out);
+    }
     let mut n = 0;
     while n < out.len() {
         let got = crate::process::std_read(&mut out[n..]);

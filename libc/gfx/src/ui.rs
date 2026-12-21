@@ -359,6 +359,40 @@ pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
     }
 }
 
+/// A soft app icon tile (ADR-0069): a faint neutral pane over whatever
+/// is behind it (white in dark mode, black in light mode), with a
+/// slightly stronger hairline around it. The app's colour is in the
+/// glyph, which goes on top in the colour [`soft_ink`] gives.
+pub fn soft_tile(c: &mut Canvas, r: Rect, radius: i32) {
+    let pane = match crate::theme::get().mode {
+        crate::theme::Mode::Dark => Color::hex(0xffffff),
+        crate::theme::Mode::Light => Color::hex(0x000000),
+    };
+    let radius = radius.min(r.w / 2).min(r.h / 2).max(1);
+    let inner = r.inset(1);
+    let area = r.intersect(&c.clip());
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let out = crate::round_rect_coverage(&r, radius, x, y);
+            if out == 0 {
+                continue;
+            }
+            let ins = crate::round_rect_coverage(&inner, radius - 1, x, y).min(out);
+            c.blend(x, y, pane, (ins * 18 + (out - ins) * 40) / 255);
+        }
+    }
+}
+
+/// The glyph colour on a [`soft_tile`] for an app of colour `fill`:
+/// lighter than the colour in dark mode, deeper in light mode, so it
+/// reads on the pane.
+pub fn soft_ink(fill: Color) -> Color {
+    match crate::theme::get().mode {
+        crate::theme::Mode::Dark => Color::hex(0xffffff).over(fill, 90),
+        crate::theme::Mode::Light => Color::hex(0x000000).over(fill, 60),
+    }
+}
+
 /// The moment of a moving wallpaper shown where it stands still (small
 /// pictures in Settings, screens drawn once).
 pub const WALLPAPER_STILL_MS: u64 = 20_000;

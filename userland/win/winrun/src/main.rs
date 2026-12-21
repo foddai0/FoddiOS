@@ -24,13 +24,16 @@
 extern crate alloc;
 
 mod api;
+mod cc32;
 mod clipboard;
 mod comctl;
 mod console;
 mod controls;
+mod cxx32;
 mod env;
 mod files;
 mod gdi;
+mod gui32;
 mod icons;
 mod input;
 mod layout;
@@ -39,14 +42,17 @@ mod loader;
 mod mapping;
 mod memory;
 mod menus;
+mod missing;
 mod modules;
 mod named;
 mod pipe;
 mod process;
+mod raster;
 mod registry;
 mod resources;
 mod screen;
 mod scroll;
+mod seh32;
 mod sync;
 mod threads;
 mod user;
@@ -74,11 +80,26 @@ pub const SHELL_FLAG: u64 = 1 << 63;
 /// bit 62 of start argument 3 is set: Windows Sockets use it.
 pub const NET_FLAG: u64 = 1 << 62;
 
+/// audiod (a badge of its own), right after netd (or what comes before
+/// it) when bit 61 of start argument 3 is set: winmm and WASAPI use it.
+pub const AUDIO_FLAG: u64 = 1 << 61;
+
 /// The netd capability, when the parent gave one.
 pub fn net_cap() -> Option<Handle> {
     let start = libfoddi::start_args();
     (start[3] & NET_FLAG != 0)
         .then(|| DISPLAY + (start[2] == 1) as Handle + (start[3] & SHELL_FLAG != 0) as Handle)
+}
+
+/// The audiod capability, when the parent gave one.
+pub fn audio_cap() -> Option<Handle> {
+    let start = libfoddi::start_args();
+    (start[3] & AUDIO_FLAG != 0).then(|| {
+        DISPLAY
+            + (start[2] == 1) as Handle
+            + (start[3] & SHELL_FLAG != 0) as Handle
+            + (start[3] & NET_FLAG != 0) as Handle
+    })
 }
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
@@ -186,6 +207,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 }
 
 fn main() -> i32 {
+    // Start-up time (ADR-0087): from here to the program's entry point.
+    let t0 = libfoddi::syscall::uptime_ms();
     let launch = launch_block();
     let path = launch.path;
     let Some((mount, file)) = split_path(&path) else {
@@ -204,9 +227,10 @@ fn main() -> i32 {
     let start = libfoddi::start_args();
     let shell = (start[3] & SHELL_FLAG != 0) as Handle;
     let net = (start[3] & NET_FLAG != 0) as Handle;
+    let audio = (start[3] & AUDIO_FLAG != 0) as Handle;
     api::procapi::adopt_std_handles(
-        start[3] & !(SHELL_FLAG | NET_FLAG),
-        DISPLAY + (start[2] == 1) as Handle + shell + net,
+        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG),
+        DISPLAY + (start[2] == 1) as Handle + shell + net + audio,
     );
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
@@ -229,6 +253,7 @@ fn main() -> i32 {
             }
         }
     }
+    let t_setup = libfoddi::syscall::uptime_ms();
     let data = match read_file(&win_path) {
         Ok(d) => d,
         Err(e) => {
@@ -236,6 +261,7 @@ fn main() -> i32 {
             return 2;
         }
     };
+    let t_read = libfoddi::syscall::uptime_ms();
     let loaded = match loader::load(&data) {
         Ok(l) => l,
         Err(e) => {
@@ -244,6 +270,7 @@ fn main() -> i32 {
         }
     };
     drop(data);
+    let t_loaded = libfoddi::syscall::uptime_ms();
     // A 32-bit program's stack must be below 4 GiB.
     let top = if loaded.pe32 { win32::STACK_TOP } else { STACK_TOP };
     if let Err(e) = memory::map_fresh(top - loaded.stack_size, loaded.stack_size, 0, None) {
@@ -262,9 +289,18 @@ fn main() -> i32 {
     let p = process::get();
     p.entry = loaded.entry;
     p.tls_callbacks = loaded.tls_callbacks;
+    let t_end = libfoddi::syscall::uptime_ms();
+    println!(
+        "winrun: {name} started in {} ms (set-up {} ms, reading {} ms, loading {} ms, the rest {} ms)",
+        t_end - t0,
+        t_setup - t0,
+        t_read - t_setup,
+        t_loaded - t_read,
+        t_end - t_loaded
+    );
     println!("winrun: running {name}");
     if loaded.pe32 {
-        win32::run(p.entry)
+        win32::run(p.entry, loaded.stack_size)
     }
     run()
 }
