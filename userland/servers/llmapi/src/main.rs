@@ -27,7 +27,7 @@ use libfoddi::ipc::Handle;
 use libfoddi::llm::{self, LocalModels};
 use libfoddi::net::{MODELS_API_PORT, Net};
 use libfoddi::println;
-use libfoddi::syscall::{self, EAGAIN, EINVAL, ENODEV, ENOENT, ENOMEM, sleep_ms};
+use libfoddi::syscall::{self, EAGAIN, ENODEV, ENOMEM, sleep_ms};
 
 libfoddi::entry!(main);
 
