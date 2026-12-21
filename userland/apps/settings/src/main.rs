@@ -34,6 +34,7 @@ mod health;
 mod providers;
 mod security;
 mod storage;
+mod winapps;
 
 use core::fmt::Write;
 
@@ -109,6 +110,7 @@ const NAV_DESC: [&str; 13] = [
     "settings.desc.backup",
 ];
 const NAV_HOME: usize = 0;
+const NAV_APPS: usize = 4;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
@@ -401,6 +403,9 @@ enum Target {
     Devices,
     /// The Devices page's switch that allows network discovery.
     Discovery,
+    /// Apps: the Open and Uninstall buttons of a Windows program.
+    WinAppOpen(usize),
+    WinAppRemove(usize),
     /// The Appearance page: light (0) or dark (1), and a theme.
     Mode(usize),
     Theme(usize),
@@ -561,6 +566,8 @@ struct Settings<'a> {
     usage: agents::Page,
     providers: providers::Page,
     devices: devices::Page,
+    /// Apps: the installed Windows programs.
+    winapps: winapps::Page,
     security: security::Page,
     backup: backup::Page,
 }
@@ -836,6 +843,7 @@ impl Settings<'_> {
                         .then_some(Target::AutoRestart)
                 }
             }
+            Page::Section(NAV_APPS) => self.winapps_target(x, y),
             Page::Section(_) => None,
         }
     }
@@ -919,6 +927,7 @@ impl Settings<'_> {
             Page::Taskbar => self.draw_taskbar(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(NAV_BACKUP) => self.draw_backup(c),
+            Page::Section(NAV_APPS) => self.draw_winapps(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
@@ -2524,6 +2533,10 @@ impl Settings<'_> {
                 }
                 "connection"
             }
+            Page::Section(NAV_APPS) => {
+                self.reload_winapps();
+                "apps"
+            }
             Page::Section(NAV_BACKUP) => {
                 self.backup.note = None;
                 self.backup.reload();
@@ -2666,6 +2679,8 @@ impl Settings<'_> {
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
+            Target::WinAppOpen(i) => self.winapp_click(i, false),
+            Target::WinAppRemove(i) => self.winapp_click(i, true),
             Target::V4Mode(i) => self.set_v4_mode(i == 1),
             Target::V4Field(i) => self.v4_focus = i,
             Target::V4Save => self.save_manual(),
@@ -2813,6 +2828,14 @@ impl Settings<'_> {
 
     /// Returns true if the window needs redrawing.
     fn event(&mut self, d: &mut Display, e: Event) -> bool {
+        // After an uninstall, the Apps page follows the registry.
+        if self.winapps.pending && self.page == Page::Section(NAV_APPS) {
+            let before = self.winapps.total;
+            self.reload_winapps();
+            if self.winapps.total != before {
+                return true;
+            }
+        }
         if e.is(EventKind::OutputsChanged) {
             self.reload(d);
             return true;
@@ -2954,6 +2977,7 @@ fn main() -> i32 {
         usage: agents::Page::new(),
         providers: providers::Page::new(),
         devices: devices::Page::new(),
+        winapps: winapps::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),
         update_status: None,

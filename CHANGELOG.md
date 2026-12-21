@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
+- Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
+- Sound (ADR-0083): a driver for Intel HD Audio controllers and their
+  codecs, and the sound server `audiod`, which mixes the sound of several
+  programs and shares what the card records.
 - Windows programs, day 24: 32-bit programs open windows, use the common controls,
   draw, use timers, dialogs, menus, resources and the colour, font and
   file dialogs; the test editor
@@ -23,6 +28,9 @@ release moves it under its version when `develop` is merged into `main`.
 - The floating taskbar has round corners instead of round ends, and no
   light rim (ADR-0069); soft icons are a faint neutral tile with the glyph
   in a shade of the app's colour.
+
+### Fixed
+- Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
 - The HTTP request parser (`libc/http`, used by the web admin panel)

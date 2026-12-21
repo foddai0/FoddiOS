@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -43,7 +43,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
 
@@ -221,6 +221,21 @@ build/win/views32.exe: userland/win/fixtures/mingw/views.c
 	mkdir -p build/win
 	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
 
+# The installer test (day 25): fnotes.exe and its readme packed into a
+# cabinet, appended to the setup.c stub by our own packer (tools/winpack.py).
+INSTALLER_DIR := userland/win/fixtures/mingw/installer
+build/win/fnotes.exe: $(INSTALLER_DIR)/fnotes.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+build/win/fnsetup.exe: $(INSTALLER_DIR)/setup.c build/win/fnotes.exe $(INSTALLER_DIR)/leggimi.txt tools/winpack.py
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(INSTALLER_DIR)/setup.c -o build/win/fnsetup-stub.exe -lcabinet -ladvapi32 -lshell32 -lole32 -luuid
+	python3 tools/winpack.py cab build/win/fnotes.cab fnotes.exe=build/win/fnotes.exe 'docs\leggimi.txt=$(INSTALLER_DIR)/leggimi.txt'
+	python3 tools/winpack.py setup build/win/fnsetup-stub.exe build/win/fnotes.cab $@
+build/win/installcheck.exe: $(INSTALLER_DIR)/installcheck.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ladvapi32 -lshell32 -lole32 -luuid
+
 # The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
 build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
 	mkdir -p build/win
@@ -346,6 +361,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -413,7 +429,7 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
-FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+FILES_SCRIPT = seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
@@ -599,10 +615,11 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
 # waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
-# during the boot) has ended; otherwise the System row moves down.
+# during the boot) and installcheck.exe (C:\Program Files, C:\ProgramData)
+# have ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
@@ -689,7 +706,7 @@ GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # repository it protects is a throwaway test image.
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
 USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
@@ -736,7 +753,11 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # hour-by-hour list, saves it with the
 # star, opens the map, switches to the temperature layer, clicks a point
 # and asks for the forecast there; the host then checks the saved place in
-# FoddiOS/weather.conf.
+# FoddiOS/weather.conf. Then the Windows programs (ADR-0082): with
+# C:\fnotes-keep.txt on the disk, installcheck.exe leaves Foddi Notes
+# installed; the Start menu's search opens it (its console window closes
+# with Enter), Settings (at 173,44 after the windows before it) > Apps lists
+# it, and Uninstall, asked twice, removes it.
 APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
   1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
@@ -750,7 +771,13 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
   move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
   move:-2000,-2000 move:636,450 press release until:weather:_point_at wait:1 dump:build/screen-weather-point-$$fw.ppm \
-  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1
+  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1 \
+  seen:installed_again_for_the_desktop_test app:notes until:fnotes.exe:_running_from until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 app:settings until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,360 press release until:settings:_page_apps wait:1 dump:build/screen-winapps-$$fw.ppm \
+  move:-2000,-2000 move:986,242 press release until:asking_before_uninstalling wait:1 dump:build/screen-winapps-confirm-$$fw.ppm \
+  move:-2000,-2000 move:986,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
@@ -843,6 +870,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
+	@$(MAKE) --no-print-directory test-audio
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1194,6 +1222,13 @@ test-boot: test-deps
 	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
 	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
 	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "installcheck.exe: setup.exe: cabinet of 20272 bytes, 1 folder(s), 2 file(s)" \
+	      "installcheck.exe: setup.exe: extracted 2 file(s) to C:\\Program Files\\Foddi Notes" "installcheck.exe: setup.exe: Uninstall key written" \
+	      "installcheck.exe: installcheck.exe: installed program 'Foddi Notes' (FoddiNotes)" \
+	      "installcheck.exe: installcheck.exe: Start menu shortcut to C:\\Program Files\\Foddi Notes\\fnotes.exe" \
+	      "installcheck.exe: fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe, readme 'Foddi Notes 1.0 - file di prova'" \
+	      "installcheck.exe: uninstall.exe: removed 3 file(s) and C:\\Program Files\\Foddi Notes" \
+	      "installcheck.exe: installcheck.exe: installed, run and uninstalled cleanly" "winrun: installcheck.exe exited with code 72" \
 	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
 	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
 	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" || exit 1; \
@@ -1202,7 +1237,7 @@ test-boot: test-deps
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|installcheck.exe: FAILED\|setup.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
@@ -1304,11 +1339,18 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
 	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
+	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
 	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
 	      "weather: page scrolled to" "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
-	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
+	      "weather: layer Temperature" "weather: point at" "weather: place 38." \
+	      "installcheck.exe: installcheck.exe: installed again for the desktop test (0)" "shell: start menu has 1 Windows program(s)" \
+	      "shell: start menu search 'notes' opens Foddi Notes" "shell: opening the Windows program 'Foddi Notes' (/disk/Program Files/Foddi Notes/fnotes.exe)" \
+	      "fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe" "settings: page apps" "settings: Windows programs: 1 installed 'Foddi Notes'" "settings: asking before uninstalling 'Foddi Notes'" \
+	      "settings: uninstalling 'Foddi Notes' with \"C:\\Program Files\\Foddi Notes\\uninstall.exe\" /uninstall" \
+	      "uninstall.exe: Foddi Notes removed" "settings: Windows programs: 0 installed" || exit 1; \
+	  ! mdir -i build/disk-apps-$$fw.img "::/Program Files/Foddi Notes" >/dev/null 2>&1 || { echo "FAIL: Foddi Notes still installed"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \
@@ -1698,7 +1740,7 @@ test-boot: test-deps
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
 	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
-	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 QEMU_MEM=1G \
 	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
 	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
 	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
@@ -1758,6 +1800,25 @@ test-readonly: $(DISK)
 	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
 	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
 	  fi; \
+	done
+
+# Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
+# and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
+# streams that audiod mixes; QEMU records the line out into a WAV file in
+# which tools/wavcheck.py must find both tones, clean. The capture comes
+# from a second codec's line in, which QEMU feeds with silence.
+test-audio:
+	@for fw in bios uefi; do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
+	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
+	    "audio device (HD Audio)" "hda: codec 0: output path pin 3 -> converter 2" \
+	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
+	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
+	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
+	    "audio-check: captured" "audio-check: done" "hda: playback stopped" || exit 1; \
+	  if grep -a "audio-check: FAILED" build/test/audiotest-$$fw.log; then exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440 1000 || exit 1; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's

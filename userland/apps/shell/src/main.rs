@@ -39,6 +39,7 @@ mod lock;
 mod notify;
 mod profile;
 mod setup;
+mod winmenu;
 
 use foddi_gfx::fonts::Fonts;
 use libfoddi::display::Display;

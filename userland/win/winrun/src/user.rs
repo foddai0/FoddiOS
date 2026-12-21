@@ -1687,6 +1687,12 @@ fn pump_display() {
     loop {
         let Some(d) = state().display.as_mut() else { return };
         let Some(e) = d.next_event() else { return };
+        if e.kind == EventKind::AppearanceChanged as u32 {
+            // Every client gets it; the work area follows the taskbar
+            // (`winpos::work_area`).
+            foddi_gfx::theme::apply(e.code);
+            continue;
+        }
         let Some(top) = state()
             .windows
             .iter()

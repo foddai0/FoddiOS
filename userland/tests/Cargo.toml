@@ -69,12 +69,17 @@ path = "src/vms_check.rs"
 name = "llm-check"
 path = "src/llm_check.rs"
 
+[[bin]]
+name = "audio-check"
+path = "src/audio_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
 foddi-tls = { path = "../../libc/tls" }
 foddi-smb = { path = "../../libc/smb" }
 foddi-llm = { path = "../../libc/llm" }
 foddi-crypto = { path = "../../libc/crypto" }
+foddi-math = { path = "../../libc/math" }
 
 [[bin]]
 name = "leak"

@@ -6,6 +6,7 @@ use foddi_pe::ImportName;
 
 pub mod advapi32;
 pub mod bcrypt;
+pub mod cabinet;
 pub mod choose;
 pub mod com;
 pub mod comctl32;
@@ -103,6 +104,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "urlmon.dll", lookup: urlmon::lookup },
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
+    Dll { name: "cabinet.dll", lookup: cabinet::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.
