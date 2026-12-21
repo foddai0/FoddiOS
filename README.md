@@ -154,7 +154,10 @@ calendar (for example Google's) gets the calendar's address and your internet
 address. FoddiOS sends your calendars to nobody else, except inside your own
 encrypted backups if you set them up. The copies on your disk are not
 encrypted; passwords, sign-in tokens and the private addresses of published
-calendars are not written to it.
+calendars are not written to it. Disconnecting a Microsoft account here does
+not withdraw the permission at Microsoft: do that at
+[account.live.com](https://account.live.com/consent/Manage) or, for a work
+account, [myapps.microsoft.com](https://myapps.microsoft.com).
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its
 storage servers). Like any web request, Hugging Face sees your internet

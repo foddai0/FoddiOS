@@ -183,4 +183,4 @@ Virtual machines, after V5: delete a machine from the app (with its folder, afte
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
 
 ## A10: Calendar (from the legal review)
-- Before a build carries the Microsoft id: the website's privacy notice covers Calendar (Microsoft API terms, section 5); Valerio reads and accepts those terms.
+- Before a build carries the Microsoft id: the website's privacy notice and terms cover Calendar (what is read and changed, that the project receives none of it, that tokens stay in memory, the unencrypted copies on the disk and how to delete them, and how to revoke access: https://account.live.com/consent/Manage for personal accounts, https://myapps.microsoft.com for work accounts); Valerio reads and accepts the Microsoft APIs Terms of Use.

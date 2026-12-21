@@ -58,12 +58,13 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
   shows those missed while the computer was off, for events still to start.
 - **The registration** with Microsoft is Calendar's own
   (`CALENDAR_OAUTH_MICROSOFT_ID`, `docs/MICROSOFT-REGISTRATION.md`), with the
-  one delegated permission `Calendars.ReadWrite`. Microsoft ties a refresh
+  delegated permissions `Calendars.ReadWrite` and `offline_access` (to stay
+  signed in) only. Microsoft ties a refresh
   token to the user and the client id, not to one permission: with an id
   shared between apps, the token of the backup could also open calendars,
   and taking back the access of one app would cut off the others. A build without the id offers the
   published link instead. Before a build carries the id, the website's
-  privacy notice covers Calendar too (FoddiOS receives no data; tokens stay
+  privacy notice and terms cover Calendar too (FoddiOS receives no data; tokens stay
   on the device), and Valerio accepts Microsoft's API terms himself.
 
 ## Alternatives
