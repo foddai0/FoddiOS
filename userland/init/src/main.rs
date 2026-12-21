@@ -17,6 +17,7 @@
 #![no_std]
 #![no_main]
 
+use libfoddi::audio;
 use libfoddi::display;
 use libfoddi::fs;
 use libfoddi::ipc::{self, Handle, rights};
@@ -212,8 +213,11 @@ fn main() -> i32 {
     let audio_dev_client =
         ipc::cap_dup(audio_dev_ep, rights::SEND | rights::GRANT).expect("init: dup");
     let audiod_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Only the sound test's programs may record (`MAY_CAPTURE`, ADR-0084);
+    // the shell's capability, and so desktop programs, may only play.
     let audio_check =
-        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1 | audio::MAY_CAPTURE)
+            .expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -437,6 +441,12 @@ fn main() -> i32 {
     let views32_exe = text_object(VIEWS32_EXE, 0x5003_0000);
     const INSTALLCHECK_EXE: &[u8] = b"/boot/installcheck.exe";
     let installcheck_exe = text_object(INSTALLCHECK_EXE, 0x5003_1000);
+    // The Windows sound fixture of the sound test (its own audiod badge).
+    const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
+    let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
+    let winaudio_audio =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 2 | audio::MAY_CAPTURE)
+            .expect("init: mint");
     // The Windows echo server of the network test (its own netd badge).
     const WSSERVER_EXE: &[u8] = b"/boot/wsserver.exe";
     let wsserver_exe = text_object(WSSERVER_EXE, 0x5002_3000);
@@ -742,6 +752,9 @@ fn main() -> i32 {
                 // The NVIDIA driver, passed on to Settings only: only the
                 // user accepts NVIDIA's licence there (ADR-0049).
                 Grant::only(nvgpu_client, rights::SEND | rights::GRANT),
+                // The sound server, unbadged: the shell mints a badge for
+                // each Windows program it starts (ADR-0083).
+                Grant::only(audiod_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -1162,6 +1175,19 @@ fn main() -> i32 {
             [INSTALLCHECK_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // winmm and WASAPI: a tone through each API, then recording (the
+        // sound test only, see below).
+        Service::new(
+            "winrun",
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winaudio_exe, rights::READ),
+                Grant::only(winaudio_audio, rights::SEND | rights::GRANT),
+            ],
+            // Bit 61 of argument 3: the next capability is audiod.
+            [WINAUDIO_EXE.len() as u64, 0, 0, 1 << 61],
+            false,
+        ),
         // Windows Sockets 2 and iphlpapi: an echo server that the host's
         // checker talks to (network test only, see below).
         Service::new(
@@ -1243,9 +1269,10 @@ fn main() -> i32 {
         if s.name == "audio-check" && (!audio_test || RELEASE) {
             continue;
         }
-        // The sound test keeps the machine quiet for the tones: no Windows
-        // test programs.
-        if audio_test && s.name == "winrun" {
+        // The sound test keeps the machine quiet for the tones: of the
+        // Windows test programs only the sound one runs, and only there.
+        let winaudio = s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == winaudio_exe);
+        if s.name == "winrun" && winaudio != audio_test {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {

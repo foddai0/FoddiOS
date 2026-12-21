@@ -21,7 +21,7 @@ use libfoddi::audio::{self, FRAME, STREAM_QUEUE};
 use libfoddi::fs::{BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::println;
-use libfoddi::syscall::{EBUSY, EINVAL, ENODEV};
+use libfoddi::syscall::{EACCES, EBUSY, EINVAL, ENODEV};
 
 libfoddi::entry!(main);
 
@@ -38,6 +38,51 @@ const LATENCY: usize = audio::RATE as usize * FRAME * LATENCY_MS / 1000;
 const POLL: u64 = 1 << 1;
 const POLL_MS: u64 = 10;
 const MAX_GAIN: u64 = 1024;
+/// Sessions (`AUDIO_ATTACH`) at once; as many as shared buffers.
+const MAX_SESSIONS: usize = libfoddi::fs::MAX_CLIENTS;
+
+/// The sessions: (badge of the capability that attached, session id).
+/// Several processes may share a badge (Windows programs pass theirs on
+/// to the programs they start), so a client is its session, not its badge.
+struct Sessions {
+    list: [(u64, u64); MAX_SESSIONS],
+    next: u64,
+}
+
+impl Sessions {
+    /// A new session for `badge`; a full table drops the oldest session
+    /// that has no open stream.
+    fn add(&mut self, badge: u64, streams: &[Stream]) -> Option<(u64, Option<u64>)> {
+        let free = self.list.iter().position(|s| s.1 == 0);
+        let (i, dropped) = match free {
+            Some(i) => (i, None),
+            None => {
+                let i = (0..MAX_SESSIONS)
+                    .filter(|&i| {
+                        !streams
+                            .iter()
+                            .any(|st| st.kind != Kind::Free && st.owner == self.list[i].1)
+                    })
+                    .min_by_key(|&i| self.list[i].1)?;
+                (i, Some(self.list[i].1))
+            }
+        };
+        self.next += 1;
+        self.list[i] = (badge, self.next);
+        Some((self.next, dropped))
+    }
+
+    /// The session `id` if it belongs to `badge`.
+    fn find(&self, badge: u64, id: u64) -> Option<u64> {
+        (id != 0 && self.list.contains(&(badge, id))).then_some(id)
+    }
+
+    fn remove(&mut self, id: u64) {
+        for s in self.list.iter_mut().filter(|s| s.1 == id) {
+            *s = (0, 0);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -316,9 +361,10 @@ fn main() -> i32 {
     let mut mixer = Mixer { streams: [Stream::FREE; MAX_STREAMS], dev, mixing: 0 };
     let mut armed = false;
     let mut clients = Clients::new(CLIENTS_BASE);
+    let mut sessions = Sessions { list: [(0, 0); MAX_SESSIONS], next: 0 };
     let mut msg = Message::new(0);
     loop {
-        let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
+        let Ok((token, caller)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == NOTIFICATION {
             armed = false;
             if mixer.tick() {
@@ -327,15 +373,65 @@ fn main() -> i32 {
             continue;
         }
         let mut reply = Message::new(0);
+        // Every call but ATTACH names its session in data[5].
+        let badge = if msg.label == audio::AUDIO_ATTACH {
+            0
+        } else {
+            match sessions.find(caller, msg.data[5]) {
+                Some(id) => id,
+                None => {
+                    let _ = ipc::reply(token, &Message::new(EINVAL as u64));
+                    continue;
+                }
+            }
+        };
         let result: Result<(), i64> = match msg.label {
-            audio::AUDIO_ATTACH if msg.cap != NO_CAP => clients.attach(badge, msg.cap as Handle),
+            audio::AUDIO_ATTACH if msg.cap != NO_CAP => {
+                match sessions.add(caller, &mixer.streams) {
+                    Some((id, dropped)) => {
+                        if let Some(old) = dropped {
+                            clients.detach(old);
+                        }
+                        match clients.attach(id, msg.cap as Handle) {
+                            Ok(()) => {
+                                reply.data[0] = id;
+                                Ok(())
+                            }
+                            Err(e) => {
+                                sessions.remove(id);
+                                Err(e)
+                            }
+                        }
+                    }
+                    None => Err(EBUSY),
+                }
+            }
+            audio::AUDIO_DETACH => {
+                for i in 0..MAX_STREAMS {
+                    if mixer.streams[i].kind != Kind::Free && mixer.streams[i].owner == badge {
+                        let capture = mixer.streams[i].kind == Kind::Capture;
+                        mixer.release(i);
+                        if capture {
+                            mixer.set_capture();
+                        }
+                    }
+                }
+                clients.detach(badge);
+                sessions.remove(badge);
+                Ok(())
+            }
             audio::AUDIO_INFO => {
                 reply.data[..4].copy_from_slice(&info.data[..4]);
+                // Recording is only shown to those who may record.
+                if caller & audio::MAY_CAPTURE == 0 {
+                    reply.data[2] &= !audio::CAN_CAPTURE;
+                }
                 Ok(())
             }
             audio::AUDIO_OPEN => {
                 let kind = match msg.data[0] {
                     audio::PLAYBACK if info.data[2] & audio::CAN_PLAY != 0 => Ok(Kind::Playback),
+                    audio::CAPTURE if caller & audio::MAY_CAPTURE == 0 => Err(EACCES),
                     audio::CAPTURE if info.data[2] & audio::CAN_CAPTURE != 0 => Ok(Kind::Capture),
                     audio::PLAYBACK | audio::CAPTURE => Err(ENODEV),
                     _ => Err(EINVAL),

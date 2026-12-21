@@ -1052,7 +1052,7 @@ extern "win64" fn PostMessageA(h: u64, msg: u32, wparam: u64, lparam: u64) -> BO
     user::post(h, msg, wparam, lparam) as BOOL
 }
 
-extern "win64" fn PostMessageW(h: u64, msg: u32, wparam: u64, lparam: u64) -> BOOL {
+pub(super) extern "win64" fn PostMessageW(h: u64, msg: u32, wparam: u64, lparam: u64) -> BOOL {
     user::post(h, msg, wparam, lparam) as BOOL
 }
 
@@ -1060,7 +1060,12 @@ extern "win64" fn PostThreadMessageA(thread: u32, msg: u32, wparam: u64, lparam:
     user::post_to_thread(thread, Msg { message: msg, wparam, lparam, ..Msg::default() }) as BOOL
 }
 
-extern "win64" fn PostThreadMessageW(thread: u32, msg: u32, wparam: u64, lparam: u64) -> BOOL {
+pub(super) extern "win64" fn PostThreadMessageW(
+    thread: u32,
+    msg: u32,
+    wparam: u64,
+    lparam: u64,
+) -> BOOL {
     PostThreadMessageA(thread, msg, wparam, lparam)
 }
 

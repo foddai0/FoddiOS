@@ -45,8 +45,16 @@ pub const DEV_RECORD: u64 = 6;
 pub const CAN_PLAY: u64 = 1;
 /// `DEV_INFO` flag: the card has an input path.
 pub const CAN_CAPTURE: u64 = 2;
+/// Badge bit of an audiod capability that may record (ADR-0084). Without
+/// it `AUDIO_INFO` hides capture and `AUDIO_OPEN` of a capture stream
+/// fails with `EACCES`: only capabilities that init mints for allowed
+/// programs carry it (today the sound test's; backlog AUD3 adds the
+/// user's permission).
+pub const MAY_CAPTURE: u64 = 1 << 48;
 
-/// audiod: attach the shared buffer.
+/// audiod: attach the shared buffer. Reply: `data[0]` the session, which
+/// every later call names in `data[5]` (several processes may share a
+/// capability's badge).
 pub const AUDIO_ATTACH: u64 = 1;
 /// audiod: the device. Reply as `DEV_INFO`.
 pub const AUDIO_INFO: u64 = 2;
@@ -71,6 +79,8 @@ pub const AUDIO_GAIN: u64 = 7;
 /// audiod: close stream `data[0]`. A playback stream still plays what it
 /// queued (`data[1]` 1 drops it instead).
 pub const AUDIO_CLOSE: u64 = 8;
+/// audiod: end the session, closing its streams and forgetting its buffer.
+pub const AUDIO_DETACH: u64 = 9;
 
 /// `AUDIO_OPEN`: a playback stream.
 pub const PLAYBACK: u64 = 0;
@@ -100,6 +110,7 @@ pub struct Info {
 /// A program's connection to audiod.
 pub struct Audio {
     server: Handle,
+    session: u64,
     buf: &'static mut [u8],
 }
 
@@ -111,15 +122,32 @@ impl Audio {
         ipc::mem_map(mem, buf_addr)?;
         let mut msg = Message::new(AUDIO_ATTACH);
         msg.cap = mem as u64;
-        call(server, &mut msg)?;
+        let attached = call(server, &mut msg);
+        // The server has its own capability to the buffer now.
+        let _ = ipc::cap_close(mem);
+        if let Err(e) = attached {
+            let _ = ipc::mem_unmap(buf_addr);
+            return Err(e);
+        }
         // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
-        Ok(Audio { server, buf })
+        Ok(Audio { server, session: msg.data[0], buf })
+    }
+
+    fn call(&self, msg: &mut Message) -> Result<(), i64> {
+        msg.data[5] = self.session;
+        call(self.server, msg)
+    }
+
+    /// Ends the session: its streams close at once.
+    pub fn detach(&mut self) -> Result<(), i64> {
+        let mut msg = Message::new(AUDIO_DETACH);
+        self.call(&mut msg)
     }
 
     pub fn info(&mut self) -> Result<Info, i64> {
         let mut msg = Message::new(AUDIO_INFO);
-        call(self.server, &mut msg)?;
+        self.call(&mut msg)?;
         Ok(Info {
             rate: msg.data[0] as u32,
             channels: msg.data[1] as u32,
@@ -132,7 +160,7 @@ impl Audio {
     pub fn open(&mut self, kind: u64) -> Result<u64, i64> {
         let mut msg = Message::new(AUDIO_OPEN);
         msg.data[0] = kind;
-        call(self.server, &mut msg)?;
+        self.call(&mut msg)?;
         Ok(msg.data[0])
     }
 
@@ -144,7 +172,7 @@ impl Audio {
         let mut msg = Message::new(AUDIO_WRITE);
         msg.data[0] = stream;
         msg.data[1] = n as u64;
-        call(self.server, &mut msg)?;
+        self.call(&mut msg)?;
         Ok(msg.data[0] as usize)
     }
 
@@ -154,7 +182,7 @@ impl Audio {
         let mut msg = Message::new(AUDIO_READ);
         msg.data[0] = stream;
         msg.data[1] = out.len().min(self.buf.len()) as u64;
-        call(self.server, &mut msg)?;
+        self.call(&mut msg)?;
         let n = (msg.data[0] as usize).min(out.len());
         out[..n].copy_from_slice(&self.buf[..n]);
         Ok(n)
@@ -164,7 +192,7 @@ impl Audio {
     pub fn state(&mut self, stream: u64) -> Result<(usize, u64, usize), i64> {
         let mut msg = Message::new(AUDIO_STATE);
         msg.data[0] = stream;
-        call(self.server, &mut msg)?;
+        self.call(&mut msg)?;
         Ok((msg.data[0] as usize, msg.data[1], msg.data[2] as usize))
     }
 
@@ -172,7 +200,7 @@ impl Audio {
         let mut msg = Message::new(AUDIO_GAIN);
         msg.data[0] = stream;
         msg.data[1] = gain as u64;
-        call(self.server, &mut msg)
+        self.call(&mut msg)
     }
 
     /// Closes the stream; with `drop_queued` false, what it queued still
@@ -181,6 +209,6 @@ impl Audio {
         let mut msg = Message::new(AUDIO_CLOSE);
         msg.data[0] = stream;
         msg.data[1] = drop_queued as u64;
-        call(self.server, &mut msg)
+        self.call(&mut msg)
     }
 }

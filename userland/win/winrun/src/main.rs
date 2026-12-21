@@ -78,11 +78,26 @@ pub const SHELL_FLAG: u64 = 1 << 63;
 /// bit 62 of start argument 3 is set: Windows Sockets use it.
 pub const NET_FLAG: u64 = 1 << 62;
 
+/// audiod (a badge of its own), right after netd (or what comes before
+/// it) when bit 61 of start argument 3 is set: winmm and WASAPI use it.
+pub const AUDIO_FLAG: u64 = 1 << 61;
+
 /// The netd capability, when the parent gave one.
 pub fn net_cap() -> Option<Handle> {
     let start = libfoddi::start_args();
     (start[3] & NET_FLAG != 0)
         .then(|| DISPLAY + (start[2] == 1) as Handle + (start[3] & SHELL_FLAG != 0) as Handle)
+}
+
+/// The audiod capability, when the parent gave one.
+pub fn audio_cap() -> Option<Handle> {
+    let start = libfoddi::start_args();
+    (start[3] & AUDIO_FLAG != 0).then(|| {
+        DISPLAY
+            + (start[2] == 1) as Handle
+            + (start[3] & SHELL_FLAG != 0) as Handle
+            + (start[3] & NET_FLAG != 0) as Handle
+    })
 }
 /// Where the path object is mapped.
 const PATH_BUFFER: u64 = 0x7e10_0000_0000;
@@ -208,9 +223,10 @@ fn main() -> i32 {
     let start = libfoddi::start_args();
     let shell = (start[3] & SHELL_FLAG != 0) as Handle;
     let net = (start[3] & NET_FLAG != 0) as Handle;
+    let audio = (start[3] & AUDIO_FLAG != 0) as Handle;
     api::procapi::adopt_std_handles(
-        start[3] & !(SHELL_FLAG | NET_FLAG),
-        DISPLAY + (start[2] == 1) as Handle + shell + net,
+        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG),
+        DISPLAY + (start[2] == 1) as Handle + shell + net + audio,
     );
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");

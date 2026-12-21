@@ -86,6 +86,9 @@ pub const VMS: ipc::Handle = 16;
 pub const LLMD: ipc::Handle = 17;
 /// The NVIDIA driver (ADR-0049): passed on to Settings and to nothing else.
 pub const NVGPU: ipc::Handle = 18;
+/// The sound server (`audiod`), unbadged: the shell mints a badge for each
+/// Windows program.
+pub const AUDIO: ipc::Handle = 19;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

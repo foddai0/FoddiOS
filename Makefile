@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -253,6 +253,11 @@ build/win/crt32.exe: userland/win/fixtures/mingw/crt.c
 build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lbcrypt -lcrypt32 -ladvapi32
+
+# winmm and WASAPI: tones and recording for the sound test.
+build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lole32 -lwinmm
 
 # Windows Sockets 2 and iphlpapi: an echo server for the network test.
 build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
@@ -1806,7 +1811,10 @@ test-readonly: $(DISK)
 # and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
 # streams that audiod mixes; QEMU records the line out into a WAV file in
 # which tools/wavcheck.py must find both tones, clean. The capture comes
-# from a second codec's line in, which QEMU feeds with silence.
+# from a second codec's line in, which QEMU feeds with silence. Then
+# winaudio.exe (ADR-0084) plays 660 Hz through waveOut, 550 Hz through
+# PlaySound and 880 Hz through WASAPI, each alone, and records through
+# waveIn and WASAPI capture.
 test-audio:
 	@for fw in bios uefi; do \
 	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
@@ -1816,9 +1824,16 @@ test-audio:
 	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
 	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
 	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
-	    "audio-check: captured" "audio-check: done" "hda: playback stopped" || exit 1; \
-	  if grep -a "audio-check: FAILED" build/test/audiotest-$$fw.log; then exit 1; fi; \
-	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440 1000 || exit 1; \
+	    "audio-check: captured" "audio-check: done" "hda: playback stopped" \
+	    "winaudio.exe: starting" "winaudio.exe: waveOut played 660 Hz" "winaudio.exe: PlaySound played 550 Hz" \
+	    "winaudio.exe: WASAPI played 880 Hz, 72000 frames" "winaudio.exe: waveIn recorded 9600 bytes" \
+	    "winaudio.exe: WASAPI captured frames" "winaudio.exe: All sound checks passed" \
+	    "winrun: winaudio.exe exited with code 70" || exit 1; \
+	  if grep -a "audio-check: FAILED\|winaudio.exe: FAILED" build/test/audiotest-$$fw.log; then exit 1; fi; \
+	  done_at=$$(grep -an "audio-check: played" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
+	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
+	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's

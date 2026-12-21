@@ -1554,26 +1554,37 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        // GRANT: winrun passes the filesystem, the shell and the network
-        // on to the programs it starts. Capability 3 lets ShellExecute
-        // open documents (`SHELL_OPEN_PATH`); capability 4 is netd, with a
-        // badge of its own, for Windows Sockets.
+        // GRANT: winrun passes the filesystem, the shell, the network and
+        // sound on to the programs it starts. Capability 3 lets
+        // ShellExecute open documents (`SHELL_OPEN_PATH`); then netd, with
+        // a badge of its own, for Windows Sockets, and audiod, with a badge
+        // of its own, for winmm and WASAPI.
         self.net_badge += 1;
         let net = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
             .inspect_err(|e| println!("shell: no network capability for winrun: {e}"))
             .ok();
-        let grants = [
-            Grant::only(crate::VFS, rights::SEND | rights::GRANT),
-            Grant::all(path),
-            Grant::all(cap),
-            Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT),
-            Grant::only(net.unwrap_or(crate::VFS), rights::SEND | rights::GRANT),
-        ];
-        // Bit 63 of argument 3: the shell capability is there; bit 62: netd.
-        let (flags, count) = if net.is_some() { (3u64 << 62, 5) } else { (1u64 << 63, 4) };
+        // Playback only: desktop programs may not record yet (backlog AUD3).
+        let audio_badge = self.net_badge & !libfoddi::audio::MAY_CAPTURE;
+        let audio = ipc::cap_mint(crate::AUDIO, rights::SEND | rights::GRANT, audio_badge).ok();
+        let mut grants = [Grant::only(crate::VFS, rights::SEND); 6];
+        grants[0] = Grant::only(crate::VFS, rights::SEND | rights::GRANT);
+        grants[1] = Grant::all(path);
+        grants[2] = Grant::all(cap);
+        grants[3] = Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT);
+        // Bit 63 of argument 3: the shell capability is there; bit 62:
+        // netd; bit 61: audiod.
+        let mut flags = 1u64 << 63;
+        let mut count = 4;
+        for (h, bit) in [(net, 62), (audio, 61)] {
+            if let Some(h) = h {
+                grants[count] = Grant::only(h, rights::SEND | rights::GRANT);
+                count += 1;
+                flags |= 1 << bit;
+            }
+        }
         let result = process::spawn("winrun", &grants[..count], [len, self.lang.index(), 1, flags]);
         let _ = ipc::cap_close(cap);
-        if let Some(h) = net {
+        for h in [net, audio].into_iter().flatten() {
             let _ = ipc::cap_close(h);
         }
         match result {

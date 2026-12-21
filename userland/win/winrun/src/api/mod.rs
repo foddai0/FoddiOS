@@ -29,6 +29,7 @@ pub mod iconapi;
 pub mod inet;
 pub mod iphlpapi;
 pub mod kernel32;
+pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
 pub mod ntdll;
@@ -51,6 +52,7 @@ pub mod user32;
 pub mod version;
 pub mod winhttp;
 pub mod wininet;
+pub mod winmm;
 pub mod winposapi;
 pub mod winsock;
 
@@ -105,6 +107,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
+    Dll { name: "winmm.dll", lookup: winmm::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions in their own module.

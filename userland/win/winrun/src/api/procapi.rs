@@ -164,6 +164,11 @@ fn launch(
     if let Some(cap) = net {
         grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
     }
+    // Sound too (bit 61), after the network.
+    let audio = crate::audio_cap();
+    if let Some(cap) = audio {
+        grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
+    }
     // Standard handles that are pipes: capabilities 2, 3... and two bits
     // each in start argument 3 (see `adopt_std_handles`).
     let mut passed = alloc::vec::Vec::new();
@@ -182,6 +187,9 @@ fn launch(
     }
     if net.is_some() {
         bits |= crate::NET_FLAG;
+    }
+    if audio.is_some() {
+        bits |= crate::AUDIO_FLAG;
     }
     let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
     let _ = ipc::cap_close(mem);

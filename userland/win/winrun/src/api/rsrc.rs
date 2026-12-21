@@ -29,7 +29,7 @@ extern "win64" fn FindResourceA(module: u64, name: u64, kind: u64) -> u64 {
     find(module, kind, name, None, false)
 }
 
-extern "win64" fn FindResourceW(module: u64, name: u64, kind: u64) -> u64 {
+pub(super) extern "win64" fn FindResourceW(module: u64, name: u64, kind: u64) -> u64 {
     find(module, kind, name, None, true)
 }
 
@@ -41,7 +41,7 @@ extern "win64" fn FindResourceExW(module: u64, kind: u64, name: u64, lang: u16) 
     find(module, kind, name, Some(lang), true)
 }
 
-extern "win64" fn LoadResource(module: u64, hrsrc: u64) -> u64 {
+pub(super) extern "win64" fn LoadResource(module: u64, hrsrc: u64) -> u64 {
     if hrsrc == 0 {
         return 0;
     }
@@ -52,7 +52,7 @@ extern "win64" fn LockResource(data: u64) -> u64 {
     data
 }
 
-extern "win64" fn SizeofResource(module: u64, hrsrc: u64) -> u32 {
+pub(super) extern "win64" fn SizeofResource(module: u64, hrsrc: u64) -> u32 {
     if hrsrc == 0 {
         return 0;
     }

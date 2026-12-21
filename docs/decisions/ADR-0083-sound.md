@@ -87,7 +87,9 @@ but a card's analog output path is one stream.
   per-stream gain is the only control (backlog AUD1).
 - Streams do not belong to processes yet: a program that ends without
   closing its streams keeps them until audiod restarts (backlog AUD2).
-- Capture has no per-program permission yet; only the sound test can reach
-  audiod today. Permission and an indicator come before any app or the
-  Windows layer gets audiod (backlog AUD3).
+- Capture has no per-program permission yet. Since ADR-0084 only
+  capabilities with the `MAY_CAPTURE` badge bit (the sound test's) may
+  record; desktop programs, the Windows layer included, may only play.
+  The user's permission and an indicator come before the shell hands out
+  that bit (backlog AUD3).
 - Day 27 builds `winmm` and WASAPI on `libfoddi::audio`.
