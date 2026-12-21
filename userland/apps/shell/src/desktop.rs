@@ -29,12 +29,15 @@ use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
+use crate::input;
+use crate::lock::Lock;
 use crate::notify::{Center, Click};
 use crate::profile;
 use crate::setup::Name;
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH,
+    TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -111,6 +114,11 @@ enum Service {
     /// netd with a badge of its own, and the vfs (`service netfiles`: the
     /// weather app's forecasts and saved places).
     NetFiles,
+    /// As `NetFiles`, plus `authd` with the app's own badge (`service
+    /// accounts`): for apps that sign in to the user's accounts and keep
+    /// their passwords and tokens there (ADR-0088).
+    #[allow(dead_code)] // until the first app asks for it
+    Accounts,
     /// The vfs, system control, claude-d and a netd badge of its own (the
     /// terminal).
     Terminal,
@@ -314,6 +322,8 @@ enum Target {
     /// The time and date (a click opens the calendar).
     TrayClock,
     MenuItem(usize),
+    /// The padlock at the top of the Start menu.
+    Lock,
     /// The power buttons at the bottom of the Start menu.
     Restart,
     ShutDown,
@@ -391,6 +401,12 @@ pub struct Desktop<'a> {
     /// The Windows programs of the Start menu (`winmenu`).
     win: [Option<WinApp>; winmenu::MAX],
     win_count: usize,
+    /// The lock screen, while the screens are locked.
+    lock: Option<Lock<'a>>,
+    /// The user asked to lock (done once the event is handled).
+    lock_wanted: bool,
+    /// The capability to `authd` that Settings gets.
+    auth_settings: Option<Handle>,
 }
 
 impl<'a> Desktop<'a> {
@@ -401,11 +417,8 @@ impl<'a> Desktop<'a> {
         name: &Name,
         mut disk: Option<Mount>,
     ) -> Result<Desktop<'a>, i64> {
-        let layout = crate::profile::load_layout(&mut disk);
-        match d.set_keyboard_layout(layout) {
-            Ok(()) => println!("shell: keyboard layout {}", layout.code()),
-            Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
-        }
+        // Set by `main` or by the setup.
+        let layout = d.keyboard_layout().unwrap_or_default();
         let outputs = d.outputs();
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
@@ -458,6 +471,14 @@ impl<'a> Desktop<'a> {
             settings_page: 0,
             win,
             win_count,
+            lock: None,
+            lock_wanted: false,
+            auth_settings: ipc::cap_mint(
+                crate::AUTHD,
+                rights::SEND | rights::GRANT,
+                libfoddi::auth::BADGE_SETTINGS,
+            )
+            .ok(),
         };
         let (cw, ch) = calendar::size();
         let (cx, cy) = geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
@@ -1024,6 +1045,11 @@ impl<'a> Desktop<'a> {
         [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
     }
 
+    /// The padlock at the right of the user's name.
+    fn lock_rect(&self) -> Rect {
+        Rect::new(MENU_MARGIN + MENU_W - 16 - 36, MENU_MARGIN + 18, 36, 36)
+    }
+
     fn draw_menu(&mut self, d: &Display) {
         let f = self.fonts;
         let m = MENU_MARGIN;
@@ -1038,6 +1064,7 @@ impl<'a> Desktop<'a> {
         let (query, query_len) = (self.query, self.query_len);
         let power = self.power_rects();
         let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
+        let (padlock, padlock_state) = (self.lock_rect(), self.state(Target::Lock));
         let name = self.name;
         let lang = self.lang;
         let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
@@ -1069,6 +1096,10 @@ impl<'a> Desktop<'a> {
             let text = foddi_locale::tr_fmt(lang, "menu.search", q, &mut buf);
             f.regular14.draw(&mut c, m + 68, m + 52, text, color::primary());
         }
+        if matches!(padlock_state, State::Hover | State::Pressed) {
+            c.fill_round_rect(padlock, 6, color::nav_hover());
+        }
+        icon::draw(&mut c, icons::LOCK, padlock.x + 9, padlock.y + 9, 18, color::foreground());
         c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::separator());
         let mut shown = 0;
         for (row, i) in visible.iter().enumerate().filter_map(|(r, i)| Some((r, (*i)?))) {
@@ -1145,7 +1176,9 @@ impl<'a> Desktop<'a> {
                 | Target::TrayLayout
                 | Target::TrayClock,
             ) => self.draw_bar(d),
-            Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
+            Some(Target::MenuItem(_) | Target::Lock | Target::Restart | Target::ShutDown) => {
+                self.draw_menu(d)
+            }
             None => {}
         }
     }
@@ -1367,6 +1400,7 @@ impl<'a> Desktop<'a> {
         let net_grants;
         let monitor_grants;
         let net_files_grants;
+        let accounts_grants;
         let terminal_grants;
         let terminal_plain;
         let settings_grants;
@@ -1422,6 +1456,11 @@ impl<'a> Desktop<'a> {
                             // Handle 12: Apps runs and uninstalls Windows
                             // programs through the shell (ADR-0082).
                             Grant::only(crate::SHELL_APPS, rights::SEND),
+                            // Handle 13: Accounts sets the password.
+                            Grant::only(
+                                self.auth_settings.unwrap_or(crate::SHELL_APPS),
+                                rights::SEND,
+                            ),
                         ];
                         &settings_grants[..]
                     }
@@ -1480,6 +1519,30 @@ impl<'a> Desktop<'a> {
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
+                        &[Grant::all(cap)][..]
+                    }
+                }
+            }
+            Service::Accounts => {
+                self.net_badge += 1;
+                let all = rights::SEND | rights::GRANT;
+                let auth = ipc::cap_mint(crate::AUTHD, all, libfoddi::auth::app_badge(app.program));
+                match (ipc::cap_mint(crate::NET, all, self.net_badge), auth) {
+                    (Ok(h), Ok(a)) => {
+                        net_cap = Some(h);
+                        storage_cap = Some(a);
+                        accounts_grants = [
+                            Grant::all(cap),
+                            Grant::all(h),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(a, rights::SEND),
+                        ];
+                        &accounts_grants[..]
+                    }
+                    (h, a) => {
+                        println!("shell: not every capability for {}", app.program);
+                        net_cap = h.ok();
+                        storage_cap = a.ok();
                         &[Grant::all(cap)][..]
                     }
                 }
@@ -1690,6 +1753,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::Restart)
             } else if power[1].contains(e.x, e.y) {
                 Some(Target::ShutDown)
+            } else if self.lock_rect().contains(e.x, e.y) {
+                Some(Target::Lock)
             } else {
                 self.menu_rows().iter().position(|r| r.contains(e.x, e.y)).map(Target::MenuItem)
             }
@@ -1805,6 +1870,7 @@ impl<'a> Desktop<'a> {
                     self.open_entry(d, i);
                 }
             }
+            Target::Lock => self.lock_wanted = true,
             Target::Restart => {
                 self.set_menu(d, false);
                 println!("shell: restarting the computer");
@@ -1942,6 +2008,9 @@ impl<'a> Desktop<'a> {
                 result
             }
             _ if badge != 0 => Err(syscall::EPERM),
+            // Claude opens nothing and sees no window titles while the
+            // user is away.
+            _ if self.lock.is_some() => Err(syscall::EACCES),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];
                 let n = unpack(&msg.data[0..2], &mut name);
@@ -1978,6 +2047,69 @@ impl<'a> Desktop<'a> {
         reply
     }
 
+    // ---- locking ----------------------------------------------------------
+
+    /// Locks the screens (ADR-0088).
+    fn lock(&mut self, d: &mut Display) {
+        self.lock_wanted = false;
+        if self.lock.is_some() {
+            return;
+        }
+        self.set_menu(d, false);
+        self.set_calendar(d, false);
+        self.set_notice_list(d, false);
+        let motion = core::mem::replace(&mut self.motion, WallClock::new());
+        self.lock = Lock::new(d, self.fonts, self.lang, self.name, motion);
+        if self.lock.is_none() {
+            println!("shell: cannot make the lock screen");
+            self.motion.arm(d, aurora::FRAME_MS);
+        }
+    }
+
+    /// Locks after the time without input that Settings says, when there
+    /// is a password.
+    fn lock_when_idle(&mut self, d: &mut Display) {
+        let idle = d.idle_ms().unwrap_or(0);
+        if self.lock.is_some() || idle < 60_000 {
+            return;
+        }
+        let after = profile::load_lock_after(&mut self.disk);
+        if after > 0 && idle >= after * 60_000 && input::status().has_password {
+            println!("shell: no input for {} s, locking", idle / 1000);
+            self.lock(d);
+        }
+    }
+
+    /// Handles the waiting display events. While the screens are locked
+    /// only the lock screen's own and the news about windows, screens and
+    /// the theme count.
+    fn events(&mut self, d: &mut Display) {
+        while let Some(e) = d.next_event() {
+            if let Some(lock) = &mut self.lock {
+                if e.is(EventKind::OutputsChanged) {
+                    lock.outputs_changed(d);
+                } else if lock.event(d, &e) {
+                    if let Some(lock) = self.lock.take() {
+                        self.motion = lock.close(d);
+                        self.motion.arm(d, aurora::FRAME_MS);
+                        self.draw_bar(d);
+                    }
+                    continue;
+                }
+                if !(e.is(EventKind::OutputsChanged)
+                    || e.is(EventKind::WindowsChanged)
+                    || e.is(EventKind::AppearanceChanged))
+                {
+                    continue;
+                }
+            }
+            self.event(d, e);
+            if self.lock_wanted {
+                self.lock(d);
+            }
+        }
+    }
+
     pub fn run(&mut self, d: &mut Display) -> i32 {
         let ep = Self::listen(d);
         loop {
@@ -1989,9 +2121,7 @@ impl<'a> Desktop<'a> {
                         let reply = self.request(d, &msg, badge);
                         let _ = ipc::reply(token, &reply);
                         // Its effects (new windows) arrive as display events.
-                        while let Some(e) = d.next_event() {
-                            self.event(d, e);
-                        }
+                        self.events(d);
                         continue;
                     }
                     msg.data[0]
@@ -2001,8 +2131,9 @@ impl<'a> Desktop<'a> {
                     bits
                 }
             };
-            while let Some(e) = d.next_event() {
-                self.event(d, e);
+            self.events(d);
+            if let Some(lock) = &mut self.lock {
+                lock.tick(d, bits & (TIMER_CLOCK | TIMER_WALL | TIMER_CARET));
             }
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
@@ -2012,13 +2143,14 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
+                self.lock_when_idle(d);
                 if let Some(n) = &mut self.notices
                     && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
                 {
                     self.draw_bar(d);
                 }
             }
-            if bits & TIMER_WALL != 0 {
+            if bits & TIMER_WALL != 0 && self.lock.is_none() {
                 self.wall_frame(d);
             }
             if bits & (TIMER_DISKS | TIMER_UPDATES) != 0 {

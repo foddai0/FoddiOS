@@ -20,7 +20,8 @@
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
-//! Settings only, ADR-0049). Start argument 0: the system slot (0
+//! Settings only, ADR-0049), 19 = `audiod`, 20 = `authd` (the password,
+//! ADR-0088). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -35,6 +36,7 @@
 mod calendar;
 mod desktop;
 mod health_card;
+mod input;
 mod lock;
 mod notify;
 mod profile;
@@ -89,6 +91,9 @@ pub const NVGPU: ipc::Handle = 18;
 /// The sound server (`audiod`), unbadged: the shell mints a badge for each
 /// Windows program.
 pub const AUDIO: ipc::Handle = 19;
+/// The user's password (`authd`, ADR-0088), unbadged: the shell signs the
+/// user in and mints a badge for Settings and for apps that keep secrets.
+pub const AUTHD: ipc::Handle = 20;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -129,6 +134,12 @@ fn main() -> i32 {
     match display.set_appearance(look.code()) {
         Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
         Err(e) => println!("shell: cannot set the appearance: error {e}"),
+    }
+    // The keyboard layout first: a password is typed with it.
+    let layout = profile::load_layout(&mut disk);
+    match display.set_keyboard_layout(layout) {
+        Ok(()) => println!("shell: keyboard layout {}", layout.code()),
+        Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
     }
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {

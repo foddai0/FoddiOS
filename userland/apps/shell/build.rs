@@ -70,6 +70,7 @@ fn service(s: &str) -> &'static str {
         "net" => "Net",
         "monitor" => "Monitor",
         "netfiles" => "NetFiles",
+        "accounts" => "Accounts",
         "storage" => "Storage",
         "terminal" => "Terminal",
         "vms" => "Vms",

@@ -11,7 +11,9 @@
 //! Settings changes it.
 //!
 //! The keyboard layout chosen on the taskbar is kept apart too, in
-//! `FoddiOS/keyboard` (the layout's code, such as `it`).
+//! `FoddiOS/keyboard` (the layout's code, such as `it`), and so is the
+//! time without input after which the screens lock (`FoddiOS/lock`,
+//! `after=<minutes>`, 0 for never), which Settings writes.
 
 use foddi_gfx::theme::Appearance;
 use foddi_keymap::Layout;
@@ -26,6 +28,10 @@ const DIR: &str = "FoddiOS";
 const PATH: &str = "FoddiOS/profile";
 const APPEARANCE: &str = "FoddiOS/appearance";
 const KEYBOARD: &str = "FoddiOS/keyboard";
+const LOCK: &str = "FoddiOS/lock";
+/// Minutes without input before the screens lock, unless Settings says
+/// otherwise.
+const LOCK_DEFAULT: u64 = 10;
 /// Where the buffer shared with the disk server is mapped.
 const BUF: u64 = 0x1000_0000;
 
@@ -99,6 +105,16 @@ pub fn save_appearance(disk: &mut Option<Mount>, a: Appearance) {
         Ok(()) => println!("shell: appearance saved ({} {})", a.theme.id(), a.mode.id()),
         Err(e) => println!("shell: appearance not saved: error {e}"),
     }
+}
+
+/// After how many minutes without input the screens lock (0: never).
+pub fn load_lock_after(disk: &mut Option<Mount>) -> u64 {
+    let mut buf = [0u8; 32];
+    let n = disk.as_mut().and_then(|m| m.read_file(LOCK, &mut buf).ok()).unwrap_or(0);
+    core::str::from_utf8(&buf[..n])
+        .ok()
+        .and_then(|t| t.trim().strip_prefix("after=")?.parse().ok())
+        .unwrap_or(LOCK_DEFAULT)
 }
 
 /// Connects to the disk (None without one).

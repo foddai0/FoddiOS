@@ -102,6 +102,15 @@ pub const GPU_REGISTER: u64 = 24;
 /// `data[4]` the number of screens.
 pub const DISPLAY_STATS: u64 = 29;
 
+/// Shell only: locks every screen to surface `data[0]` (ADR-0088). Until it
+/// is called again, with 0, only that surface is shown, on any screen, and
+/// only it gets keys and the pointer; the rest is black, also when the
+/// surface or the shell goes away.
+pub const SCREEN_LOCK: u64 = 30;
+/// Shell only. Reply: `data[0]` milliseconds since the user last touched
+/// the keyboard, the mouse or a remote session's.
+pub const INPUT_IDLE: u64 = 31;
+
 /// Clients: put text on the system clipboard. `cap` = memory holding
 /// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
 /// bytes empty the clipboard. The server keeps a copy. Reply: `data[0]`
@@ -806,6 +815,23 @@ impl Display {
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows only this surface and gives it all input, until
+    /// [`Display::unlock_screens`].
+    pub fn lock_screens(&self, s: &Surface) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[s.id as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows the desktop again.
+    pub fn unlock_screens(&self) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[0]).map(|_| ())
+    }
+
+    /// (Shell) Milliseconds since the user last touched the keyboard or
+    /// the mouse.
+    pub fn idle_ms(&self) -> Result<u64, i64> {
+        self.call(INPUT_IDLE, &[]).map(|r| r.data[0])
     }
 
     /// (System clients) Sets the keyboard layout.
