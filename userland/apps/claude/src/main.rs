@@ -435,6 +435,19 @@ impl<'f> App<'f> {
         if question.is_empty() || self.busy != Busy::Idle {
             return;
         }
+        // The question goes to the agent the window names. When the user
+        // chose another one since, its name appears first, and what was
+        // said to the old one is not sent on to it.
+        let shown = self.agent;
+        self.find_agent();
+        if self.agent != shown {
+            println!("claude: {} answers from now on", self.who());
+            self.chat.clear();
+            self.scroll = 0;
+            self.present(d);
+            return;
+        }
+        let question = self.input.as_str().trim();
         self.chat.push(true, question);
         self.input.clear();
         self.chat.push(false, "");

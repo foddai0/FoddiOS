@@ -69,6 +69,8 @@ struct Batch {
     len: usize,
     /// The day it was sent.
     since: u32,
+    /// The answer was read (or given up): only the deletion is left.
+    read: bool,
 }
 
 impl Batch {
@@ -99,18 +101,20 @@ impl Review {
         let mut buf = [0u8; 192];
         let n = account::read_file(disk, STATE_PATH, &mut buf);
         let mut since = 0;
+        let mut read = false;
         let mut id = "";
         for word in core::str::from_utf8(&buf[..n]).unwrap_or("").split_ascii_whitespace() {
             match word.split_once('=') {
                 Some(("last", v)) => r.last = v.parse().unwrap_or(0),
                 Some(("tried", v)) => r.tried = v.parse().unwrap_or(0),
                 Some(("since", v)) => since = v.parse().unwrap_or(0),
+                Some(("read", v)) => read = v == "1",
                 Some(("batch", v)) if batch::valid_id(v) => id = v,
                 _ => {}
             }
         }
         if !id.is_empty() {
-            let mut b = Batch { id: [0; ID_MAX], len: id.len(), since };
+            let mut b = Batch { id: [0; ID_MAX], len: id.len(), since, read };
             b.id[..id.len()].copy_from_slice(id.as_bytes());
             r.batch = Some(b);
         }
@@ -122,7 +126,7 @@ impl Review {
         let mut out = Out { buf: &mut buf, len: 0 };
         let _ = writeln!(out, "last={} tried={}", self.last, self.tried);
         if let Some(b) = &self.batch {
-            let _ = writeln!(out, "batch={} since={}", b.id(), b.since);
+            let _ = writeln!(out, "batch={} since={} read={}", b.id(), b.since, b.read as u8);
         }
         let n = out.len;
         let _ = ensure_dir(disk).and_then(|()| disk.save(STATE_PATH, &buf[..n]));
@@ -226,6 +230,13 @@ impl Review {
     fn poll(&mut self, disk: &mut Mount, ctx: &Ctx) {
         let Some(b) = self.batch else { return };
         let (today, _) = account::today();
+        if b.read {
+            // After 29 days Anthropic has deleted it.
+            if delete(ctx, &b) || today > b.since + 29 {
+                self.forget(disk);
+            }
+            return;
+        }
         let ended =
             with_api(ctx, |tls, reply| batch::ended(tls, ctx.ep.host, ctx.key, b.id(), reply));
         match ended {
@@ -239,8 +250,7 @@ impl Review {
             Err(_) if today <= b.since + GIVE_UP_DAYS => return,
             Ok(false) | Err(_) => {
                 println!("claude-d: the security review got no answer, it is given up");
-                delete(ctx, &b);
-                self.forget(disk);
+                self.finish(disk, ctx, b);
                 return;
             }
             Ok(true) => {}
@@ -272,8 +282,18 @@ impl Review {
             Err(Failure::Unreachable) if today <= b.since + GIVE_UP_DAYS => return,
             Err(_) => println!("claude-d: the answer of the security review cannot be read"),
         }
-        delete(ctx, &b);
-        self.forget(disk);
+        self.finish(disk, ctx, b);
+    }
+
+    /// Deletes a batch that is done with; one that cannot be deleted now
+    /// is remembered, and the deletion tried again.
+    fn finish(&mut self, disk: &mut Mount, ctx: &Ctx, b: Batch) {
+        if delete(ctx, &b) {
+            self.forget(disk);
+        } else {
+            self.batch = Some(Batch { read: true, ..b });
+            self.save(disk);
+        }
     }
 
     fn forget(&mut self, disk: &mut Mount) {
@@ -367,7 +387,7 @@ fn submit(ctx: &Ctx, text: &str) -> Result<Batch, i64> {
     let body = unsafe { &mut *core::ptr::addr_of_mut!(RESULT) };
     let turn = [Turn { from_user: true, text }];
     let len = batch::build(&REQUEST, &turn, body).ok_or(EIO)?;
-    let mut b = Batch { id: [0; ID_MAX], len: 0, since: account::today().0 };
+    let mut b = Batch { id: [0; ID_MAX], len: 0, since: account::today().0, read: false };
     b.len = with_api(ctx, |tls, reply| {
         batch::create(tls, ctx.ep.host, ctx.key, &body[..len], &mut b.id, reply)
     })
@@ -375,13 +395,22 @@ fn submit(ctx: &Ctx, text: &str) -> Result<Batch, i64> {
     Ok(b)
 }
 
-/// Deletes the batch with its question and answer from Anthropic's side.
-fn delete(ctx: &Ctx, b: &Batch) {
+/// Deletes the batch with its question and answer from Anthropic's side;
+/// true when it is gone.
+fn delete(ctx: &Ctx, b: &Batch) -> bool {
     let status =
         with_api(ctx, |tls, reply| batch::delete(tls, ctx.ep.host, ctx.key, b.id(), reply).map(Ok));
     match status {
         Ok(200) => println!("claude-d: the batch of the security review was deleted"),
-        Ok(s) => println!("claude-d: the batch of the security review was not deleted: status {s}"),
-        Err(_) => println!("claude-d: the batch of the security review was not deleted"),
+        Ok(404) | Err(Failure::Status(404)) => {}
+        Ok(s) => {
+            println!("claude-d: the batch of the security review was not deleted: status {s}");
+            return false;
+        }
+        Err(_) => {
+            println!("claude-d: the batch of the security review was not deleted");
+            return false;
+        }
     }
+    true
 }

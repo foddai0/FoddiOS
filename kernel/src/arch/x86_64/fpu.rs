@@ -106,34 +106,22 @@ fn family_model() -> (u32, u32) {
     (if family == 0xf { family + ((a >> 20) & 0xff) } else { family }, model)
 }
 
-/// True when Gather Data Sampling would leak registers: an affected model
-/// (Skylake to Rocket Lake) whose IA32_ARCH_CAPABILITIES reports neither
-/// the microcode's fix (GDS_CTRL, bit 25; on by default) nor GDS_NO (26).
+/// True when Gather Data Sampling would leak registers (INTEL-SA-00828,
+/// <https://downfall.page>: Intel's 6th to 11th generation, Skylake to
+/// Rocket Lake) and IA32_ARCH_CAPABILITIES reports neither the microcode's
+/// fix (GDS_CTRL, bit 25; on by default) nor GDS_NO (26). Those generations
+/// are told by their instructions, from Intel's manual: CLFLUSHOPT came
+/// with the first of them, SERIALIZE with the one after the last.
 fn gather_leaks() -> bool {
-    let affected = matches!(
-        family_model(),
-        (
-            6,
-            0x4e | 0x5e
-                | 0x55
-                | 0x8e
-                | 0x9e
-                | 0xa5
-                | 0xa6
-                | 0x66
-                | 0x6a
-                | 0x6c
-                | 0x7e
-                | 0x8c
-                | 0x8d
-                | 0xa7
-        )
-    );
-    if super::cpu::vendor() != *b"GenuineIntel" || !affected {
+    if super::cpu::vendor() != *b"GenuineIntel" || cpuid(0, 0).0 < 7 {
+        return false;
+    }
+    let features = cpuid(7, 0);
+    if features.1 & (1 << 23) == 0 || features.3 & (1 << 14) != 0 {
         return false;
     }
     // CPUID.7:EDX bit 29: the MSR exists.
-    if cpuid(0, 0).0 < 7 || cpuid(7, 0).3 & (1 << 29) == 0 {
+    if features.3 & (1 << 29) == 0 {
         return true;
     }
     let lo: u32;
@@ -146,10 +134,13 @@ fn gather_leaks() -> bool {
 }
 
 /// Zen 2 on the bare machine: sets the bit of DE_CFG (0xc0011029, bit 9)
-/// that stops Zenbleed. In a virtual machine that is the host's job.
+/// that stops Zenbleed (AMD-SB-7008; the bit is in the discoverer's public
+/// write-up, <https://lock.cmpxchg8b.com/zenbleed.html>). In family 17h the
+/// models from 30h up are Zen 2, the ones below Zen and Zen+. In a virtual
+/// machine this is the host's job.
 fn stop_zenbleed() {
-    let zen2 = super::cpu::vendor() == *b"AuthenticAMD"
-        && matches!(family_model(), (0x17, 0x30..=0x4f | 0x60..=0x7f | 0x90..=0x91 | 0xa0..=0xaf));
+    let (family, model) = family_model();
+    let zen2 = super::cpu::vendor() == *b"AuthenticAMD" && family == 0x17 && model >= 0x30;
     if !zen2 || in_virtual_machine() {
         return;
     }

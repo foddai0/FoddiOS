@@ -25,8 +25,8 @@ release moves it under its version when `develop` is merged into `main`.
   compatible service or a model on this computer.
 - Weekly security review (off by default): an AI agent reads the Security
   Center's and health reports once a week and writes its advice into the
-  day's report. Claude does it as a batch at half the price, deleted as soon
-  as the answer is read.
+  day's report. Claude does it as a batch at half the price, deleted after
+  the answer is read.
 - Your own price for an AI service, so its cost shows in "Usage and budget",
   and a notification when the spending limit stops the system's AI work.
 - The assistant can hand simple work, such as summarizing a file, to a model
@@ -65,8 +65,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
-- The assistant uses Claude Opus 5.6, which requires Anthropic to keep the
-  requests for 30 days; the storage optimization uses Claude Sonnet 5.6.
+- The assistant uses Claude Opus 5.6, which requires Anthropic to keep
+  requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings

@@ -27,7 +27,7 @@ use libfoddi::ipc::Handle;
 use libfoddi::llm::{self, LocalModels};
 use libfoddi::net::{MODELS_API_PORT, Net};
 use libfoddi::println;
-use libfoddi::syscall::{self, EAGAIN, EINVAL, ENOENT, ENOMEM, sleep_ms};
+use libfoddi::syscall::{self, EAGAIN, EINVAL, ENODEV, ENOENT, ENOMEM, sleep_ms};
 
 libfoddi::entry!(main);
 
@@ -415,9 +415,17 @@ fn main() -> i32 {
     };
     let net = match Net::connect(NETD, NET_BUF) {
         Ok(n) => n,
+        // netd serves nobody on a computer without a network card, and none
+        // appears later: ending would only make init start this again.
+        Err(ENODEV) => {
+            println!("llmapi: no network card, the API is not available");
+            loop {
+                syscall::sleep_ms(60 * 60 * 1000);
+            }
+        }
         Err(e) => {
             println!("llmapi: cannot reach netd: error {e}");
-            return if e == EINVAL || e == ENOENT { 1 } else { 0 };
+            return 1;
         }
     };
     let mut api = Api { net, llm, served: 0 };

@@ -99,14 +99,14 @@ server or turn this off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
-The model of the chat, Claude Opus 5.6, requires Anthropic to keep the requests
-for 30 days.
+The model of the chat, Claude Opus 5.6, requires Anthropic to keep requests and
+answers for 30 days, longer if its safety systems flag them.
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task, what that task sends goes to that service: for the chat your
-messages and the files, folders, window titles and system information the
-assistant reads for you; for a diagnosis the incident with the health report
+messages and the files, folders, window titles and system information
+(events, health, security, network devices, backups) the assistant reads for you; for a diagnosis the incident with the health report
 and recent warnings; for the storage optimization the disk report. It goes
 with your own key for it and under its terms and privacy policy, not
 Anthropic's. Before the agent is saved, Settings says where the requests go:
@@ -114,15 +114,18 @@ for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
 on the date shown; for any other host, that FoddiOS does not know who runs it.
 An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 An agent can also be a model on this computer (see Models): what that model is
-asked stays on the computer. The assistant can also ask such a model to work on a
-file: the file is read on the computer only, but the model's answer, which may
-repeat parts of the file, goes to the assistant you are talking to. If it cannot answer and the task has other agents
-after it, the task goes on to the next one, under that agent's notice.
+asked stays on the computer. If it cannot answer a task of the system, such as
+a diagnosis, and the task has other agents after it, the task goes on to the
+next one, under that agent's notice; a chat question is never passed on. The
+assistant can also ask a model on this computer to work on a file: the file is
+read on the computer only, but the model's answer, which may repeat parts of
+the file, goes to the assistant you are talking to.
 If you turn on the weekly security review (off by default), once a week the
 agent of that task gets the Security Center's report, the health report and
 recent warnings, without your name, your personal paths or the map of your
 network. Claude gets it as a message batch, which Anthropic keeps for up to 29
-days unless it is deleted: FoddiOS deletes it as soon as it has read the answer.
+days unless it is deleted: FoddiOS deletes it after reading the answer and
+tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.

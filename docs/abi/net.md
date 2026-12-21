@@ -56,8 +56,9 @@ that local port answers it, before the firewall looks at anything, and
 the port is forgotten once the call returns.
 
 TCP connections to 127.0.0.0/8 and ::1 stay inside `netd`
-(`loopback.rs`): they need no network card and no lease, and the firewall
-does not see them. A `LISTEN_LOCAL` listener takes only those. Of the
+(`loopback.rs`): they need no lease, and the firewall does not see them
+(on a computer without a network card `netd` answers `ENODEV` to everything,
+loopback included). A `LISTEN_LOCAL` listener takes only those. Of the
 listeners for the network, only an app's also takes connections from
 loopback, as programs expect; a system service's refuses them, so no
 program reaches it around the firewall. Frames from outside that claim a

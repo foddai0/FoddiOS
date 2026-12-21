@@ -147,8 +147,9 @@ pub fn first_ready(task: Task, claude_key: bool) -> Option<Agent> {
         .find(|a| ready(task, a, claude_key))
 }
 
-/// Puts the question to the agents of its task, in the user's order,
-/// until one starts to answer. `ENOENT`: none is ready.
+/// Puts the question to the agents of its task, in the user's order, until
+/// one starts to answer; a chat question goes to the first ready one only.
+/// `ENOENT`: none is ready.
 pub fn start(
     disk: &mut Mount,
     ctx: &Ctx,
@@ -188,6 +189,11 @@ pub fn start(
             Err(e) => {
                 println!("claude-d: {} did not answer: error {e}", agent.name.as_str());
                 last = e;
+                // The window and the terminal named this agent before the
+                // question was sent: it never goes on to another one.
+                if !optimize {
+                    break;
+                }
             }
         }
     }

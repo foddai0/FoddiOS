@@ -25,9 +25,9 @@ pub const CLAUDE_SET_KEY: u64 = 3;
 pub const CLAUDE_FORGET: u64 = 4;
 /// Start an answer to the conversation in the buffer (`data[0]` bytes,
 /// turns as: 1 byte role (0 user, 1 Claude), 4 bytes length little
-/// endian, UTF-8 text). `data[1]` bit 0: allow web search. The agents the
-/// user chose for the chat are asked in their order until one starts to
-/// answer (`ENOENT`: none is ready). Reply: `data[0]` = length of its name
+/// endian, UTF-8 text). `data[1]` bit 0: allow web search. The first
+/// ready agent of the chat, in the user's order, is asked (`ENOENT`: none
+/// is ready). Reply: `data[0]` = length of its name
 /// in the buffer, `data[1]` = its kind.
 pub const CLAUDE_ASK: u64 = 5;
 /// Wait for the next piece of the answer. Reply: `data[0]` = kind

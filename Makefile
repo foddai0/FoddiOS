@@ -1331,8 +1331,8 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=6383c6 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat anthropic claude-opus-5-5 [0-9]* " || { echo "FAIL: the chats are not in the usage ledger"; exit 1; }; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* optimization anthropic claude-sonnet-5-5 [0-9]* " || { echo "FAIL: the optimization is not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat anthropic claude-opus-5-6 [0-9]* " || { echo "FAIL: the chats are not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* optimization anthropic claude-sonnet-5-6 [0-9]* " || { echo "FAIL: the optimization is not in the usage ledger"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf | grep -qx "budget daily=500000000 monthly=3000000000" || { echo "FAIL: the AI budget was not saved"; exit 1; }; \
 	  ! { mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt; mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf; } | grep -q "foddios-test-key" || { echo "FAIL: a key in the usage files"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-settings-usage-$$fw.ppm 900,300=27262b 700,405=27262b has=f2f1f4 || exit 1; \

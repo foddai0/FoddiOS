@@ -1,6 +1,7 @@
 # ADR-0064: AI agents: providers, tasks, token usage and budgets
 
-- Status: accepted (implemented; steps 2 and 4 finished on 2026-12-21)
+- Status: accepted (implemented; steps 2 and 4 finished on 2026-12-21; tested
+  against stand-in services only, not yet run with a real key)
 - Date: 2026-12-18
 
 ## Context
@@ -50,7 +51,8 @@ A new host-tested crate, `libc/agents`, holds everything that is policy and no I
    write costs more than plain input.
 5. **Batching.** Work that can wait (the weekly security review) goes through Anthropic's
    Message Batches API at half the price when Claude does it. Anthropic keeps a batch and its
-   answer for 29 days, so FoddiOS deletes it as soon as the answer is read.
+   answer for 29 days, so FoddiOS deletes it after reading the answer and
+   tries again until that works (it cannot once the user has disconnected Claude).
 6. **A budget with an automatic stop** (below).
 
 ### The usage ledger
@@ -111,8 +113,10 @@ ready does the work and the next ones stand in. Provider kinds:
 
 The three kinds of answer stream become the same events in `claude-d` (`session.rs`), so the
 tools, their confirmations and the activity log work the same way for Claude and for a service.
-If the first agent of the chat cannot be reached, the next one is asked; once an answer has begun
-it is not moved to another agent. The window, the terminal and the reports name the agent that
+A chat question goes to the first agent of the chat that is ready (it has its key or model), the
+one the window and the terminal name; if it fails, the question is not passed to another agent.
+When the user has changed the agent since, the window shows the new name and starts a new
+conversation before anything is sent. The window, the terminal and the reports name the agent that
 answers.
 
 An assistant that is a service can also hand simple work to a model on the computer with the tool
@@ -162,7 +166,7 @@ read on the date shown (`CHECKED` in `userland/apps/settings/src/providers.rs`; 
 providers' pages again when that text is touched), or, for a host of the user's choice, that
 FoddiOS does not know who runs it. The save button says "I understand: save". The notice of an
 agent, Claude's included, opens again from its row. Claude's says that the chat's model, Claude
-Opus 5.6, requires Anthropic to keep the requests for 30 days. A key never follows its slot to another service: `claude-d` forgets it
+Opus 5.6, requires Anthropic to keep requests and answers for 30 days. A key never follows its slot to another service: `claude-d` forgets it
 when the slot's kind, host or path changes (`Config::keys_to_forget`). A provider written into
 `FoddiOS/agents.conf` by hand still gets no notice from the system. Provider and model names are used only to say which service the user
 connected; FoddiOS stays independent of all of them, and the trademark notice in About names
