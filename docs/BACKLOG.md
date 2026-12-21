@@ -127,6 +127,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | H6 | `test-r710` under KVM on an AMD host: the first BIOS boot of the system just installed on the emulated PERC H700 writes nothing to the serial log (a second boot of the same disk works); under TCG it passes. `tools/qemu-test.sh` keeps `QEMU_R710` on TCG until then | `QEMU_R710=1 QEMU_ACCEL=kvm make test-r710` passes on an AMD host, or the cause is shown to be QEMU's | S | todo |
 | AUD1 | Sound: a system volume and mute (audiod), a Sound page in Settings, the volume in the taskbar (ADR-0083) | Settings changes the level of a playing tone, checked in the WAV | S | todo |
 | AUD2 | Sound: streams that belong to processes (audiod frees them when their program ends), interrupt-driven HD Audio streams, jack sensing and HDMI codecs on real boards | A program killed while it plays frees its stream | M | todo |
+| AUD3 | Sound: capture (microphone, line in) only for programs the user allowed, with a visible recording indicator in the taskbar while any capture stream is open; capture off for Windows programs and agents until allowed (ADR-0083) | A program without permission gets "denied" on AUDIO_OPEN capture; the indicator shows while audio-check records | M | todo |
 
 ## Tier 4 — server, NAS and virtual machines
 
