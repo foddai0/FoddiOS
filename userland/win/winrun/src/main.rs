@@ -42,6 +42,7 @@ mod loader;
 mod mapping;
 mod memory;
 mod menus;
+mod missing;
 mod modules;
 mod named;
 mod pipe;
@@ -206,6 +207,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 }
 
 fn main() -> i32 {
+    // Start-up time (ADR-0087): from here to the program's entry point.
+    let t0 = libfoddi::syscall::uptime_ms();
     let launch = launch_block();
     let path = launch.path;
     let Some((mount, file)) = split_path(&path) else {
@@ -250,6 +253,7 @@ fn main() -> i32 {
             }
         }
     }
+    let t_setup = libfoddi::syscall::uptime_ms();
     let data = match read_file(&win_path) {
         Ok(d) => d,
         Err(e) => {
@@ -257,6 +261,7 @@ fn main() -> i32 {
             return 2;
         }
     };
+    let t_read = libfoddi::syscall::uptime_ms();
     let loaded = match loader::load(&data) {
         Ok(l) => l,
         Err(e) => {
@@ -265,6 +270,7 @@ fn main() -> i32 {
         }
     };
     drop(data);
+    let t_loaded = libfoddi::syscall::uptime_ms();
     // A 32-bit program's stack must be below 4 GiB.
     let top = if loaded.pe32 { win32::STACK_TOP } else { STACK_TOP };
     if let Err(e) = memory::map_fresh(top - loaded.stack_size, loaded.stack_size, 0, None) {
@@ -283,6 +289,15 @@ fn main() -> i32 {
     let p = process::get();
     p.entry = loaded.entry;
     p.tls_callbacks = loaded.tls_callbacks;
+    let t_end = libfoddi::syscall::uptime_ms();
+    println!(
+        "winrun: {name} started in {} ms (set-up {} ms, reading {} ms, loading {} ms, the rest {} ms)",
+        t_end - t0,
+        t_setup - t0,
+        t_read - t_setup,
+        t_loaded - t_read,
+        t_end - t_loaded
+    );
     println!("winrun: running {name}");
     if loaded.pe32 {
         win32::run(p.entry, loaded.stack_size)

@@ -722,6 +722,7 @@ extern "win64" fn dispatch(number: u32, args: *const u32, caller: *const Caller)
             let p = process::get();
             p.console.finish();
             println!("winrun: {} called {}, which FoddiOS does not provide yet", p.name, e.name);
+            crate::missing::report(&e.name);
             // STATUS_ENTRYPOINT_NOT_FOUND
             process::exit(0xc000_0139)
         }

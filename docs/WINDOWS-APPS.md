@@ -24,6 +24,13 @@ programs are not part of FoddiOS: they go only onto the test disk.
 | SQLite's shell: its sources are generated with Tcl, which the build does not have | SQLite | APPS1 |
 | A real Win32 GUI program | | APPS1 |
 
+## When a program needs a missing function
+
+A program that calls a function FoddiOS does not provide yet ends with a
+dialog that names the function (ADR-0087). Each such call is added to
+`C:\FoddiOS\winrun-missing.log` (open it in Files, in the disk's FoddiOS
+folder): its lines are the best list of what to add next.
+
 ## Adding a program
 
 1. Add a `fetch` line (name, repository, tag, commit) and its build

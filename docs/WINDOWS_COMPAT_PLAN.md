@@ -89,11 +89,76 @@ Most installers and many older programs are still 32-bit. The kernel runs them i
 | 27 | **Sound, part 2: Windows audio**: `winmm` (`waveOut*`, `waveIn*`, `PlaySound`, `timeGetTime`, `timeBeginPeriod`), and WASAPI on the COM runtime (`IMMDeviceEnumerator`, `IAudioClient`, `IAudioRenderClient`, `IAudioCaptureClient`) | A fixture plays a tone through each API and records the microphone (QEMU 8.2 has no WAV input: the line in's silence) | done (ADR-0084: `api/winmm.rs`, `api/mmdevapi.rs`, audiod sessions, `winaudio.exe` in the sound test) |
 | 28 | **GDI+**: `gdiplus.dll` flat API (`GdiplusStartup`, graphics on HDCs and bitmaps, pens, brushes, paths, anti-aliased shapes, images loaded from PNG/JPEG/GIF/BMP through `foddi-image`, `DrawString` with the bundled fonts, saving PNG) | A fixture draws shapes and a picture with GDI+; pixels checked | done (ADR-0085: `api/gdiplus.rs`, `raster.rs`, PNG and BMP writers in foddi-image, `gdiplus.exe`) |
 | 29 | **Real open-source programs**: `tools/win-apps.sh` fetches pinned sources of real programs from GitHub (for example Lua, SQLite's shell, a small Win32 GUI program) and builds them with MinGW; they run in `make test`; whatever breaks is fixed. `docs/WINDOWS-APPS.md` lists what runs and what is missing | At least three unmodified real programs pass their own smoke tests in winrun | done |
-| 30 | **Missing-function report and wrap-up**: when a program calls a function winrun does not have, a dialog says which one (EN/IT) and the report is kept in `C:\FoddiOS\winrun-missing.log` for Claude and for us; start-up time measured and improved; ADRs and docs updated; the plan for the next 30 days (Direct3D 11 in software, DirectWrite, Chromium sandbox objects, Electron, Claude Desktop) | The dialog appears for `missing.exe` on the desktop; the next plan is in this file | todo |
+| 30 | **Missing-function report and wrap-up**: when a program calls a function winrun does not have, a dialog says which one (EN/IT) and the report is kept in `C:\FoddiOS\winrun-missing.log` for Claude and for us; start-up time measured and improved; ADRs and docs updated; the plan for the next 30 days (Direct3D 11 in software, DirectWrite, Chromium sandbox objects, Electron, Claude Desktop) | The dialog appears for `missing.exe` on the desktop; the next plan is in this file | done |
 
-## After day 30
+## After day 30: the next 30 days (days 31–60)
 
-The road to the end goal set in ADR-0013 (Chromium and Electron apps, unmodified) continues with modern graphics (DXGI, Direct3D 11 in software, DirectWrite and Direct2D), the rest of ntdll and the Chromium sandbox objects, then Electron samples. Day 30 writes that plan.
+_Written on day 30 (2026-12-21), ADR-0087._ The end goal set in ADR-0013 is Chromium and Electron programs, unmodified, on the FoddiOS desktop. The last one is Claude Desktop, Anthropic's own Electron app. The first 30 days built the base: console, runtime, files, processes, windows, GDI and GDI+, COM, networking, crypto, 32-bit programs, installers, sound and real open-source programs. Chromium also needs a modern graphics stack, DirectWrite text, much more of ntdll and the sandbox's kernel objects. The second program uses the same rules as the first: one substantial task a day, a local gate, a legal review, a PR, and a test in `make test` for every task.
+
+Ground rules that carry over:
+- Clean room as before. Everything is written from Microsoft's public documentation and the published file formats; nothing comes from Wine, ReactOS or leaked sources.
+- Real programs are fetched at pinned commits at build time and run only from test disks (ADR-0086). Chromium and Electron are built by their own projects; we use their released binaries for tests and never store them in the repository.
+- **Claude Desktop is run only as Anthropic ships it.** The user installs it from Anthropic's site on their own FoddiOS machine. We never patch it, never extract or reuse its code or assets, and never ship it. It signs in through its own normal flow, so that its use aims to stay within Anthropic's terms; the current terms are checked again before day 56. We never disassemble or decompile it: we debug only through winrun's own logs (missing imports, API traces). Claude Desktop is never downloaded or signed in by `make test` or by scripts, and test disks holding Chromium, Electron or ANGLE binaries are never published (ADR-0086). If a step would need anything else, we stop and ask Valerio.
+
+### Week 7 — Graphics for Chromium
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 31 | **DXGI**: factories, adapters (one software adapter), outputs, swap chains on HWNDs (flip model, `Present` into the window surface) | A fixture makes a swap chain, clears it and presents; the pixels are on screen | todo |
+| 32 | **Direct3D 11, part 1**: device and immediate context, buffers, 2D textures, views, the input assembler and viewports, `ClearRenderTargetView`, `CopyResource`, `Map` | A fixture uploads a texture, copies it and reads it back | todo |
+| 33 | **Direct3D 11, part 2**: a software rasterizer for triangles with depth testing and blending; DXBC shader bytecode read and run by an interpreter (vertex and pixel shaders, the instructions used by simple shaders) | A fixture draws a shaded, depth-tested triangle; pixels checked | todo |
+| 34 | **Direct3D 11, part 3**: samplers and texture filtering, constant buffers, instancing, the shader instructions ANGLE emits for Chromium's compositor | ANGLE's own sample (built at a pinned commit) draws in winrun | todo |
+| 35 | **Direct2D**: render targets on DXGI surfaces and HWNDs, solid and gradient brushes, geometries, anti-aliased fills (over `raster.rs`) | A fixture draws with Direct2D; pixels checked | todo |
+
+### Week 8 — Text
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 36 | **DirectWrite, part 1**: the factory, the system font collection (the bundled faces), font files and faces, glyph metrics, `IDWriteTextFormat` | A fixture lists the fonts and measures glyphs | todo |
+| 37 | **DirectWrite, part 2**: text layout (line breaking, alignment, hit testing), glyph runs drawn through Direct2D | A fixture lays out a paragraph and draws it | todo |
+| 38 | **Uniscribe and font fallback**: `ScriptItemize`/`ScriptShape` for Latin, accents and simple scripts; fallback between the bundled faces | Italian and mixed text draws correctly in both APIs | todo |
+| 39 | **IME and text input**: `WM_IME_*` basics, `ImmGetContext`, the Text Services Framework stubs Chromium asks for, dead keys of the Italian layout | Typing "è" and "à" reaches a fixture through both paths | todo |
+| 40 | **The missing-function report, grown**: winrun lists the missing imports of every program it loads in the report, and Claude can read the log through a tool in the Claude app | Claude answers which functions a program lacks | todo |
+
+### Week 9 — ntdll and the sandbox objects
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 41 | **ntdll, part 1**: `NtQueryInformationProcess`, `NtQuerySystemInformation`, `NtQueryObject` and the classes Chromium uses | A fixture queries each class | todo |
+| 42 | **ntdll, part 2**: sections (`NtCreateSection`, `NtMapViewOfSection` across processes), `NtDuplicateObject`, handle inheritance lists | A parent maps a section into a child it starts | todo |
+| 43 | **Job objects**: limits, `AssignProcessToJobObject`, UI restrictions, completion ports for job events | A fixture limits a child and sees it end | todo |
+| 44 | **Tokens and integrity levels**: restricted tokens, `CreateRestrictedToken`, low integrity, `SetTokenInformation`; desktops and window stations as named objects | Chromium's sandbox test helpers start a restricted child | todo |
+| 45 | **Named pipes and ALPC basics, Mojo's needs**: overlapped named pipes between processes, `ConnectNamedPipe`, I/O completion ports | Two processes talk over a duplex named pipe with IOCP | todo |
+
+### Week 10 — Chromium
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 46 | **Chromium's content_shell, part 1**: fetched as a released binary at a pinned version; the browser process starts and prints its version | `content_shell --version` runs in winrun | todo |
+| 47 | **content_shell, part 2**: the GPU and renderer processes start under the sandbox (or with `--no-sandbox` first), a blank page shows | The window shows about:blank | todo |
+| 48 | **content_shell, part 3**: a local test page with text, CSS and a picture draws; input works | The test page's pixels and a click are checked | todo |
+| 49 | **content_shell, part 4**: networking (WinHTTP is not used: Chromium's own stack over Winsock), HTTPS to the test server | A page from the test server loads over HTTPS | todo |
+| 50 | **Performance and memory**: start-up time and memory of content_shell measured and improved (ADR-0087's measurements) | Start-up within a recorded budget | todo |
+
+### Week 11 — Electron
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 51 | **Electron's sample app** (released binary at a pinned version): the main process (Node.js) starts | The sample prints from its main process | todo |
+| 52 | **Electron, part 2**: a BrowserWindow shows the sample's page | The window and its text are checked | todo |
+| 53 | **Electron, part 3**: IPC between main and renderer, menus, dialogs, the tray, notifications | Each is checked by the sample | todo |
+| 54 | **Electron, part 4**: auto-update and Squirrel-style installers (installing per user into `AppData`) | A sample installer installs and starts the app | todo |
+| 55 | **Code signing and reputation/signature warnings**: `WinVerifyTrust` for Authenticode signatures, shown in the installer flow | A signed and an unsigned sample are told apart | todo |
+
+### Week 12 — Claude Desktop
+
+| Day | Task | Done when | State |
+|-----|------|-----------|-------|
+| 56 | **Claude Desktop, part 1**: the user downloads Anthropic's installer on FoddiOS; the installer runs and installs the app unmodified | The app's files are installed and its Start menu entry appears | todo |
+| 57 | **Claude Desktop, part 2**: the app starts and shows its window | The window appears | todo |
+| 58 | **Claude Desktop, part 3**: sign-in in the app's own normal flow through the system browser (`ShellExecute` of its URL, its URL protocol handler) | A test account signs in, by hand, with Valerio | todo |
+| 59 | **Claude Desktop, part 4**: what breaks in daily use, fixed (clipboard, drag and drop, file pickers, notifications) | A short daily-use checklist passes | todo |
+| 60 | **Wrap-up**: compatibility list updated (`docs/WINDOWS-APPS.md`), ADRs and docs, the plan after day 60 | The list and the next plan are in the repository | todo |
 
 ## Log
 
@@ -128,3 +193,4 @@ Each day adds one line: date, day, PR, what changed.
 - 2026-12-21, day 27 (branch `win/d27-winaudio`): Windows audio (ADR-0084). audiod sessions (`AUDIO_ATTACH` returns a session id, `AUDIO_DETACH`), so that a Windows program and its children share one badge; the shell and init hand winrun an audiod capability (start bit 61), which `CreateProcess` passes on. `winmm.dll` (`api/winmm.rs`): `waveOut*` and `waveIn*` with function, event, thread and window callbacks, any PCM or float format converted to audiod's 48 kHz 16-bit stereo, headers done as audiod plays them; `PlaySound`/`sndPlaySound` from memory, resources and files; the multimedia timer. WASAPI (`api/mmdevapi.rs`) as a built-in COM class: the device enumerator, devices and their property stores, `IAudioClient(3)` in shared mode with the float mix format, event-driven or polled, render and capture clients, `ISimpleAudioVolume`, `IAudioClock`. One pump thread feeds them all. `winaudio.exe` plays 660 Hz (waveOut), 550 Hz (PlaySound) and 880 Hz (WASAPI) after audio-check's tones and records through both APIs; `tools/wavcheck.py` checks groups of frequencies, each alone.
 - 2026-12-21, day 28 (branch `win/d28-gdiplus`): GDI+ (ADR-0085). `gdiplus.dll`'s flat API in `api/gdiplus.rs`, about 230 functions: graphics on device contexts and bitmaps with world transforms, clip rectangles, smoothing and pixel offset modes; pens with dashes and caps; solid, linear gradient, hatch and texture brushes; lines, rectangles, ellipses, arcs, pies, polygons, Béziers and paths; pictures loaded from PNG, JPEG, GIF and BMP, pixels, `LockBits`, HBITMAP conversion, drawing with scaling and image attributes; PNG and BMP encoders (new writers in foddi-image); fonts, string formats, `DrawString` and `MeasureString` with the bundled faces. Float arguments arrive through small assembly entries, as winrun has no SSE. `raster.rs` flattens, strokes and fills with four-sample anti-aliasing. `gdiplus.exe` checks it all pixel by pixel at every boot.
 - 2026-12-21, day 29 (branch `win/d29-apps`): real open-source programs (ADR-0086). `tools/win-apps.sh` clones Lua 5.4.7, zlib 1.3.1 and bzip2 1.0.8 at their release tags, checks each against the pinned commit, and builds them unmodified with MinGW-w64. The new `winappstest` boot (`make test-winapps`, BIOS and UEFI) copies them with their test data onto a test disk only, never into the image; the runner `winapps.exe` starts them with `CreateProcess` and redirected standard handles: 19 of Lua's own test files pass, zlib's `example` passes and `minigzip` round-trips a file, and bzip2's own `make test` (three compressions and three decompressions compared with its reference files) passes. What broke and was fixed: the C runtime's descriptor I/O (`_open`, `_read`, `_write`, `_lseeki64`, `_fileno`, `_fdopen`, `_setmode`, `_isatty`, `_stat64`), `ungetc`, `setvbuf`, `freopen`, more `ctype` and math functions (`api/crtio.rs`); and the heap, whose single first-fit list made Lua's stack-overflow test run for minutes, now keeps small blocks on per-size lists and resizes in place. SQLite's shell (needs Tcl to generate its sources) and a GUI program are left for later (`docs/WINDOWS-APPS.md`).
+- 2026-12-21, day 30 (branch `win/d30-missing`): missing-function report and wrap-up (ADR-0087). When a program on the desktop calls a function FoddiOS does not provide, winrun shows a message box in the user's language with the program, the function and where the report is. Every such call is appended to `C:\FoddiOS\winrun-missing.log` (time, program, function, its other missing imports), which winrun writes itself while programs still cannot open `C:\FoddiOS`. Files got type-ahead, which the desktop test uses to open `missing.exe` from the system folder; the test closes the dialog and checks the log. Start-up time is now printed (`started in N ms`, split into set-up, reading, loading); reading dominated, and the FAT server now reads runs of contiguous clusters in one request, so `lua.exe` starts in about 40 ms instead of 100. The plan for days 31–60 (DXGI, Direct3D 11, Direct2D, DirectWrite, the sandbox objects, Chromium, Electron, Claude Desktop) is above. The first 30-day program is complete.

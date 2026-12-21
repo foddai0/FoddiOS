@@ -699,7 +699,17 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
   move:-2000,-2000 move:918,320 press release until:automatic_time_on until:the_next_one_waits wait:0.5 \
   move:-2000,-2000 move:650,528 press release until:settings:_page_time_zones wait:0.5 \
   dump:build/screen-time-zones-$$fw.ppm \
-  move:-2000,-2000 move:650,330 press release until:timed:_time_zone_Europe/London wait:1
+  move:-2000,-2000 move:650,330 press release until:timed:_time_zone_Europe/London wait:1 \
+  $(MISSING_SCRIPT)
+
+# The missing-function dialog (ADR-0087), last because its windows move
+# where later windows open: Files comes to the front from the taskbar
+# (still in System), "missing" typed selects missing.exe, Enter runs it;
+# its call of a function FoddiOS lacks brings up the dialog, Enter closes
+# it, and a key closes the console window.
+MISSING_SCRIPT = wait:1 move:-2000,-2000 move:596,776 press release wait:1 \
+  move:-2000,-2000 move:366,278 press release wait:0.5 m i s s i n g wait:0.5 ret until:showing_the_missing-function_dialog wait:1 \
+  dump:build/screen-missing-$$fw.ppm ret until:missing-function_dialog_closed until:waits_to_be_closed wait:0.5 ret until:shell:_winrun_exited
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
@@ -1027,6 +1037,7 @@ test-boot: test-deps
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
 	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
 	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -1337,8 +1348,11 @@ test-boot: test-deps
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
-	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
+	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" \
+	      "files: running 'missing.exe'" "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe called USER32.dll!LockWorkStation')" -ge 3 || { echo "FAIL: the missing-function report was not kept"; exit 1; }; \
 	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \

@@ -20,7 +20,9 @@ use foddi_gfx::font::Font;
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr};
-use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface};
+use libfoddi::display::{
+    Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
+};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 
@@ -235,6 +237,50 @@ impl Window {
         println!("winrun: {} exited with code {CONTROL_C_EXIT}", self.name);
         crate::files::detach_all();
         libfoddi::syscall::exit(CONTROL_C_EXIT as i32)
+    }
+
+    /// A message box of the console window's own, for a console program
+    /// (its user32 windows have no display): a decorated window with the
+    /// text and an OK button, shown until the user presses Enter, Escape
+    /// or OK, or closes it (ADR-0087).
+    pub fn dialog(&mut self, title: &str, text: &str) {
+        use foddi_gfx::ui::{self, ButtonKind, State};
+        let font = crate::gdi::face(crate::gdi::DEFAULT_FACE);
+        let lines: Vec<&str> = text.split('\n').collect();
+        let ok = tr(self.lang, "winrun.ok");
+        let (pad, bh, lh) = (20, 30, font.line_height + 2);
+        let bw = ui::button_width(font, ok).max(88);
+        let text_w = lines.iter().map(|l| font.width(l)).max().unwrap_or(0);
+        let w = (text_w + 2 * pad).clamp(300, 900);
+        let h = pad + lines.len() as i32 * lh + pad + bh + pad;
+        let flags = LAYER_NORMAL | FLAG_DECORATED;
+        let Ok(mut s) = self.d.create(w, h, PLACE_AUTO, PLACE_AUTO, flags, title) else { return };
+        let button = Rect::new(w - pad - bw, h - pad - bh, bw, bh);
+        {
+            let mut c = Canvas::new(s.pixels(), w, h, w as usize);
+            c.fill_rect(Rect::new(0, 0, w, h), color::surface());
+            for (i, l) in lines.iter().enumerate() {
+                let y = pad + i as i32 * lh + font.ascent;
+                font.draw(&mut c, pad, y, l, color::foreground());
+            }
+            ui::button(&mut c, font, button, ok, ButtonKind::Primary, State::Normal);
+        }
+        let _ = self.d.present_all(&s);
+        let _ = self.d.show(&s, true);
+        println!("winrun: console dialog '{title}'");
+        'wait: while self.d.wait().is_ok() {
+            while let Some(e) = self.d.next_event() {
+                if e.surface != s.id {
+                    continue;
+                }
+                let key = e.is(EventKind::Key) && matches!(e.code, key::ENTER | key::ESCAPE);
+                let click = e.is(EventKind::ButtonUp) && button.contains(e.x, e.y);
+                if key || click || e.is(EventKind::Close) {
+                    break 'wait;
+                }
+            }
+        }
+        let _ = self.d.destroy(s);
     }
 
     /// The program ended by itself: shows its exit code and waits until

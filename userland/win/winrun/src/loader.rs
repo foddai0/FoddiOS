@@ -482,6 +482,7 @@ extern "win64" fn missing_function(index: u64) -> ! {
     p.console.finish();
     let (dll, name) = p.missing.get(index as usize).cloned().unwrap_or_default();
     println!("winrun: {} called {dll}!{name}, which FoddiOS does not provide yet", p.name);
+    crate::missing::report(&alloc::format!("{dll}!{name}"));
     // STATUS_ENTRYPOINT_NOT_FOUND
     process::exit(0xc000_0139)
 }
