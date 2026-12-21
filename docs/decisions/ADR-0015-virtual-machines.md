@@ -49,7 +49,7 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
 | V3 | User-space monitor `vmm`: serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | a small Linux guest boots to a shell on its serial console in QEMU |
 | V4 | Virtual switch in `netd`: external (bridge), internal, NAT with DHCP | two guests and FoddiOS each have their own IP (in QEMU, from slirp's DHCP on the external switch, from netd's on the NAT switch) and ping each other |
 | V5 | `vmmd` and the Virtual machines app | a VM is created from the app, started, shown in a window, and keeps its settings after a reboot |
-| V6 | Multiprocessor guests (with SMP in the kernel), per-VM ASIDs/VPIDs, memory ballooning, snapshots | a 2-vCPU guest runs |
+| V6 | Multiprocessor guests, an address space ID for each virtual processor, snapshots (memory ballooning moved out of V6) | a 2-vCPU guest runs; a machine goes back to a snapshot |
 
 ## Progress
 - V1 merged (PR 31).
@@ -83,7 +83,7 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
   - **An ASID for each virtual processor**, not each VM: two processors of one VM may have the same page tables loaded in different states. They are handed out in order; when the CPU has no more, its whole TLB is flushed and the numbers start again. The TLB is no longer flushed at every entry.
   - **PAUSE exits to the kernel when the VM has several processors**, which lets another thread run: the lock or answer the guest spins for comes from a processor that needs the same CPU.
   - A processor halted with interrupts off is stopped; the machine ends when all are.
-  - **Tests.** Linux starts its other processors in real mode, which the gate's QEMU 8.2 cannot do in a nested guest (see below). FoddiOS's test guest therefore starts them in 64-bit mode with the first one's page tables, which the monitor does only for that guest. Linux with 2 processors was checked by hand with QEMU 10.2.
+  - **Tests.** Linux starts its other processors in real mode, which the gate's QEMU 8.2 cannot do in a nested guest (see below). FoddiOS's test guest therefore starts them in 64-bit mode with the first one's page tables, which the monitor does only for that guest. Linux with 2 and with 4 processors was checked by hand with QEMU 10.2.
 
 ## Consequences
 - The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.
