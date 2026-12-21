@@ -7,6 +7,11 @@ strong and nothing much is heard at its control frequencies (between and
 around its own, and the other groups' frequencies).
 
 Usage: tools/wavcheck.py FILE.wav GROUP [GROUP...]
+       tools/wavcheck.py FILE.wav --levels HZ LEVEL [LEVEL...]
+
+With --levels, one tone plays while its volume changes (the sound
+controls test, ADR-0090): the recording must hold each LEVEL (the tone's
+peak in sample units, 0 for silence) for at least 300 ms, in that order.
 
 QEMU writes the header's sizes when it ends; if it was stopped hard they
 are zero, so the samples are read to the end of the file. Plain Python
@@ -54,10 +59,35 @@ def controls_of(group, others):
     return mids + [marks[-1] * 1.7, marks[0] * 0.6] + [f for f in others if f not in group]
 
 
+def check_levels(path, hz, levels):
+    rate, samples = read_wav(path)
+    window = rate // 10
+    # A tone of peak A has the power A * A * window / 4 at its frequency.
+    peaks = [
+        2 * math.sqrt(power(samples[at:at + window], rate, hz) / window)
+        for at in range(0, len(samples) - window + 1, window)
+    ]
+    at = 0
+    for n, level in enumerate(levels):
+        run = 0
+        while at < len(peaks) and run < 3:
+            near = abs(peaks[at] - level) <= max(0.12 * level, 60)
+            run = run + 1 if near else 0
+            at += 1
+        if run < 3:
+            seen = " ".join(f"{p:.0f}" for p in peaks)
+            sys.exit(f"wavcheck: level {n + 1} of {levels} at {hz:g} Hz was not found, after the others; levels: {seen}")
+    print(f"wavcheck: {hz:g} Hz played at the levels {', '.join(f'{x:g}' for x in levels)}, in this order")
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     path = sys.argv[1]
+    if sys.argv[2] == "--levels":
+        if len(sys.argv) < 5:
+            sys.exit(__doc__)
+        return check_levels(path, float(sys.argv[3]), [float(x) for x in sys.argv[4:]])
     groups = [[float(f) for f in arg.split(",")] for arg in sys.argv[2:]]
     every = [f for g in groups for f in g]
     rate, samples = read_wav(path)

@@ -244,6 +244,7 @@ extern "C" fn kmain() -> ! {
     // machines where the desktop cannot be used yet). "readonlydisks": the
     // hardware test session, the internal disks are read only (ADR-0049).
     // "winappstest": real open-source Windows programs (ADR-0086).
+    // "soundtest": the desktop's sound controls (ADR-0090).
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),
@@ -257,7 +258,8 @@ extern "C" fn kmain() -> ! {
             | (has_flag("vmmdtest") as u64) << 9
             | (has_flag("readonlydisks") as u64) << 10
             | (has_flag("audiotest") as u64) << 11
-            | (has_flag("winappstest") as u64) << 12,
+            | (has_flag("winappstest") as u64) << 12
+            | (has_flag("soundtest") as u64) << 13,
     );
 
     kprintln!();
@@ -329,7 +331,7 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     // the server console (bit 7) in 54, the Linux VM test (bit 8) in 53,
     // the VM manager test (bit 9) in 52, read-only disks (bit 10) in 51,
     // the sound test (bit 11) in 50, the real Windows programs test
-    // (bit 12) in 49.
+    // (bit 12) in 49, the sound controls test (bit 13) in 48.
     args[3] |= (slot_flags & 3) << 60
         | (slot_flags >> 2 & 1) << 59
         | (slot_flags >> 3 & 1) << 58
@@ -341,7 +343,8 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         | (slot_flags >> 9 & 1) << 52
         | (slot_flags >> 10 & 1) << 51
         | (slot_flags >> 11 & 1) << 50
-        | (slot_flags >> 12 & 1) << 49;
+        | (slot_flags >> 12 & 1) << 49
+        | (slot_flags >> 13 & 1) << 48;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) if text_mode => {
             log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));

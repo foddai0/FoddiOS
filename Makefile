@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-audio test-sound
 
 all: iso
 
@@ -389,6 +389,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/soundtest.iso soundtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
@@ -909,6 +910,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-audio
+	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
 	@echo "==> all boot tests passed"
 
@@ -1858,7 +1860,7 @@ test-readonly: $(DISK)
 # PlaySound and 880 Hz through WASAPI, each alone, and records through
 # waveIn and WASAPI capture.
 test-audio:
-	@for fw in bios uefi; do \
+	@for fw in $(or $(TEST_FW),bios uefi); do \
 	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
 	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
 	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
@@ -1866,7 +1868,9 @@ test-audio:
 	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
 	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
 	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
-	    "audio-check: captured" "audio-check: done" "hda: playback stopped" \
+	    "audio-check: captured" "audio-check: recording without permission: denied" "audiod: a program ended, 1 stream(s) freed" \
+	    "audio-check: a program ended while it played, all 8 streams are free again" "audio-check: done" \
+	    "devmgr: started hda" "hda: interrupts arrive" "hda: playback stopped" \
 	    "winaudio.exe: starting" "winaudio.exe: waveOut played 660 Hz" "winaudio.exe: PlaySound played 550 Hz" \
 	    "winaudio.exe: WASAPI played 880 Hz, 72000 frames" "winaudio.exe: waveIn recorded 9600 bytes" \
 	    "winaudio.exe: WASAPI captured frames" "winaudio.exe: All sound checks passed" \
@@ -1876,6 +1880,54 @@ test-audio:
 	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
 	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
 	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
+	done
+
+# The desktop's sound controls (ADR-0090): audio-check plays 770 Hz while
+# the script moves the volume in the taskbar's flyout, mutes, unmutes and
+# moves the slider in Settings; the levels are measured in the WAV file.
+# Then a Windows program from the Start menu asks for the microphone, is
+# allowed, and records while the taskbar shows the red sign, until the
+# script turns the microphone off in Settings. The settings must be on the
+# disk afterwards.
+SOUND_SCRIPT = wait:1 h i ret until:shell:_desktop_ready seen:audio-check:_playing_770_Hz wait:3 \
+  move:-2000,-2000 move:1026,776 press release until:shell:_volume_open,_70 wait:1 \
+  move:-2000,-2000 move:1092,662 press release until:shell:_volume_40 wait:3 dump:build/screen-volume-$(1).ppm \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_muted wait:3 \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_on wait:3 \
+  move:-2000,-2000 move:1112,711 press release until:shell:_opening_Sound_settings until:settings:_sound:_volume_40 until:settings:_ready wait:1 \
+  move:-2000,-2000 move:758,198 press release until:settings:_sound:_volume_100 wait:3 dump:build/screen-sound-page-$(1).ppm \
+  app:recorder until:microphone_question_shown wait:2 dump:build/screen-microphone-ask-$(1).ppm \
+  move:-2000,-2000 move:788,402 press release until:shell:_microphone_allowed_for_recorder.exe \
+  until:shell:_microphone_in_use wait:2 dump:build/screen-microphone-$(1).ppm \
+  until:recorder.exe:_recorded_192000_bytes wait:1 \
+  move:-2000,-2000 move:930,512 press release until:settings:_sound:_microphone_off \
+  until:audiod:_recording_stopped:_no_longer_allowed until:shell:_microphone_no_longer_in_use wait:2 dump:build/screen-microphone-after-$(1).ppm
+
+test-sound: test-deps
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  img=build/disk-sound-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  mmd -i $$img ::/recorder ::/ProgramData ::/ProgramData/Microsoft ::/ProgramData/Microsoft/Windows \
+	    "::/ProgramData/Microsoft/Windows/Start Menu" "::/ProgramData/Microsoft/Windows/Start Menu/Programs"; \
+	  mcopy -i $$img build/win/winaudio.exe ::/recorder/recorder.exe; \
+	  tools/mklnk.py build/recorder-$$fw.lnk 'C:\recorder\recorder.exe'; \
+	  mcopy -i $$img build/recorder-$$fw.lnk "::/ProgramData/Microsoft/Windows/Start Menu/Programs/Recorder.lnk"; \
+	  QEMU_AUDIO=build/test/sound-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=300 QEMU_SETTLE=8 \
+	    QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call SOUND_SCRIPT,$$fw)" \
+	    tools/qemu-test.sh build/test/soundtest.iso $$fw timeout \
+	    "shell: sound: volume 70, input yes" "shell: volume 40" "shell: sound muted" "shell: sound on" \
+	    "settings: sound: volume 100" "recorder.exe: recording is not allowed yet" \
+	    "shell: may recorder.exe use the microphone?" "shell: microphone allowed for recorder.exe" \
+	    "shell: microphone in use, shown on the taskbar" "recorder.exe: recorded 192000 bytes after the permission" \
+	    "audiod: recording stopped: no longer allowed" "recorder.exe: the user stopped the recording" \
+	    "shell: microphone no longer in use" "shell: sound settings saved" "exited with code 71" || exit 1; \
+	  if grep -a "audio-check: FAILED\|recorder.exe: FAILED\|winaudio.exe: FAILED" build/test/soundtest-$$fw.log; then exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-microphone-$$fw.ppm 977,776=f0656a 995,776=f0656a || exit 1; \
+	  python3 tools/check-screen.py build/screen-microphone-after-$$fw.ppm "977,776!=f0656a" || exit 1; \
+	  python3 tools/wavcheck.py build/test/sound-$$fw.wav --levels 770 3920 1280 0 1280 8000 || exit 1; \
+	  mtype -i $$img ::/FoddiOS/sound > build/sound-settings-$$fw.txt; \
+	  grep -q "^volume=100" build/sound-settings-$$fw.txt && grep -q "recorder.exe" build/sound-settings-$$fw.txt \
+	    || { echo "FAIL: the sound settings are not on the disk"; cat build/sound-settings-$$fw.txt; exit 1; }; \
 	done
 
 # Real open-source Windows programs (ADR-0086): Lua runs 19 of its own

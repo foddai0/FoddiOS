@@ -349,7 +349,7 @@ impl SoundUi {
             c.fill_round_rect(MUTE, 8, color::nav_hover());
         }
         icon::draw(&mut c, volume_icon(s), MUTE.x + 8, MUTE.y + 8, 20, color::foreground());
-        ui::slider(&mut c, SLIDER, s.volume as i32, !s.muted, look(Part::Slider));
+        ui::slider(&mut c, SLIDER, s.volume as i32, s.muted, look(Part::Slider));
         let mut pct = Text::<8>::new();
         let _ = write!(pct, "{}%", s.volume);
         let pw = f.medium14.width(pct.as_str());

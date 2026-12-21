@@ -1088,7 +1088,13 @@ fn feed_in(h: u64) -> Vec<Notice> {
     let Some(a) = state().audio.as_mut() else { return notices };
     let mut buf = [0u8; 8192];
     loop {
-        let n = a.read(stream, &mut buf).unwrap_or(0);
+        let Ok(n) = a.read(stream, &mut buf) else {
+            // The user took the permission back: audiod closed the stream,
+            // and waveInStart asks for a new one.
+            libfoddi::println!("winrun: the recording was stopped");
+            d.stream = None;
+            break;
+        };
         if n == 0 {
             break;
         }

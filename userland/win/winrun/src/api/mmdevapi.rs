@@ -658,6 +658,13 @@ extern "win64" fn cl_stop(this: u64) -> HRESULT {
             return S_FALSE;
         }
         c.started = false;
+        // A stopped recording gives the microphone back, so the taskbar
+        // shows it only while the program really records.
+        if !c.render
+            && let (Some(s), Some(a)) = (c.stream.take(), state().audio.as_mut())
+        {
+            let _ = a.close(s, true);
+        }
         S_OK
     })
 }
@@ -852,7 +859,12 @@ pub(crate) fn pump_client(this: u64) {
         }
     } else {
         loop {
-            let n = a.read(stream, &mut buf).unwrap_or(0);
+            let Ok(n) = a.read(stream, &mut buf) else {
+                // The user took the permission back: audiod closed it.
+                libfoddi::println!("winrun: the recording was stopped");
+                c.stream = None;
+                break;
+            };
             if n == 0 {
                 break;
             }
