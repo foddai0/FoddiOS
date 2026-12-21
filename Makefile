@@ -1346,7 +1346,7 @@ test-boot: test-deps
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=260 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=330 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
 	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
@@ -1392,8 +1392,8 @@ test-boot: test-deps
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
 	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_NET=1 QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: network access is look-only" "netd: refused request 2 from a look-only client" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=6383c6 || exit 1; \

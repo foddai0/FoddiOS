@@ -1441,8 +1441,11 @@ impl<'a> Desktop<'a> {
             Service::Monitor => {
                 // Without either capability the Task Manager still lists
                 // processes; its network and disk graphs say "not available".
+                // Look-only (SEC8): netd answers it only for the counters
+                // and the status.
                 self.net_badge += 1;
-                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+                let look = libfoddi::net::BADGE_LOOK | self.net_badge;
+                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, look)
                     .inspect_err(|e| println!("shell: no network capability for taskmgr: {e}"))
                     .ok();
                 // GRANT too: spawning passes only capabilities that have it.

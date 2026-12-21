@@ -390,6 +390,9 @@ Settings. Experimental: try it in a virtual machine.
   Security > Security log.
 
 ### Changed
+- The Task Manager's network capability is look-only (SEC8): netd answers
+  it only for the traffic counters and the status, and refuses every other
+  request, so the Task Manager cannot open connections.
 - Buttons and segmented controls drawn by the shared toolkit
   (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
