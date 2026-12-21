@@ -30,7 +30,8 @@ checked on 2026-12-21; the providers' pages win when they differ.
 A new app is in development status: turn on *Enable additional users* to let
 others than its owner sign in. Once 50 users are linked you have two
 weeks to apply for and receive production approval; after that no new user
-can join until it is granted.
+can join until it is granted
+([developer guide](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide)).
 
 ## Google Drive
 
@@ -38,19 +39,26 @@ can join until it is granted.
    builds (another one for trying things) and turn on the
    **Google Drive API**.
 2. *Google Auth Platform* (the consent screen): audience *External*, the
-   app's name, its home page and its privacy notice. Under *Data access* add
+   app's name, its home page, its privacy notice and its terms of use.
+   Google shows the *User support email* to everyone who signs in, and it
+   must be the signed-in account's address or a Google Group you manage: use
+   a project account or a group, not a personal address. Under *Data access* add
    only `https://www.googleapis.com/auth/drive.file` (the app sees only the
    files it made; it is not a sensitive scope).
 3. *Clients*: create one of type **TVs and Limited Input devices**.
 4. The client id is `BACKUP_OAUTH_GOOGLE_ID` and the client secret is
    `BACKUP_OAUTH_GOOGLE_SECRET`. Google does not treat this secret as
    confidential in an installed app (it can be read out of the image), but
-   it still never goes into the repository.
+   it still never goes into the repository. If the secret is abused, reset
+   it in the console and publish a new build; old builds then lose Google
+   Drive.
 5. While the app is in *Testing*, only the test users you list can sign in
    (100 at most) and each sign-in ends after 7 days: scheduled backups then
-   stop until the user signs in again. *Publish app* removes both limits.
+   stop until the user signs in again. *Publish app* removes both limits
+   ([Google's help](https://support.google.com/cloud/answer/15549945)).
    A published app needs a public home page, on a domain verified as yours,
-   that describes it and links to its privacy notice and its terms of use.
+   that describes it and links to its privacy notice and its terms of use
+   (`/privacy` and `/termini` on the website).
    The app's name and logo show on Google's page only after brand
    verification.
 
@@ -66,7 +74,8 @@ can join until it is granted.
 4. The *Application (client) ID* is `BACKUP_OAUTH_MICROSOFT_ID`. There is no
    secret to make.
 5. Publisher verification takes away the "unverified" note on Microsoft's
-   page. Some organizations let their people use only verified apps.
+   page. Some organizations let their people use only verified apps
+   ([publisher verification](https://learn.microsoft.com/en-us/entra/identity-platform/publisher-verification-overview)).
 
 ## After registering
 

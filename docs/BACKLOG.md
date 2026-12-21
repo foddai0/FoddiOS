@@ -63,6 +63,7 @@ Order and scope in `ROADMAP.md` (A1–A12) and ADR-0031. Claude acts only throug
 | LEG11 | **Unquoted paths in the journal** (legal review of LEG10, 2026-12-20, LOW): `fs-check`, `winrun` and Windows programs log paths without quotes (`C:\xnote.txt`, `/disk/Progetti`), which the diagnosis redaction (ADR-0042) does not rewrite; quote them or extend `foddi_events::redact` to unquoted `/disk/...` and `C:\...` paths | Host tests of `foddi_events::redact` remove `C:\xnote.txt`, `/disk/Progetti` and quoted Windows paths, and leave system paths alone | S | done (`redact` removes unquoted paths under `/disk/`, `/usb/`, `/volN/` and on drives, ADR-0042) |
 | LEG12 | **Other people's data in what Claude sees** (legal review of LEG11, 2026-12-20, LOW): UNC paths (`\\nas\Mario\x.txt`, smbd's `share \\<address>\Disk`), quoted file names without a folder (`smbd: deleted 'tax.pdf'`), the account names of other household members in smbd's lines and client addresses on the LAN still reach a diagnosis; remove UNC paths like drive paths, treat smbd's quoted file names as paths, replace SMB account names and LAN addresses with `<user>` / `<address>` | Host tests of `redact` for each case | S | done (`redact` removes network paths, and quoted names and client addresses in smbd, nfsd, remoted and webadmin lines; ADR-0042) |
 | LEG13 | **Claude Desktop on winrun and Anthropic's Consumer Terms** (legal review 2026-12-21, day 30): whether running Anthropic's consumer desktop app unmodified on a Windows compatibility layer is allowed by the current Consumer Terms. Settle before day 56 of the Windows plan | A note in the day 56 ADR | S | todo (needs Valerio for a lawyer) |
+| LEG15 | **Obligations from registering the cloud apps** (legal review of PR 77, 2026-12-21): whether the privacy notice and terms page that Google's verification asks for, and the Limited Use commitments, create obligations for the maintainer as a private person; and whether Dropbox's indemnity (its terms, section 10) is acceptable for a free project; and whether a private person offering free software could still count as a "professionista" (trader), and how far the liability clause of the terms page holds then. Settle before accepting each provider's developer terms | A note in ADR-0058 | S | todo (needs Valerio for a lawyer) |
 
 ## Tier W — lessons from Windows user feedback (asked by Valerio on 2026-12-17)
 
@@ -156,7 +157,7 @@ Virtual machines, after V5: delete a machine from the app (with its folder, afte
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
-- Register FoddiOS with Dropbox, Google and Microsoft for the cloud backups of S7 (docs/CLOUD-REGISTRATION.md; he has to read and accept each provider's developer terms), after the privacy notice for the backup is on the website; then the first check against the real services.
+- Register FoddiOS with Dropbox, Google and Microsoft for the cloud backups of S7 (docs/CLOUD-REGISTRATION.md; he has to read and accept each provider's developer terms), after the privacy notice for the backup and the terms of use are on the website, and LEG15; then the first check against the real services.
 - Reports from his old server and from VirtualBox on Hyper-V (H4 makes this easier).
 
 ## NVIDIA G1 step 3c (from the legal review of step 3b, 2026-12-18; done in step 3c except where noted)
@@ -171,7 +172,6 @@ Virtual machines, after V5: delete a machine from the app (with its folder, afte
 ## S7: Settings > Backup (from the legal review of step 2)
 - Boot test with a plan set up: the stand-in agent checks that the `backup_status` result has no `https://`, `smb://` or `user=` (legal review of step 6).
 - Tell the user when only a copy fails: today the desktop card appears only when the whole run fails; a copy that is behind (for example a cloud account that refuses FoddiOS) shows only in Settings.
-- A terms-of-use page on the website, which Google asks a published app to link to (docs/CLOUD-REGISTRATION.md).
 - healthd may report backupd's memory growth during a large backup; measure it with a big disk and give backupd a limit of its own if it does.
 - An option not to save the passphrase, with backups then run only by hand (the notice before setup, the "experimental, unaudited" label and the README note are done in step 2b).
 
