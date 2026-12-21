@@ -11,6 +11,9 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
+- Real open-source Windows programs (ADR-0086): Lua, zlib's test programs
+  and bzip2, built unmodified with MinGW-w64, pass their own tests in
+  winrun (`make test-winapps`, `docs/WINDOWS-APPS.md`).
 - GDI+ for Windows programs (ADR-0085): anti-aliased shapes, gradients,
   paths, pictures (PNG, JPEG, GIF, BMP; saving PNG and BMP) and text
   through `gdiplus.dll`.

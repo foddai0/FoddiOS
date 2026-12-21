@@ -13,6 +13,7 @@ pub mod comctl32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
+pub mod crtio;
 pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
@@ -112,9 +113,10 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
 ];
 
-/// MSVCRT.dll: the C runtime, its time functions in their own module.
+/// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in
+/// their own modules.
 fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
-    msvcrt::lookup(name).or_else(|| ctime::lookup(name))
+    msvcrt::lookup(name).or_else(|| ctime::lookup(name)).or_else(|| crtio::lookup(name))
 }
 
 /// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).

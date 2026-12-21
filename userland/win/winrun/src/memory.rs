@@ -39,16 +39,26 @@ const HEADER: u64 = core::mem::size_of::<Header>() as u64;
 const MIN_BLOCK: u64 = 32;
 const TAG: u64 = 0x5748_4541_0000_0000; // "WHEA" in the high half
 const GROW: u64 = 1 << 20;
+/// The largest block (header included) kept on a per-size list.
+const SMALL_MAX: u64 = 1024;
+const SMALL_LISTS: usize = (SMALL_MAX / 16) as usize + 1;
 
-/// First-fit allocator with an address-ordered free list that merges
-/// neighbours, over a region that grows by mapping new objects.
-/// Single-threaded: winrun runs one thread.
+/// Small blocks (up to `SMALL_MAX` bytes with their header) are kept, once
+/// freed, on one list per size and reused first: programs such as
+/// interpreters allocate and free hundreds of thousands of small objects,
+/// and walking one address-ordered list for each would take quadratic
+/// time. Larger blocks use a first-fit allocator with an address-ordered
+/// free list that merges neighbours, over a region that grows by mapping
+/// new objects. Single-threaded: winrun runs one thread.
 pub struct Heap {
     state: UnsafeCell<HeapState>,
 }
 
 struct HeapState {
     free: u64,
+    /// Freed small blocks, by size / 16: singly linked through their
+    /// headers, not merged.
+    small: [u64; SMALL_LISTS],
     /// The region allocations come from: `[base, end)` mapped, growing up
     /// to `limit`.
     base: u64,
@@ -67,6 +77,7 @@ unsafe impl Sync for Heap {}
 pub static HEAP: Heap = Heap {
     state: UnsafeCell::new(HeapState {
         free: 0,
+        small: [0; SMALL_LISTS],
         base: HEAP_BASE,
         end: HEAP_BASE,
         limit: HEAP_LIMIT,
@@ -84,7 +95,7 @@ impl HeapState {
     /// # Safety
     /// `at` is a block of the heap, `size` bytes, not on the free list.
     unsafe fn insert(&mut self, at: u64, size: u64) {
-        if at < self.base {
+        if at < self.base || at >= self.end {
             // A block of the first region after the move: left unused.
             return;
         }
@@ -129,6 +140,18 @@ impl HeapState {
         let Some(need) = request.checked_add(HEADER + 15).map(|n| (n & !15).max(MIN_BLOCK)) else {
             return core::ptr::null_mut();
         };
+        if need <= SMALL_MAX {
+            let list = &mut self.small[(need / 16) as usize];
+            if *list != 0 {
+                let cur = *list;
+                // SAFETY: entries of the small lists are free mapped headers.
+                unsafe {
+                    *list = (*header(cur)).next_or_tag;
+                    (*header(cur)).next_or_tag = TAG | request;
+                }
+                return (cur + HEADER) as *mut u8;
+            }
+        }
         for _ in 0..2 {
             // SAFETY: walks the free list, whose entries are mapped headers.
             unsafe {
@@ -187,7 +210,16 @@ impl HeapState {
         // SAFETY: `at` is an allocated block of this heap.
         unsafe {
             let size = (*header(at)).size;
-            self.insert(at, size);
+            if size <= SMALL_MAX {
+                // Blocks of the first region after the move stay unused.
+                if at >= self.base && at < self.end {
+                    let list = &mut self.small[(size / 16) as usize];
+                    (*header(at)).next_or_tag = *list;
+                    *list = at;
+                }
+            } else {
+                self.insert(at, size);
+            }
         }
         true
     }
@@ -208,6 +240,7 @@ impl Heap {
         if s.base == HEAP_BASE {
             s.old_end = s.end;
             s.free = 0;
+            s.small = [0; SMALL_LISTS];
             s.base = base;
             s.end = base;
             s.limit = limit;
@@ -231,9 +264,20 @@ impl Heap {
         Some(unsafe { (*header(at)).next_or_tag } & 0xffff_ffff)
     }
 
-    /// Resizes an allocation, moving it when it does not fit.
+    /// Resizes an allocation, in place when its block has room and would
+    /// not waste more than half, else by moving it.
     pub fn realloc(&self, ptr: *mut u8, size: u64) -> *mut u8 {
         let Some(old) = self.size(ptr) else { return core::ptr::null_mut() };
+        if let Some(at) = self.state().block(ptr) {
+            // SAFETY: `at` is an allocated block of this heap.
+            unsafe {
+                let room = (*header(at)).size - HEADER;
+                if size <= room && size <= 0xffff_ffff && size >= room / 2 {
+                    (*header(at)).next_or_tag = TAG | size;
+                    return ptr;
+                }
+            }
+        }
         let new = self.alloc(size);
         if !new.is_null() {
             // SAFETY: both blocks are at least `min(old, size)` bytes.

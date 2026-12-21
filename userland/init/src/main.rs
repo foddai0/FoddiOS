@@ -154,7 +154,10 @@ fn main() -> i32 {
     let readonly_disks = shifts >> 51 & 1 != 0;
     // `audiotest`: the sound test (ADR-0083) runs audio-check.
     let audio_test = shifts >> 50 & 1 != 0;
-    let shifts = shifts & !(0x3fff << 50);
+    // `winappstest`: real open-source Windows programs from the test disk
+    // (ADR-0086).
+    let winapps_test = shifts >> 49 & 1 != 0;
+    let shifts = shifts & !(0x7fff << 49);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -446,6 +449,9 @@ fn main() -> i32 {
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
+    // The real-programs runner of the Windows programs test (ADR-0086).
+    const WINAPPS_EXE: &[u8] = b"/boot/winapps.exe";
+    let winapps_exe = text_object(WINAPPS_EXE, 0x5003_4000);
     let winaudio_audio =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 2 | audio::MAY_CAPTURE)
             .expect("init: mint");
@@ -1177,6 +1183,14 @@ fn main() -> i32 {
             [INSTALLCHECK_EXE.len() as u64, 0, 0, 0],
             false,
         ),
+        // Real open-source programs from the test disk, run by their own
+        // tests (the Windows programs test only, see below).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winapps_exe, rights::READ)],
+            [WINAPPS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
         // GDI+: shapes, pictures and text, checked pixel by pixel.
         Service::new(
             "winrun",
@@ -1280,8 +1294,10 @@ fn main() -> i32 {
         }
         // The sound test keeps the machine quiet for the tones: of the
         // Windows test programs only the sound one runs, and only there.
-        let winaudio = s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == winaudio_exe);
-        if s.name == "winrun" && winaudio != audio_test {
+        // The same for the real programs test and its runner.
+        let fixture = |exe| s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == exe);
+        let (winaudio, winapps) = (fixture(winaudio_exe), fixture(winapps_exe));
+        if s.name == "winrun" && (winaudio != audio_test || winapps != winapps_test) {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {

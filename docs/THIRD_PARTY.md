@@ -23,6 +23,14 @@ The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the
 |-----------|----------|---------|
 | Linux 6.8 kernel (Ubuntu 24.04 package `linux-source-6.8.0`, 6.8.0-31.31) and BusyBox 1.36.1 (package `busybox-static`, 1:1.36.1-6ubuntu3) | The guest of the virtual machine test (`make test`, V3): `tools/mklinux-guest.sh` downloads both packages from the Ubuntu archive (checked by SHA-256), builds a small kernel and an initramfs, and puts them on the test's disk image (`build/test/linux-disk.img`). They run only inside a test VM and are never part of an ISO, update package or release. No FoddiOS code is derived from them: the monitor implements the public Linux boot protocol and hardware specifications. Anyone who passes the test disk on must also offer the corresponding source: the `linux-source-6.8.0` package plus `tools/linux-guest/kernel.config` and `tools/mklinux-guest.sh` for the kernel, and the Ubuntu source package `busybox` 1:1.36.1-6ubuntu3 for BusyBox. | GPL-2.0-only (Linux: with the syscall note) |
 
+### Windows test programs built at build time (not stored in the repository or the images)
+
+| Component | Used for | License |
+|-----------|----------|---------|
+| [Lua](https://github.com/lua/lua) 5.4.7 (commit 1ab3208a), with its test files | The real-programs test (`make test-winapps`, ADR-0086, `docs/WINDOWS-APPS.md`): `tools/win-apps.sh` clones it at its release tag, checks the commit and builds it unmodified with MinGW-w64; the program and its test files are copied only onto the test's disk image (`build/disk-winapps-*.img`) and run there in winrun, each with its licence file (`C:\winapps\*\LICENSE.txt`). Never part of an ISO, update package or release. Like the Windows test programs in the image, they are linked with the MinGW-w64 runtime and libgcc (see the row above, `assets/licenses/mingw-w64-runtime.txt`). Anyone who passes the test disk on must keep the licence files with the programs. | MIT (`lua.h`) |
+| [zlib](https://github.com/madler/zlib) 1.3.1 (commit 51b7f2ab): `example` and `minigzip` | The same test, the same way | zlib licence (`LICENSE`) |
+| [bzip2](https://gitlab.com/bzip2/bzip2) 1.0.8 (commit 6a8690fc), with its sample files | The same test, the same way | bzip2's BSD-style licence (`LICENSE`) |
+
 ### Data fetched at run time (not stored in the repository or the images)
 
 | Source | Used for | Terms |

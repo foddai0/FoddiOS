@@ -87,20 +87,24 @@ pub(super) fn stream(file: *const IoBuf) -> Option<usize> {
 /// A `FILE` opened with `fopen`: lives in the heap, 48 bytes like the
 /// runtime's own and followed by its lock, marked so it can be told from other pointers.
 #[repr(C)]
-struct FileStream {
-    magic: u64,
-    handle: u64,
+pub(super) struct FileStream {
+    pub(super) magic: u64,
+    pub(super) handle: u64,
     /// Bit 0: end of file seen; bit 1: error.
-    flags: u64,
-    rest: [u64; 3],
+    pub(super) flags: u64,
+    /// Its descriptor plus one once `_fileno` gave it one (`crtio`), else 0.
+    pub(super) fd: u64,
+    /// A byte given back with `ungetc`, plus one, else 0.
+    pub(super) pushback: u64,
+    rest: u64,
 }
 
 /// A `FileStream` and the 40-byte critical section after it.
-const STREAM_SIZE: usize = 48 + 40;
+pub(super) const STREAM_SIZE: usize = 48 + 40;
 
-const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
+pub(super) const STREAM_MAGIC: u64 = 0x4d41_4552_5453_4f46; // "FOSTREAM"
 
-fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
+pub(super) fn file_stream(file: *const IoBuf) -> Option<&'static mut FileStream> {
     let p = file as *mut u8;
     if HEAP.size(p) != Some(STREAM_SIZE as u64) {
         return None;
@@ -133,7 +137,7 @@ pub(super) fn set_errno(e: i32) {
     unsafe { *ERRNO.ptr() = e };
 }
 
-const EOF: i32 = -1;
+pub(super) const EOF: i32 = -1;
 
 // ---- Start-up and exit ----------------------------------------------------
 
@@ -350,6 +354,10 @@ extern "win64" fn signal(_sig: i32, _handler: u64) -> u64 {
     0
 }
 
+pub(super) fn errno_ptr() -> *mut i32 {
+    ERRNO.ptr()
+}
+
 extern "win64" fn _errno() -> *mut i32 {
     ERRNO.ptr()
 }
@@ -357,6 +365,10 @@ extern "win64" fn _errno() -> *mut i32 {
 // ---- Locale ---------------------------------------------------------------
 
 /// The code page of LC_CTYPE: 0 in the "C" locale, UTF-8 otherwise.
+pub(super) fn codepage() -> u32 {
+    ___lc_codepage_func()
+}
+
 extern "win64" fn ___lc_codepage_func() -> u32 {
     if category_locale(2).is_some() { 65001 } else { 0 }
 }
@@ -630,7 +642,7 @@ extern "win64" fn _ismbblead(_c: u32) -> i32 {
     0
 }
 
-fn ctype(c: i32, mask: u16) -> i32 {
+pub(super) fn ctype(c: i32, mask: u16) -> i32 {
     if (-1..=255).contains(&c) { (CTYPE[(c + 1) as usize] & mask) as i32 } else { 0 }
 }
 
@@ -1082,6 +1094,11 @@ static ERROR_TEXTS: &[(i32, &[u8])] = &[
 ];
 
 extern "win64" fn strerror(e: i32) -> *const u8 {
+    strerror_text(e)
+}
+
+/// The message of an errno value, NUL-terminated.
+pub(super) fn strerror_text(e: i32) -> *const u8 {
     ERROR_TEXTS
         .iter()
         .find(|(n, _)| *n == e)
@@ -1456,15 +1473,15 @@ pub(super) extern "win64" fn __p__wenviron() -> *mut u64 {
     _wenviron.ptr()
 }
 
-/// Low-level read: only descriptor 0 (standard input) exists.
+/// Low-level read (`crtio.rs` has the descriptors).
 extern "win64" fn _read(fd: i32, buf: *mut u8, n: u32) -> i32 {
-    if fd != 0 || buf.is_null() {
+    if buf.is_null() {
         set_errno(9);
         return -1;
     }
     // SAFETY: the program passed room for `n` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n as usize) };
-    process::std_read(out) as i32
+    super::crtio::read_fd(fd, out)
 }
 
 /// Reads a byte of standard input (typed into the console window).
@@ -1493,6 +1510,10 @@ pub(super) extern "win64" fn vfprintf(file: *const IoBuf, fmt: *const u8, args: 
 /// Opens a file: modes "r", "w", "a", with "+" and "b"/"t" (text and binary
 /// are the same: no line-ending translation).
 extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
+    fopen_stream(path, mode)
+}
+
+pub(super) fn fopen_stream(path: *const u8, mode: *const u8) -> *mut IoBuf {
     // SAFETY: NUL-terminated strings.
     let (path, mode) = unsafe { (cstr(path), cstr(mode)) };
     let path = alloc::string::String::from_utf8_lossy(path);
@@ -1532,7 +1553,7 @@ extern "win64" fn fopen(path: *const u8, mode: *const u8) -> *mut IoBuf {
     // critical section.
     unsafe {
         core::ptr::write_bytes(p as *mut u8, 0, STREAM_SIZE);
-        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, rest: [0; 3] });
+        p.write(FileStream { magic: STREAM_MAGIC, handle, flags: 0, fd: 0, pushback: 0, rest: 0 });
     }
     p as *mut IoBuf
 }
@@ -1541,6 +1562,7 @@ extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
     match file_stream(file) {
         Some(s) => {
             crate::files::close(s.handle);
+            super::crtio::forget(s.fd);
             s.magic = 0;
             HEAP.free(file as *mut u8);
             0
@@ -1550,7 +1572,14 @@ extern "win64" fn fclose(file: *mut IoBuf) -> i32 {
     }
 }
 
-fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
+pub(super) fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
+    // A byte given back with `ungetc` comes first.
+    if let Some(c) = super::crtio::take_pushback(file)
+        && let Some((first, rest)) = out.split_first_mut()
+    {
+        *first = c;
+        return 1 + if rest.is_empty() { 0 } else { read_stream(file, rest) };
+    }
     let Some(s) = file_stream(file) else {
         if stream(file) == Some(0) {
             return read_stdin(out);
@@ -1573,11 +1602,14 @@ fn read_stream(file: *const IoBuf, out: &mut [u8]) -> usize {
 }
 
 /// End of standard input seen (feof(stdin)).
-static STDIN_END: Global<bool> = Global::new(false);
+pub(super) static STDIN_END: Global<bool> = Global::new(false);
 
 /// Reads standard input. Fills `out` unless the input ends, like a
 /// stream read; a line typed into the window comes in as it is.
 fn read_stdin(out: &mut [u8]) -> usize {
+    if super::crtio::binary(0) {
+        return super::crtio::read_binary_stdin(out);
+    }
     let mut n = 0;
     while n < out.len() {
         let got = crate::process::std_read(&mut out[n..]);
