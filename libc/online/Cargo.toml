@@ -1,0 +1,10 @@
+[package]
+name = "foddi-online"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS online accounts: HTTPS requests to any host, OAuth 2.0 device sign-in (RFC 8628) and a small XML reader"
+publish = false
+
+[dependencies]
+foddi-json = { path = "../json" }
+foddi-crypto = { path = "../crypto" }
