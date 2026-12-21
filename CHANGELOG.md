@@ -15,6 +15,8 @@ release moves it under its version when `develop` is merged into `main`.
   confirmation first; machines that are off can be renamed; a guest that
   restarts starts again by itself. Only guests that support ACPI answer to
   Shut down.
+- System log: what a virtual machine's guest prints is never recorded as a
+  system warning or error, so a diagnosis does not send it to an AI service.
 - Display server: a key event says which key it was, and a window can ask
   for the keys without a key code (F1, F3 to F12, Insert).
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
