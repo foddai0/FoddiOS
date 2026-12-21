@@ -278,9 +278,15 @@ pub fn pull(disk: &mut Mount, name: &str) -> Result<Pulled, Failed> {
     })
 }
 
-/// The command line an image starts with (for the log and, later, the
-/// container host).
-pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
+/// A pulled image: its manifest's digest, the manifest and the
+/// configuration, read back from the store.
+pub struct Image {
+    pub manifest_digest: Digest,
+    pub manifest: manifest::Manifest,
+    pub config: Config,
+}
+
+pub fn image(disk: &mut Mount, name: &str) -> Result<Image, i64> {
     let reference = Reference::parse(name).map_err(|_| EINVAL)?;
     let full = reference.to_string();
     let (_, digest) = store::images(disk).into_iter().find(|(n, _)| *n == full).ok_or(ENOENT)?;
@@ -289,5 +295,10 @@ pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
     let Ok(Document::Manifest(m)) = Document::parse(&body, None) else { return Err(EIO) };
     let cfg = store::read(disk, &m.config.digest, manifest::MAX_DOCUMENT)?;
     let config = Config::parse(&cfg).map_err(|_| EIO)?;
-    Ok(config.run.command().join(" ").to_string())
+    Ok(Image { manifest_digest: digest, manifest: m, config })
+}
+
+/// The command line an image starts with (for the log).
+pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
+    Ok(image(disk, name)?.config.run.command().join(" ").to_string())
 }

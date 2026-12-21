@@ -1,0 +1,360 @@
+//! foddi-ctjob: the *job disk* of the container host (ADR-0056, step 3).
+//!
+//! To run a container, containersd writes one disk image and gives it to
+//! the container host, the small Linux virtual machine, as its virtio
+//! disk. The guest agent `ct-agent` reads it back. Both sides use this
+//! crate, so the format lives in one place. All numbers are little-endian.
+//!
+//! ```text
+//! offset 0   "FODDICT1"          magic
+//!        8   u32 version (1)
+//!       12   u32 number of layers
+//!       16   u64 offset of the run spec
+//!       24   u64 length of the run spec
+//!       32   one 24-byte record per layer, lowest layer first:
+//!            u64 offset, u64 length, u32 compression (0 none, 1 gzip), u32 0
+//! ```
+//!
+//! The run spec is text, one `key=value` per line: `hostname`, `user`,
+//! `workdir`, then `arg` and `env` repeated in order. Values cannot hold
+//! a newline or a NUL. The layers are the image's layer blobs, unchanged.
+//! The image is padded to whole 512-byte sectors, and its last sector is
+//! the *result*, which the agent writes before the guest stops:
+//!
+//! ```text
+//!        0   "FODDIRES"
+//!        8   u32 outcome (0 the command ran, 1 the container could not
+//!            be prepared, 2 the command could not be started)
+//!       12   i32 exit code (for outcome 0; for 2, the errno)
+//! ```
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub const MAGIC: &[u8; 8] = b"FODDICT1";
+pub const VERSION: u32 = 1;
+pub const HEADER: usize = 32;
+pub const RECORD: usize = 24;
+pub const SECTOR: usize = 512;
+/// Most layers a job may have, and the longest run spec.
+pub const MAX_LAYERS: usize = 128;
+pub const MAX_SPEC: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Not a job disk, or a version we do not know.
+    NotAJob,
+    /// Offsets, lengths or counts that do not fit.
+    Malformed,
+    /// A value with a newline or a NUL, or a spec that is not UTF-8.
+    BadValue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    None,
+    Gzip,
+}
+
+/// Where one layer blob is on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layer {
+    pub offset: u64,
+    pub length: u64,
+    pub compression: Compression,
+}
+
+/// How a job ended, from its result sector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The command ran and exited with this code (128 + n for signal n).
+    Exited(i32),
+    /// The image could not be unpacked.
+    NotPrepared,
+    /// The command could not be started (the error number).
+    NotStarted(i32),
+}
+
+pub const RESULT_MAGIC: &[u8; 8] = b"FODDIRES";
+
+impl Outcome {
+    /// The result sector.
+    pub fn encode(self) -> [u8; SECTOR] {
+        let mut s = [0u8; SECTOR];
+        s[..8].copy_from_slice(RESULT_MAGIC);
+        let (kind, code) = match self {
+            Outcome::Exited(c) => (0u32, c),
+            Outcome::NotPrepared => (1, 0),
+            Outcome::NotStarted(e) => (2, e),
+        };
+        s[8..12].copy_from_slice(&kind.to_le_bytes());
+        s[12..16].copy_from_slice(&code.to_le_bytes());
+        s
+    }
+
+    /// `None` if the agent wrote no result (the guest failed before).
+    pub fn parse(sector: &[u8]) -> Option<Outcome> {
+        if sector.len() < 16 || &sector[..8] != RESULT_MAGIC {
+            return None;
+        }
+        let code = u32_at(sector, 12) as i32;
+        match u32_at(sector, 8) {
+            0 => Some(Outcome::Exited(code)),
+            1 => Some(Outcome::NotPrepared),
+            2 => Some(Outcome::NotStarted(code)),
+            _ => None,
+        }
+    }
+}
+
+/// How to run the container.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spec {
+    pub hostname: String,
+    /// `user`, `uid`, `user:group` or `uid:gid`, as in the image
+    /// configuration; empty means root.
+    pub user: String,
+    /// Empty means `/`.
+    pub workdir: String,
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+}
+
+fn clean(v: &str) -> Result<&str, Error> {
+    if v.contains('\n') || v.contains('\0') { Err(Error::BadValue) } else { Ok(v) }
+}
+
+impl Spec {
+    pub fn encode(&self) -> Result<String, Error> {
+        let mut out = String::new();
+        let mut line = |k: &str, v: &str| -> Result<(), Error> {
+            out.push_str(k);
+            out.push('=');
+            out.push_str(clean(v)?);
+            out.push('\n');
+            Ok(())
+        };
+        line("hostname", &self.hostname)?;
+        line("user", &self.user)?;
+        line("workdir", &self.workdir)?;
+        for a in &self.args {
+            line("arg", a)?;
+        }
+        for e in &self.env {
+            line("env", e)?;
+        }
+        if out.len() > MAX_SPEC {
+            return Err(Error::Malformed);
+        }
+        Ok(out)
+    }
+
+    /// Unknown keys are ignored, so a newer containersd can add some.
+    pub fn parse(data: &[u8]) -> Result<Spec, Error> {
+        if data.len() > MAX_SPEC {
+            return Err(Error::Malformed);
+        }
+        let text = core::str::from_utf8(data).map_err(|_| Error::BadValue)?;
+        if text.contains('\0') {
+            return Err(Error::BadValue);
+        }
+        let mut spec = Spec::default();
+        for line in text.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or(Error::Malformed)?;
+            let v = String::from(v);
+            match k {
+                "hostname" => spec.hostname = v,
+                "user" => spec.user = v,
+                "workdir" => spec.workdir = v,
+                "arg" => spec.args.push(v),
+                "env" => spec.env.push(v),
+                _ => {}
+            }
+        }
+        Ok(spec)
+    }
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    let mut v = [0u8; 8];
+    v.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(v)
+}
+
+/// The fixed part of a job disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub spec_offset: u64,
+    pub spec_length: u64,
+    pub layers: Vec<Layer>,
+}
+
+impl Header {
+    /// How many bytes from the start of the disk [`Header::parse`] needs
+    /// for `head`, whose first 32 bytes give the number of layers.
+    pub fn size(head: &[u8]) -> Result<usize, Error> {
+        if head.len() < HEADER || &head[..8] != MAGIC || u32_at(head, 8) != VERSION {
+            return Err(Error::NotAJob);
+        }
+        let n = u32_at(head, 12) as usize;
+        if n > MAX_LAYERS {
+            return Err(Error::Malformed);
+        }
+        Ok(HEADER + n * RECORD)
+    }
+
+    /// Parses the header; `disk_size` is the size of the disk, whose
+    /// part before the result sector every region must fit in.
+    pub fn parse(head: &[u8], disk_size: u64) -> Result<Header, Error> {
+        let size = Header::size(head)?;
+        if head.len() < size || disk_size < SECTOR as u64 {
+            return Err(Error::Malformed);
+        }
+        let disk_size = disk_size - SECTOR as u64;
+        let fits = |off: u64, len: u64| {
+            off >= size as u64 && off.checked_add(len).is_some_and(|e| e <= disk_size)
+        };
+        let (spec_offset, spec_length) = (u64_at(head, 16), u64_at(head, 24));
+        if spec_length > MAX_SPEC as u64 || !fits(spec_offset, spec_length) {
+            return Err(Error::Malformed);
+        }
+        let mut layers = Vec::new();
+        for i in 0..(size - HEADER) / RECORD {
+            let r = HEADER + i * RECORD;
+            let (offset, length) = (u64_at(head, r), u64_at(head, r + 8));
+            let compression = match (u32_at(head, r + 16), u32_at(head, r + 20)) {
+                (0, 0) => Compression::None,
+                (1, 0) => Compression::Gzip,
+                _ => return Err(Error::Malformed),
+            };
+            if !fits(offset, length) {
+                return Err(Error::Malformed);
+            }
+            layers.push(Layer { offset, length, compression });
+        }
+        Ok(Header { spec_offset, spec_length, layers })
+    }
+}
+
+/// Lays out a job disk for layers of the given lengths: returns its first
+/// part (header and spec). The caller writes the layer blobs right after
+/// it, one after the other in the same order, and then [`padding`] zero
+/// bytes, which end with the (empty) result sector.
+pub fn layout(spec: &Spec, layers: &[(u64, Compression)]) -> Result<Vec<u8>, Error> {
+    if layers.len() > MAX_LAYERS {
+        return Err(Error::Malformed);
+    }
+    let text = spec.encode()?;
+    let spec_offset = HEADER + layers.len() * RECORD;
+    let mut out = Vec::with_capacity(spec_offset + text.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&(layers.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(spec_offset as u64).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    let mut at = (spec_offset + text.len()) as u64;
+    for &(length, compression) in layers {
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+        let c: u32 = match compression {
+            Compression::None => 0,
+            Compression::Gzip => 1,
+        };
+        out.extend_from_slice(&c.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        at = at.checked_add(length).ok_or(Error::Malformed)?;
+    }
+    out.extend_from_slice(text.as_bytes());
+    Ok(out)
+}
+
+/// Zero bytes to append to a disk of `size` bytes: up to the end of its
+/// sector, then the result sector.
+pub fn padding(size: u64) -> usize {
+    (SECTOR as u64 - size % SECTOR as u64) as usize % SECTOR + SECTOR
+}
+
+/// Where the result sector of a disk of `disk_size` bytes starts.
+pub fn result_offset(disk_size: u64) -> u64 {
+    disk_size.saturating_sub(SECTOR as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn spec() -> Spec {
+        Spec {
+            hostname: "c1".into(),
+            user: "1000:1000".into(),
+            workdir: "/app".into(),
+            args: vec!["/app/hello".into(), "a b".into(), "".into()],
+            env: vec!["PATH=/bin".into(), "X=y=z".into()],
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = spec();
+        let layers = [(10, Compression::Gzip), (3, Compression::None)];
+        let mut disk = layout(&s, &layers).unwrap();
+        disk.extend_from_slice(&[7; 13]);
+        let pad = padding(disk.len() as u64);
+        disk.extend(core::iter::repeat_n(0, pad));
+        assert_eq!(disk.len() % SECTOR, 0);
+        let h = Header::parse(&disk[..Header::size(&disk).unwrap()], disk.len() as u64).unwrap();
+        assert_eq!(h.layers.len(), 2);
+        assert_eq!(h.layers[0].compression, Compression::Gzip);
+        assert_eq!(h.layers[1].offset, h.layers[0].offset + 10);
+        let at = h.spec_offset as usize;
+        let got = Spec::parse(&disk[at..at + h.spec_length as usize]).unwrap();
+        assert_eq!(got, s);
+        let r = result_offset(disk.len() as u64) as usize;
+        assert!(r >= h.layers[1].offset as usize + 3);
+        assert_eq!(Outcome::parse(&disk[r..]), None);
+        for o in
+            [Outcome::Exited(7), Outcome::Exited(137), Outcome::NotPrepared, Outcome::NotStarted(2)]
+        {
+            disk[r..].copy_from_slice(&o.encode());
+            assert_eq!(Outcome::parse(&disk[r..]), Some(o));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_input() {
+        let mut s = spec();
+        s.args.push("two\nlines".into());
+        assert_eq!(s.encode(), Err(Error::BadValue));
+        let mut disk = layout(&spec(), &[(100, Compression::None)]).unwrap();
+        // The layer runs past the end of the disk, then into the result.
+        assert_eq!(Header::parse(&disk, disk.len() as u64), Err(Error::Malformed));
+        let end = disk.len() + 100;
+        disk.resize(end, 0);
+        assert!(Header::parse(&disk, end as u64 + SECTOR as u64).is_ok());
+        assert_eq!(Header::parse(&disk, end as u64 + 100), Err(Error::Malformed));
+        disk.truncate(end - 100);
+        assert_eq!(
+            Header::size(b"FODDICT2\x01\0\0\0\0\0\0\0................"),
+            Err(Error::NotAJob)
+        );
+        let mut many = disk.clone();
+        many[12..16].copy_from_slice(&1000u32.to_le_bytes());
+        assert_eq!(Header::size(&many), Err(Error::Malformed));
+        let mut odd = disk.clone();
+        odd[HEADER + 16] = 2;
+        assert_eq!(Header::parse(&odd, 1 << 20), Err(Error::Malformed));
+        assert_eq!(Spec::parse(b"no equals sign"), Err(Error::Malformed));
+    }
+}

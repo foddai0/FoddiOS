@@ -86,6 +86,7 @@ release moves it under its version when `develop` is merged into `main`.
   files, links and cloud files that are not on the disk are refused with a
   reason. New: tested on disk images, not yet on a volume made by Windows
   itself.
+- Containers (V7, ADR-0056, step 3): containersd runs pulled Linux images in the container host, a small Linux virtual machine whose only program is our own agent `ct-agent` (`userland/ct-host`): it unpacks the layers, starts the image's command in its own namespaces with the image's user, folder and environment, and reports the exit code. `tools/mkct-host.sh` builds the host's kernel and initramfs; the job disk format is `libc/ctjob`.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - Installing next to another system (M36, ADR-0098): on a disk that already
   holds Windows, Linux or another system and has at least 1 GiB of free

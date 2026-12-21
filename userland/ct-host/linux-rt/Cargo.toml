@@ -1,0 +1,6 @@
+[package]
+name = "linux-rt"
+version = "0.1.0"
+edition = "2024"
+description = "A minimal runtime for static Linux programs without a C library: system calls, memory, start-up (ADR-0056)"
+publish = false

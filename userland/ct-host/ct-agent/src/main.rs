@@ -1,0 +1,228 @@
+//! `ct-agent`: the guest agent of the FoddiOS container host (ADR-0056).
+//!
+//! It is `/init`, the only program of the container host's initramfs. At
+//! boot it:
+//! 1. mounts `/proc`, `/dev` (devtmpfs) and a tmpfs at `/ct`, and opens
+//!    the console;
+//! 2. reads the job disk (`/dev/vda`, format in `foddi-ctjob`) that
+//!    containersd wrote: the image's layers and how to run it;
+//! 3. applies the layers, lowest first, onto `/ct/root` with the OCI
+//!    whiteout rules (`foddi-oci`), which refuse any path that leaves the
+//!    tree;
+//! 4. starts the container's command in new namespaces (`run.rs`), waits
+//!    for it, prints its exit code, writes it to the job disk's result
+//!    sector for containersd and powers the guest off.
+//!
+//! Every line it prints starts with `ct-agent: `, so containersd and the
+//! tests can tell them from the container's own output.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod run;
+mod tree;
+
+use alloc::vec;
+use alloc::vec::Vec;
+use foddi_ctjob::{Compression, Header, Outcome, Spec};
+use foddi_oci::layer::{self, Limits};
+use foddi_oci::manifest;
+use linux_rt::sys::*;
+use linux_rt::{Start, println};
+
+linux_rt::entry!(main);
+
+const DISK: &str = "/dev/vda";
+/// The largest layer blob read, and the most a layer may unpack to: the
+/// guest's tmpfs lives in its memory anyway.
+const MAX_BLOB: u64 = 1 << 30;
+const MAX_UNPACKED: usize = 2 << 30;
+
+fn mount_base() -> Result<()> {
+    for (dir, mode) in [("/proc", 0o555), ("/dev", 0o755), ("/ct", 0o700)] {
+        match mkdirat(AT_FDCWD, dir, mode) {
+            Ok(()) | Err(EEXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "")?;
+    mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "")?;
+    mount("tmpfs", "/ct", "tmpfs", MS_NOSUID | MS_NODEV, "mode=700,size=90%")?;
+    // The kernel found no /dev/console in the initramfs, so init has no
+    // standard streams yet.
+    let console = openat(AT_FDCWD, "/dev/console", O_RDWR | O_NOCTTY, 0)?;
+    for fd in 0..3 {
+        dup2(console, fd)?;
+    }
+    if console > 2 {
+        close(console);
+    }
+    mkdirat(AT_FDCWD, run::ROOT, 0o755)
+}
+
+fn read_at(fd: i32, at: u64, len: u64) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; len as usize];
+    let mut done = 0;
+    while done < out.len() {
+        match pread(fd, &mut out[done..], at + done as u64) {
+            Ok(0) => return Err(5), // EIO: shorter than the header said
+            Ok(n) => done += n,
+            Err(EINTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+struct Job {
+    spec: Spec,
+    layers: usize,
+}
+
+/// Records how the job ended on the disk, then stops the guest.
+fn finish(disk: Option<i32>, outcome: Outcome) -> ! {
+    if let Some(fd) = disk {
+        let sector = outcome.encode();
+        let at = seek_end(fd).map(foddi_ctjob::result_offset);
+        if at.is_err()
+            || at.is_ok_and(|at| pwrite(fd, &sector, at) != Ok(sector.len()))
+            || fsync(fd).is_err()
+        {
+            println!("ct-agent: cannot write the result to the job disk");
+        }
+    }
+    power_off()
+}
+
+fn unpack(fd: i32) -> core::result::Result<Job, &'static str> {
+    let size = seek_end(fd).map_err(|_| "cannot read the job disk")?;
+    let head =
+        read_at(fd, 0, foddi_ctjob::HEADER as u64).map_err(|_| "cannot read the job disk")?;
+    let n = Header::size(&head).map_err(|_| "the disk is not a job disk")?;
+    let head = read_at(fd, 0, n as u64).map_err(|_| "cannot read the job disk")?;
+    let header = Header::parse(&head, size).map_err(|_| "the job disk is malformed")?;
+    let spec = read_at(fd, header.spec_offset, header.spec_length)
+        .map_err(|_| "cannot read the job disk")?;
+    let spec = Spec::parse(&spec).map_err(|_| "the run spec is malformed")?;
+
+    let mut root = tree::Tree::open(run::ROOT).map_err(|_| "cannot open the root folder")?;
+    let limits = Limits { max_entries: 500_000, max_bytes: MAX_UNPACKED as u64 };
+    for (i, l) in header.layers.iter().enumerate() {
+        if l.length > MAX_BLOB {
+            return Err("a layer is too large");
+        }
+        let blob = read_at(fd, l.offset, l.length).map_err(|_| "cannot read a layer")?;
+        let compression = match l.compression {
+            Compression::None => manifest::Compression::None,
+            Compression::Gzip => manifest::Compression::Gzip,
+        };
+        let tar = layer::decompress(&blob, compression, MAX_UNPACKED)
+            .map_err(|_| "a layer does not decompress")?;
+        drop(blob);
+        let stats = layer::apply(&tar, &mut root, limits).map_err(|e| match e {
+            foddi_oci::Error::BadPath
+            | foddi_oci::Error::PathThroughLink
+            | foddi_oci::Error::BadLink => "a layer would write outside its tree",
+            foddi_oci::Error::Write => {
+                "the container's files could not be written (out of memory?)"
+            }
+            foddi_oci::Error::TooLarge => "a layer is too large",
+            _ => "a layer is not a valid tar archive",
+        })?;
+        println!(
+            "ct-agent: layer {}: {} entries, {} bytes, {} whiteouts",
+            i + 1,
+            stats.entries,
+            stats.bytes,
+            stats.whiteouts
+        );
+    }
+    if root.devices_skipped > 0 {
+        println!("ct-agent: {} device nodes in the image were left out", root.devices_skipped);
+    }
+    Ok(Job { spec, layers: header.layers.len() })
+}
+
+/// The exit code a shell would report for a wait status.
+fn exit_code(status: i32) -> i32 {
+    match status & 0x7f {
+        0 => (status >> 8) & 0xff,
+        sig => 128 + sig,
+    }
+}
+
+fn main(_start: Start) -> i32 {
+    if let Err(e) = mount_base() {
+        // No console to say it on: the kernel's panic for init's exit
+        // shows the code.
+        return 100 + e.min(27);
+    }
+    umask(0o022);
+    println!("ct-agent: the container host is up");
+    let Ok(disk) = openat(AT_FDCWD, DISK, O_RDWR, 0) else {
+        println!("ct-agent: cannot prepare the container: no job disk");
+        finish(None, Outcome::NotPrepared);
+    };
+    let job = match unpack(disk) {
+        Ok(j) => j,
+        Err(why) => {
+            println!("ct-agent: cannot prepare the container: {why}");
+            finish(Some(disk), Outcome::NotPrepared);
+        }
+    };
+    println!("ct-agent: the image is ready ({} layers)", job.layers);
+    // The child reports a failed start through this pipe; a successful
+    // execve closes it.
+    let Ok((report_r, report_w)) = pipe_cloexec() else {
+        println!("ct-agent: cannot create a pipe");
+        finish(Some(disk), Outcome::NotPrepared);
+    };
+    let child = match fork_with(CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC) {
+        Ok(0) => {
+            close(report_r);
+            close(disk);
+            let run::Failed(what, e) = run::start(&job.spec);
+            println!("ct-agent: cannot {what} (error {e})");
+            let _ = write(report_w, &e.to_le_bytes());
+            exit(127);
+        }
+        Ok(pid) => pid,
+        Err(e) => {
+            println!("ct-agent: cannot create the container's namespaces (error {e})");
+            finish(Some(disk), Outcome::NotStarted(e));
+        }
+    };
+    close(report_w);
+    let mut report = [0u8; 4];
+    let start_error = loop {
+        match read(report_r, &mut report) {
+            Ok(4) => break Some(i32::from_le_bytes(report)),
+            Err(EINTR) => {}
+            _ => break None,
+        }
+    };
+    close(report_r);
+    if start_error.is_none() {
+        println!("ct-agent: the container is running");
+    }
+    let mut code = 255;
+    loop {
+        match wait_any() {
+            Ok((pid, status)) if pid == child => {
+                code = exit_code(status);
+                break;
+            }
+            Ok(_) | Err(EINTR) => {}
+            Err(_) => break,
+        }
+    }
+    match start_error {
+        Some(e) => finish(Some(disk), Outcome::NotStarted(e)),
+        None => {
+            println!("ct-agent: the container exited with code {code}");
+            finish(Some(disk), Outcome::Exited(code))
+        }
+    }
+}

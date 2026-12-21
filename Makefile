@@ -18,7 +18,7 @@ NTFS_STICK := build/ntfs-stick.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
-WORKSPACES := kernel userland
+WORKSPACES := kernel userland userland/ct-host
 # Libraries also tested on the host (cargo test).
 # The administrator password the host-side checks set on the test machine
 # and sign in with: made up for each run, so none is kept in the repository.
@@ -29,7 +29,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/ctjob libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -47,7 +47,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp
+.PHONY: test-containers test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp
 
 all: iso
 
@@ -1010,6 +1010,13 @@ $(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/lin
 $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
 	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
 
+# The container host (V7, ADR-0056): the same Linux kernel with its own
+# options and an initramfs with our agent, built by tools/mkct-host.sh,
+# which also builds the test program of the test/hello image (ct-hello).
+CT_HOST := build/ct-host/bzImage
+$(CT_HOST): tools/mkct-host.sh tools/ct-host/kernel.config $(shell find userland/ct-host libc/ctjob libc/oci -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock 2>/dev/null | grep -v /target/)
+	tools/mkct-host.sh build/ct-host
+
 
 # The whole suite, one part after the other. The parts only read what
 # test-deps builds, so tools/docker-gate.sh can run them side by side, each
@@ -1037,11 +1044,12 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-containers
 	@$(MAKE) --no-print-directory test-vmx
 	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(CT_HOST) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -1063,22 +1071,38 @@ test-host: $(LLM_FIXTURES)
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model
 # checks and the Models app's chat (ADR-0055) add about three minutes.
-# Container images pulled from the stand-in registry of tools/nethelper.py
-# during the desktop boot (ADR-0056): a good image twice (the second time
-# from the store), one with a damaged layer and one whose layer would
-# write outside its tree.
-CONTAINER_TEST_IMAGES := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
-	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1
 CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
 	"containersd: pulling registry.foddios.test:8456/test/hello:1" \
 	"containersd: the registry asks for a token from auth.foddios.test:8456" \
 	"containersd: index, picked linux/amd64 manifest sha256:" \
 	"containersd: layer 2 of 2: " \
 	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 0 reused, " \
-	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 8 files)" \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 10 files)" \
 	"containersd: registry.foddios.test:8456/test/hello:1 starts with: /app/hello --ciao" \
 	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
 	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
+# Containers (ADR-0056), in their own boot (test-containers) with hardware
+# virtualization and the container host on the disk. Pulls from the
+# stand-in registry of tools/nethelper.py: a good image twice (the second
+# time from the store), one with a damaged layer and one whose layer would
+# write outside its tree. Then runs (step 3): test/hello twice (its default
+# command, then other arguments and exit code), and an image that was
+# never pulled is refused. The container's output comes through the
+# host's serial console (vm30).
+CONTAINER_RUN_LIST := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
+	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1 \
+	"run registry.foddios.test:8456/test/hello:1" \
+	"run registry.foddios.test:8456/test/hello:1 --exit=7 hi" "run registry.foddios.test:8456/test/nothere:1"
+CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
+	"containersd: running registry.foddios.test:8456/test/hello:1 in the container host (2 layers, " \
+	"vm30: Linux, 512 MiB" "netd: NAT switch port for 02:fd:00:00:00:1e" "vm30: ct-agent: the container host is up" \
+	"vm30: ct-agent: layer 2: 1 entries, 5 bytes, 1 whiteouts" "vm30: ct-agent: the image is ready (2 layers)" \
+	"vm30: Hello from a container" "vm30: hello: pid 1" "vm30: hello: hostname " "vm30: hello: user 1000" \
+	"vm30: hello: args --ciao" "vm30: hello: env GREETING=hello" "vm30: hello: greeting ciao" \
+	"vm30: hello: whiteout applied" "vm30: hello: workdir ok" "vm30: ct-agent: the container exited with code 0" \
+	"vm30: guest halted" "containersd: registry.foddios.test:8456/test/hello:1 exited with code 0" \
+	"vm30: hello: args --exit=7 hi" "containersd: registry.foddios.test:8456/test/hello:1 exited with code 7" \
+	"containersd: cannot run registry.foddios.test:8456/test/nothere:1: the image has not been pulled"
 
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
@@ -1103,13 +1127,11 @@ test-boot-desktop: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
-	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "Registers for programs: x87 and SSE" "llm-check: kernels for SSE2" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
-	      $(CONTAINER_TEST_LINES) \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
@@ -1421,7 +1443,6 @@ test-boot-desktop: test-deps
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
-	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
 	  ! grep -aq "hello.exe: FAILED\|installcheck.exe: FAILED\|setup.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
@@ -2423,6 +2444,27 @@ test-sound: test-deps
 # test files, zlib's example and minigzip, and bzip2's own `make test`,
 # all started by the runner (winapps.exe) from a copy of the test disk,
 # where each program's licence goes with it (LICENSE.txt).
+# Running containers (V7 step 3, ADR-0056), its own part of the suite (the
+# boot test's recipe is at the shell's length limit): see
+# CONTAINER_RUN_LIST. Needs the stand-in registry of tools/nethelper.py.
+test-containers: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; sleep 2; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/test/disk-ct-$$fw.img; \
+	  mmd -D s -i build/test/disk-ct-$$fw.img ::/FoddiOS ::/FoddiOS/containers ::/FoddiOS/containers/host; \
+	  mcopy -i build/test/disk-ct-$$fw.img build/ct-host/bzImage build/ct-host/initramfs.gz build/ct-host/cmdline ::/FoddiOS/containers/host/; \
+	  printf '%s\n' $(CONTAINER_RUN_LIST) | mcopy -i build/test/disk-ct-$$fw.img - ::/FoddiOS/containers-test; \
+	  ln -sf ../foddios.iso build/test/containers.iso; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-ct-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_MEM=1536M QEMU_IDLE_TIMEOUT=600 \
+	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) || exit 1; \
+	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
+	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 2 \
+	    || { echo "FAIL: the second container host did not get its switch port back"; exit 1; }; \
+	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
+	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
+	done
+
 test-winapps: $(WIN_APPS) $(DISK)
 	@for fw in bios uefi; do \
 	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \

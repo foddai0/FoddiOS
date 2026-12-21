@@ -236,3 +236,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 ## Browser JavaScript (from the legal review of D10)
 - Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
 - `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).
+## Containers (from the legal review of V7 step 3)
+- V7 release: before shipping the container host, add the Linux kernel with its GPL-2.0 text to NOTICES.txt (`tools/mknotices.sh`) and publish the kernel source package, `tools/ct-host/kernel.config` and `tools/mkct-host.sh` next to the ISO. Until then, never upload `build/ct-host` or `build/test/*.img` as artifacts or release assets. Before that release, ask a lawyer whether publishing the Ubuntu source package meets GPL-2.0 section 3(a) for its patched kernel.
+- Step 4: the pull notice should also say that a container can reach the network like any program; keep it opt-in. Harden the host: user namespace or capability drop, `no_new_privs`, `pivot_root`, and keep the job disk out of the container's reach.

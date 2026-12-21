@@ -23,7 +23,7 @@ const IMAGES: &str = "FoddiOS/containers/images";
 
 static mut CHUNK: [u8; 32 * 1024] = [0; 32 * 1024];
 
-fn chunk() -> &'static mut [u8; 32 * 1024] {
+pub fn chunk() -> &'static mut [u8; 32 * 1024] {
     // SAFETY: containersd has one thread; each caller uses the buffer for
     // one loop and does not keep the reference.
     unsafe { &mut *core::ptr::addr_of_mut!(CHUNK) }

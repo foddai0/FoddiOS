@@ -323,6 +323,10 @@ fn main() -> i32 {
     let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
     let containersd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
+    // The container host's port on netd's switch: machine 30, which vmmd
+    // never uses (its machines start at 32).
+    let containersd_vm =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 0x100 + 30).expect("init: mint");
     let llmd_claude = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
@@ -824,13 +828,17 @@ fn main() -> i32 {
             true,
         ),
         Service::new("consentd", &[Grant::only(consentd_ep, rights::RECV)], [0; 4], true),
-        // Containers (ADR-0056): the image store and image pulls.
+        // Containers (ADR-0056): the image store, image pulls, and the
+        // container host it runs as a virtual machine (one vmm).
         Service::new(
             "containersd",
             &[
-                Grant::only(vfs_ep, rights::SEND),
+                // Passed on to the container host's monitor.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
                 Grant::only(containersd_ep, rights::RECV),
                 Grant::all(containersd_net),
+                Grant::all(HYPERVISOR),
+                Grant::all(containersd_vm),
             ],
             [0; 4],
             true,

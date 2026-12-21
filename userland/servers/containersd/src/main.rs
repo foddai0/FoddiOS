@@ -1,20 +1,22 @@
 //! `containersd`: the container service (ADR-0056, milestone V7).
 //!
-//! This step keeps the image store: it pulls OCI images over HTTPS from
+//! It keeps the image store: it pulls OCI images over HTTPS from
 //! registries into `FoddiOS/containers` on the data disk, checking every
-//! blob against its digest (`pull.rs`, `store.rs`). Running containers
-//! in the container host VM, the Terminal command and the protocol for
-//! programs come with the next steps; until then the endpoint answers
-//! every request with `ENOSYS`.
+//! blob against its digest (`pull.rs`, `store.rs`). It runs containers in
+//! the container host, a small Linux virtual machine with our agent
+//! (`run.rs`). The Terminal command and the protocol for programs come
+//! with the next steps; until then the endpoint answers every request
+//! with `ENOSYS`.
 //!
-//! Tests put a list of image names on the stand-in registry
-//! (`*.foddios.test`), one per line, in `FoddiOS/containers-test`; each is
-//! pulled at start and the result is logged. Other registries are never
-//! pulled at boot: a pull from them comes only from the user, after the
-//! notice of ADR-0056.
+//! Tests put a list in `FoddiOS/containers-test`, one line each: an image
+//! name on the stand-in registry (`*.foddios.test`) is pulled, and
+//! `run <name> [arguments]` runs a pulled image; the results are logged.
+//! Other registries are never pulled at boot: a pull from them comes only
+//! from the user, after the notice of ADR-0056.
 //!
-//! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (client
-//! badge).
+//! Capabilities: 0 = vfs (SEND, GRANT), 1 = its endpoint (RECV), 2 = netd
+//! (client badge), 3 = the hypervisor, 4 = netd's switch port for the
+//! container host (SEND, GRANT).
 
 #![no_std]
 #![no_main]
@@ -23,6 +25,7 @@ extern crate alloc;
 
 mod http;
 mod pull;
+mod run;
 mod store;
 
 use alloc::string::String;
@@ -34,7 +37,7 @@ use libfoddi::syscall::ENOSYS;
 libfoddi::entry!(main);
 libfoddi::heap!();
 
-const VFS: Handle = 0;
+pub const VFS: Handle = 0;
 const ENDPOINT: Handle = 1;
 const DISK_BUF: u64 = 0x1000_0000;
 const TEST_LIST: &str = "FoddiOS/containers-test";
@@ -48,8 +51,37 @@ fn test_list(disk: &mut Mount) -> String {
     String::from_utf8(buf).unwrap_or_default()
 }
 
+fn run_test(disk: &mut Mount, line: &str) {
+    let mut words = line.split_whitespace();
+    let Some(name) = words.next() else { return };
+    let args: alloc::vec::Vec<String> = words.map(String::from).collect();
+    match run::run(disk, name, &args) {
+        Ok(r) => match r.outcome {
+            Some(foddi_ctjob::Outcome::Exited(code)) => {
+                println!("containersd: {name} exited with code {code}")
+            }
+            Some(foddi_ctjob::Outcome::NotStarted(e)) => {
+                println!("containersd: {name}: the command could not be started (error {e})")
+            }
+            Some(foddi_ctjob::Outcome::NotPrepared) => {
+                println!("containersd: {name}: the container could not be prepared")
+            }
+            None => println!(
+                "containersd: {name}: the container host stopped without a result (monitor exit {})",
+                r.monitor
+            ),
+        },
+        Err(f) => println!("containersd: cannot run {name}: {} ({})", f.why, f.code),
+    }
+}
+
 fn pull_tests(disk: &mut Mount) {
-    for name in test_list(disk).lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in test_list(disk).lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(rest) = line.strip_prefix("run ") {
+            run_test(disk, rest);
+            continue;
+        }
+        let name = line;
         // The host without its port.
         let host = foddi_oci::reference::Reference::parse(name)
             .ok()
