@@ -47,10 +47,10 @@ pub struct Page {
 }
 
 /// The part of the history read (its end: the newest actions).
-const HISTORY_BYTES: usize = 4096;
+const HISTORY_BYTES: usize = 8192;
 /// Actions listed at once.
-const HISTORY_SHOWN: usize = 9;
-const HISTORY_ROW_H: i32 = 52;
+const HISTORY_SHOWN: usize = 7;
+const HISTORY_ROW_H: i32 = 68;
 
 impl Page {
     pub const fn new() -> Page {
@@ -306,15 +306,7 @@ impl Settings<'_> {
             let mut head = Text::<160>::new();
             let _ = write!(head, "{} \u{2022} {family} \u{2022} {how}", e.when);
             f.medium14.draw(c, r.x + 20, y + 20, head.as_str(), color::foreground());
-            let key = match e.action {
-                "end" => "settings.history.end",
-                "quarantine" if e.undo.is_some() => "settings.history.quarantine",
-                "quarantine" => "settings.history.quarantine_known",
-                "restore" => "settings.history.restore",
-                "close" => "settings.history.close",
-                "allow" => "settings.history.allow",
-                _ => "settings.history.other",
-            };
+            let key = action_key(&e);
             match undo_state(text, &e) {
                 Undo::Can => {
                     can_undo = true;
@@ -339,6 +331,12 @@ impl Settings<'_> {
             let mut buf = [0u8; 128];
             let what = tr_fmt(l, key, e.subject, &mut buf);
             f.regular14.draw(c, r.x + 20, y + 40, what, color::muted());
+            // What the AI agent said about it, when it was asked (ADR-0061).
+            if let Some(why) = history::explanation(text, i) {
+                let w = r.w - 40;
+                let end = fit(why, |t| f.regular14.width(t) <= w);
+                f.regular14.draw(c, r.x + 20, y + 58, end, color::muted());
+            }
         }
         if can_undo {
             let hint = tr(l, "settings.history.undo_hint");
@@ -348,6 +346,43 @@ impl Settings<'_> {
             let none = tr(l, "settings.history.none");
             f.regular14.draw(c, r.x + 20, r.y + 70, none, color::muted());
         }
+    }
+}
+
+/// The longest beginning of `text` that fits.
+pub fn fit(text: &str, fits: impl Fn(&str) -> bool) -> &str {
+    let mut end = text.len();
+    while end > 0 && !fits(&text[..end]) {
+        end -= 1;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    &text[..end]
+}
+
+/// The catalog key of a history line's action (its `{}` is the subject).
+pub fn action_key(e: &history::Entry) -> &'static str {
+    match e.action {
+        "end" => "settings.history.end",
+        "quarantine" if e.undo.is_some() => "settings.history.quarantine",
+        "quarantine" => "settings.history.quarantine_known",
+        "restore" => "settings.history.restore",
+        "close" => "settings.history.close",
+        "allow" => "settings.history.allow",
+        _ => "settings.history.other",
+    }
+}
+
+/// The families of securityd's fixes (what the Security page's "Last fix" line shows).
+const SECURITY_FAMILIES: [&str; 3] = ["suspicious-file", "malicious-file", "exposed-service"];
+
+impl Settings<'_> {
+    /// The newest fix FoddiOS made by itself for a security problem (not the user's own undo).
+    pub fn last_security_fix(&self) -> Option<history::Entry<'_>> {
+        history::newest_first(self.health.history_text()).find(|e| {
+            SECURITY_FAMILIES.contains(&e.family) && !matches!(e.action, "restore" | "allow")
+        })
     }
 }
 

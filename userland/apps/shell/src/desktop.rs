@@ -1171,6 +1171,12 @@ impl<'a> Desktop<'a> {
         if let Some(h) = &mut self.health {
             h.check(d, self.fonts, self.lang);
         }
+        // healthd signals the same bit for its automatic fixes (ADR-0061).
+        if let Some(n) = &mut self.notices
+            && n.check_fixes(d, self.fonts, self.lang, crate::HEALTH)
+        {
+            self.draw_bar(d);
+        }
     }
 
     /// A click on the health card's buttons.
@@ -1208,11 +1214,15 @@ impl<'a> Desktop<'a> {
             if click.is_some() {
                 self.draw_bar(d);
             }
-            if let Some(Click::OpenSettings) = click
+            if let Some(Click::OpenSettings | Click::OpenHistory) = click
                 && let Some(i) = APPS.iter().position(|a| a.program == "settings")
             {
                 self.set_menu(d, false);
+                if let Some(Click::OpenHistory) = click {
+                    self.settings_page = SETTINGS_PAGE_HISTORY;
+                }
                 self.open_app(d, i);
+                self.settings_page = 0;
             }
         }
         true
@@ -2042,6 +2052,8 @@ impl<'a> Desktop<'a> {
 
 /// Settings' start page for Date & time (start argument 0, bits 24-31).
 const SETTINGS_PAGE_TIME: u64 = 1;
+/// Settings opens at System > Health > History (a notice of a fix, ADR-0061).
+const SETTINGS_PAGE_HISTORY: u64 = 2;
 
 /// A square of side `s` centred in `r`.
 fn centred(r: Rect, s: i32) -> Rect {

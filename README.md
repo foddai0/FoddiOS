@@ -103,7 +103,8 @@ When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task (today: the diagnosis of incidents), what that task sends, such
-as an incident with the health report and recent warnings, goes to that
+as an incident with the health report and recent warnings, or the kind of an
+automatic fix with the name of the program it ended, goes to that
 service, with your own key for it and under its terms and privacy policy, not
 Anthropic's. Before the agent is saved, Settings says where the requests go:
 for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read

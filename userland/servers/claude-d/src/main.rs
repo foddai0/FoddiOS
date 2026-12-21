@@ -33,6 +33,7 @@
 
 mod account;
 mod diagnose;
+mod explain;
 mod keys;
 mod tools;
 
@@ -538,6 +539,7 @@ fn main() -> i32 {
     }
     let mut diagnoses_waiting = false;
     let mut budget = diagnose::Budget::new();
+    let mut explain_budget = explain::Budget::new();
 
     let mut clients = Clients { slots: [(0, 0, 0); MAX_CLIENTS], windows: 0 };
     let mut session: Option<Session> = None;
@@ -913,6 +915,7 @@ fn main() -> i32 {
             diagnoses_waiting = false;
             if let Ok(k) = core::str::from_utf8(&key[..key_len]) {
                 diagnose::run(&mut disk, ep, ep.host == TEST.host, k, &mut budget);
+                explain::run(&mut disk, ep, ep.host == TEST.host, k, &mut explain_budget);
             }
         }
         match ipc::recv_badged(ENDPOINT, &mut msg) {

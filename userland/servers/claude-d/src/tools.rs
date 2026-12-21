@@ -90,14 +90,14 @@ const HEALTH_BUF: u64 = 0x3000_0000;
 static mut HEALTH: Option<&'static mut [u8]> = None;
 
 /// The buffer shared with healthd (attached the first time).
-pub fn health_buffer() -> Result<&'static [u8], i64> {
+pub fn health_buffer() -> Result<&'static mut [u8], i64> {
     // SAFETY: one thread; HEALTH is only used here, and callers read the
     // buffer between calls to healthd only.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
     if slot.is_none() {
         *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
     }
-    slot.as_deref().ok_or(EIO)
+    slot.as_deref_mut().ok_or(EIO)
 }
 
 /// Copies healthd's report into `out` (attaching a buffer the first time).
@@ -320,6 +320,13 @@ fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Res
         write!(out, "named '{}'", name.trim())
     };
     Ok(())
+}
+
+/// Whether the user chose Italian (`lang=it` in the profile the shell saves).
+pub fn italian(disk: &mut Mount) -> bool {
+    let mut buf = [0u8; 128];
+    let n = disk.read_file("FoddiOS/profile", &mut buf).unwrap_or(0);
+    core::str::from_utf8(&buf[..n]).unwrap_or("").lines().any(|l| l.trim() == "lang=it")
 }
 
 /// The user's name from the shell's profile, for [`redact`].

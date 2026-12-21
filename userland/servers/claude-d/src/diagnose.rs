@@ -60,6 +60,17 @@ const REQUEST: Request = Request {
     cache: false,
 };
 
+/// What an analysis request is for: its instructions and how it is
+/// counted and named in the log.
+pub struct Job {
+    pub system: &'static str,
+    pub feature: Feature,
+    /// "a diagnosis".
+    pub what: &'static str,
+}
+
+const DIAGNOSIS: Job = Job { system: SYSTEM, feature: Feature::Diagnosis, what: "a diagnosis" };
+
 /// Diagnoses sent today (day number, count), and the incidents diagnosed
 /// lately.
 pub struct Budget {
@@ -153,9 +164,7 @@ pub fn run(disk: &mut Mount, ep: &Endpoint, test: bool, key: &str, budget: &mut 
     }
 }
 
-/// Asks the agents of the analysis task about one incident, in the
-/// user's order, until one answers; returns the explanation and the name
-/// of the agent that gave it.
+/// Asks about one incident (see [`ask`]).
 fn diagnose(
     disk: &mut Mount,
     ep: &Endpoint,
@@ -169,6 +178,9 @@ fn diagnose(
         unsafe { (&mut *core::ptr::addr_of_mut!(TURNS), &mut *core::ptr::addr_of_mut!(RESULT)) };
     let mut q = Out { buf: turns, len: 0 };
     let _ = writeln!(q, "Incident found by the health monitor:\n{incident}\n");
+    if tools::italian(disk) {
+        let _ = writeln!(q, "Write the explanation in Italian.\n");
+    }
     {
         let mut r = Out { buf: result, len: 0 };
         if tools::system_health(&mut r).is_err() {
@@ -200,23 +212,39 @@ fn diagnose(
     let n = foddi_events::redact::redact(text, user.as_str(), result);
     turns[..n].copy_from_slice(&result[..n]);
     let question = core::str::from_utf8(&turns[..n]).map_err(|_| EIO)?;
+    ask(disk, ep, test, key, &DIAGNOSIS, question)
+}
 
+/// Asks the agents of the analysis task, in the user's order, until one
+/// answers; returns the answer and the name of the agent that gave it.
+pub fn ask(
+    disk: &mut Mount,
+    ep: &Endpoint,
+    test: bool,
+    key: &str,
+    job: &Job,
+    question: &str,
+) -> Result<(&'static str, foddi_agents::Name<24>), i64> {
     let mut last = Err(EIO);
     for (slot, agent) in account::agents_for(Task::Analysis).into_iter().flatten() {
         let name = agent.name.as_str();
         let r = match agent.kind {
             Provider::Anthropic if key.is_empty() => continue,
-            Provider::Anthropic => ask_claude(disk, ep, key, question),
+            Provider::Anthropic => ask_claude(disk, ep, key, job, question),
             // A model on this computer, through llmd (ADR-0055).
-            Provider::Local => ask_local(disk, &agent, question),
+            Provider::Local => ask_local(disk, &agent, job, question),
             Provider::OpenAi | Provider::Moonshot | Provider::Custom => {
-                ask_compatible(disk, ep, test, slot, &agent, question)
+                ask_compatible(disk, ep, test, slot, &agent, job, question)
             }
         };
         match r {
             Ok(text) => return Ok((text, agent.name)),
             Err(e) => {
-                println!("claude-d: {name} did not diagnose the incident: error {e}");
+                if job.feature == Feature::Diagnosis {
+                    println!("claude-d: {name} did not diagnose the incident: error {e}");
+                } else {
+                    println!("claude-d: {name} did not give {}: error {e}", job.what);
+                }
                 last = Err(e);
             }
         }
@@ -256,13 +284,15 @@ fn ask_claude(
     disk: &mut Mount,
     ep: &Endpoint,
     key: &str,
+    job: &Job,
     question: &str,
 ) -> Result<&'static str, i64> {
     // SAFETY: one thread, no session running: BODY and ANSWER are free.
     let (body, answer) =
         unsafe { (&mut *core::ptr::addr_of_mut!(BODY), &mut *core::ptr::addr_of_mut!(ANSWER)) };
     let turn = [Turn { from_user: true, text: question }];
-    let len = build_request(&REQUEST, &turn, &[], body).ok_or(EIO)?;
+    let request = Request { system: job.system, ..REQUEST };
+    let len = build_request(&request, &turn, &[], body).ok_or(EIO)?;
     let mut tls = connect(ep)?;
     let mut err = [0u8; 512];
     let started =
@@ -272,14 +302,14 @@ fn ask_claude(
         println!("claude-d: the API answered {status}: {text}");
         return Err(EIO);
     }
-    println!("claude-d: asking for a diagnosis ({} bytes of context)", question.len());
+    println!("claude-d: asking for {} ({} bytes of context)", job.what, question.len());
     let mut text = Collected { len: 0 };
     loop {
         let event = answer.next(&mut tls);
         if !matches!(event, Ok(Some(Event::Text | Event::Searching))) {
             // The request was sent and `body` is not used again here, so
             // the ledger may use that buffer as scratch.
-            account::record(disk, Feature::Diagnosis, REQUEST.model, answer.usage());
+            account::record(disk, job.feature, REQUEST.model, answer.usage());
         }
         match event.map_err(tls_error)? {
             Some(Event::Text) => text.add(answer.text()),
@@ -315,6 +345,7 @@ fn ask_compatible(
     test: bool,
     slot: usize,
     agent: &Agent,
+    job: &Job,
     question: &str,
 ) -> Result<&'static str, i64> {
     let name = agent.name.as_str();
@@ -342,7 +373,7 @@ fn ask_compatible(
             unsafe { (&mut *core::ptr::addr_of_mut!(BODY), &mut *core::ptr::addr_of_mut!(CHAT)) };
         let request = chatapi::Request {
             model,
-            system: SYSTEM,
+            system: job.system,
             max_tokens: REQUEST.max_tokens,
             limit: match agent.kind {
                 Provider::OpenAi => chatapi::Limit::MaxCompletionTokens,
@@ -374,7 +405,7 @@ fn ask_compatible(
             }
             return Err(EIO);
         }
-        println!("claude-d: asking {name} for a diagnosis ({} bytes of context)", question.len());
+        println!("claude-d: asking {name} for {} ({} bytes of context)", job.what, question.len());
         let mut text = Collected { len: 0 };
         loop {
             let event = answer.next(&mut tls);
@@ -386,7 +417,7 @@ fn ask_compatible(
                     cache_read: u.cache_read,
                     output: u.output,
                 };
-                account::record_for(disk, Feature::Diagnosis, agent.kind, model, &usage);
+                account::record_for(disk, job.feature, agent.kind, model, &usage);
             }
             match event.map_err(tls_error)? {
                 Some(chatapi::Event::Text) => text.add(answer.text()),
@@ -415,7 +446,12 @@ static mut LOCAL: Option<llm::LocalModels> = None;
 
 /// Asks a model on this computer. Nothing leaves the machine and it
 /// costs nothing; the tokens still go into the ledger.
-fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static str, i64> {
+fn ask_local(
+    disk: &mut Mount,
+    agent: &Agent,
+    job: &Job,
+    question: &str,
+) -> Result<&'static str, i64> {
     let name = agent.name.as_str();
     let model = agent.model.as_str();
     if model.is_empty() {
@@ -440,7 +476,7 @@ fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static
     let mut len = question.len();
     let prompt = loop {
         let part = &question[..len];
-        let at = llm::put_record(m.buffer(), 0, llm::ROLE_SYSTEM, SYSTEM)
+        let at = llm::put_record(m.buffer(), 0, llm::ROLE_SYSTEM, job.system)
             .and_then(|at| llm::put_record(m.buffer(), at, llm::ROLE_USER, part))
             .ok_or(EIO)?;
         // A low temperature: a diagnosis should not be inventive.
@@ -469,7 +505,8 @@ fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static
         );
     }
     println!(
-        "claude-d: asking {name} for a diagnosis on this computer ({len} bytes of context, {prompt} tokens)"
+        "claude-d: asking {name} for {} on this computer ({len} bytes of context, {prompt} tokens)",
+        job.what
     );
     let mut text = Collected { len: 0 };
     loop {
@@ -479,7 +516,7 @@ fn ask_local(disk: &mut Mount, agent: &Agent, question: &str) -> Result<&'static
             continue;
         }
         let usage = Usage { input: prompt, cache_write: 0, cache_read: 0, output: p.tokens };
-        account::record_for(disk, Feature::Diagnosis, Provider::Local, model, &usage);
+        account::record_for(disk, job.feature, Provider::Local, model, &usage);
         if p.state == llm::STATE_FULL && p.tokens == 0 {
             return Err(EIO);
         }

@@ -84,6 +84,17 @@ struct Diagnosis {
     family: u64,
 }
 
+/// An automatic fix that waits for its one-sentence explanation (ADR-0061).
+#[derive(Clone, Copy)]
+struct Unexplained {
+    fix: Fix,
+    /// The history line's subject, in full.
+    subject: [u8; 160],
+    len: usize,
+    /// claude-d has it.
+    asked: bool,
+}
+
 struct Recent {
     line: [u8; 160],
     len: usize,
@@ -112,6 +123,10 @@ struct State {
     /// claude-d's notification and bits, signalled when one waits.
     diagnosis_watcher: Option<(Handle, u64)>,
     apps: [Option<App>; MAX_APPS],
+    /// The newest automatic fix, for the desktop's notice (ADR-0061 step 2).
+    last_fix: Option<Fix>,
+    /// The newest fixes without an explanation, oldest first.
+    unexplained: [Option<Unexplained>; MAX_DIAGNOSES],
 }
 
 static mut STATE: State = State {
@@ -140,7 +155,12 @@ static mut STATE: State = State {
     diagnoses: [None; MAX_DIAGNOSES],
     diagnosis_watcher: None,
     apps: [None; MAX_APPS],
+    last_fix: None,
+    unexplained: [None; MAX_DIAGNOSES],
 };
+
+// A known malicious file comes right after the families with rules.
+const _: () = assert!(FAMILIES.len() as u64 == FAMILY_MALICIOUS);
 
 /// The rules as one line, for the log: ` memory-growth=ask ... diagnose=off`.
 fn rules_line(rules: &Rules, out: &mut Out) {
@@ -353,7 +373,7 @@ impl State {
         detail: fmt::Arguments,
     ) {
         let t = time::local(syscall::time_zone(), syscall::time_now_ms());
-        let mut line = [0u8; 256];
+        let mut line = [0u8; 512];
         let mut out = Out { buf: &mut line, len: 0 };
         let when = (t.year as u32, t.month, t.day, t.hour, t.minute);
         let _ = history::write_line(&mut out, when, family, how, None, action, detail);
@@ -390,6 +410,86 @@ impl State {
             Ok(()) => println!("healthd: history: {family} action saved in {}", history::PATH),
             Err(e) => println!("healthd: history: cannot save: error {e}"),
         }
+        self.note_fix(line);
+    }
+
+    /// Keeps an automatic fix for the desktop's notice and tells the shell.
+    /// What the user did (said yes on the card, undid a fix) is no news to
+    /// them, so it is not told.
+    fn note_fix(&mut self, line: &[u8]) {
+        let Some(e) = core::str::from_utf8(line)
+            .ok()
+            .and_then(|t| t.strip_suffix('\n'))
+            .and_then(history::Entry::parse)
+        else {
+            return;
+        };
+        if e.how != History::Auto || matches!(e.action, "restore" | "allow" | history::EXPLAIN) {
+            return;
+        }
+        let family = match FAMILIES.iter().position(|&f| f == e.family) {
+            Some(i) => i as u64,
+            None if e.family == "malicious-file" => FAMILY_MALICIOUS,
+            None => return,
+        };
+        let action = match e.action {
+            "end" => FIX_END,
+            "quarantine" => FIX_QUARANTINE,
+            "close" => FIX_CLOSE,
+            _ => FIX_OTHER,
+        };
+        // A file is named without its folder, so the name fits the notice.
+        let name = e.subject.rsplit('/').next().unwrap_or(e.subject);
+        let seq = self.last_fix.map_or(1, |f| f.seq + 1);
+        self.last_fix = Some(Fix::new(seq, family, action, name));
+        println!("healthd: notice: fix {seq}: {} {name}", e.action);
+        self.signal();
+        if self.rules.diagnose {
+            self.want_explanation(Fix::new(seq, family, action, name), e.subject);
+        }
+    }
+
+    /// Queues a fix for claude-d; the oldest one makes room.
+    fn want_explanation(&mut self, fix: Fix, subject: &str) {
+        if self.unexplained.iter().all(|u| u.is_some()) {
+            self.unexplained[0] = None;
+        }
+        // Keep the queue in order, free places last.
+        let mut n = 0;
+        for i in 0..self.unexplained.len() {
+            if let Some(u) = self.unexplained[i].take() {
+                self.unexplained[n] = Some(u);
+                n += 1;
+            }
+        }
+        let mut u = Unexplained { fix, subject: [0; 160], len: 0, asked: false };
+        let mut out = Out { buf: &mut u.subject, len: 0 };
+        let _ = out.write_str(subject);
+        u.len = out.len;
+        self.unexplained[n] = Some(u);
+        if let Some((n, bits)) = self.diagnosis_watcher {
+            let _ = ipc::notify_signal(n, bits);
+        }
+    }
+
+    /// Adds the explanation of fix `seq` to the history.
+    fn explained(&mut self, seq: u64, text: &str) -> Result<(), i64> {
+        let slot = self
+            .unexplained
+            .iter()
+            .position(|u| u.is_some_and(|u| u.fix.seq == seq && u.asked))
+            .ok_or(ENOENT)?;
+        let u = self.unexplained[slot].take().ok_or(ENOENT)?;
+        let text = history::one_line(text);
+        if text.is_empty() {
+            return Err(EINVAL);
+        }
+        let family = FAMILIES.get(u.fix.family as usize).copied().unwrap_or("malicious-file");
+        let subject = core::str::from_utf8(&u.subject[..u.len]).unwrap_or("?");
+        let action = (history::EXPLAIN, subject);
+        self.log_action(family, History::Auto, action, format_args!("{text}"));
+        println!("healthd: history: fix {seq} explained");
+        Ok(())
     }
 
     fn save_rules(&mut self) -> Result<(), i64> {
@@ -556,6 +656,11 @@ impl State {
                 }
                 self.watcher = Some((msg.cap as Handle, msg.data[0]));
             }
+            HEALTH_LAST_FIX => {
+                if let Some(f) = self.last_fix {
+                    f.encode(&mut reply);
+                }
+            }
             HEALTH_PROPOSAL => {
                 if let Some(p) = self.proposals.iter().flatten().next() {
                     p.encode(&mut reply);
@@ -652,6 +757,35 @@ impl State {
                     reply.data[0] = d.len as u64;
                     reply.data[1] = d.family;
                 }
+            }
+            HEALTH_NEXT_EXPLANATION => {
+                if badge != BADGE_CLAUDE {
+                    return Err(EPERM);
+                }
+                let next = self.unexplained.iter_mut().flatten().find(|u| !u.asked);
+                if let Some(u) = next.filter(|_| self.rules.diagnose) {
+                    u.asked = true;
+                    // The names of the user's files stay on the computer.
+                    let name = if u.fix.action == FIX_END { u.fix.name() } else { "" };
+                    Fix::new(u.fix.seq, u.fix.family, u.fix.action, name).encode(&mut reply);
+                }
+            }
+            HEALTH_EXPLAINED => {
+                if badge != BADGE_CLAUDE {
+                    return Err(EPERM);
+                }
+                let mut text = [0u8; 1024];
+                let buf = self
+                    .clients
+                    .iter()
+                    .flatten()
+                    .find(|c| c.0 == badge)
+                    .map(|c| &c.1[..])
+                    .ok_or(ENOENT)?;
+                let n = (msg.data[0] as usize).min(buf.len()).min(text.len());
+                text[..n].copy_from_slice(&buf[..n]);
+                let text = core::str::from_utf8(&text[..n]).map_err(|_| EINVAL)?;
+                self.explained(msg.data[1], text)?;
             }
             HEALTH_APP_WINDOW => {
                 if badge != BADGE_SETTINGS {

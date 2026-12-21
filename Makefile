@@ -1267,6 +1267,7 @@ test-boot: test-deps
 	      "comctl32.exe: comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
 	      "comctl32.exe: comctl.exe: status bar: 3 parts, 'Pronto' first" \
 	      "comctl32.exe: comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      move:-2000,-2000 move:893,197 press release until:settings:_page_history wait:0.5 \
 	      "comctl32.exe: comctl.exe: subclasses called newest first (21), mouse leave seen" \
 	      "comctl32.exe: comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
 	      "comctl32.exe: comctl.exe: All common control checks passed" "winrun: comctl32.exe exited with code 62" \
@@ -1623,7 +1624,8 @@ test-boot: test-deps
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
-	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
+	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:-2000,-2000 move:738,192 press release until:settings:_page_history wait:0.5 \
+	      move:-2000,-2000 move:640,776 press release until:out_of_sight until:fixed_by_FoddiOS:_settings wait:1 dump:build/screen-fix-notice-$$fw.ppm move:-2000,-2000 move:1080,640 press release until:settings:_history:_3 wait:1" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
 	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
 	    "claude-d: ready for incident diagnoses" \
@@ -1646,15 +1648,20 @@ test-boot: test-deps
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
 	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
-	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable"  "settings: security: last fix " " quarantine Downloads/eicar.com" "settings: page history" \
 	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
-	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" || exit 1; \
-	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
+	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" \
+	    "claude-d: asking for an explanation (" "healthd: history: fix 2 explained" "claude-d: fix 2 explained by Claude" \
+	    "healthd: notice: fix 1: quarantine eicar.com" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
+	    "shell: notification opens the History" "settings: history: 3 action(s)" || exit 1; \
+	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 930,665=27262b 907,630=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 880,620=27262b 290,621=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	explain	leak	Explanation (stand-in): the computer has room again." || { echo "FAIL: no explanation in the history, or its request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	idle-memory	auto	-	end	settings	pid " || { echo "FAIL: no idle program in the history"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
@@ -1733,7 +1740,7 @@ test-boot: test-deps
 	      move:-2000,-2000 move:892,334 press release until:health_rule_memory-growth=auto wait:0.5 \
 	      move:-2000,-2000 move:918,668 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
 	      until:closed_its_2 move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
-	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,386 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
+	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,434 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
 	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
@@ -1747,7 +1754,8 @@ test-boot: test-deps
 	      "securityd: opened the NFS ports again at the user's request" "settings: history: 4 action(s)" \
 	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
-	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
+	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" \
+	      "shell: notification: fixed by FoddiOS: fattura.pdf.exe" "shell: notification: fixed by FoddiOS: NFS" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \

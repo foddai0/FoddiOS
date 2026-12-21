@@ -397,6 +397,8 @@ enum Target {
     GpuDecline,
     /// The Health page's History button.
     HealthHistory,
+    /// The Security page's History button.
+    SecurityHistory,
     /// The Undo button of the `n`-th history row shown.
     HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
@@ -816,9 +818,7 @@ impl Settings<'_> {
             Page::History => self
                 .history_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
-            Page::Section(NAV_SECURITY) => {
-                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
-            }
+            Page::Section(NAV_SECURITY) => self.security_target(x, y),
             Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
@@ -2544,6 +2544,14 @@ impl Settings<'_> {
             }
             Page::Section(NAV_SECURITY) => {
                 self.security.reload();
+                self.load_history();
+                match self.last_security_fix() {
+                    Some(e) => println!(
+                        "settings: security: last fix {} {} {}",
+                        e.when, e.action, e.subject
+                    ),
+                    None => println!("settings: security: no fix yet"),
+                }
                 match self.security.summary {
                     Some(s) => println!(
                         "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
@@ -2662,7 +2670,7 @@ impl Settings<'_> {
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::AboutGpu => self.open(Page::Graphics),
             Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
-            Target::HealthHistory => self.open(Page::History),
+            Target::HealthHistory | Target::SecurityHistory => self.open(Page::History),
             Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
@@ -3002,8 +3010,11 @@ fn main() -> i32 {
     s.refresh_updates(false);
     s.reload(&mut d);
     // Opened from the taskbar calendar: straight to Date & time.
-    if (args[0] >> 24) & 0xff == 1 {
-        s.open(Page::Section(NAV_TIME));
+    match (args[0] >> 24) & 0xff {
+        1 => s.open(Page::Section(NAV_TIME)),
+        // Opened from the notice of a fix FoddiOS made: its History.
+        2 => s.open(Page::History),
+        _ => {}
     }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);

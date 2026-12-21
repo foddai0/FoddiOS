@@ -85,6 +85,12 @@ notification centre (D8, ADR-0044 on its branch) is about to land.
    undo to securityd (`SECURITY_UNDO`, which replaces `SECURITY_RESTORE`). SMB is left alone: it
    always shares the disk with the administrators, so an open SMB port is not proof of waste.
 5. Claude's one-line explanations of notices, and the Security page's "Last fix" line.
+   The "Last fix" line is done (step 5a): the score card's last line shows the newest
+   `suspicious-file`, `malicious-file` or `exposed-service` fix (not the user's own undos) with
+   its time, or says that FoddiOS fixes what it can under the repair rules; a History button
+   beside the score opens Settings > System > Health > History. The line that told the user to
+   ask Claude is gone. Claude's explanations (step 5b) come after the notices of step 2, since
+   they explain a notice.
 
 Each step extends `make test` in the `healthtest` boots.
 

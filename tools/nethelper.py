@@ -569,7 +569,7 @@ def bad_request(request, tools):
     cached = (request.get("cache_control") == {"type": "ephemeral"} and isinstance(system, list)
               and system[-1].get("cache_control") == {"type": "ephemeral"})
     effort = request.get("output_config", {}).get("effort")
-    if "diagnosis service" in str(system):
+    if "diagnosis service" in str(system) or "automatic repairs of FoddiOS" in str(system):
         ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request
               and "cache_control" not in request and isinstance(system, str)
               and request.get("max_tokens", 0) <= 2048)
@@ -724,6 +724,13 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                   and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
             answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
                       "a leak; ending it was right." if ok else "Diagnosis request malformed.")
+        if "automatic repairs of FoddiOS" in str(request.get("system", "")):
+            # ADR-0061 step 5b: the kind of problem and what was done; no
+            # process number, path or file name.
+            ok = (turns == 1 and not tools and question.startswith("Problem: ")
+                  and "What FoddiOS did: " in question and "Write the sentence in English." in question
+                  and not re.search(r"pid|/|\.com|\.exe", question))
+            answer = "Explanation (stand-in): the computer has room again." if ok else "Explanation request malformed."
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,
